@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"runtime"
@@ -125,6 +126,56 @@ func TestSetControllerAuthUsesReceiveToken(t *testing.T) {
 	_, pass, ok := req.BasicAuth()
 	if !ok || pass != "cluster-god-key" {
 		t.Fatalf("basic ok=%v pass=%q", ok, pass)
+	}
+}
+
+// TestManifestControllerClientUsesClusterKey keeps flynn-app.json applying on
+// a git push. The applier opens with GET /plugin-catalog and reads
+// GET /acme/config, and both are user-session routes: a gitreceive:build token
+// is never user-bound (see TestBuildCredentialIsNotUserSession in controller),
+// so a push of a repo with the file was refused with 403 before the build
+// started. The applier uses the cluster key gitreceive already holds, and the
+// rest of flynn-receive stays on the scoped token.
+func TestManifestControllerClientUsesClusterKey(t *testing.T) {
+	var auth string
+	var pass string
+	var basic bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/plugin-catalog" {
+			http.NotFound(w, r)
+			return
+		}
+		auth = r.Header.Get("Authorization")
+		_, pass, basic = r.BasicAuth()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"commands":[]}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("CONTROLLER_KEY", "cluster-god-key")
+	t.Setenv("FLYNN_RECEIVE_TOKEN", "receive-token-value")
+	client, err := manifestControllerClient(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.GetPluginCatalog(&struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if !basic || pass != "cluster-god-key" {
+		t.Fatalf("manifest applier must call with CONTROLLER_KEY, basic=%v pass=%q auth=%q", basic, pass, auth)
+	}
+
+	// A gitreceive release with no CONTROLLER_KEY keeps using the token.
+	t.Setenv("CONTROLLER_KEY", "")
+	client, err = manifestControllerClient(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.GetPluginCatalog(&struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer receive-token-value" {
+		t.Fatalf("without the cluster key the applier falls back to the token, got %q", auth)
 	}
 }
 

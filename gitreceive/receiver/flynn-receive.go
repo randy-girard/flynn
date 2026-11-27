@@ -324,6 +324,26 @@ func controllerClient() (controller.Client, error) {
 	return controller.NewClient("", os.Getenv("CONTROLLER_KEY"))
 }
 
+// manifestControllerClient is the credential the flynn-app.json applier calls
+// the controller with. It starts by reading GET /plugin-catalog and reads
+// GET /acme/config: user-session routes that only a user token or the cluster
+// key may reach. A gitreceive:build token is never user-bound, so an applier
+// on the receive token is refused with 403 and the push dies before the build
+// (TestBuildCredentialIsNotUserSession in controller keeps that invariant).
+// gitreceive already holds CONTROLLER_KEY for its cluster-level work, so the
+// applier uses it; every other receiver call stays on the scoped token.
+// With no key (a gitreceive release that did not export one) fall back to the
+// receive token.
+func manifestControllerClient(uri string) (controller.Client, error) {
+	if key := strings.TrimSpace(os.Getenv("CONTROLLER_KEY")); key != "" {
+		return controller.NewClient(uri, key)
+	}
+	if tok := strings.TrimSpace(os.Getenv("FLYNN_RECEIVE_TOKEN")); tok != "" {
+		return controller.NewClientWithToken(uri, tok)
+	}
+	return controller.NewClient(uri, os.Getenv("CONTROLLER_KEY"))
+}
+
 func run() error {
 	client, err := controllerClient()
 	if err != nil {
@@ -393,7 +413,7 @@ Options:
 	resetFlynnTree()
 	skipDefaultScale = false
 	afterDeploy = nil
-	if err := prepareReceiveManifest(client, app, releaseEnv, args.String["<rev>"], meta); err != nil {
+	if err := prepareReceiveManifest(app, releaseEnv, args.String["<rev>"], meta); err != nil {
 		cleanupBuildInput()
 		return err
 	}

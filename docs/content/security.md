@@ -717,7 +717,12 @@ that client before it checks the push. The hook then receives
 app's deployment and job events) and which may also read `GET /cluster/policy`
 for the buildpack allowlist. The controller does not widen it to the owner's
 other apps. `flynn-receiver` uses it for controller,
-pipeline, and GitHub calls. If the token is absent (no signing key, or a
+pipeline, and GitHub calls. The `flynn-app.json` applier is the exception: it
+opens with `GET /plugin-catalog` and reads `GET /acme/config`, both
+user-session routes that a `gitreceive:build` token never reaches, so the
+applier uses the `CONTROLLER_KEY` gitreceive already holds. Without that, a
+push of a repo with `flynn-app.json` was refused with `403` before the build
+started. If the token is absent (no signing key, or a
 hook from the previous release), those calls still use `CONTROLLER_KEY`.
 The token is removed from the new release env and from the build job env.
 The build job keeps its separate `build:artifacts` secret mount.

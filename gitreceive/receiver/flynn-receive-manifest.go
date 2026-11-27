@@ -10,7 +10,6 @@ import (
 	"os"
 	"strings"
 
-	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/appmanifest"
 	"github.com/randy-girard/flynn/pkg/githubapp"
@@ -51,7 +50,11 @@ func cleanupBuildInput() {
 	buildInput = nil
 }
 
-func prepareReceiveManifest(client controller.Client, app *ct.App, releaseEnv map[string]string, rev string, meta map[string]string) error {
+// prepareReceiveManifest applies the root flynn-app.json of this push, if the
+// app is still untouched. The applier gets its own client (see
+// manifestControllerClient): it reads cluster-level catalogs and provisions
+// add-ons, which the per-app receive token is not allowed to do.
+func prepareReceiveManifest(app *ct.App, releaseEnv map[string]string, rev string, meta map[string]string) error {
 	receiveManifestBody = nil
 	spooled, err := appmanifest.Spool(os.Stdin)
 	if err != nil {
@@ -82,7 +85,11 @@ func prepareReceiveManifest(client controller.Client, app *ct.App, releaseEnv ma
 	// receiveOut is the git client and the app log for this whole push.
 	logw := receiveWriter()
 
-	ap, err := appmanifest.New(client, logw, true)
+	manifestClient, err := manifestControllerClient("")
+	if err != nil {
+		return err
+	}
+	ap, err := appmanifest.New(manifestClient, logw, true)
 	if err != nil {
 		return err
 	}
