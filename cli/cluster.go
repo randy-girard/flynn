@@ -23,6 +23,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/backup"
+	"github.com/randy-girard/flynn/pkg/pinned"
 	"github.com/randy-girard/flynn/pkg/shutdown"
 	"github.com/randy-girard/flynn/pkg/term"
 )
@@ -85,6 +86,14 @@ unless -y/--yes is given. A publicly signed controller (for example Let's
 Encrypt) is dialed with normal TLS verification first; certificate
 verification is skipped only when that handshake fails (typical for the
 bootstrap self-signed cert).
+
+If the controller is unreachable because the stored TLS trust is missing or
+stale — the OS rejects its certificate ("certificate is not standards
+compliant" on macOS with the long-lived Flynn bootstrap cert) or the stored
+pin no longer matches — cluster:refresh updates the TLS pin first, then
+retries. When the pin update cannot happen (a declined prompt, or a script
+without --yes), the error includes the exact flynn cluster:add command to
+re-pin by hand.
 
 Options:
 	--clear    Remove the TLS pin entirely instead of updating it.
@@ -551,7 +560,27 @@ func runClusterRefresh(args *docopt.Args) error {
 	}
 
 	if err := refreshClusterLocalURLs(cluster); err != nil {
-		return err
+		if !isTLSTrustFailure(err) {
+			return err
+		}
+		// The pin in ~/.flynnrc (when there is one) no longer matches, or there is
+		// none and the OS trust store rejects the controller certificate (macOS
+		// rejects the long-lived Flynn bootstrap cert as "not standards
+		// compliant"). updateClusterTLSPin dials without auth, so it can fix the
+		// pin; do that first, then retry the controller check.
+		log.Printf("Cluster %q: stored TLS trust was rejected (%s); updating the TLS pin before refreshing URLs.", cluster.Name, err)
+		oldPin := cluster.TLSPin
+		if pinErr := updateClusterTLSPin(cluster, args.Bool["--yes"]); pinErr != nil {
+			return pinErr
+		}
+		if cluster.TLSPin == oldPin {
+			// Prompt declined, or the pin was already current and something else
+			// about trust still fails: retrying hits the same wall.
+			return tlsTrustFixError(cluster, err)
+		}
+		if err := refreshClusterLocalURLs(cluster); err != nil {
+			return err
+		}
 	}
 	return updateClusterTLSPin(cluster, args.Bool["--yes"])
 }
@@ -649,6 +678,62 @@ func controllerTLSAddr(controllerURL string) (string, error) {
 		host = net.JoinHostPort(strings.Trim(host, "[]"), "443")
 	}
 	return host, nil
+}
+
+// isTLSTrustFailure reports whether err is a TLS trust or pin mismatch rather
+// than a connectivity or auth problem: a rejected chain (Go on macOS defers to
+// the Security framework, which rejects the long-lived Flynn bootstrap cert as
+// "certificate is not standards compliant"), a missing or expired root, or a
+// stored pin that no longer matches the live leaf. All of these are fixed by
+// re-pinning, which is what cluster:refresh does when it sees one.
+func isTLSTrustFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, pinned.ErrPinFailure) {
+		return true
+	}
+	msg := err.Error()
+	for _, marker := range []string{
+		"certificate is not standards compliant",
+		"certificate signed by unknown authority",
+		"failed to verify certificate",
+		"x509:",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// clusterTLSPinFixCommand spells out the shell one-liner that re-adds the
+// cluster entry with the fingerprint of the certificate the controller
+// presents right now, for when cluster:refresh cannot update the pin itself
+// (scripts without --yes, or a declined prompt).
+func clusterTLSPinFixCommand(cluster *cfg.Cluster) string {
+	addr, err := controllerTLSAddr(cluster.ControllerURL)
+	if err != nil {
+		addr = strings.TrimPrefix(cluster.ControllerURL, "https://")
+	}
+	return fmt.Sprintf(`flynn cluster:add -f -p "$(openssl s_client -connect %s </dev/null 2>/dev/null | openssl x509 -outform DER | openssl dgst -sha256 -binary | base64)" %s %s`,
+		addr, shellQuoteArg(cluster.Name), controllerDomain(cluster.ControllerURL))
+}
+
+// tlsTrustFixError wraps the original failure with the cause in plain language
+// and two ways out: re-run with --yes, or run the fix command directly.
+func tlsTrustFixError(cluster *cfg.Cluster, cause error) error {
+	return fmt.Errorf("%w\n\nThe TLS trust stored for cluster %q is missing or stale, and this machine's certificate verifier rejects the controller's certificate.\nEither re-run \"flynn cluster:refresh --yes\" to accept the current fingerprint, or update ~/.flynnrc directly:\n\n  %s", cause, cluster.Name, clusterTLSPinFixCommand(cluster))
+}
+
+func shellQuoteArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	if !strings.ContainsAny(s, " \t\n\"'\\$`&|;()<>*?!~#{}") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // dialTLSPin prefers a verified handshake (publicly signed ACME/CA certs) and

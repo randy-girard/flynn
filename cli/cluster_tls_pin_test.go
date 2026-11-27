@@ -10,12 +10,16 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	cfg "github.com/randy-girard/flynn/cli/config"
+	"github.com/randy-girard/flynn/pkg/pinned"
 )
 
 func TestTLSPinFromDER(t *testing.T) {
@@ -255,4 +259,72 @@ func mustTestCert(t *testing.T, cn string, dns []string, ips []net.IP, parent *x
 		tlsCert.Certificate = append(tlsCert.Certificate, parent.Raw)
 	}
 	return tlsCert, parsed, key
+}
+
+func TestIsTLSTrustFailure(t *testing.T) {
+	positives := []error{
+		// Go on macOS delegating to the Security framework (the flynn dev-cluster case).
+		fmt.Errorf(`Get "https://controller.1.localflynn.com/apps/controller/release": tls: failed to verify certificate: x509: “1.localflynn.com” certificate is not standards compliant`),
+		errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority"),
+		errors.New("x509: certificate has expired"),
+		fmt.Errorf("Get \"https://controller.example\": %w", pinned.ErrPinFailure),
+	}
+	for _, err := range positives {
+		if !isTLSTrustFailure(err) {
+			t.Errorf("want trust failure for: %v", err)
+		}
+	}
+	negatives := []error{
+		nil,
+		errors.New("dial tcp 192.168.57.20:443: connect: connection refused"),
+		errors.New("not logged in to cluster \"local\"; run flynn login"),
+		errors.New("401 unauthorized"),
+		errors.New("resource not found"),
+	}
+	for _, err := range negatives {
+		if isTLSTrustFailure(err) {
+			t.Errorf("must not be a trust failure: %v", err)
+		}
+	}
+}
+
+func TestClusterTLSPinFixCommand(t *testing.T) {
+	c := &cfg.Cluster{Name: "local", ControllerURL: "https://controller.1.localflynn.com"}
+	got := clusterTLSPinFixCommand(c)
+	for _, want := range []string{
+		"flynn cluster:add -f -p",
+		"controller.1.localflynn.com:443",
+		"openssl dgst -sha256 -binary",
+		" local 1.localflynn.com",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("fix command missing %q in:\n%s", want, got)
+		}
+	}
+
+	// Cluster names that the shell would split or expand must come back quoted.
+	got = clusterTLSPinFixCommand(&cfg.Cluster{Name: "my prod$", ControllerURL: "https://controller.example.com"})
+	if !strings.Contains(got, `'my prod$' example.com`) {
+		t.Fatalf("cluster name not shell-quoted in:\n%s", got)
+	}
+}
+
+func TestTLSTrustFixError(t *testing.T) {
+	cause := errors.New("certificate is not standards compliant")
+	err := tlsTrustFixError(&cfg.Cluster{Name: "local", ControllerURL: "https://controller.1.localflynn.com"}, cause)
+	msg := err.Error()
+	for _, want := range []string{
+		cause.Error(),
+		"cluster:refresh",
+		"--yes",
+		"flynn cluster:add -f -p",
+		"local",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("fix error missing %q in:\n%s", want, msg)
+		}
+	}
+	if !errors.Is(err, cause) {
+		t.Fatal("fix error must wrap the cause")
+	}
 }
