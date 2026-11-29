@@ -438,7 +438,13 @@ Those commands appear only after `flynn-host plugin:install` stamps
   same command name). The legacy `cluster: true` flag is treated as
   `scope: cluster` when `scope` is omitted.
 - `passthrough` — append the user argv after the plugin command (nested CLIs)
-- `release_env` — copy the appliance release env into the job (TLS material)
+- `release_env` — copy the appliance release env into the job (TLS material).
+  The controller honours it only for a cluster admin on a plugin job; a
+  tenant's job never gets another app's release env
+- `job_token` (on `cli`) — the plugin API accepts plugin CLI jobs through the
+  controller (see [Plugin CLI jobs](#plugin-cli-jobs)). Without it the
+  `/bin/flynn-*-api task` and owned actions keep the operator path: the CLI
+  reads the plugin release and copies its key, which a tenant cannot do
 
 `flynn` and `args` are mutually exclusive on one action. Web system plugins
 should not ship a user `flynn` command; operators manage HTTP/TCP routes with
@@ -450,8 +456,15 @@ process until first provision), and `generate_env` (random secrets such as
 `MYSQL_PWD`, preserved across plugin upgrades).
 
 The laptop never executes plugin binaries. With the user’s existing controller
-credentials, `flynn redis …` asks the controller to run a job using the
-provisioned resource’s release image and argv from the stored spec. Templates
+credentials, `flynn redis …` asks the controller to run a job on the user's app
+with argv from the stored spec. The CLI names the plugin and, for a client
+tool such as `redis-cli`, `psql` or a dump, the attached resource
+(`"plugin": {"plugin": "redis-plugin", "resource": "redis-..."}` on
+`POST /apps/:id/jobs`); the controller checks that the resource is that
+plugin's and attached to the app and runs the job in the resource's current
+release. The CLI does not read a system app's release for these, so a tenant
+can run them. An action whose templates read `${resource.ENV}` (an appliance
+key) still reads the resource release and needs an operator. Templates
 allow `${app.ENV}`, `${resource}`, `${resource.ENV}`, and
 `${app.ENV|leader.${resource}.discoverd}`; env values are inserted once and not
 re-expanded.
@@ -644,6 +657,52 @@ default:
 copy of them. A plugin that scopes data to an account should fail closed when
 the identity is missing for a non-admin call, so an older controller never
 widens what a tenant sees.
+
+## Plugin CLI jobs
+
+`flynn redis:info`, `redis:wait`, `pg:promote`, `<plugin>:maintenance` and the
+other `/bin/flynn-*-api task` actions call the plugin's API. For a plugin whose
+manifest sets `cli.job_token: true` the CLI sends
+`"plugin": {"plugin": "<plugin app>", "api": true}` and no release. The
+controller then:
+
+- runs the task on the user's app in the plugin app's current release, without
+  that release's env and in the user partition;
+- mints a token for that one job (`plugin:job` scope, one grant on the app,
+  30 minutes at most) and sets `FLYNN_PLUGIN_TOKEN` and `FLYNN_PLUGIN_URL`
+  (`http://controller.discoverd/apps/<app id>/plugin-api`) in the job env, and
+  marks the job so its network allows it to resolve and open the controller
+  and nothing else beyond a user job's datastores;
+- serves `/apps/:id/plugin-api/*path` to that token only: it refuses the token
+  on every other controller route and on another app, refuses every other
+  credential (the cluster key too), refuses the token once its job is down, and
+  forwards the request to `http://<plugin app>.discoverd/<path>` with no
+  controller key and an `X-Flynn-Caller` whose `plugin_job` names the app, its
+  owner account, the job and the plugin app id.
+
+A task uses `github.com/randy-girard/flynn/pkg/pluginjob` so the same binary
+works with a job token and with the plugin key (`flynn-host`):
+
+```go
+base := pluginjob.APIBase("http://redis-plugin.discoverd")
+req, _ := http.NewRequest("GET", base+"/instances/"+name, nil)
+pluginjob.SetAuth(req) // the job token, or the plugin key
+```
+
+The plugin API accepts the key as before (an operator) and otherwise the job
+caller, which may act only on resources attached to its app:
+
+```go
+job, err := pluginjob.FromRequest(r, controllerKey, os.Getenv("FLYNN_APP_ID"))
+if err == nil && !pluginjob.Attached(controllerClient, job, "FLYNN_REDIS", name) {
+	// 403: not this app's resource
+}
+```
+
+Refuse a job caller on every route a tenant task does not need (provision,
+cluster-wide maintenance with `all`, admin routes), and check any app named in
+a body against `job.AppID`/`job.AppName`. Set `job_token` only once the
+plugin's API does this: a CLI sends job tokens to any plugin that declares it.
 
 ## Production
 

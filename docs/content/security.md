@@ -221,11 +221,39 @@ key or a `cluster:admin` token), any credential, a user session, a
 permission on the app in the path, or a public route with its reason
 (`/ca-cert`, the OAuth login endpoints, `GET /cluster/region`, the GitHub
 webhook). A service token (`account:quota`, `acme:issue`,
-`gitreceive:build`) reaches only the routes that list its scope. A request
+`gitreceive:build`) reaches only the routes that list its scope. A plugin job
+token (`plugin:job`, see [Plugin CLI jobs](#plugin-cli-jobs)) reaches only the
+plugin API proxy of its own app, and that proxy takes no other credential. A request
 that no route serves is cluster-only: the cluster key gets the router's
 404 and every other caller gets 403. A route cannot be registered without a
 requirement, and `controller/testdata/route_authz.golden` records, for every
 route and a matrix of callers, who gets through.
+
+## Plugin CLI jobs
+
+Plugin commands that start a job (`flynn redis:cli`, `redis:info`,
+`pg:wait`, `<plugin>:maintenance`, dumps) run as one-off jobs on the caller's
+app. The CLI names the plugin and, for a client tool, the attached resource;
+the controller picks the release (the resource app's or the plugin app's
+current one) and refuses a resource that is not that plugin's or not attached
+to the app. A caller therefore never reads a system app's release, and a
+tenant's plugin job never gets that release's env (`release_env` is honoured
+only for a cluster admin), so it does not see the appliance key or the server
+TLS key of its own instance.
+
+A task that calls the plugin API (`/bin/flynn-*-api task ...` and owned
+actions, for a plugin that sets `cli.job_token`) gets no shared key. The
+controller mints a token for that one job when it creates it: scope
+`plugin:job`, one grant on the app, no user id (it is never expanded into an
+account), 30 minutes at most, and refused as soon as the job is down. The
+token reaches only `/apps/<its app>/plugin-api/...`, which forwards to the
+plugin with a signed caller identity naming the app and the job and no
+controller key; the plugin acts only on resources attached to that app. On the
+network the job is a user job that may also resolve `controller.discoverd`
+and open the controller over TCP; the plugin APIs, the blobstore and the other
+system services stay dropped. A plugin that does not set `job_token` keeps the
+operator path for its API tasks (the CLI reads the plugin release and copies
+its key), which a tenant's credential cannot do.
 
 ## Browser login (OAuth authorize)
 
@@ -496,7 +524,9 @@ what replication and service discovery need:
   router and blobstore databases) is the exception: only its own peers may
   open it.
 
-Everything else is dropped: the controller, blobstore, gitreceive,
+Everything else is dropped (except that a plugin CLI job with a job token
+may open the controller, see [Plugin CLI jobs](#plugin-cli-jobs)): the
+controller, blobstore, gitreceive,
 tarreceive, logaggregator, status, plugin APIs and every other system job,
 user jobs, overlay IPs in no set, and on the node underlay the router API
 (`:5000`), the router listeners (`:80`/`:443`), SSH, the host API and
@@ -508,7 +538,8 @@ user-job capabilities. `/data` stays mounted. User jobs can still open the
 documented data-plane ports.
 
 Discoverd DNS answers a user job only for `leader.<service>.discoverd` names
-of datastores attached to its app. The list comes from the controller's
+of datastores attached to its app, and a plugin CLI job with a job token also
+for `controller.discoverd`. The list comes from the controller's
 resource records (`addons:create`, `addons:attach`), which only a
 provider or the cluster key can write, and the controller and scheduler
 stamp it on each job as the reserved `flynn-controller.discoverd_allow`

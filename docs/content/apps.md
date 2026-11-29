@@ -60,7 +60,11 @@ See [Security](security.md#app-catalog) and [CLI — Apps](cli.md).
 ## Deleting
 
 `flynn delete` (`apps:destroy`) queues the deletion and waits up to 60
-seconds for the result. The controller worker removes the app in this
+seconds for the result. A credential that may not read the app's events (a
+tenant's login) sends the delete and waits for the app to disappear instead,
+then prints `Deleted <app>` without the counts. A failed attempt is reported
+with the error and the controller keeps retrying it; `flynn apps:info` shows
+the latest error. The controller worker removes the app in this
 order:
 
 1. deprovision the add-ons only this app uses (an add-on shared with

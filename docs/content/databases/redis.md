@@ -203,6 +203,12 @@ put back if the restored instance fails to start. `redis:dump` exits non-zero
 (and writes nothing to stdout) when `redis-cli` fails or returns an empty or
 non-RDB file.
 
+`redis:dump`, `redis:cli`, `redis:info`, `redis:wait`, `redis:follow`,
+`redis:promote`, `redis:unfollow`, `redis:upgrade` and `redis:maintenance`
+work with the app owner's own login. `redis:restore` still needs a cluster
+admin: it posts to the instance's admin API with the instance's appliance key,
+which a tenant's job may not read or reach.
+
 ### External access
 
 Export Redis on a TCP route with a stable hostname. The host firewall opens
@@ -236,10 +242,11 @@ or `--all`. A resource that is already current is reported as
 `already current` and left running. `flynn-host redis:maintenance
 <name>|<list>|--all` does the same for any resource on the cluster.
 
-Both run `/bin/flynn-redis-api task maintenance` in the plugin's current image with only the plugin's
-API key: the `flynn` form on your app (it reads the key from the `redis-plugin`
-release, so it needs a cluster admin login), the `flynn-host` form on
-`redis-plugin`. Set `MAINTENANCE_AUTO=true` on the plugin app to run
+Both run `/bin/flynn-redis-api task maintenance` in the plugin's current image.
+The `flynn` form runs on your app with a token the controller mints for that
+one job and calls the plugin through the controller, so the app's owner can run
+it for the resources attached to the app; the `flynn-host` form runs on
+`redis-plugin` with the plugin's key. Set `MAINTENANCE_AUTO=true` on the plugin app to run
 maintenance when the plugin starts.
 
 ## Safety
