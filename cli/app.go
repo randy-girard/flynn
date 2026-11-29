@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os/exec"
@@ -204,6 +205,10 @@ func runDelete(args *docopt.Args, client controller.Client) error {
 		return fmt.Errorf("app is protected and cannot be deleted")
 	}
 	res, err := client.DeleteApp(appName)
+	var retry *ct.AppDeletionRetryError
+	if errors.As(err, &retry) {
+		return fmt.Errorf("deleting %s failed: %w\nThe controller keeps retrying; `flynn -a %s apps:info` shows progress", appName, err, appName)
+	}
 	if err != nil {
 		return err
 	}
@@ -216,6 +221,12 @@ func runDelete(args *docopt.Args, client controller.Client) error {
 		}
 	}
 
+	if res.SummaryUnknown {
+		// This credential may not read the deletion event, so the counts
+		// are not known.
+		log.Printf("Deleted %s", appName)
+		return nil
+	}
 	log.Printf("Deleted %s (removed %d routes, deleted %d releases, deprovisioned %d resources)",
 		appName, len(res.DeletedRoutes), len(res.DeletedReleases), len(res.DeletedResources))
 	return nil

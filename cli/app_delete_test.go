@@ -1,0 +1,99 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"log"
+	"strings"
+	"testing"
+
+	"github.com/flynn/go-docopt"
+	controller "github.com/randy-girard/flynn/controller/client"
+	ct "github.com/randy-girard/flynn/controller/types"
+)
+
+type fakeDeleteClient struct {
+	controller.Client
+	deleted []string
+	res     *ct.AppDeletion
+	err     error
+}
+
+func (f *fakeDeleteClient) GetApp(id string) (*ct.App, error) {
+	return &ct.App{ID: "a1", Name: id}, nil
+}
+
+func (f *fakeDeleteClient) DeleteApp(id string) (*ct.AppDeletion, error) {
+	f.deleted = append(f.deleted, id)
+	return f.res, f.err
+}
+
+func parseDelete(t *testing.T, argv ...string) *docopt.Args {
+	t.Helper()
+	name, rest, _ := resolveCommand(argv[0], argv[1:])
+	cmd, ok := commands[name]
+	if !ok {
+		t.Fatalf("%s is not a command", name)
+	}
+	args, err := docopt.Parse(cmd.usage, append([]string{name}, rest...), false, "", cmd.optsFirst)
+	if err != nil {
+		t.Fatalf("parse %v: %v", argv, err)
+	}
+	return args
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+	return &buf
+}
+
+// NEW-44: `flynn delete` might ignore --yes. delete is apps:destroy and both
+// spellings of the flag skip the prompt.
+func TestDeleteParsesYes(t *testing.T) {
+	for _, argv := range [][]string{{"delete", "--yes"}, {"delete", "-y"}, {"apps:destroy", "--yes"}, {"apps:destroy", "-y"}} {
+		if args := parseDelete(t, argv...); !args.Bool["--yes"] {
+			t.Errorf("%v: --yes not set", argv)
+		}
+	}
+}
+
+func withApp(t *testing.T, name string) {
+	t.Helper()
+	prev := flagApp
+	flagApp = name
+	t.Cleanup(func() { flagApp = prev })
+}
+
+// A tenant cannot read the deletion event, so the counts are unknown; the
+// CLI must not claim it removed 0 routes and 0 resources.
+func TestDeleteWithUnknownSummary(t *testing.T) {
+	withApp(t, "app-a")
+	buf := captureLog(t)
+	c := &fakeDeleteClient{res: &ct.AppDeletion{AppID: "a1", SummaryUnknown: true}}
+	if err := runDelete(parseDelete(t, "apps:destroy", "-y", "-r", ""), c); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(buf.String()); got != "Deleted app-a" {
+		t.Fatalf("output %q", got)
+	}
+}
+
+// CORE-33-F1: a failed attempt is not final; the worker keeps retrying.
+func TestDeleteReportsARetryingAttempt(t *testing.T) {
+	withApp(t, "app-a")
+	captureLog(t)
+	c := &fakeDeleteClient{err: &ct.AppDeletionRetryError{Reason: "resource still attached"}}
+	err := runDelete(parseDelete(t, "apps:destroy", "-y", "-r", ""), c)
+	if err == nil || !strings.Contains(err.Error(), "resource still attached") || !strings.Contains(err.Error(), "keeps retrying") || !strings.Contains(err.Error(), "apps:info") {
+		t.Fatalf("err = %v", err)
+	}
+	var retry *ct.AppDeletionRetryError
+	if !errors.As(err, &retry) {
+		t.Fatalf("err %T does not wrap the retry error", err)
+	}
+}

@@ -179,7 +179,18 @@ func (c *Client) UpdateAppMeta(app *ct.App) error {
 	return c.Post(fmt.Sprintf("/apps/%s/meta", app.ID), app, app)
 }
 
-// DeleteApp deletes an app.
+// deletePollInterval is how often DeleteApp polls the app when it cannot
+// read the app_deletion event. Tests shorten it.
+var deletePollInterval = time.Second
+
+// deleteAppTimeout bounds the wait for the deletion worker.
+const deleteAppTimeout = 60 * time.Second
+
+// DeleteApp deletes an app and waits for the deletion worker. A failed
+// attempt is an *ct.AppDeletionRetryError: the worker keeps retrying. A
+// token that may not read the app's events (a tenant's login token) gets
+// a 403 on the event stream; DeleteApp then sends the DELETE anyway and
+// polls the app until it is gone, and the result has SummaryUnknown set.
 func (c *Client) DeleteApp(appID string) (*ct.AppDeletion, error) {
 	events := make(chan *ct.Event)
 	stream, err := c.StreamEvents(ct.StreamEventsOptions{
@@ -187,6 +198,9 @@ func (c *Client) DeleteApp(appID string) (*ct.AppDeletion, error) {
 		ObjectTypes: []ct.EventType{ct.EventTypeAppDeletion},
 	}, events)
 	if err != nil {
+		if eventsRefused(err) {
+			return c.deleteAppPolling(appID)
+		}
 		return nil, err
 	}
 	defer stream.Close()
@@ -205,12 +219,53 @@ func (c *Client) DeleteApp(appID string) (*ct.AppDeletion, error) {
 			return nil, err
 		}
 		if e.Error != "" {
-			return nil, errors.New(e.Error)
+			return nil, &ct.AppDeletionRetryError{Reason: e.Error}
 		}
 		return e.AppDeletion, nil
-	case <-time.After(60 * time.Second):
+	case <-time.After(deleteAppTimeout):
 		return nil, errors.New("timed out waiting for app deletion")
 	}
+}
+
+// eventsRefused is a 401 or 403 from the event stream: this credential may
+// call DELETE /apps/:id but not read the app's events.
+func eventsRefused(err error) bool {
+	var jsonErr httphelper.JSONError
+	if errors.As(err, &jsonErr) {
+		return jsonErr.Code == httphelper.ForbiddenErrorCode || jsonErr.Code == httphelper.UnauthorizedErrorCode
+	}
+	return httpclient.IsUnauthorized(err)
+}
+
+func (c *Client) deleteAppPolling(appRef string) (*ct.AppDeletion, error) {
+	app, err := c.GetApp(appRef)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Delete(fmt.Sprintf("/apps/%s", appRef), nil); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(deleteAppTimeout)
+	for {
+		cur, err := c.GetApp(app.ID)
+		switch {
+		case isNotFound(err):
+			return &ct.AppDeletion{AppID: app.ID, SummaryUnknown: true}, nil
+		case err != nil:
+			return nil, err
+		}
+		if msg := strings.TrimSpace(cur.Meta[ct.AppMetaDeletionError]); msg != "" {
+			return nil, &ct.AppDeletionRetryError{Reason: msg}
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("timed out waiting for app deletion")
+		}
+		time.Sleep(deletePollInterval)
+	}
+}
+
+func isNotFound(err error) bool {
+	return err != nil && (err == ct.ErrNotFound || httphelper.IsObjectNotFoundError(err) || errors.Is(err, ct.ErrNotFound))
 }
 
 // CreateProvider creates a new provider.

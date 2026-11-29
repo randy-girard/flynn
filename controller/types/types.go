@@ -1257,7 +1257,20 @@ type AppDeletion struct {
 	// AppMetaKeepVolumes set.
 	DecommissionedVolumes []*Volume `json:"decommissioned_volumes,omitempty"`
 	KeptVolumes           []*Volume `json:"kept_volumes,omitempty"`
+	// SummaryUnknown is set by the client when it saw the app disappear but
+	// could not read the app_deletion event (a tenant token may not read
+	// events), so the lists above are empty rather than known to be empty.
+	SummaryUnknown bool `json:"-"`
 }
+
+// AppDeletionRetryError is a deletion attempt that failed while the
+// controller keeps retrying it (que retries the app_deletion job). The app
+// is still there; `flynn apps:info` shows the latest error.
+type AppDeletionRetryError struct {
+	Reason string
+}
+
+func (e *AppDeletionRetryError) Error() string { return e.Reason }
 
 type AppDeletionEvent struct {
 	AppDeletion *AppDeletion `json:"app_deletion"`
