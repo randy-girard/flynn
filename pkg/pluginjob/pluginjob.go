@@ -40,6 +40,17 @@ func APIBase(def string) string {
 	return strings.TrimRight(def, "/")
 }
 
+// LeaderAPIBase is APIBase for a call the plugin serves only on the
+// discoverd leader of its API (maintenance, scale): the controller's leader
+// proxy (ct.PluginJobLeaderURLEnv) in a plugin API job, def otherwise. A
+// trailing slash is dropped.
+func LeaderAPIBase(def string) string {
+	if u := strings.TrimSpace(os.Getenv(ct.PluginJobLeaderURLEnv)); u != "" {
+		return strings.TrimRight(u, "/")
+	}
+	return strings.TrimRight(def, "/")
+}
+
 // SetAuth authenticates a task's API request: the job token as a bearer in a
 // plugin API job, the plugin's key (appliancehttp.Key) otherwise.
 func SetAuth(req *http.Request) {

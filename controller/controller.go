@@ -401,9 +401,10 @@ type controllerAPI struct {
 	githubPluginURL      string
 	// pluginHTTP and pluginAPIBaseFn are the plugin API proxy's client and
 	// target (NEW-44). Nil uses a client with no timeout and
-	// http://<plugin app>.discoverd; tests replace them.
+	// http://<plugin app>.discoverd (leader.<plugin app>.discoverd for the
+	// leader route); tests replace them.
 	pluginHTTP      *http.Client
-	pluginAPIBaseFn func(pluginApp *ct.App) string
+	pluginAPIBaseFn func(pluginApp *ct.App, leader bool) string
 	clusterClient   utils.ClusterClient
 	logaggc         logClient
 	// archiveOutputSync stores deploy output before PutJob returns.
@@ -560,6 +561,8 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	// plugin token the controller minted for a job on this app.
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
 		rt.handle(m, "/apps/:apps_id/plugin-api/*path", authz.PluginJob(), httphelper.WrapHandler(api.appLookup(api.PluginAPIProxy)))
+		// The same proxy aimed at the plugin API's discoverd leader (NEW-88).
+		rt.handle(m, "/apps/:apps_id/plugin-api-leader/*path", authz.PluginJob(), httphelper.WrapHandler(api.appLookup(api.PluginAPILeaderProxy)))
 	}
 	// The cluster key, or a gitreceive:build token for that app. A
 	// cluster:admin JWT may not create compiles.

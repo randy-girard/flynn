@@ -246,7 +246,9 @@ actions, for a plugin that sets `cli.job_token`) gets no shared key. The
 controller mints a token for that one job when it creates it: scope
 `plugin:job`, one grant on the app, no user id (it is never expanded into an
 account), 30 minutes at most, and refused as soon as the job is down. The
-token reaches only `/apps/<its app>/plugin-api/...`, which forwards to the
+token reaches only `/apps/<its app>/plugin-api/...` (and
+`/plugin-api-leader/...`, the same proxy aimed at the plugin API's discoverd
+leader), which forwards to the
 plugin with a signed caller identity naming the app and the job and no
 controller key; the plugin acts only on resources attached to that app. On the
 network the job is a user job that may also resolve `controller.discoverd`

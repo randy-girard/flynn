@@ -339,6 +339,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	// Only the controller sets the plugin job token and URL.
 	delete(env, ct.PluginJobTokenEnv)
 	delete(env, ct.PluginJobURLEnv)
+	delete(env, ct.PluginJobLeaderURLEnv)
 	metadata := make(map[string]string, len(app.Meta)+len(newJob.Meta)+4)
 	for k, v := range app.Meta {
 		metadata[k] = v
@@ -356,6 +357,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		}
 		env[ct.PluginJobTokenEnv] = token
 		env[ct.PluginJobURLEnv] = pluginAPIURL(app)
+		env[ct.PluginJobLeaderURLEnv] = pluginAPILeaderURL(app)
 		metadata[netpolicy.MetaJobPluginAPI] = pluginApp.ID
 	}
 	metadata["flynn-controller.app"] = app.ID

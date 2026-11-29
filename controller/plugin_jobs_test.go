@@ -73,7 +73,7 @@ func (s *S) TestRunJobPluginAPITaskMintsAJobToken(c *C) {
 		Args:       []string{"/bin/flynn-redis-api", "task", "info", f.resource.Name},
 		ReleaseEnv: true,
 		Partition:  ct.PartitionTypeSystem,
-		Env:        map[string]string{ct.PluginJobTokenEnv: "forged", ct.PluginJobURLEnv: "http://evil"},
+		Env:        map[string]string{ct.PluginJobTokenEnv: "forged", ct.PluginJobURLEnv: "http://evil", ct.PluginJobLeaderURLEnv: "http://evil"},
 	})
 	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
 	env, meta, partition := f.onlyHostJob(c)
@@ -82,6 +82,9 @@ func (s *S) TestRunJobPluginAPITaskMintsAJobToken(c *C) {
 	c.Assert(partition, Not(Equals), "system")
 	c.Assert(env["CONTROLLER_KEY"], Equals, "")
 	c.Assert(env[ct.PluginJobURLEnv], Equals, "http://controller.discoverd/apps/"+f.tenant.ID+"/plugin-api")
+	// NEW-88: the leader target (maintenance, scale) for plugins whose API
+	// only acts on the discoverd leader.
+	c.Assert(env[ct.PluginJobLeaderURLEnv], Equals, "http://controller.discoverd/apps/"+f.tenant.ID+"/plugin-api-leader")
 
 	tok, err := s.api.authorizer.AuthorizeToken(env[ct.PluginJobTokenEnv])
 	c.Assert(err, IsNil)
@@ -183,8 +186,9 @@ func (s *S) TestPluginAPIProxy(c *C) {
 		w.Write([]byte(`{"ok":true}`))
 	}))
 	defer plugin.Close()
-	s.api.pluginAPIBaseFn = func(app *ct.App) string {
+	s.api.pluginAPIBaseFn = func(app *ct.App, leader bool) string {
 		c.Assert(app.ID, Equals, f.plugin.ID)
+		c.Assert(leader, Equals, false)
 		return plugin.URL
 	}
 	defer func() { s.api.pluginAPIBaseFn = nil }()

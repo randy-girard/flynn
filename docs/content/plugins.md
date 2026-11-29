@@ -669,8 +669,9 @@ controller then:
 - runs the task on the user's app in the plugin app's current release, without
   that release's env and in the user partition;
 - mints a token for that one job (`plugin:job` scope, one grant on the app,
-  30 minutes at most) and sets `FLYNN_PLUGIN_TOKEN` and `FLYNN_PLUGIN_URL`
-  (`http://controller.discoverd/apps/<app id>/plugin-api`) in the job env, and
+  30 minutes at most) and sets `FLYNN_PLUGIN_TOKEN`, `FLYNN_PLUGIN_URL`
+  (`http://controller.discoverd/apps/<app id>/plugin-api`) and
+  `FLYNN_PLUGIN_LEADER_URL` (`.../plugin-api-leader`) in the job env, and
   marks the job so its network allows it to resolve and open the controller
   and nothing else beyond a user job's datastores;
 - serves `/apps/:id/plugin-api/*path` to that token only: it refuses the token
@@ -678,7 +679,14 @@ controller then:
   credential (the cluster key too), refuses the token once its job is down, and
   forwards the request to `http://<plugin app>.discoverd/<path>` with no
   controller key and an `X-Flynn-Caller` whose `plugin_job` names the app, its
-  owner account, the job and the plugin app id.
+  owner account, the job and the plugin app id;
+- serves `/apps/:id/plugin-api-leader/*path` the same way, forwarded to
+  `http://leader.<plugin app>.discoverd/<path>`, for calls a plugin serves
+  only on the discoverd leader of its API (kafka, clickhouse and mongodb
+  maintenance and scale);
+- streams both bodies without buffering or a timeout, so a dump or a restore
+  of any size passes through and progress lines reach the job as they are
+  written.
 
 A task uses `github.com/randy-girard/flynn/pkg/pluginjob` so the same binary
 works with a job token and with the plugin key (`flynn-host`):
@@ -687,6 +695,9 @@ works with a job token and with the plugin key (`flynn-host`):
 base := pluginjob.APIBase("http://redis-plugin.discoverd")
 req, _ := http.NewRequest("GET", base+"/instances/"+name, nil)
 pluginjob.SetAuth(req) // the job token, or the plugin key
+
+// A call only the API's discoverd leader serves:
+leader := pluginjob.LeaderAPIBase("http://leader.kafka-plugin.discoverd")
 ```
 
 The plugin API accepts the key as before (an operator) and otherwise the job

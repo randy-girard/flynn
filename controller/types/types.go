@@ -964,6 +964,11 @@ const PluginJobTokenEnv = "FLYNN_PLUGIN_TOKEN"
 // controller's proxy for the job's app.
 const PluginJobURLEnv = "FLYNN_PLUGIN_URL"
 
+// PluginJobLeaderURLEnv is the same proxy aimed at the discoverd leader of
+// the plugin's API (leader.<plugin>.discoverd), for the calls a plugin only
+// serves on its leader (kafka, clickhouse and mongodb maintenance and scale).
+const PluginJobLeaderURLEnv = "FLYNN_PLUGIN_LEADER_URL"
+
 // NewJobProcessType is the process type stored on a one-off job. An explicit
 // Type wins; otherwise attached/TTY jobs are "console" and detached jobs are
 // "runner".

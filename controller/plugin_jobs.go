@@ -33,6 +33,13 @@ func pluginAPIURL(app *ct.App) string {
 	return "http://controller.discoverd/apps/" + app.ID + "/plugin-api"
 }
 
+// pluginAPILeaderURL is the same proxy aimed at the plugin API's discoverd
+// leader (NEW-88): kafka, clickhouse and mongodb start maintenance and scale
+// only there, and another instance answers "not the discoverd leader".
+func pluginAPILeaderURL(app *ct.App) string {
+	return "http://controller.discoverd/apps/" + app.ID + "/plugin-api-leader"
+}
+
 // resolvePluginJob checks a plugin job request and returns the release to run
 // and the plugin app. It clears ReleaseEnv for a caller that is not a cluster
 // admin: a plugin job runs another app's release, and that app's env (the
@@ -123,11 +130,15 @@ func providerServesPlugin(p *ct.Provider, pluginApp *ct.App) bool {
 	return strings.EqualFold(u.Hostname(), pluginApp.Name+".discoverd")
 }
 
-// pluginAPIBase is where the controller sends a proxied plugin API call.
-// Tests replace it.
-func (c *controllerAPI) pluginAPIBase(pluginApp *ct.App) string {
+// pluginAPIBase is where the controller sends a proxied plugin API call:
+// any instance of the plugin's API, or its discoverd leader. Tests replace
+// it.
+func (c *controllerAPI) pluginAPIBase(pluginApp *ct.App, leader bool) string {
 	if c.pluginAPIBaseFn != nil {
-		return c.pluginAPIBaseFn(pluginApp)
+		return c.pluginAPIBaseFn(pluginApp, leader)
+	}
+	if leader {
+		return "http://leader." + pluginApp.Name + ".discoverd"
 	}
 	return "http://" + pluginApp.Name + ".discoverd"
 }
@@ -150,6 +161,16 @@ func (c *controllerAPI) pluginCallerKey() string {
 // says so), even before it expires. The plugin gets no controller key: only
 // a signed caller identity naming the app and the job.
 func (c *controllerAPI) PluginAPIProxy(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	c.pluginAPIProxy(ctx, w, req, false)
+}
+
+// PluginAPILeaderProxy is PluginAPIProxy to the plugin API's discoverd
+// leader (/apps/:id/plugin-api-leader/*path, NEW-88).
+func (c *controllerAPI) PluginAPILeaderProxy(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	c.pluginAPIProxy(ctx, w, req, true)
+}
+
+func (c *controllerAPI) pluginAPIProxy(ctx context.Context, w http.ResponseWriter, req *http.Request, leader bool) {
 	app := c.getApp(ctx)
 	claims, ok := pluginjobtoken.Parse(authz.TokenFromContext(ctx))
 	if !ok || claims.AppID != app.ID {
@@ -176,7 +197,7 @@ func (c *controllerAPI) PluginAPIProxy(ctx context.Context, w http.ResponseWrite
 	if req.URL.RawQuery != "" {
 		uri += "?" + req.URL.RawQuery
 	}
-	out, err := http.NewRequest(req.Method, c.pluginAPIBase(pluginApp)+uri, req.Body)
+	out, err := http.NewRequest(req.Method, c.pluginAPIBase(pluginApp, leader)+uri, req.Body)
 	if err != nil {
 		respondWithError(w, err)
 		return

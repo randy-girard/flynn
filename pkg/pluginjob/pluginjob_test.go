@@ -110,3 +110,18 @@ func TestAttached(t *testing.T) {
 		}
 	}
 }
+
+// NEW-88: a task that must reach the plugin's discoverd leader uses the
+// controller's leader proxy in a plugin API job, def otherwise.
+func TestLeaderAPIBase(t *testing.T) {
+	t.Setenv(ct.PluginJobURLEnv, "http://controller.discoverd/apps/a1/plugin-api")
+	t.Setenv(ct.PluginJobLeaderURLEnv, "http://controller.discoverd/apps/a1/plugin-api-leader/")
+	if got := LeaderAPIBase("http://leader.kafka-plugin.discoverd"); got != "http://controller.discoverd/apps/a1/plugin-api-leader" {
+		t.Fatalf("leader base %q", got)
+	}
+	t.Setenv(ct.PluginJobLeaderURLEnv, "")
+	t.Setenv(ct.PluginJobURLEnv, "")
+	if got := LeaderAPIBase("http://leader.kafka-plugin.discoverd/"); got != "http://leader.kafka-plugin.discoverd" {
+		t.Fatalf("operator leader base %q", got)
+	}
+}
