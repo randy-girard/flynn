@@ -49,6 +49,21 @@ usage: flynn-host github:setup
 
 Print the exact GitHub App permissions, events, and setup steps.
 `)
+	Register("github:installation-owner", runGitHubInstallationOwnerCmd, `
+usage: flynn-host github:installation-owner <installation-id> (<owner-account> | --clear)
+
+Set or clear which Flynn account owns a GitHub App installation. Only apps
+of that account (and cluster admins) can connect repositories through it.
+The claim is stored by the github plugin; this goes through the controller
+(PUT /github/installations/<id>/owner, cluster admin only).
+
+Options:
+    --clear    Remove the owner claim
+
+Examples:
+    $ flynn-host github:installation-owner 12345 org:acme
+    $ flynn-host github:installation-owner 12345 --clear
+`)
 	Register("github:disable", runGitHubDisableCmd, `
 usage: flynn-host github:disable
 
@@ -164,7 +179,8 @@ func runGitHubSetup(w io.Writer, domain string) error {
 }
 
 func runGitHubDisable(client gitHubAppClient) error {
-	return client.UpdateGitHubApp(&ct.GitHubAppConfig{})
+	// A blank PUT keeps the stored secrets; clear_credentials removes them.
+	return client.UpdateGitHubApp(&ct.GitHubAppConfig{ClearCredentials: true})
 }
 
 func emptyDash(s string) string {
@@ -179,4 +195,39 @@ func boolSet(v bool) string {
 		return "set"
 	}
 	return "unset"
+}
+
+func runGitHubInstallationOwnerCmd(args *docopt.Args) error {
+	client, err := getControllerClient()
+	if err != nil {
+		return fmt.Errorf("error connecting to controller: %s", err)
+	}
+	return runGitHubInstallationOwner(args, client, os.Stdout)
+}
+
+type gitHubInstallationOwnerClient interface {
+	SetGitHubInstallationOwner(installationID int64, owner string) error
+}
+
+func runGitHubInstallationOwner(args *docopt.Args, client gitHubInstallationOwnerClient, w io.Writer) error {
+	id, err := strconv.ParseInt(strings.TrimSpace(args.String["<installation-id>"]), 10, 64)
+	if err != nil || id <= 0 {
+		return fmt.Errorf("<installation-id> must be a positive integer")
+	}
+	owner := ""
+	if !args.Bool["--clear"] {
+		owner = strings.TrimSpace(args.String["<owner-account>"])
+		if !strings.HasPrefix(owner, "user:") && !strings.HasPrefix(owner, "org:") {
+			return fmt.Errorf("<owner-account> must be user:<id> or org:<id> (or pass --clear)")
+		}
+	}
+	if err := client.SetGitHubInstallationOwner(id, owner); err != nil {
+		return err
+	}
+	if owner == "" {
+		fmt.Fprintf(w, "GitHub installation %d: owner claim cleared\n", id)
+	} else {
+		fmt.Fprintf(w, "GitHub installation %d: owned by %s\n", id, owner)
+	}
+	return nil
 }

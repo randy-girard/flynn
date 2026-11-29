@@ -102,4 +102,9 @@ usage: flynn-host github:configure --app-id=<id> --private-key-file=<path> --web
 	if fake.cfg.AppID != 0 {
 		t.Fatalf("disable %+v", fake.cfg)
 	}
+	// "Clear the cluster GitHub App credentials": a blank PUT keeps the
+	// stored key, so disable must ask the controller to clear it (NEW-57).
+	if !fake.cfg.ClearCredentials {
+		t.Fatalf("disable must send clear_credentials: %+v", fake.cfg)
+	}
 }

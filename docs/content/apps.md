@@ -417,7 +417,17 @@ flynn -a myapp github:connect --auto-deploy --wait-checks acme/myapp
 flynn -a myapp github:deploy
 flynn -a myapp github:deploy --branch release
 flynn -a myapp github:set --auto-deploy=on --wait-checks=on
+flynn -a myapp github:show
 ```
+
+`github:connect` takes `--auto-deploy` and `--wait-checks` as flags;
+`github:set` takes them with a value (`=on` or `=off`).
+
+`PUT /github/app` keeps a stored private key, webhook secret or client secret
+when the request leaves that field blank, so a settings form can resend the
+config without them. To remove them, send `"clear_credentials": true` (with
+`app_id` 0, or with a new key and secret); `sudo flynn-host github:disable`
+does that.
 
 `--wait-checks` is Heroku-style: Flynn records the pushed SHA and deploys only
 after GitHub Checks and commit statuses succeed. Repos without CI should leave
@@ -429,8 +439,12 @@ One GitHub App serves the whole cluster, so each installation belongs to a
 controller account. You can connect only a repo in an installation a cluster
 admin made available to your account; the dashboard lists only those. A cluster
 admin connecting an app through the dashboard claims an unclaimed installation
-for that app's account, and `PUT /github/installations/<id>/owner` (controller
-key) sets or clears it. Deploys re-check the owner. `GET /github/installations`
+for that app's account. A cluster admin sets or clears the claim with
+`sudo flynn-host github:installation-owner <id> <user:id|org:id>` (or
+`--clear`), which calls `PUT /github/installations/<id>/owner` on the controller
+(`{"owner_account": "org:<id>"}`, empty to clear; cluster admin only, others
+get 403; the controller passes it to the github plugin and answers 503 when the
+plugin is not serving). Deploys re-check the owner. `GET /github/installations`
 and `GET /github/installations/<id>/repos` show a non-admin only installations
 owned by their personal account or by the account of an app they can
 `github:write`; another account's installation is a 404. The controller tells

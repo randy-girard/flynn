@@ -1718,6 +1718,13 @@ func (c *Client) UpdateGitHubApp(config *ct.GitHubAppConfig) error {
 	return c.Put("/github/app", config, config)
 }
 
+// SetGitHubInstallationOwner sets (or, with owner "", clears) the Flynn
+// account that owns a GitHub App installation. Cluster admin only; the
+// controller proxies it to the github plugin.
+func (c *Client) SetGitHubInstallationOwner(installationID int64, owner string) error {
+	return c.Put(fmt.Sprintf("/github/installations/%d/owner", installationID), map[string]string{"owner_account": owner}, nil)
+}
+
 func (c *Client) ListGitHubInstallations() ([]*ct.GitHubInstallation, error) {
 	var list []*ct.GitHubInstallation
 	return list, c.Get("/github/installations", &list)

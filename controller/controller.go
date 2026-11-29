@@ -684,6 +684,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.PUT("/github/app", authz.ClusterOnly(), httphelper.WrapHandler(api.maybeGitHubPlugin(api.UpdateGitHubApp)))
 	rt.GET("/github/installations", authz.GitHubCatalog(), httphelper.WrapHandler(api.maybeGitHubPlugin(api.ListGitHubInstallations)))
 	rt.GET("/github/installations/:installation_id/repos", authz.GitHubCatalog(), httphelper.WrapHandler(api.maybeGitHubPlugin(api.ListGitHubInstallationRepos)))
+	rt.PUT("/github/installations/:installation_id/owner", authz.ClusterOnly(), httphelper.WrapHandler(api.maybeGitHubPlugin(api.SetGitHubInstallationOwner)))
 	rt.POST("/github/webhook", authz.Public("GitHub signs the body; the handler checks the signature"), httphelper.WrapHandler(api.maybeGitHubPlugin(api.GitHubWebhook)))
 	rt.GET("/github/export", authz.ClusterOnly(), httphelper.WrapHandler(api.ExportGitHub))
 	rt.GET("/apps/:apps_id/github", authz.App(authz.PermAppGitHubRead), httphelper.WrapHandler(api.maybeGitHubPlugin(api.appLookup(api.GetAppGitHub))))

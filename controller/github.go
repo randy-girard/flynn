@@ -61,6 +61,7 @@ func (c *controllerAPI) publicGitHubConfig(cfg *ct.GitHubAppConfig) *ct.GitHubAp
 	out.PrivateKey = ""
 	out.WebhookSecret = ""
 	out.ClientSecret = ""
+	out.ClearCredentials = false
 	out.InstallURL = githubapp.InstallURL(cfg.Slug)
 	ctrl, git := githubapp.WebhookURLs(c.clusterDomain())
 	out.WebhookURL = ctrl
@@ -92,15 +93,7 @@ func (c *controllerAPI) UpdateGitHubApp(ctx context.Context, w http.ResponseWrit
 		respondWithError(w, err)
 		return
 	}
-	if strings.TrimSpace(in.PrivateKey) == "" {
-		in.PrivateKey = existing.PrivateKey
-	}
-	if strings.TrimSpace(in.WebhookSecret) == "" {
-		in.WebhookSecret = existing.WebhookSecret
-	}
-	if strings.TrimSpace(in.ClientSecret) == "" {
-		in.ClientSecret = existing.ClientSecret
-	}
+	githubapp.KeepBlankSecrets(&in, existing)
 	if in.AppID < 0 {
 		respondWithError(w, ct.ValidationError{Field: "app_id", Message: "must be >= 0"})
 		return
@@ -556,4 +549,14 @@ func parseGitHubAppID(raw string) (int64, error) {
 		return 0, fmt.Errorf("invalid GitHub App id")
 	}
 	return id, nil
+}
+
+// SetGitHubInstallationOwner is reached only when the github plugin is not
+// serving: maybeGitHubPlugin proxies PUT /github/installations/:id/owner to
+// it otherwise. Installation owners live only in the plugin's store.
+func (c *controllerAPI) SetGitHubInstallationOwner(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	httphelper.Error(w, httphelper.JSONError{
+		Code:    httphelper.ServiceUnavailableErrorCode,
+		Message: "installation owners need the github plugin (flynn-host plugin:install github); it is not serving",
+	})
 }

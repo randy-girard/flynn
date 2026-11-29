@@ -1827,6 +1827,11 @@ type GitHubAppConfig struct {
 	GitWebhookURL    string     `json:"git_webhook_url,omitempty"`
 	CreatedAt        *time.Time `json:"created_at,omitempty"`
 	UpdatedAt        *time.Time `json:"updated_at,omitempty"`
+	// ClearCredentials, on PUT /github/app, removes the stored private key,
+	// webhook secret and client secret that the request leaves blank. Without
+	// it a blank field keeps the stored value (so a form can resend the config
+	// without the secrets). Never stored or returned.
+	ClearCredentials bool `json:"clear_credentials,omitempty"`
 }
 
 // GitHubRepoConnection links a Flynn app to a GitHub repository.

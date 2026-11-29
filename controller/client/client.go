@@ -151,6 +151,7 @@ type Client interface {
 	ListClusterAudit(after int64, limit int) ([]*ct.AuditEntry, error)
 	GetGitHubApp() (*ct.GitHubAppConfig, error)
 	UpdateGitHubApp(config *ct.GitHubAppConfig) error
+	SetGitHubInstallationOwner(installationID int64, owner string) error
 	ListGitHubInstallations() ([]*ct.GitHubInstallation, error)
 	ListGitHubInstallationRepos(installationID int64) ([]*ct.GitHubRepo, error)
 	GetAppGitHub(appID string) (*ct.GitHubRepoConnection, error)

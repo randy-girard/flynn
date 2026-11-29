@@ -500,6 +500,7 @@ PUT /db-runtimes/x-engine/x-name: allow=cluster-key,cluster-admin-jwt
 PUT /db-runtimes: allow=cluster-key,cluster-admin-jwt
 PUT /domain: allow=cluster-key,cluster-admin-jwt
 PUT /github/app: allow=cluster-key,cluster-admin-jwt
+PUT /github/installations/x-installation-id/owner: allow=cluster-key,cluster-admin-jwt
 PUT /hosts/x-host-id: allow=cluster-key,cluster-admin-jwt
 PUT /managed-certificates/x-managed-certificate-id: allow=cluster-key,cluster-admin-jwt,acme
 PUT /memberships: allow=cluster-key,cluster-admin-jwt
