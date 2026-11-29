@@ -70,6 +70,24 @@ type Caller struct {
 	// AppGrants are the caller's per-app permissions. Use Can and AppIDs; they
 	// apply the controller's permission implications.
 	AppGrants []AppGrant `json:"app_grants,omitempty"`
+	// PluginJob is set when the caller is a plugin CLI job the controller
+	// started with a per-job token (NEW-44). The plugin may act only on
+	// resources attached to PluginJob.AppID, and only when PluginJob.Plugin
+	// is its own app id.
+	PluginJob *PluginJob `json:"plugin_job,omitempty"`
+}
+
+// PluginJob names the plugin CLI job a proxied request comes from.
+type PluginJob struct {
+	// AppID and AppName are the app the job runs on.
+	AppID   string `json:"app_id"`
+	AppName string `json:"app_name,omitempty"`
+	// OwnerAccount is that app's owner_account, empty when it has none.
+	OwnerAccount string `json:"owner_account,omitempty"`
+	// JobID is the job the token was minted for.
+	JobID string `json:"job_id"`
+	// Plugin is the plugin app id the token was minted for.
+	Plugin string `json:"plugin"`
 }
 
 // Can reports whether the caller holds perm (for example "app:github:write")

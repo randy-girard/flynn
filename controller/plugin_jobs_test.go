@@ -1,0 +1,265 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"time"
+
+	. "github.com/flynn/go-check"
+	"github.com/randy-girard/flynn/controller/authorizer"
+	"github.com/randy-girard/flynn/controller/pluginjobtoken"
+	tu "github.com/randy-girard/flynn/controller/testutils"
+	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/cluster"
+	"github.com/randy-girard/flynn/pkg/netpolicy"
+	"github.com/randy-girard/flynn/pkg/plugincaller"
+	"github.com/randy-girard/flynn/pkg/random"
+)
+
+// pluginJobFixture is an installed plugin (a system app with flynn-plugin
+// and a current release whose env holds the plugin's secrets), one of its
+// resource apps attached to a tenant app, and that tenant app.
+type pluginJobFixture struct {
+	plugin, resource, tenant *ct.App
+	pluginRel, resourceRel   *ct.Release
+	tok                      *authorizer.Token
+	hc                       *tu.FakeHostClient
+}
+
+func (s *S) newPluginJobFixture(c *C) *pluginJobFixture {
+	f := &pluginJobFixture{}
+	suffix := random.String(6)
+	f.plugin = s.createTestApp(c, &ct.App{Name: "pj-" + suffix + "-plugin", Meta: map[string]string{"flynn-system-app": "true", "flynn-plugin": "true", "flynn-datastore": "true"}})
+	f.pluginRel = s.createTestRelease(c, f.plugin.ID, &ct.Release{Env: map[string]string{"CONTROLLER_KEY": "plugin-secret"}})
+	c.Assert(s.c.SetAppRelease(f.plugin.ID, f.pluginRel.ID), IsNil)
+	f.resource = s.createTestApp(c, &ct.App{Name: "pj-" + suffix + "-r1", Meta: map[string]string{"flynn-system-app": "true", "flynn-datastore": "true"}})
+	f.resourceRel = s.createTestRelease(c, f.resource.ID, &ct.Release{Env: map[string]string{"APPLIANCE_KEY": "resource-secret"}})
+	c.Assert(s.c.SetAppRelease(f.resource.ID, f.resourceRel.ID), IsNil)
+	f.tenant = s.createTestApp(c, &ct.App{Name: "pj-" + suffix + "-shop"})
+	provider := s.createTestProvider(c, &ct.Provider{URL: "http://" + f.plugin.Name + ".discoverd/clusters", Name: "pj-" + suffix})
+	c.Assert(s.c.PutResource(&ct.Resource{
+		ID:         random.UUID(),
+		ProviderID: provider.ID,
+		ExternalID: "/clusters/" + f.resourceRel.ID,
+		Env:        map[string]string{"FLYNN_REDIS": f.resource.Name, "REDIS_URL": "redis://:pw@leader." + f.resource.Name + ".discoverd:6379"},
+		Apps:       []string{f.tenant.ID},
+	}), IsNil)
+	f.tok = &authorizer.Token{UserID: "", AppGrants: []authorizer.AppGrant{{AppID: f.tenant.ID, Permissions: []string{"app:jobs:run"}}}}
+	f.hc = tu.NewFakeHostClient(fakeHostID(), false)
+	s.cc.AddHost(f.hc)
+	return f
+}
+
+func (f *pluginJobFixture) onlyHostJob(c *C) (env, meta map[string]string, partition string) {
+	jobs, err := f.hc.ListJobs()
+	c.Assert(err, IsNil)
+	c.Assert(jobs, HasLen, 1)
+	for _, j := range jobs {
+		return j.Job.Config.Env, j.Job.Metadata, j.Job.Partition
+	}
+	return nil, nil, ""
+}
+
+// NEW-44: a tenant's plugin API task (redis:info, pg:wait) names the plugin
+// instead of reading the plugin app's release. The controller runs it in the
+// plugin's current release on the tenant's app, without the plugin's env,
+// and gives it a token for that one job and the proxy URL.
+func (s *S) TestRunJobPluginAPITaskMintsAJobToken(c *C) {
+	f := s.newPluginJobFixture(c)
+	rec := s.runJobWithToken(c, f.tenant, f.tok, &ct.NewJob{
+		Plugin:     &ct.PluginJobRequest{Plugin: f.plugin.Name, API: true},
+		Args:       []string{"/bin/flynn-redis-api", "task", "info", f.resource.Name},
+		ReleaseEnv: true,
+		Partition:  ct.PartitionTypeSystem,
+		Env:        map[string]string{ct.PluginJobTokenEnv: "forged", ct.PluginJobURLEnv: "http://evil"},
+	})
+	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
+	env, meta, partition := f.onlyHostJob(c)
+	c.Assert(meta["flynn-controller.release"], Equals, f.pluginRel.ID)
+	c.Assert(meta[netpolicy.MetaJobPluginAPI], Equals, f.plugin.ID)
+	c.Assert(partition, Not(Equals), "system")
+	c.Assert(env["CONTROLLER_KEY"], Equals, "")
+	c.Assert(env[ct.PluginJobURLEnv], Equals, "http://controller.discoverd/apps/"+f.tenant.ID+"/plugin-api")
+
+	tok, err := s.api.authorizer.AuthorizeToken(env[ct.PluginJobTokenEnv])
+	c.Assert(err, IsNil)
+	claims, ok := pluginjobtoken.Parse(tok)
+	c.Assert(ok, Equals, true)
+	c.Assert(claims.AppID, Equals, f.tenant.ID)
+	c.Assert(claims.PluginAppID, Equals, f.plugin.ID)
+	c.Assert(claims.JobID, Equals, env["FLYNN_JOB_ID"])
+	c.Assert(tok.HasClusterAdmin(), Equals, false)
+}
+
+// A resource-image job (redis:cli, a dump) runs in the attached resource's
+// current release without its env and with no token.
+func (s *S) TestRunJobPluginResourceJobUsesTheResourceRelease(c *C) {
+	f := s.newPluginJobFixture(c)
+	rec := s.runJobWithToken(c, f.tenant, f.tok, &ct.NewJob{
+		Plugin:     &ct.PluginJobRequest{Plugin: f.plugin.Name, Resource: f.resource.Name},
+		Args:       []string{"redis-cli", "-h", "leader." + f.resource.Name + ".discoverd"},
+		ReleaseEnv: true,
+	})
+	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
+	env, meta, _ := f.onlyHostJob(c)
+	c.Assert(meta["flynn-controller.release"], Equals, f.resourceRel.ID)
+	c.Assert(env["APPLIANCE_KEY"], Equals, "")
+	c.Assert(env[ct.PluginJobTokenEnv], Equals, "")
+	_, marked := meta[netpolicy.MetaJobPluginAPI]
+	c.Assert(marked, Equals, false)
+	c.Assert(meta[netpolicy.MetaJobDiscoverdAllow], Equals, f.resource.Name)
+}
+
+// A cluster admin keeps release_env (flynn-host style maintenance and the
+// old dump behaviour).
+func (s *S) TestRunJobPluginJobKeepsReleaseEnvForAdmins(c *C) {
+	f := s.newPluginJobFixture(c)
+	rec := s.runJobWithToken(c, f.tenant, &authorizer.Token{ClusterKey: true}, &ct.NewJob{
+		Plugin:     &ct.PluginJobRequest{Plugin: f.plugin.Name, Resource: f.resource.Name},
+		Args:       []string{"true"},
+		ReleaseEnv: true,
+	})
+	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
+	env, _, _ := f.onlyHostJob(c)
+	c.Assert(env["APPLIANCE_KEY"], Equals, "resource-secret")
+}
+
+func (s *S) TestRunJobPluginJobRefusals(c *C) {
+	f := s.newPluginJobFixture(c)
+	other := s.createTestApp(c, &ct.App{Name: "pj-other-" + random.String(6), Meta: map[string]string{"flynn-system-app": "true"}})
+	otherRel := s.createTestRelease(c, other.ID, &ct.Release{})
+	c.Assert(s.c.SetAppRelease(other.ID, otherRel.ID), IsNil)
+	notPlugin := s.createTestApp(c, &ct.App{Name: "pj-notplugin-" + random.String(6)})
+	for name, nj := range map[string]*ct.NewJob{
+		"no plugin name":        {Plugin: &ct.PluginJobRequest{}},
+		"not a plugin":          {Plugin: &ct.PluginJobRequest{Plugin: notPlugin.Name}},
+		"missing plugin":        {Plugin: &ct.PluginJobRequest{Plugin: "no-such-plugin"}},
+		"release and plugin":    {Plugin: &ct.PluginJobRequest{Plugin: f.plugin.Name}, ReleaseID: f.pluginRel.ID},
+		"resource not attached": {Plugin: &ct.PluginJobRequest{Plugin: f.plugin.Name, Resource: other.Name}},
+		"plugin as resource":    {Plugin: &ct.PluginJobRequest{Plugin: f.plugin.Name, Resource: f.plugin.Name}},
+	} {
+		nj.Args = []string{"true"}
+		rec := s.runJobWithToken(c, f.tenant, f.tok, nj)
+		c.Assert(rec.Code, Equals, 400, Commentf("%s: %s", name, rec.Body.String()))
+	}
+	jobs, err := f.hc.ListJobs()
+	c.Assert(err, IsNil)
+	c.Assert(jobs, HasLen, 0)
+}
+
+// pluginProxyReq calls the controller's plugin API proxy with a bearer token.
+func (s *S) pluginProxyReq(c *C, method, path, token string, body io.Reader) (int, string) {
+	req, err := http.NewRequest(method, s.srv.URL+path, body)
+	c.Assert(err, IsNil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	res, err := http.DefaultClient.Do(req)
+	c.Assert(err, IsNil)
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(raw)
+}
+
+// The proxy forwards a plugin-job token's request to the plugin with a
+// signed caller identity and no controller key. It refuses the token on
+// another app, after its job is down, and every other credential.
+func (s *S) TestPluginAPIProxy(c *C) {
+	f := s.newPluginJobFixture(c)
+	type seen struct {
+		method, uri, auth, body string
+		caller                  *plugincaller.Caller
+		err                     error
+	}
+	got := make(chan seen, 4)
+	plugin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		caller, err := plugincaller.FromRequest(r, authKey)
+		got <- seen{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), string(raw), caller, err}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(201)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer plugin.Close()
+	s.api.pluginAPIBaseFn = func(app *ct.App) string {
+		c.Assert(app.ID, Equals, f.plugin.ID)
+		return plugin.URL
+	}
+	defer func() { s.api.pluginAPIBaseFn = nil }()
+
+	uuid := random.UUID()
+	jobID := cluster.GenerateJobID("host1", uuid)
+	token, _, err := pluginjobtoken.Mint(s.tokenSigner, f.tenant, f.plugin, jobID, time.Minute)
+	c.Assert(err, IsNil)
+
+	code, body := s.pluginProxyReq(c, "POST", "/apps/"+f.tenant.ID+"/plugin-api/instances/"+f.resource.Name+"/follow?x=1", token, strings.NewReader(`{"app":"shop"}`))
+	c.Assert(code, Equals, 201, Commentf("%s", body))
+	c.Assert(body, Equals, `{"ok":true}`)
+	r := <-got
+	c.Assert(r.err, IsNil)
+	c.Assert(r.method, Equals, "POST")
+	c.Assert(r.uri, Equals, "/instances/"+f.resource.Name+"/follow?x=1")
+	c.Assert(r.auth, Equals, "")
+	c.Assert(r.body, Equals, `{"app":"shop"}`)
+	c.Assert(r.caller.Admin, Equals, false)
+	c.Assert(r.caller.PluginJob, NotNil)
+	c.Assert(*r.caller.PluginJob, DeepEquals, plugincaller.PluginJob{AppID: f.tenant.ID, AppName: f.tenant.Name, JobID: jobID, Plugin: f.plugin.ID})
+
+	// The app name resolves to the same app.
+	code, _ = s.pluginProxyReq(c, "GET", "/apps/"+f.tenant.Name+"/plugin-api/instances/x", token, nil)
+	c.Assert(code, Equals, 201)
+	<-got
+
+	// Another app's proxy, the controller's own routes and a forged token.
+	other := s.createTestApp(c, &ct.App{Name: "pj-proxy-other-" + random.String(6)})
+	for _, tc := range []struct {
+		method, path, token string
+		want                int
+	}{
+		{"GET", "/apps/" + other.ID + "/plugin-api/instances/x", token, 403},
+		{"GET", "/apps/" + f.tenant.ID, token, 403},
+		{"GET", "/apps/" + f.tenant.ID + "/release", token, 403},
+		{"GET", "/apps/" + f.tenant.ID + "/resources", token, 403},
+		{"POST", "/apps/" + f.tenant.ID + "/jobs", token, 403},
+		{"GET", "/apps", token, 403},
+		{"GET", "/apps/" + f.tenant.ID + "/plugin-api/instances/x", token + "x", 401},
+		{"GET", "/apps/" + f.tenant.ID + "/plugin-api/instances/x", "", 401},
+	} {
+		code, body := s.pluginProxyReq(c, tc.method, tc.path, tc.token, nil)
+		c.Assert(code, Equals, tc.want, Commentf("%s %s: %s", tc.method, tc.path, body))
+	}
+	// The cluster key and a user who administers the app are not plugin jobs.
+	req, _ := http.NewRequest("GET", s.srv.URL+"/apps/"+f.tenant.ID+"/plugin-api/instances/x", nil)
+	req.SetBasicAuth("", authKey)
+	res, err := http.DefaultClient.Do(req)
+	c.Assert(err, IsNil)
+	res.Body.Close()
+	c.Assert(res.StatusCode, Equals, 403)
+
+	// Once the job is down the token is refused, before it expires.
+	release := s.createTestRelease(c, f.tenant.ID, &ct.Release{})
+	job := &ct.Job{ID: jobID, UUID: uuid, HostID: "host1", AppID: f.tenant.ID, ReleaseID: release.ID, Type: "runner", State: ct.JobStateUp}
+	c.Assert(s.c.PutJob(job), IsNil)
+	code, _ = s.pluginProxyReq(c, "GET", "/apps/"+f.tenant.ID+"/plugin-api/instances/x", token, nil)
+	c.Assert(code, Equals, 201)
+	<-got
+	job.State = ct.JobStateDown
+	c.Assert(s.c.PutJob(job), IsNil)
+	code, body = s.pluginProxyReq(c, "GET", "/apps/"+f.tenant.ID+"/plugin-api/instances/x", token, nil)
+	c.Assert(code, Equals, 401, Commentf("%s", body))
+	c.Assert(body, Matches, ".*job has stopped.*")
+
+	// An expired token is refused by the authorizer.
+	expired, _, err := pluginjobtoken.Mint(s.tokenSigner, f.tenant, f.plugin, cluster.GenerateJobID("host1", random.UUID()), time.Nanosecond)
+	c.Assert(err, IsNil)
+	time.Sleep(10 * time.Millisecond)
+	code, _ = s.pluginProxyReq(c, "GET", "/apps/"+f.tenant.ID+"/plugin-api/instances/x", expired, nil)
+	c.Assert(code, Equals, 401)
+	select {
+	case r := <-got:
+		c.Fatalf("plugin saw a refused request: %+v", r)
+	default:
+	}
+}

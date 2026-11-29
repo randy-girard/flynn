@@ -47,6 +47,9 @@ func goldenPrincipals() []goldenPrincipal {
 		{"events", grantTok("", []string{authz.ScopeEventsRead}, "app-a", authz.ScopeEventsRead)},
 		{"quota", &authorizer.Token{UserID: "billing", Scopes: []string{authz.ScopeAccountQuota}}},
 		{"acme", &authorizer.Token{UserID: "acme", Scopes: []string{authz.ScopeACMEIssue}}},
+		// The per-job plugin token (NEW-44): only the plugin API proxy of
+		// app-a.
+		{"plugin-job", &authorizer.Token{User: "plugin-job:plugin-1/job-1", Scopes: []string{authz.ScopePluginJob}, AppGrants: []authorizer.AppGrant{{AppID: "app-a", Permissions: []string{authz.PermPluginJob}}}}},
 	}
 	for _, perm := range []string{
 		authz.PermAppDeploy, authz.PermAppDelete, authz.PermAppEnvWrite,
@@ -79,7 +82,7 @@ func expandPattern(pattern string) []string {
 	out := []string{""}
 	for _, seg := range strings.Split(strings.Trim(pattern, "/"), "/") {
 		vals := []string{seg}
-		if strings.HasPrefix(seg, ":") {
+		if strings.HasPrefix(seg, ":") || strings.HasPrefix(seg, "*") {
 			vals = goldenParam(seg[1:])
 		}
 		var next []string

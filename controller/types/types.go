@@ -929,6 +929,11 @@ type NewJob struct {
 	// MountsFrom is a process type to copy mounts from
 	MountsFrom string `json:"mounts_from,omitempty"`
 
+	// Plugin asks the controller to run a plugin CLI job on this app. The
+	// controller picks the release (the caller sets none), so a tenant never
+	// reads a system app's release (NEW-44).
+	Plugin *PluginJobRequest `json:"plugin,omitempty"`
+
 	// Entrypoint and Cmd are DEPRECATED: use Args instead
 	DeprecatedCmd        []string `json:"cmd,omitempty"`
 	DeprecatedEntrypoint []string `json:"entrypoint,omitempty"`
@@ -936,6 +941,28 @@ type NewJob struct {
 	// Artifact is DEPRECATED: use Artifacts instead
 	DeprecatedArtifact string `json:"artifact,omitempty"`
 }
+
+// PluginJobRequest is a plugin CLI job. Plugin is the plugin app (name or
+// id, an app with flynn-plugin=true). Resource is a resource app of that
+// plugin attached to the job's app: the job runs in its current release
+// (redis-cli, psql, dumps). With no Resource the job runs in the plugin
+// app's current release. API asks for a per-job plugin token
+// (PluginJobTokenEnv) and the plugin API URL (PluginJobURLEnv) for a task
+// that calls the plugin's API; the controller proxies those calls and tells
+// the plugin which app and job is calling. Another app's release env is
+// never merged into the job unless the caller is a cluster admin.
+type PluginJobRequest struct {
+	Plugin   string `json:"plugin"`
+	Resource string `json:"resource,omitempty"`
+	API      bool   `json:"api,omitempty"`
+}
+
+// PluginJobTokenEnv carries the per-job plugin token in a plugin API job.
+const PluginJobTokenEnv = "FLYNN_PLUGIN_TOKEN"
+
+// PluginJobURLEnv is the plugin API base URL a plugin API job calls: the
+// controller's proxy for the job's app.
+const PluginJobURLEnv = "FLYNN_PLUGIN_URL"
 
 // NewJobProcessType is the process type stored on a one-off job. An explicit
 // Type wins; otherwise attached/TTY jobs are "console" and detached jobs are

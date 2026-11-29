@@ -91,6 +91,10 @@ func Events() Requirement { return Requirement{declared: true, kind: rkEvents} }
 // AccountQuota is quota and suspension: the account:quota token.
 func AccountQuota() Requirement { return Requirement{declared: true, kind: rkAccountQuota} }
 
+// PluginJob is the plugin API proxy: a plugin-job token with its grant on the
+// app in :apps_id. Nothing else, not even the cluster key, may call it.
+func PluginJob() Requirement { return Requirement{declared: true, kind: rkPluginJob} }
+
 // Also lets service tokens with these scopes call the route too. Only
 // account:quota, acme:issue and gitreceive:build are service scopes.
 func (r Requirement) Also(scopes ...string) Requirement {
@@ -151,6 +155,8 @@ func (r Requirement) String() string {
 		s = "events"
 	case rkAccountQuota:
 		s = "account-quota"
+	case rkPluginJob:
+		s = "plugin-job"
 	}
 	if len(r.scopes) > 0 {
 		s += " +" + strings.Join(r.scopes, ",")
@@ -188,6 +194,20 @@ func (r Requirement) Allows(tok *authorizer.Token, appRef string, resolve func(r
 			return true
 		}
 		return hasScope(tok, ScopeGitreceiveBuild) && grantCovers(tok, grantID(), PermAppWrite)
+	}
+	// A plugin-job token reaches its own app's plugin API proxy and nothing
+	// else, and the proxy takes nothing but a plugin-job token. Both are
+	// decided before the cluster-admin short-circuit.
+	if IsPluginJobCredential(tok) || r.kind == rkPluginJob {
+		if r.kind != rkPluginJob || !IsPluginJobCredential(tok) || tok.ClusterKey {
+			return false
+		}
+		for _, p := range GrantFor(tok, grantID()) {
+			if p == PermPluginJob {
+				return true
+			}
+		}
+		return false
 	}
 	if tok.HasClusterAdmin() {
 		return true
@@ -316,12 +336,19 @@ func (t *RouteTable) match(method, path string) (*routeRow, string) {
 	bestStatic := -1
 	for i := range rows {
 		row := &rows[i]
-		if len(row.segs) != len(parts) {
+		catchAll := len(row.segs) > 0 && strings.HasPrefix(row.segs[len(row.segs)-1], "*")
+		if catchAll {
+			// httprouter's *name matches the rest of the path, including an
+			// empty rest after the trailing slash.
+			if len(parts) < len(row.segs)-1 || (len(parts) == len(row.segs)-1 && !strings.HasSuffix(path, "/")) {
+				continue
+			}
+		} else if len(row.segs) != len(parts) {
 			continue
 		}
 		static, match := 0, true
 		for j, seg := range row.segs {
-			if strings.HasPrefix(seg, ":") {
+			if strings.HasPrefix(seg, ":") || strings.HasPrefix(seg, "*") {
 				continue
 			}
 			if seg != parts[j] {

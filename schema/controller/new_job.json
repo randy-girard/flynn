@@ -8,7 +8,10 @@
   "examples": [
     "schema/examples/controller/job_run#"
   ],
-  "required": ["release"],
+  "anyOf": [
+    { "required": ["release"] },
+    { "required": ["plugin"] }
+  ],
   "additionalProperties": false,
   "properties": {
     "release": {
@@ -83,6 +86,17 @@
     "type": {
       "description": "process type name (defaults to runner for detached one-off jobs, console for TTY/attached jobs)",
       "type": "string"
+    },
+    "plugin": {
+      "description": "a plugin CLI job: the controller picks the release (the plugin app's, or with resource that attached resource app's) and, with api, mints a per-job plugin token. release must be empty",
+      "type": "object",
+      "required": ["plugin"],
+      "additionalProperties": false,
+      "properties": {
+        "plugin": { "description": "plugin app name or id", "type": "string" },
+        "resource": { "description": "resource app of that plugin attached to this app", "type": "string" },
+        "api": { "description": "mint FLYNN_PLUGIN_TOKEN and FLYNN_PLUGIN_URL for a task that calls the plugin API", "type": "boolean" }
+      }
     }
   }
 }

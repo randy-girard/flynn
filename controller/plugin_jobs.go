@@ -1,0 +1,248 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/randy-girard/flynn/controller/authorizer"
+	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/pluginjobtoken"
+	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/ctxhelper"
+	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/plugincaller"
+	"golang.org/x/net/context"
+)
+
+// Plugin CLI jobs (NEW-44). `flynn redis:info`, `pg:wait`, `redis:cli` and
+// the other plugin commands that start a job send a ct.PluginJobRequest
+// instead of a release id. The controller picks the release, so the caller
+// never reads a system app's release, and for a task that calls the plugin
+// API it mints a token for that one job. The job calls the plugin API through
+// the controller (PluginAPIProxy), which forwards the request with a signed
+// caller identity that names the app and the job. No shared key is copied
+// into the job.
+
+// pluginAPIURL is the plugin API base URL a plugin API job on app calls.
+func pluginAPIURL(app *ct.App) string {
+	return "http://controller.discoverd/apps/" + app.ID + "/plugin-api"
+}
+
+// resolvePluginJob checks a plugin job request and returns the release to run
+// and the plugin app. It clears ReleaseEnv for a caller that is not a cluster
+// admin: a plugin job runs another app's release, and that app's env (the
+// appliance key, the server TLS key) is not the caller's.
+func (c *controllerAPI) resolvePluginJob(app *ct.App, newJob *ct.NewJob, tok *authorizer.Token) (*ct.Release, *ct.App, error) {
+	req := newJob.Plugin
+	name := strings.TrimSpace(req.Plugin)
+	if name == "" {
+		return nil, nil, ct.ValidationError{Field: "plugin.plugin", Message: "is required"}
+	}
+	if strings.TrimSpace(newJob.ReleaseID) != "" {
+		return nil, nil, ct.ValidationError{Field: "release", Message: "is chosen by the controller for a plugin job"}
+	}
+	pluginApp, err := c.lookupApp(name)
+	if err != nil || pluginApp.Meta[metaPlugin] != "true" {
+		return nil, nil, ct.ValidationError{Field: "plugin.plugin", Message: fmt.Sprintf("%s is not an installed plugin", name)}
+	}
+	if pluginApp.ID == app.ID {
+		return nil, nil, ct.ValidationError{Field: "plugin.plugin", Message: "a plugin job runs on a user app; use flynn-host for the plugin app"}
+	}
+	releaseApp := pluginApp
+	if res := strings.TrimSpace(req.Resource); res != "" {
+		resApp, err := c.lookupApp(res)
+		if err != nil || !c.pluginResourceAttached(app, pluginApp, resApp) {
+			return nil, nil, ct.ValidationError{Field: "plugin.resource", Message: fmt.Sprintf("%s is not a %s resource attached to this app", res, pluginApp.Name)}
+		}
+		releaseApp = resApp
+	}
+	release, err := c.appRepo.GetRelease(releaseApp.ID)
+	if err != nil {
+		return nil, nil, ct.ValidationError{Field: "plugin", Message: fmt.Sprintf("%s has no release", releaseApp.Name)}
+	}
+	if req.API && c.tokenSigner == nil {
+		return nil, nil, ct.ValidationError{Field: "plugin.api", Message: "ACCESS_TOKEN_SIGNING_KEY is not configured"}
+	}
+	if !tok.HasClusterAdmin() {
+		newJob.ReleaseEnv = false
+	}
+	return release, pluginApp, nil
+}
+
+// pluginResourceAttached reports whether resApp is an instance of pluginApp
+// attached to app: a resource row of app whose provider is that plugin's API
+// and whose env names resApp (FLYNN_REDIS=redis-..., FLYNN_POSTGRES=...).
+// Resource rows are written only by providers and the cluster key.
+func (c *controllerAPI) pluginResourceAttached(app, pluginApp, resApp *ct.App) bool {
+	if c.resourceRepo == nil || c.providerRepo == nil || resApp == nil || !resApp.System() {
+		return false
+	}
+	list, err := c.resourceRepo.AppList(app.ID)
+	if err != nil {
+		return false
+	}
+	for _, r := range list {
+		if r == nil || !envNames(r.Env, resApp.Name) {
+			continue
+		}
+		data, err := c.providerRepo.Get(r.ProviderID)
+		if err != nil {
+			continue
+		}
+		if providerServesPlugin(data.(*ct.Provider), pluginApp) {
+			return true
+		}
+	}
+	return false
+}
+
+func envNames(env map[string]string, name string) bool {
+	for _, v := range env {
+		if v == name {
+			return true
+		}
+	}
+	return false
+}
+
+// providerServesPlugin is true when the provider URL is the plugin app's
+// discoverd service (http://redis-plugin.discoverd/clusters).
+func providerServesPlugin(p *ct.Provider, pluginApp *ct.App) bool {
+	if p == nil || pluginApp == nil {
+		return false
+	}
+	u, err := url.Parse(p.URL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), pluginApp.Name+".discoverd")
+}
+
+// pluginAPIBase is where the controller sends a proxied plugin API call.
+// Tests replace it.
+func (c *controllerAPI) pluginAPIBase(pluginApp *ct.App) string {
+	if c.pluginAPIBaseFn != nil {
+		return c.pluginAPIBaseFn(pluginApp)
+	}
+	return "http://" + pluginApp.Name + ".discoverd"
+}
+
+// pluginCallerKey is the key the plugin verifies the caller header with:
+// the cluster key every plugin holds as CONTROLLER_KEY.
+func (c *controllerAPI) pluginCallerKey() string {
+	for _, k := range c.config.keys {
+		if k = strings.TrimSpace(k); k != "" {
+			return k
+		}
+	}
+	key := firstNonEmpty(os.Getenv("AUTH_KEY"), os.Getenv("CONTROLLER_KEY"))
+	return strings.TrimSpace(strings.Split(key, ",")[0])
+}
+
+// PluginAPIProxy forwards a plugin API job's request to its plugin. The
+// route requirement already checked that the caller is a plugin-job token
+// for this app. The token stops working once its job is down (the job row
+// says so), even before it expires. The plugin gets no controller key: only
+// a signed caller identity naming the app and the job.
+func (c *controllerAPI) PluginAPIProxy(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	app := c.getApp(ctx)
+	claims, ok := pluginjobtoken.Parse(authz.TokenFromContext(ctx))
+	if !ok || claims.AppID != app.ID {
+		httphelper.Forbidden(w, "a plugin job token for this app is required")
+		return
+	}
+	if job, err := c.jobRepo.Get(claims.JobID); err == nil {
+		if job.AppID != app.ID {
+			httphelper.Forbidden(w, "a plugin job token for this app is required")
+			return
+		}
+		if job.IsDown() {
+			httphelper.Error(w, httphelper.JSONError{Code: httphelper.UnauthorizedErrorCode, Message: "this plugin job token is no longer valid: its job has stopped"})
+			return
+		}
+	}
+	pluginApp, err := c.lookupApp(claims.PluginAppID)
+	if err != nil || pluginApp.Meta[metaPlugin] != "true" {
+		httphelper.Forbidden(w, "the plugin this token was minted for is not installed")
+		return
+	}
+	params, _ := ctxhelper.ParamsFromContext(ctx)
+	uri := "/" + strings.TrimPrefix(params.ByName("path"), "/")
+	if req.URL.RawQuery != "" {
+		uri += "?" + req.URL.RawQuery
+	}
+	out, err := http.NewRequest(req.Method, c.pluginAPIBase(pluginApp)+uri, req.Body)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	out = out.WithContext(req.Context())
+	out.ContentLength = req.ContentLength
+	for _, h := range []string{"Content-Type", "Accept", "Last-Event-Id"} {
+		if v := req.Header.Get(h); v != "" {
+			out.Header.Set(h, v)
+		}
+	}
+	key := c.pluginCallerKey()
+	caller := plugincaller.Caller{
+		AppGrants: []plugincaller.AppGrant{{AppID: app.ID, Permissions: []string{authz.PermPluginJob}}},
+		PluginJob: &plugincaller.PluginJob{
+			AppID:        app.ID,
+			AppName:      app.Name,
+			OwnerAccount: app.OwnerAccount,
+			JobID:        claims.JobID,
+			Plugin:       pluginApp.ID,
+		},
+	}
+	v, err := plugincaller.Sign(key, caller, out.Method, uri, time.Now())
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	plugincaller.SetHeader(out.Header, v)
+	client := c.pluginHTTP
+	if client == nil {
+		// No timeout: a dump streams for as long as it takes. The job's
+		// request context ends it.
+		client = &http.Client{}
+	}
+	res, err := client.Do(out)
+	if err != nil {
+		httphelper.ServiceUnavailableError(w, fmt.Sprintf("%s API: %s", pluginApp.Name, err))
+		return
+	}
+	defer res.Body.Close()
+	for k, vs := range res.Header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(res.StatusCode)
+	flushCopy(w, res.Body)
+}
+
+// flushCopy copies body to w and flushes after each read, so progress lines
+// and streamed dumps reach the job as the plugin writes them.
+func flushCopy(w http.ResponseWriter, body io.Reader) {
+	f, _ := w.(http.Flusher)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			if f != nil {
+				f.Flush()
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}

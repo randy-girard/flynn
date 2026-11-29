@@ -59,6 +59,10 @@ const (
 	rkArtifactGet
 	// rkAccountQuota is quota read/write and suspend. It is not cluster admin.
 	rkAccountQuota
+	// rkPluginJob is the plugin API proxy (/apps/:id/plugin-api/*path). Only
+	// a plugin-job token whose grant names that app may call it; not the
+	// cluster key or a cluster admin, so every proxied request names a job.
+	rkPluginJob
 )
 
 // ScopeBuildArtifacts is the scope that lets a non-admin token create image
@@ -87,11 +91,26 @@ func UserBound(tok *authorizer.Token) bool {
 	return tok != nil && tok.UserID != "" && !IsBuildCredential(tok) && !IsServiceCredential(tok)
 }
 
-// IsServiceCredential reports whether tok is a billing quota or ACME issuance
-// service token. Their UserId is only a caller label, so they never speak for
-// a user and reach only their own routes.
+// IsServiceCredential reports whether tok is a billing quota, ACME issuance
+// or plugin-job service token. Their UserId is only a caller label, so they
+// never speak for a user and reach only their own routes.
 func IsServiceCredential(tok *authorizer.Token) bool {
-	return hasScope(tok, ScopeAccountQuota) || hasScope(tok, ScopeACMEIssue)
+	return hasScope(tok, ScopeAccountQuota) || hasScope(tok, ScopeACMEIssue) || IsPluginJobCredential(tok)
+}
+
+// ScopePluginJob is the per-job token the controller mints for a plugin CLI
+// job that calls its plugin's API (NEW-44). Its one grant is PermPluginJob
+// on the app the job runs on. It reaches only the plugin API proxy for that
+// app; the controller forwards to the plugin with a signed caller identity.
+const ScopePluginJob = "plugin:job"
+
+// PermPluginJob is the grant permission a plugin-job token holds on its app.
+// It expands to no other app permission.
+const PermPluginJob = "plugin:job"
+
+// IsPluginJobCredential reports whether tok is a plugin-job token.
+func IsPluginJobCredential(tok *authorizer.Token) bool {
+	return hasScope(tok, ScopePluginJob)
 }
 
 // ScopeGitreceiveBuild lets flynn-receiver act on the one app it is building.

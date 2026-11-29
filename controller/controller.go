@@ -399,8 +399,13 @@ type controllerAPI struct {
 	taffy                taffyLauncher
 	githubDomain         string
 	githubPluginURL      string
-	clusterClient        utils.ClusterClient
-	logaggc              logClient
+	// pluginHTTP and pluginAPIBaseFn are the plugin API proxy's client and
+	// target (NEW-44). Nil uses a client with no timeout and
+	// http://<plugin app>.discoverd; tests replace them.
+	pluginHTTP      *http.Client
+	pluginAPIBaseFn func(pluginApp *ct.App) string
+	clusterClient   utils.ClusterClient
+	logaggc         logClient
 	// archiveOutputSync stores deploy output before PutJob returns.
 	// Production leaves it false and archives in the background. The
 	// background read must not race a test that turns the flag on.
@@ -551,6 +556,11 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.PUT("/apps/:apps_id/scale/:releases_id", authz.App(authz.PermAppScaleWrite), httphelper.WrapHandler(api.appLookup(api.PutScaleRequest)))
 
 	rt.POST("/apps/:apps_id/jobs", authz.App(authz.PermAppJobsRun), httphelper.WrapHandler(api.appLookup(api.RunJob)))
+	// The plugin API proxy for plugin CLI jobs (NEW-44): only the per-job
+	// plugin token the controller minted for a job on this app.
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
+		rt.handle(m, "/apps/:apps_id/plugin-api/*path", authz.PluginJob(), httphelper.WrapHandler(api.appLookup(api.PluginAPIProxy)))
+	}
 	// The cluster key, or a gitreceive:build token for that app. A
 	// cluster:admin JWT may not create compiles.
 	rt.POST("/apps/:apps_id/builds", authz.GitreceiveBuild(), httphelper.WrapHandler(api.appLookup(api.CreateBuild)))

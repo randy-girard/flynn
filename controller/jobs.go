@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/pluginjobtoken"
 	"github.com/randy-girard/flynn/controller/schema"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
@@ -238,15 +239,28 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		return
 	}
 
-	data, err := c.releaseRepo.Get(newJob.ReleaseID)
-	if err != nil {
-		respondWithError(w, err)
-		return
-	}
-	release := data.(*ct.Release)
-	if err := runJobAllowsRelease(release, app, authz.TokenFromContext(ctx), c.attachedResourceIDs(app)); err != nil {
-		respondWithError(w, err)
-		return
+	var release *ct.Release
+	var pluginApp *ct.App
+	if newJob.Plugin != nil {
+		// A plugin CLI job: the controller picks the release (NEW-44).
+		var err error
+		release, pluginApp, err = c.resolvePluginJob(app, &newJob, authz.TokenFromContext(ctx))
+		if err != nil {
+			respondWithError(w, err)
+			return
+		}
+		newJob.ReleaseID = release.ID
+	} else {
+		data, err := c.releaseRepo.Get(newJob.ReleaseID)
+		if err != nil {
+			respondWithError(w, err)
+			return
+		}
+		release = data.(*ct.Release)
+		if err := runJobAllowsRelease(release, app, authz.TokenFromContext(ctx), c.attachedResourceIDs(app)); err != nil {
+			respondWithError(w, err)
+			return
+		}
 	}
 	attach := strings.Contains(req.Header.Get("Upgrade"), "flynn-attach/0")
 	procType := ct.NewJobProcessType(newJob, attach)
@@ -316,12 +330,27 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	for k, v := range newJob.Env {
 		env[k] = v
 	}
+	// Only the controller sets the plugin job token and URL.
+	delete(env, ct.PluginJobTokenEnv)
+	delete(env, ct.PluginJobURLEnv)
 	metadata := make(map[string]string, len(app.Meta)+len(newJob.Meta)+4)
 	for k, v := range app.Meta {
 		metadata[k] = v
 	}
 	for k, v := range newJob.Meta {
 		metadata[k] = v
+	}
+	if pluginApp != nil && newJob.Plugin.API {
+		// A plugin API task gets a token for this one job, and may open
+		// the controller, which proxies its calls to the plugin.
+		token, _, err := pluginjobtoken.Mint(c.tokenSigner, app, pluginApp, id, 0)
+		if err != nil {
+			respondWithError(w, err)
+			return
+		}
+		env[ct.PluginJobTokenEnv] = token
+		env[ct.PluginJobURLEnv] = pluginAPIURL(app)
+		metadata[netpolicy.MetaJobPluginAPI] = pluginApp.ID
 	}
 	metadata["flynn-controller.app"] = app.ID
 	metadata[host.MetaControllerAppName] = app.Name
