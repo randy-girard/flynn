@@ -844,42 +844,51 @@ func (s *DNSSuite) TestUserDiscoverdDNSAttachedOnly(c *C) {
 func (s *DNSSuite) TestUserDiscoverdDNSPluginAPIJobResolvesTheController(c *C) {
 	ctl, _ := fakeStaticInstance("tcp", "10.0.0.9", 80)
 	plugin, _ := fakeStaticInstance("tcp", "10.0.0.10", 80)
-	userInst, _ := fakeStaticInstance("tcp", "127.0.0.1", 1)
-	userInst.Meta = map[string]string{netpolicy.MetaDiscoverdAllow: ""}
-
-	srv := s.newServer(c, nil)
-	defer srv.Close()
-	srv.SetStore(&DNSServerStore{
-		InstancesFn: func(service string) ([]*discoverd.Instance, error) {
-			switch service {
-			case "flynn-net-user":
-				return []*discoverd.Instance{userInst}, nil
-			case "controller":
-				return []*discoverd.Instance{ctl}, nil
-			case "redis-plugin":
-				return []*discoverd.Instance{plugin}, nil
-			default:
+	// Each server gets its own user instance: the DNS goroutine reads its meta.
+	var servers []*DNSServer
+	defer func() {
+		for _, srv := range servers {
+			srv.Close()
+		}
+	}()
+	serve := func(meta map[string]string) func(name string) *dns.Msg {
+		userInst, _ := fakeStaticInstance("tcp", "127.0.0.1", 1)
+		userInst.Meta = meta
+		srv := s.newServer(c, nil)
+		servers = append(servers, srv)
+		srv.SetStore(&DNSServerStore{
+			InstancesFn: func(service string) ([]*discoverd.Instance, error) {
+				switch service {
+				case "flynn-net-user":
+					return []*discoverd.Instance{userInst}, nil
+				case "controller":
+					return []*discoverd.Instance{ctl}, nil
+				case "redis-plugin":
+					return []*discoverd.Instance{plugin}, nil
+				default:
+					return nil, nil
+				}
+			},
+			ServiceLeaderFn: func(service string) (*discoverd.Instance, error) {
+				if service == "controller" {
+					return ctl, nil
+				}
 				return nil, nil
-			}
-		},
-		ServiceLeaderFn: func(service string) (*discoverd.Instance, error) {
-			if service == "controller" {
-				return ctl, nil
-			}
-			return nil, nil
-		},
-	})
-	lookup := func(name string) *dns.Msg {
-		req := &dns.Msg{}
-		req.SetQuestion(name, dns.TypeA)
-		res, _, err := (&dns.Client{Net: "udp"}).Exchange(req, srv.UDPAddr)
-		c.Assert(err, IsNil)
-		return res
+			},
+		})
+		return func(name string) *dns.Msg {
+			req := &dns.Msg{}
+			req.SetQuestion(name, dns.TypeA)
+			res, _, err := (&dns.Client{Net: "udp"}).Exchange(req, srv.UDPAddr)
+			c.Assert(err, IsNil)
+			return res
+		}
 	}
 
-	c.Assert(lookup("controller.discoverd.").Rcode, Equals, dns.RcodeNameError)
+	plain := serve(map[string]string{netpolicy.MetaDiscoverdAllow: ""})
+	c.Assert(plain("controller.discoverd.").Rcode, Equals, dns.RcodeNameError)
 
-	userInst.Meta = map[string]string{netpolicy.MetaDiscoverdAllow: "", netpolicy.MetaPluginAPI: "true"}
+	lookup := serve(map[string]string{netpolicy.MetaDiscoverdAllow: "", netpolicy.MetaPluginAPI: "true"})
 	ok := lookup("controller.discoverd.")
 	c.Assert(ok.Rcode, Equals, dns.RcodeSuccess)
 	c.Assert(ok.Answer, Not(HasLen), 0)
