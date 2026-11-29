@@ -421,7 +421,11 @@ Those commands appear only after `flynn-host plugin:install` stamps
 `flynn-plugin.json` `cli` holds:
 
 - `command` / `usage` — name and one-liner for `flynn help`
-- `doc` — full docopt usage for leaf `flynn help <command>:<action>` and argv parsing
+- `doc` — full docopt usage for leaf `flynn help <command>:<action>` and argv parsing.
+  Two subcommands may use one long option in different forms (a flag for
+  `github:connect --auto-deploy`, a value for `github:set --auto-deploy=<on|off>`):
+  declare both under `Options:` and the CLI parses each subcommand with only its
+  own usage lines and the matching declaration
 - `actions` — how each subcommand runs
 - `actions[].args` — cluster job argv in the plugin/resource image
 - `actions[].flynn` — built-in laptop command scoped to the plugin app

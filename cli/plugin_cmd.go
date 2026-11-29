@@ -54,9 +54,25 @@ func runPluginCommand(name string, args []string) error {
 		return runPluginFlynnCommand(client, spec, action, rest)
 	}
 
+	parsed, args, err := parsePluginArgs(spec, name, args, true)
+	if err != nil {
+		return err
+	}
+	return executePluginCLI(client, spec, parsed, args)
+}
+
+// parsePluginArgs parses a plugin command's argv (space form, after
+// pg:psql became ["psql", ...]) against the plugin's cli.doc. It returns the
+// parsed args and the argv left after peeling a resource name. exit is
+// docopt's exit-on-usage-error switch (tests pass false).
+func parsePluginArgs(spec *plugin.CLI, name string, args []string, exit bool) (*docopt.Args, []string, error) {
+	// DocoptUsageFor resolves an option the doc declares both as a flag and
+	// with a value (github:connect --auto-deploy, github:set
+	// --auto-deploy=<on|off>) for the verb in args.
+	usage := spec.DocoptUsageFor(args)
 	// pg:psql pg-harbor-kxmnpq selects that instance. The token is not part of
 	// the docopt usage, so redis-cli PING stays a redis argument.
-	resourceName, args := peelResourceNameFor(spec.DocoptUsage(), name, args)
+	resourceName, args := peelResourceNameFor(usage, name, args)
 
 	// DocoptUsage lists colon form first (canonical) and space form as a
 	// fallback. Flynn still passes argv as ["pg", "psql"] after expanding
@@ -64,9 +80,9 @@ func runPluginCommand(name string, args []string) error {
 	argv := make([]string, 1, 1+len(args))
 	argv[0] = name
 	argv = append(argv, args...)
-	parsed, err := docopt.Parse(spec.DocoptUsage(), argv, true, "", false)
+	parsed, err := docopt.Parse(usage, argv, true, "", false, exit)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	plugin.FoldColonBools(spec, parsed.Bool)
 	if resourceName == "" {
@@ -78,7 +94,7 @@ func runPluginCommand(name string, args []string) error {
 		}
 		parsed.String["<name>"] = resourceName
 	}
-	return executePluginCLI(client, spec, parsed, args)
+	return parsed, args, nil
 }
 
 // peelResourceNameFor is peelResourceName unless the plugin's usage gives

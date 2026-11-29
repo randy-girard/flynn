@@ -256,6 +256,9 @@ func register(cmd string, f interface{}, usage string) *command {
 }
 
 func runCommand(name string, args []string) (err error) {
+	if err := commandWordError(name); err != nil {
+		return err
+	}
 	resolved, rest, from := resolveCommand(name, args)
 	if from != "" {
 		printCommandRename(from, resolved)

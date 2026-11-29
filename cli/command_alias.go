@@ -274,7 +274,21 @@ func pluginSpaceAlias(name string, args []string) (to, from string) {
 	return pluginColonName(name, bestName), name + " " + strings.Join(args[:bestN], " ")
 }
 
+// commandWordError refuses a command word that holds spaces, such as
+// "github:set --branch=main" passed as one argument by a shell that did not
+// split it. Without this the colon rewrite turned the flags into a bogus
+// github:set:branch=main rename hint.
+func commandWordError(name string) error {
+	if !strings.ContainsAny(name, " \t\n") {
+		return nil
+	}
+	return fmt.Errorf("%q is not a flynn command; pass the command and its flags as separate words (flynn %s)", name, strings.Join(strings.Fields(name), " "))
+}
+
 func pluginColonRename(name string) (to, from string) {
+	if commandWordError(name) != nil {
+		return "", ""
+	}
 	base, suffix, ok := splitColonCommand(name)
 	if !ok {
 		return "", ""
