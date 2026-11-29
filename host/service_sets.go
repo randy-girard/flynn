@@ -18,11 +18,14 @@ type serviceSet struct {
 }
 
 // serviceSets are the per-service ipsets flynn-host keeps in sync (EDGE-04):
-// the services build jobs may reach, and the logaggregator instances.
+// the services build jobs may reach, the logaggregator instances, and the
+// controller for plugin API jobs.
 func serviceSets() []serviceSet {
 	return []serviceSet{
 		{set: iptables.BuildServiceSet, services: netpolicy.BuildServices},
 		{set: iptables.LogaggregatorSet, services: []string{"logaggregator"}},
+		// The controller, which plugin API jobs may open (NEW-44).
+		{set: iptables.ControllerServiceSet, services: []string{netpolicy.PluginAPIService}},
 	}
 }
 

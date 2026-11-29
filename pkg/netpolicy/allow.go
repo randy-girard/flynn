@@ -31,6 +31,38 @@ var identityDiscoverdEnv = []string{
 // controller strips it from tenant app and one-off job metadata.
 const MetaJobDiscoverdAllow = "flynn-controller.discoverd_allow"
 
+// MetaJobPluginAPI is host job metadata the controller stamps on a plugin
+// CLI job it started with a per-job plugin token (NEW-44). The value is the
+// plugin app id. Such a user job may also resolve and open the controller,
+// which proxies its plugin API calls; it is otherwise a user job. The
+// "flynn-controller." prefix is reserved, so a tenant cannot set it.
+const MetaJobPluginAPI = "flynn-controller.plugin_api"
+
+// MetaPluginAPI is the flynn-net-user instance meta that marks a plugin API
+// job ("true"), so every host and discoverd DNS can tell it apart.
+const MetaPluginAPI = "flynn-plugin-api"
+
+// PluginAPIService is the one discoverd service a plugin API job may resolve
+// and open besides its datastores.
+const PluginAPIService = "controller"
+
+// PluginAPIJob reports whether job carries MetaJobPluginAPI.
+func PluginAPIJob(job *host.Job) bool {
+	return job != nil && job.Metadata != nil && strings.TrimSpace(job.Metadata[MetaJobPluginAPI]) != ""
+}
+
+// PluginAPIInstance reports whether a flynn-net-user instance is a plugin
+// API job.
+func PluginAPIInstance(meta map[string]string) bool {
+	return meta != nil && meta[MetaPluginAPI] == "true"
+}
+
+// PluginAPIMayResolve reports whether a user instance may resolve service
+// because it is a plugin API job: only the controller, by service name.
+func PluginAPIMayResolve(meta map[string]string, leader bool, service string) bool {
+	return PluginAPIInstance(meta) && !leader && strings.EqualFold(strings.TrimSpace(service), PluginAPIService)
+}
+
 // OverlayInstanceMeta is the discoverd instance meta flynn-host publishes for
 // an overlay IP. User jobs include the attached datastore allowlist, taken
 // from MetaJobDiscoverdAllow. Release and one-off env are tenant-controlled
@@ -46,6 +78,9 @@ func OverlayInstanceMeta(job *host.Job) map[string]string {
 	}
 	if class == ClassUser {
 		meta[MetaDiscoverdAllow] = strings.Join(jobDiscoverdAllow(job), ",")
+		if PluginAPIJob(job) {
+			meta[MetaPluginAPI] = "true"
+		}
 	}
 	if class == ClassDatastore {
 		meta[MetaDatastoreApp] = datastoreApp(job)

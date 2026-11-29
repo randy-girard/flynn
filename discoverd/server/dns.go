@@ -243,7 +243,9 @@ func (d dnsAPI) ServiceLookup(w dns.ResponseWriter, req *dns.Msg) {
 	if inst := d.userNetInstance(w.RemoteAddr()); inst != nil {
 		allowed, restrict := netpolicy.ParseDiscoverdAllow(inst.Meta)
 		if restrict {
-			if !netpolicy.UserMayResolveAttached(leader, service, allowed) {
+			// A plugin API job (NEW-44) may also resolve the controller,
+			// which proxies its plugin calls.
+			if !netpolicy.UserMayResolveAttached(leader, service, allowed) && !netpolicy.PluginAPIMayResolve(inst.Meta, leader, service) {
 				nxdomain()
 				return
 			}

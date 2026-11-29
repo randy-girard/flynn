@@ -387,7 +387,20 @@ const (
 	LogaggregatorSet = "flynn-net-logagg"
 	DataPeerSet      = "flynn-net-data-peer"
 	DataSystemSet    = "flynn-net-data-sys"
+	// ControllerServiceSet holds the controller's overlay IPs, which
+	// plugin API jobs may open (NEW-44). UserPluginAPISet holds the
+	// overlay IPs of those jobs, cluster-wide: flynn-host fills it from the
+	// flynn-net-user instances marked netpolicy.MetaPluginAPI.
+	ControllerServiceSet = "flynn-net-ctl-svc"
+	UserPluginAPISet     = "flynn-net-user-plugin"
 )
+
+// UserPluginAPIToControllerArgs lets a plugin API job (a user job started by
+// the controller with a per-job plugin token) open the controller over TCP.
+// The controller authenticates the token and proxies to the plugin API.
+func UserPluginAPIToControllerArgs() []string {
+	return []string{"FORWARD", "-m", "set", "--match-set", UserPluginAPISet, "src", "-m", "set", "--match-set", ControllerServiceSet, "dst", "-p", "tcp", "-j", "ACCEPT"}
+}
 
 // BuildOverlayDropArgs drops NEW overlay packets from build jobs. It must
 // sit after BuildToServicesArgs. Like the user drop it is NEW-only.
@@ -412,7 +425,7 @@ func DataToLogaggregatorDropArgs() []string {
 // JobIsolationSets are every hash:ip set JobIsolationForwardRules
 // references.
 func JobIsolationSets() []string {
-	return append(IsolationSets(), NodeSet, BuildServiceSet, LogaggregatorSet, DataSystemSet)
+	return append(IsolationSets(), NodeSet, BuildServiceSet, LogaggregatorSet, DataSystemSet, ControllerServiceSet, UserPluginAPISet)
 }
 
 // JobIsolationPairSets are the hash:net,net sets the rules match as
@@ -453,6 +466,7 @@ func JobIsolationForwardRules(overlay, bridgeAddr string) [][]string {
 		DataToSystemDatastoreDropArgs(),
 		DataToPeerArgs(),
 		BuildToServicesArgs(),
+		UserPluginAPIToControllerArgs(),
 		UserToBridgeDNSArgs(bridgeAddr, "tcp"),
 		UserToBridgeDNSArgs(bridgeAddr, "udp"),
 	)

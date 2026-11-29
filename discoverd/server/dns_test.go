@@ -838,6 +838,56 @@ func (s *DNSSuite) TestUserDiscoverdDNSAttachedOnly(c *C) {
 	c.Assert(lookup("postgres.discoverd.").Rcode, Equals, dns.RcodeNameError)
 }
 
+// NEW-44: a plugin CLI job with a per-job token may resolve the controller,
+// which proxies its plugin API calls. A plain user job may not, and the
+// plugin job still cannot resolve the plugin API or other services.
+func (s *DNSSuite) TestUserDiscoverdDNSPluginAPIJobResolvesTheController(c *C) {
+	ctl, _ := fakeStaticInstance("tcp", "10.0.0.9", 80)
+	plugin, _ := fakeStaticInstance("tcp", "10.0.0.10", 80)
+	userInst, _ := fakeStaticInstance("tcp", "127.0.0.1", 1)
+	userInst.Meta = map[string]string{netpolicy.MetaDiscoverdAllow: ""}
+
+	srv := s.newServer(c, nil)
+	defer srv.Close()
+	srv.SetStore(&DNSServerStore{
+		InstancesFn: func(service string) ([]*discoverd.Instance, error) {
+			switch service {
+			case "flynn-net-user":
+				return []*discoverd.Instance{userInst}, nil
+			case "controller":
+				return []*discoverd.Instance{ctl}, nil
+			case "redis-plugin":
+				return []*discoverd.Instance{plugin}, nil
+			default:
+				return nil, nil
+			}
+		},
+		ServiceLeaderFn: func(service string) (*discoverd.Instance, error) {
+			if service == "controller" {
+				return ctl, nil
+			}
+			return nil, nil
+		},
+	})
+	lookup := func(name string) *dns.Msg {
+		req := &dns.Msg{}
+		req.SetQuestion(name, dns.TypeA)
+		res, _, err := (&dns.Client{Net: "udp"}).Exchange(req, srv.UDPAddr)
+		c.Assert(err, IsNil)
+		return res
+	}
+
+	c.Assert(lookup("controller.discoverd.").Rcode, Equals, dns.RcodeNameError)
+
+	userInst.Meta = map[string]string{netpolicy.MetaDiscoverdAllow: "", netpolicy.MetaPluginAPI: "true"}
+	ok := lookup("controller.discoverd.")
+	c.Assert(ok.Rcode, Equals, dns.RcodeSuccess)
+	c.Assert(ok.Answer, Not(HasLen), 0)
+	c.Assert(lookup("leader.controller.discoverd.").Rcode, Equals, dns.RcodeNameError)
+	c.Assert(lookup("redis-plugin.discoverd.").Rcode, Equals, dns.RcodeNameError)
+	c.Assert(lookup("blobstore.discoverd.").Rcode, Equals, dns.RcodeNameError)
+}
+
 func (s *DNSSuite) TestUserDiscoverdDNSEmptyAllow(c *C) {
 	attached := "redis-lagoon-59415"
 	redisLeader, _ := fakeStaticInstance("tcp", "10.0.0.6", 6379)

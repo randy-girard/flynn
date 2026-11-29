@@ -168,6 +168,13 @@ func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
 			return fmt.Errorf("isolating job %s: %w", job.ID, err)
 		}
 	}
+	// A plugin API job (NEW-44) may also open the controller. Missing from
+	// this set it only loses that one allowance, so a failure is logged.
+	if class == netpolicy.ClassUser && netpolicy.PluginAPIJob(job) {
+		if err := p.addSetIP(iptables.UserPluginAPISet, ip); err != nil {
+			p.log.Error("ipset add", "set", iptables.UserPluginAPISet, "ip", ip, "err", err)
+		}
+	}
 	p.mu.Lock()
 	p.pending[job.ID] = pendingIP{job: job, ip: ip}
 	p.mu.Unlock()
@@ -246,6 +253,9 @@ func (p *netPolicy) Untrack(job *host.Job, ip net.IP) {
 	class := netpolicy.ClassifyJob(job)
 	if ip != nil {
 		_ = iptables.DelSetIP(netpolicy.ServiceForClass(class), ip)
+		if netpolicy.PluginAPIJob(job) {
+			_ = iptables.DelSetIP(iptables.UserPluginAPISet, ip)
+		}
 	}
 	p.mu.Lock()
 	hb := p.local[job.ID]
@@ -299,10 +309,18 @@ func (p *netPolicy) watch(service string) {
 					if err := iptables.AddSetIP(service, ip); err != nil {
 						p.log.Error("ipset add", "set", service, "ip", ip, "err", err)
 					}
+					if service == netpolicy.ServiceUser && netpolicy.PluginAPIInstance(ev.Instance.Meta) {
+						if err := iptables.AddSetIP(iptables.UserPluginAPISet, ip); err != nil {
+							p.log.Error("ipset add", "set", iptables.UserPluginAPISet, "ip", ip, "err", err)
+						}
+					}
 				}
 			case discoverd.EventKindDown:
 				if ip := overlayInstanceIP(ev.Instance); ip != nil && !p.isLocalIP(ip) {
 					_ = iptables.DelSetIP(service, ip)
+					if service == netpolicy.ServiceUser {
+						_ = iptables.DelSetIP(iptables.UserPluginAPISet, ip)
+					}
 				}
 			case discoverd.EventKindCurrent:
 				if err := p.syncSet(client, service); err != nil {
@@ -372,6 +390,11 @@ func (p *netPolicy) syncSet(client *discoverd.Client, service string) error {
 	insts, err := client.Service(service).Instances()
 	if err != nil {
 		if discoverd.IsNotFound(err) {
+			if service == netpolicy.ServiceUser {
+				if err := iptables.ReplaceSetIPs(iptables.UserPluginAPISet, p.localPluginAPIIPs()); err != nil {
+					return err
+				}
+			}
 			return iptables.ReplaceSetIPs(service, p.localIPs(service))
 		}
 		return err
@@ -382,7 +405,41 @@ func (p *netPolicy) syncSet(client *discoverd.Client, service string) error {
 			addrs = append(addrs, ip)
 		}
 	}
+	if service == netpolicy.ServiceUser {
+		plugin := iptables.UnionIPs(pluginAPIInstanceIPs(insts), p.localPluginAPIIPs())
+		if err := iptables.ReplaceSetIPs(iptables.UserPluginAPISet, plugin); err != nil {
+			return err
+		}
+	}
 	return iptables.ReplaceSetIPs(service, iptables.UnionIPs(addrs, p.localIPs(service)))
+}
+
+// pluginAPIInstanceIPs is the overlay IPs of the flynn-net-user instances
+// marked as plugin API jobs (NEW-44).
+func pluginAPIInstanceIPs(insts []*discoverd.Instance) []net.IP {
+	var ips []net.IP
+	for _, inst := range insts {
+		if inst == nil || !netpolicy.PluginAPIInstance(inst.Meta) {
+			continue
+		}
+		if ip := overlayInstanceIP(inst); ip != nil {
+			ips = append(ips, ip)
+		}
+	}
+	return ips
+}
+
+// localPluginAPIIPs is this host's plugin API job IPs.
+func (p *netPolicy) localPluginAPIIPs() []net.IP {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var ips []net.IP
+	for _, e := range p.pending {
+		if e.ip != nil && netpolicy.ClassifyJob(e.job) == netpolicy.ClassUser && netpolicy.PluginAPIJob(e.job) {
+			ips = append(ips, e.ip)
+		}
+	}
+	return ips
 }
 
 func enableBridgeNetfilter() error {
