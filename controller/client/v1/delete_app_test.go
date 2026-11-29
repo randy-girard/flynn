@@ -23,6 +23,9 @@ type fakeDeleteController struct {
 	gets    int
 	meta    map[string]string
 	gone    func(gets int) bool
+	// goneForbidden answers a deleted app with 403, as the controller does
+	// for a tenant: the grant went away with the app.
+	goneForbidden bool
 }
 
 func (f *fakeDeleteController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +40,10 @@ func (f *fakeDeleteController) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	case r.Method == http.MethodGet && (r.URL.Path == "/apps/app-a" || r.URL.Path == "/apps/a1"):
 		f.gets++
 		if f.deletes > 0 && f.gone != nil && f.gone(f.gets) {
+			if f.goneForbidden {
+				httphelper.Error(w, httphelper.JSONError{Code: httphelper.ForbiddenErrorCode, Message: "this credential is not allowed to perform this operation on the controller"})
+				return
+			}
 			httphelper.ObjectNotFoundError(w, "app not found")
 			return
 		}
@@ -97,5 +104,19 @@ func TestDeleteAppPollReportsAFailedAttemptAsRetrying(t *testing.T) {
 	var retry *ct.AppDeletionRetryError
 	if !errors.As(err, &retry) || retry.Reason != "resource still attached" {
 		t.Fatalf("err = %v, want an AppDeletionRetryError", err)
+	}
+}
+
+// Seen live: once a tenant's app is deleted the controller answers the poll
+// with 403 (no grant names a gone app), not 404. That is the app gone.
+func TestDeleteAppPollTreatsALostGrantAsDeleted(t *testing.T) {
+	defer func(d time.Duration) { deletePollInterval = d }(deletePollInterval)
+	deletePollInterval = 10 * time.Millisecond
+	f := &fakeDeleteController{gone: func(gets int) bool { return gets >= 2 }, goneForbidden: true}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	res, err := deleteTestClient(srv).DeleteApp("app-a")
+	if err != nil || res == nil || !res.SummaryUnknown {
+		t.Fatalf("res %+v err %v", res, err)
 	}
 }

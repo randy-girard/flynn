@@ -249,7 +249,9 @@ func (c *Client) deleteAppPolling(appRef string) (*ct.AppDeletion, error) {
 	for {
 		cur, err := c.GetApp(app.ID)
 		switch {
-		case isNotFound(err):
+		// A tenant's grant goes away with its app, so the controller
+		// answers a deleted app with 403 rather than 404.
+		case isNotFound(err), eventsRefused(err):
 			return &ct.AppDeletion{AppID: app.ID, SummaryUnknown: true}, nil
 		case err != nil:
 			return nil, err
