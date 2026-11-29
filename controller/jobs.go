@@ -261,6 +261,12 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 			respondWithError(w, err)
 			return
 		}
+		// An attached resource's release may run here, but its env (the
+		// appliance key, the server TLS key) is the instance's, not this
+		// caller's (NEW-44).
+		if releaseOwnedByApp(release, app) != nil && !authz.TokenFromContext(ctx).HasClusterAdmin() {
+			newJob.ReleaseEnv = false
+		}
 	}
 	attach := strings.Contains(req.Header.Get("Upgrade"), "flynn-attach/0")
 	procType := ct.NewJobProcessType(newJob, attach)

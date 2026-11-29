@@ -263,3 +263,20 @@ func (s *S) TestPluginAPIProxy(c *C) {
 	default:
 	}
 }
+
+// NEW-44: a tenant may run an attached resource's release by id (the
+// resource's external id names it), but must not get that release's env:
+// the appliance key and the server TLS key are the instance's, not the
+// tenant's. Seen live: release_env:true printed APPLIANCE_KEY and
+// REDIS_TLS_SERVER_KEY into the tenant's job.
+func (s *S) TestRunJobForeignResourceReleaseDropsReleaseEnv(c *C) {
+	f := s.newPluginJobFixture(c)
+	rec := s.runJobWithToken(c, f.tenant, f.tok, &ct.NewJob{
+		ReleaseID:  f.resourceRel.ID,
+		ReleaseEnv: true,
+		Args:       []string{"env"},
+	})
+	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
+	env, _, _ := f.onlyHostJob(c)
+	c.Assert(env["APPLIANCE_KEY"], Equals, "")
+}
