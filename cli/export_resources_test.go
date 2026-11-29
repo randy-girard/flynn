@@ -335,8 +335,9 @@ func TestExportIncludesPluginRedisDump(t *testing.T) {
 		t.Fatalf("dump jobs = %d, want 1", len(*calls))
 	}
 	c := (*calls)[0]
-	if c.App != "demo" || c.Release != "inst-rel-"+e49Redis || len(c.Args) == 0 || c.Args[0] != "/bin/dump-flynn-redis" {
-		t.Fatalf("dump job = app %q release %q args %v", c.App, c.Release, c.Args)
+	// NEW-44: the controller runs the dump in the resource's release.
+	if c.App != "demo" || c.Release != "" || c.Plugin == nil || c.Plugin.Resource != e49Redis || c.Plugin.API || len(c.Args) == 0 || c.Args[0] != "/bin/dump-flynn-redis" {
+		t.Fatalf("dump job = app %q release %q plugin %+v args %v", c.App, c.Release, c.Plugin, c.Args)
 	}
 	if c.Exit {
 		t.Fatal("dump job would exit the CLI when it finishes")

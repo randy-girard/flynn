@@ -27,6 +27,7 @@ func TestPluginPsqlKeepsPasswordOffArgv(t *testing.T) {
 	}}
 	spec := &plugin.CLI{
 		Command:     "pg",
+		App:         "postgres-plugin",
 		ResourceEnv: "FLYNN_POSTGRES",
 		Doc:         "usage: flynn pg psql [--] [<argument>...]",
 		Actions: []plugin.CLIAction{{

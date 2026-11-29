@@ -16,6 +16,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/cliutil"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/plugin"
 	"github.com/randy-girard/flynn/pkg/resname"
 	"github.com/randy-girard/flynn/pkg/term"
@@ -574,8 +575,174 @@ func attachedUserApp(client pluginJobClient, resourceName string) (string, error
 
 func pluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args) (*runConfig, error) {
 	if action != nil && action.Owned {
+		if !spec.JobToken {
+			return legacyOwnedPluginJobConfig(client, spec, action, args)
+		}
 		return ownedPluginJobConfig(client, spec, action, args)
 	}
+	if action == nil || action.UsesSystemApp() || strings.TrimSpace(spec.ResourceEnv) == "" || actionUsesResourceEnv(action) {
+		return legacyPluginJobConfig(client, spec, action, args)
+	}
+	if pluginAPITask(action.Args) && !spec.JobToken {
+		return legacyPluginJobConfig(client, spec, action, args)
+	}
+	resourceName := resourceNameArg(args)
+	pluginApp := strings.TrimSpace(spec.App)
+	if pluginApp == "" {
+		return nil, fmt.Errorf("%s plugin CLI is missing the plugin app name", spec.Command)
+	}
+	appName, err := pluginCommandApp(client, resourceName)
+	if err != nil {
+		return nil, err
+	}
+	appRelease, err := client.GetAppRelease(appName)
+	if err != nil {
+		if !isReleaseMissing(err) {
+			return nil, fmt.Errorf("error getting app release: %s", err)
+		}
+		appRelease = &ct.Release{}
+	}
+	var resources []*ct.Resource
+	if list, lerr := client.AppResourceList(appName); lerr == nil {
+		resources = list
+	}
+	in, err := pluginJobInterp(client, spec, appRelease, resources, resourceName)
+	if err != nil {
+		return nil, err
+	}
+	in.AppName = appName
+	jobArgs, env, err := pluginJobArgsEnv(spec, action, args, in)
+	if err != nil {
+		return nil, err
+	}
+	// NEW-44: the job names the plugin; the controller picks the release,
+	// so no caller reads a system app's release. A plugin API task runs in
+	// the plugin's current image and gets a token for that one job; a
+	// client tool (redis-cli, psql, a dump) runs in the attached resource's
+	// image. No plugin key is copied into the job.
+	req := &ct.PluginJobRequest{Plugin: pluginApp}
+	if pluginAPITask(jobArgs) {
+		req.API = true
+	} else {
+		req.Resource = in.Resource
+	}
+	return &runConfig{
+		App:        appName,
+		Plugin:     req,
+		Env:        env,
+		Args:       jobArgs,
+		DisableLog: true,
+		Exit:       true,
+	}, nil
+}
+
+// actionUsesResourceEnv is an action that reads the resource app's own env
+// (${resource.APPLIANCE_KEY} for a restore through the appliance admin API).
+// Only an operator can read that release, and the admin API is not open to
+// a user job, so it stays on the legacy path.
+func actionUsesResourceEnv(action *plugin.CLIAction) bool {
+	has := func(v string) bool { return strings.Contains(v, "${resource.") }
+	for _, a := range action.Args {
+		if has(a) {
+			return true
+		}
+	}
+	for _, v := range action.Env {
+		if has(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// pluginJobArgsEnv interpolates an action's argv and env for one job.
+func pluginJobArgsEnv(spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args, in plugin.Interp) ([]string, map[string]string, error) {
+	jobArgs, err := plugin.InterpolateAll(action.Args, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	jobArgs = compactPluginArgs(jobArgs)
+	if action.Append != "" {
+		jobArgs = append(jobArgs, cliutil.List(args, action.Append)...)
+	}
+	if args != nil && args.Bool["--auto-failover"] {
+		jobArgs = append(jobArgs, "--auto-failover")
+	}
+	// pg:promote / mysql:promote --force: promote although the primary
+	// cannot be read. The plugin task warns and decides.
+	if args != nil && args.Bool["--force"] {
+		jobArgs = append(jobArgs, "--force")
+	}
+
+	env := make(map[string]string, len(action.Env)+6)
+	for k, v := range action.Env {
+		s, err := plugin.Interpolate(v, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		env[k] = s
+	}
+	copyAppPGEnv(env, in.App)
+	if env["REDISCLI_AUTH"] == "" && in.App["REDIS_PASSWORD"] != "" {
+		env["REDISCLI_AUTH"] = in.App["REDIS_PASSWORD"]
+	}
+	jobArgs, env = quietRedisCLIAuth(jobArgs, env)
+	jobArgs, env = quietPsqlPassword(jobArgs, env)
+	return jobArgs, env, nil
+}
+
+// pluginJobInterp is pluginInterp for a plugin job: the resource's own
+// release is read only when this credential may (it fills ${resource.*}
+// for an operator); a tenant's 403 leaves it empty. The plugin app's release
+// is never read.
+func pluginJobInterp(client appReleaseGetter, spec *plugin.CLI, appRelease *ct.Release, resources []*ct.Resource, resourceName string) (plugin.Interp, error) {
+	in := plugin.Interp{App: map[string]string{}}
+	if appRelease != nil && appRelease.Env != nil {
+		in.App = cloneEnv(appRelease.Env)
+	}
+	if spec.ResourceEnv == "" {
+		return in, fmt.Errorf("%s plugin CLI does not declare a resource", spec.Command)
+	}
+	name, selected, err := resolvePluginInstance(spec, in.App, resources, resourceName)
+	if err != nil {
+		return in, err
+	}
+	in.Resource = name
+	instanceRelease, err := client.GetAppRelease(in.Resource)
+	if err != nil {
+		if !isReleaseMissing(err) && !isForbidden(err) {
+			return in, fmt.Errorf("error getting %s release: %s", spec.Command, err)
+		}
+		instanceRelease = nil
+	}
+	if instanceRelease != nil {
+		in.ResourceEnv = instanceRelease.Env
+	}
+	src := connectionEnvForInstance(in.App, in.Resource, selected, instanceRelease)
+	if selected == nil && strings.TrimSpace(resourceName) != "" && instanceRelease == nil && len(src) == 0 {
+		return in, fmt.Errorf("no %s resource named %s", spec.Command, in.Resource)
+	}
+	if selected != nil && selected.Env != nil {
+		applyNamedResource(in.App, in.Resource, selected.Env)
+	} else if strings.TrimSpace(resourceName) != "" && len(src) > 0 {
+		applyNamedResource(in.App, in.Resource, src)
+	}
+	return in, nil
+}
+
+// isForbidden is the controller's 403: this credential may not read it.
+func isForbidden(err error) bool {
+	var jsonErr httphelper.JSONError
+	return errors.As(err, &jsonErr) && jsonErr.Code == httphelper.ForbiddenErrorCode
+}
+
+// legacyPluginJobConfig is a plugin job the CLI builds from the releases it
+// reads: an action of a plugin without resources (scheduler, autoscale,
+// github), an action that needs the resource's own env (${resource.X}, the
+// appliance key), and a plugin API task of a plugin whose API does not take
+// job tokens yet (no job_token in its manifest). It needs an operator's
+// credential: a tenant gets 403 reading those system releases.
+func legacyPluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args) (*runConfig, error) {
 	resourceName := resourceNameArg(args)
 	appName := strings.TrimSpace(spec.App)
 	system := action != nil && action.UsesSystemApp()
@@ -778,6 +945,51 @@ func copyAppPGEnv(env, app map[string]string) {
 }
 
 func ownedPluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args) (*runConfig, error) {
+	if spec == nil || action == nil {
+		return nil, fmt.Errorf("missing plugin CLI action")
+	}
+	pluginApp := strings.TrimSpace(spec.App)
+	if pluginApp == "" {
+		return nil, fmt.Errorf("%s plugin CLI is missing the plugin app name", spec.Command)
+	}
+	appName, err := pluginCommandApp(client, resourceNameArg(args))
+	if err != nil {
+		return nil, err
+	}
+	appRelease, err := client.GetAppRelease(appName)
+	if err != nil && !isReleaseMissing(err) {
+		return nil, fmt.Errorf("error getting app release: %s", err)
+	}
+	var resources []*ct.Resource
+	if list, lerr := client.AppResourceList(appName); lerr == nil {
+		resources = list
+	}
+	names, err := ownedInstanceNames(spec, appRelease, resources, args)
+	if err != nil {
+		return nil, err
+	}
+	jobArgs, err := plugin.InterpolateAll(action.Args, plugin.Interp{AppName: pluginApp})
+	if err != nil {
+		return nil, err
+	}
+	jobArgs = compactPluginArgs(jobArgs)
+	jobArgs = append(jobArgs, strings.Join(names, ","))
+	// The plugin app is a datastore app: the CLI and the controller refuse
+	// a job on it (NEW-11, DATA-69). An owned action is a call to the plugin
+	// API, so it runs on the user app in the plugin's current image with a
+	// token for this one job, like the other plugin API tasks (NEW-44).
+	return &runConfig{
+		App:        appName,
+		Plugin:     &ct.PluginJobRequest{Plugin: pluginApp, API: true},
+		Args:       jobArgs,
+		DisableLog: true,
+		Exit:       true,
+	}, nil
+}
+
+// legacyOwnedPluginJobConfig is an owned action of a plugin whose API does
+// not take job tokens: it copies the plugin's key, so it needs an operator.
+func legacyOwnedPluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args) (*runConfig, error) {
 	if spec == nil || action == nil {
 		return nil, fmt.Errorf("missing plugin CLI action")
 	}

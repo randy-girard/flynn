@@ -16,6 +16,7 @@ import (
 func redisPluginCLI() *plugin.CLI {
 	return &plugin.CLI{
 		Command:         "redis",
+		App:             "redis-plugin",
 		Usage:           "manage redis databases",
 		ResourceEnv:     "FLYNN_REDIS",
 		ResourceMissing: "No redis server found. Provision one with `flynn addons:create redis`",
@@ -206,14 +207,17 @@ func TestPluginJobConfigAndIO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.App != "demo" || cfg.Release != "redis-rel" || !cfg.DisableLog || !cfg.Exit {
+	// NEW-44: the controller runs it in the resource's release; the CLI
+	// names the plugin and the resource instead of reading the release.
+	if cfg.App != "demo" || cfg.Release != "" || cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "redis-plugin", Resource: redisApp}) || !cfg.DisableLog || !cfg.Exit {
 		t.Fatalf("%+v", cfg)
 	}
 	if cfg.App == redisApp {
 		t.Fatal("native redis-cli must run on the user app, not the database appliance")
 	}
-	if cfg.Partition != ct.PartitionTypeSystem {
-		t.Fatalf("plugin CLI jobs must use the system partition so they can resolve plugin APIs, got %q", cfg.Partition)
+	// A client tool needs only its datastore, which a user job resolves.
+	if cfg.Partition == ct.PartitionTypeSystem {
+		t.Fatalf("plugin resource jobs run in the user partition, got %q", cfg.Partition)
 	}
 	if containsArgPair(cfg.Args, "-a", "s3cret") {
 		t.Fatalf("password must not be on argv: %q", cfg.Args)
@@ -403,14 +407,6 @@ func TestPluginJobConfigErrors(t *testing.T) {
 	}
 
 	client := fakeRedisReleaseClient{releases: map[string]*ct.Release{
-		"demo":      {Env: map[string]string{"FLYNN_REDIS": "redis-abc"}},
-		"redis-abc": {ID: ""},
-	}}
-	if _, err := pluginJobConfig(client, spec, spec.Action("redis-cli"), args); err == nil || !strings.Contains(err.Error(), "error getting redis release") {
-		t.Fatalf("empty resource release: %v", err)
-	}
-
-	client = fakeRedisReleaseClient{releases: map[string]*ct.Release{
 		"demo":      {Env: map[string]string{"FLYNN_REDIS": "redis-abc"}},
 		"redis-abc": {ID: "rel"},
 	}}
@@ -1010,6 +1006,7 @@ func TestOwnedMaintenanceStaysOnAttachedResources(t *testing.T) {
 		App:             "postgres-plugin",
 		ResourceEnv:     "FLYNN_POSTGRES",
 		ResourceMissing: "missing",
+		JobToken:        true,
 		Actions: []plugin.CLIAction{{
 			Name:  "maintenance",
 			Args:  []string{"/bin/flynn-postgres-api", "task", "maintenance"},
@@ -1029,14 +1026,15 @@ func TestOwnedMaintenanceStaysOnAttachedResources(t *testing.T) {
 	// NEW-11/DATA-69: the plugin app is a datastore app, so a job on it is
 	// refused by the CLI and the controller. The task runs on the user app
 	// in the plugin's current image and carries only the plugin API key.
-	if cfg.App != "shop" || cfg.Release != "plugin-rel" {
+	// NEW-44: the controller runs it in the plugin's image with a job token.
+	if cfg.App != "shop" || cfg.Release != "" || cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "postgres-plugin", API: true}) {
 		t.Fatalf("job must run on the user app in the plugin image: %+v", cfg)
 	}
 	if err := errIfDatastoreApp(&ct.App{Name: cfg.App}); err != nil {
 		t.Fatalf("owned job app refused: %v", err)
 	}
-	if cfg.Env["CONTROLLER_KEY"] != "plugin-key" {
-		t.Fatalf("owned job must carry the plugin API key, env %v", cfg.Env)
+	if _, ok := cfg.Env["CONTROLLER_KEY"]; ok {
+		t.Fatalf("owned job must not carry the plugin key, env %v", cfg.Env)
 	}
 	if _, leaked := cfg.Env["DATABASE_URL"]; leaked || cfg.ReleaseEnv {
 		t.Fatalf("owned job must not get the plugin release env: %+v", cfg)
@@ -1057,7 +1055,7 @@ func TestOwnedMaintenanceStaysOnAttachedResources(t *testing.T) {
 	}
 }
 
-func TestPluginJobConfigNoTenantReleaseUsesPluginImage(t *testing.T) {
+func TestPluginJobConfigNoTenantReleaseNamesTheResource(t *testing.T) {
 	old := flagApp
 	t.Cleanup(func() { flagApp = old })
 	flagApp = "demo"
@@ -1080,7 +1078,7 @@ func TestPluginJobConfigNoTenantReleaseUsesPluginImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.App != "demo" || cfg.Release != "plugin-rel" {
+	if cfg.App != "demo" || cfg.Release != "" || cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "postgres-plugin", Resource: leader}) {
 		t.Fatalf("%+v", cfg)
 	}
 	// The URL is on argv without its password, which is in PGPASSWORD (NEW-67).
@@ -1282,7 +1280,7 @@ func TestEnvForNamedInstanceFindsColorKeys(t *testing.T) {
 	}
 }
 
-func TestPluginAPITaskCopiesControllerKey(t *testing.T) {
+func TestPluginAPITaskGetsAJobTokenNotTheControllerKey(t *testing.T) {
 	old := flagApp
 	t.Cleanup(func() { flagApp = old })
 	flagApp = "shop"
@@ -1307,6 +1305,7 @@ func TestPluginAPITaskCopiesControllerKey(t *testing.T) {
 		App:             "postgres-plugin",
 		ResourceEnv:     "FLYNN_POSTGRES",
 		ResourceMissing: "missing",
+		JobToken:        true,
 		Actions: []plugin.CLIAction{
 			{
 				Name: "wait",
@@ -1328,11 +1327,15 @@ func TestPluginAPITaskCopiesControllerKey(t *testing.T) {
 	if cfg.App != "shop" {
 		t.Fatalf("task must stay on the user app, got %s", cfg.App)
 	}
-	if cfg.Env["CONTROLLER_KEY"] != "cluster-secret" {
-		t.Fatalf("controller key not copied: %#v", cfg.Env)
+	// NEW-44: the controller mints a token for the job; no key is copied.
+	if _, ok := cfg.Env["CONTROLLER_KEY"]; ok {
+		t.Fatalf("controller key copied: %#v", cfg.Env)
+	}
+	if cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "postgres-plugin", API: true}) || cfg.Release != "" {
+		t.Fatalf("task config %+v", cfg)
 	}
 	if _, ok := cfg.Env["PGHOST"]; ok {
-		t.Fatal("instance env must not be copied with the controller key")
+		t.Fatal("instance env must not be copied into an API task")
 	}
 
 	psql, err := pluginJobConfig(client, spec, spec.Action("psql"), &docopt.Args{

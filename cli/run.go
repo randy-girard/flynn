@@ -112,6 +112,9 @@ type runConfig struct {
 	MountsFrom string
 	Profiles   []host.JobProfile
 	Partition  ct.PartitionType
+	// Plugin is a plugin CLI job: the controller picks the release (Release
+	// stays empty) and, for a plugin API task, mints the job's token.
+	Plugin *ct.PluginJobRequest
 
 	// DeprecatedArtifact is to support using an explicit artifact
 	// with old clusters which don't accept multiple artifacts
@@ -154,14 +157,19 @@ func runJob(client controller.Client, config runConfig) error {
 		MountsFrom:         config.MountsFrom,
 		Profiles:           config.Profiles,
 		Partition:          config.Partition,
+		Plugin:             config.Plugin,
 	}
 
-	// ensure slug apps from old clusters use /runner/init
-	release, err := client.GetRelease(req.ReleaseID)
-	if err != nil {
-		return err
+	// ensure slug apps from old clusters use /runner/init. A plugin job
+	// names no release: the controller picks a plugin or resource image,
+	// never a slug.
+	if req.Plugin == nil {
+		release, err := client.GetRelease(req.ReleaseID)
+		if err != nil {
+			return err
+		}
+		req.Args = runJobArgs(release, req.Args)
 	}
-	req.Args = runJobArgs(release, req.Args)
 
 	// set deprecated Entrypoint and Cmd for old clusters
 	if len(req.Args) > 0 {
