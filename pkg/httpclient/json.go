@@ -373,9 +373,33 @@ func (c *Client) ResumingStreamWithOptions(method, path string, ch interface{}, 
 			"Last-Event-Id": []string{strconv.FormatInt(lastID, 10)},
 		}
 		res, err := c.RawReqWithHTTP(method, path, header, nil, nil, &httpClient)
-		return res, err, err != c.ErrNotFound
+		return res, err, retryableStreamConnect(res, err, c.ErrNotFound)
 	}
 	return ResumingStreamWithOptions(connect, ch, opts)
+}
+
+// retryableStreamConnect reports whether a failed stream connect is worth
+// another attempt within connectAttempts. A 4xx is the server's answer (a
+// token that may not read the stream, a bad request, a gone object), so it
+// fails at once. 408 and 429 are transient and stay retryable, as do 5xx
+// and network errors (a controller restarting during an update).
+func retryableStreamConnect(res *http.Response, err, notFound error) bool {
+	if err == nil {
+		return true
+	}
+	if notFound != nil && err == notFound {
+		return false
+	}
+	if res == nil {
+		return true
+	}
+	switch code := res.StatusCode; {
+	case code == http.StatusRequestTimeout, code == http.StatusTooManyRequests:
+		return true
+	case code >= 400 && code < 500:
+		return false
+	}
+	return true
 }
 
 func (c *Client) StreamWithHeader(method, path string, header http.Header, in, out interface{}) (stream.Stream, error) {
