@@ -2,29 +2,18 @@ package main
 
 import (
 	"errors"
-	"fmt"
-	"sort"
-	"strings"
 
 	"github.com/randy-girard/flynn/controller/client"
+	"github.com/randy-girard/flynn/pkg/pluginkit"
 	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // rejectLockedSet blocks env:set and env:unset of keys currently injected by a
-// resource attachment. After the resource is removed those keys are gone, so a
-// later env:set is allowed.
+// resource attachment (pluginkit.RejectAttachedEnvChange, the rule the
+// datastore plugins' env-set check uses too). After the resource is removed
+// those keys are gone, so a later env:set is allowed.
 func rejectLockedSet(locked map[string]string, updates map[string]*string) error {
-	var blocked []string
-	for k := range updates {
-		if _, ok := locked[k]; ok {
-			blocked = append(blocked, k)
-		}
-	}
-	if len(blocked) == 0 {
-		return nil
-	}
-	sort.Strings(blocked)
-	return fmt.Errorf("cannot change an attached env var while the resource is attached: %s", strings.Join(blocked, ", "))
+	return pluginkit.RejectAttachedEnvChange(locked, updates)
 }
 
 func rejectEnvSetAttachedURLs(client controller.Client, app string, env map[string]*string) error {

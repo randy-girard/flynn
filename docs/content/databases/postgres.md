@@ -78,8 +78,9 @@ does not set `DATABASE_URL`. The first logical database on
 a new instance is a random alphanumeric name. `flynn addons:attach` /
 `flynn addons:detach` add and
 remove that variable. The same resource can attach to several apps under
-different names. `flynn env:set` of an attached `*_URL` is rejected while it
-is attached.
+different names. `flynn env:set` or `env:unset` of a key the attachment
+injects (such as its `*_URL`) is rejected while it is
+attached.
 
 Inside one instance you can add databases and users. Those users exist only
 in that instance.

@@ -65,7 +65,7 @@ attachment (`NAME_URL`, or `FLYNN_CLICKHOUSE_<COLOR>_URL` when `--as` is a color
 short name such as `AMBER`). A new provision also sets `CLICKHOUSE_URL` when
 that key is free; attaching an existing resource does not. Colors are assigned
 per app and instance and are not reused while the instance exists, and
-`flynn env set` / `env unset` of an attached key is rejected while attached.
+`flynn env:set` / `env:unset` of an attached key is rejected while attached.
 
 The names below live on the ClickHouse resource record — the dashboard and the
 appliance's own jobs read them there. `CLICKHOUSE_URL` and

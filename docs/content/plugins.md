@@ -779,8 +779,9 @@ need a cluster admin; a tenant is told to use the plugin's dashboard page.
 Datastore plugins (redis, postgres, mysql, mongodb, kafka, clickhouse) import
 these from Flynn instead of keeping their own copies. Each plugin has a unit
 test that calls `pkg/plugincheck.SharedHelperCopies` on its repo and fails if
-a local copy comes back (an `adminauth.go` or `keepdata.go` file, a function
-of the same name, or a `crypto/subtle` key compare).
+a local copy comes back (an `adminauth.go`, `keepdata.go`, `envguard.go` or
+`instance_log.go` file, a function of the same name, a `crypto/subtle` key
+compare, or `rfc6587` syslog framing).
 
 - `pkg/appliancehttp`: the instance admin HTTP key. `IsolateInstanceEnv`
   strips `CONTROLLER_KEY`, `AUTH_KEY` and the access-token keys from a new
@@ -799,6 +800,28 @@ of the same name, or a `crypto/subtle` key compare).
   apps have none) or apps attached to a resource that points at the instance.
   Another account's env that merely names the instance does not hold its data
   back. A lookup error refuses the delete.
+- `pkg/pluginkit`: the rest of the plugin API code they share.
+  - Maintenance targets: `MaintenanceAuto` (`MAINTENANCE_AUTO`),
+    `ParseMaintenanceTargets` (`--all` or a comma-separated list; an empty
+    list is an error), `MaintenanceSelected`, `MaintenanceMissing`.
+  - Adopt (`Adoption.Adopt`): an upgrade, image refresh, follower replace or
+    switchover starts the replacement instance under a temporary app name;
+    at the switch the original app is renamed `<name>-retired1`, the
+    replacement takes the original name and restarts on a copy of its
+    release with the name rewritten in env, service and args (and, for a TLS
+    instance, a new server certificate for the original name) at its
+    original process counts. `Verify` is an optional last check (redis and
+    mysql switchover). Any error undoes every step and leaves both apps
+    running as before.
+  - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
+    no key its attachment injects can be set or unset, whatever its name.
+    Detach frees them. `flynn env:set`/`env:unset` and every datastore
+    plugin's `POST /<resources>/:id/env-set` (`EnvSetHandler`, body
+    `{"app", "vars", "unset"}`) apply this one rule.
+  - Instance log (`ResourceLog`): topology notes go into the instance app's
+    own log as Flynn system lines (HOSTNAME `<plugin>-plugin`, never a host
+    ID) on every logaggregator. Outside a Flynn job (no `DISCOVERD`) nothing
+    is looked up.
 
 ## Production
 
