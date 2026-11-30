@@ -805,9 +805,10 @@ func prune(ctx context.Context, in Input, keepTimestamp string) error {
 }
 
 // DeleteAll deletes every catalogued object of in.Target and its catalog
-// rows. Deprovision calls it before the controller removes the resource
-// (which drops the catalog rows by cascade), so no archive outlives its
-// resource. A timestamp whose object delete fails keeps its row and the
+// rows. Deprovision calls it before the controller removes the resource:
+// the controller only soft-deletes a resource, so its catalog rows are not
+// dropped by the foreign key and nothing else would delete the archives. A
+// timestamp whose object delete fails keeps its row and the
 // error is returned.
 func DeleteAll(ctx context.Context, in Input) error {
 	if ctx == nil {
