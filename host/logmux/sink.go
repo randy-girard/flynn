@@ -28,6 +28,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/dialer"
 	hh "github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/lru"
+	"github.com/randy-girard/flynn/pkg/netpolicy"
 	"github.com/randy-girard/flynn/pkg/syslog/rfc5424"
 	"github.com/randy-girard/flynn/pkg/syslog/rfc6587"
 	"github.com/randy-girard/flynn/pkg/tlsconfig"
@@ -738,7 +739,7 @@ func (sm *SinkManager) jobMeta(m message) (appID string, system bool) {
 	job := sm.state.GetJob(jobID)
 	if job != nil && job.Job != nil {
 		appID = job.Job.Metadata["flynn-controller.app"]
-		system = job.Job.Metadata["flynn-system-app"] == "true" || job.Job.Partition == "system"
+		system = netpolicy.IsSystemJob(job.Job)
 	}
 	return appID, system
 }

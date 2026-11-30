@@ -13,6 +13,7 @@ import (
 	"github.com/inconshreveable/log15"
 	"github.com/julienschmidt/httprouter"
 	host "github.com/randy-girard/flynn/host/types"
+	"github.com/randy-girard/flynn/pkg/netpolicy"
 	"github.com/randy-girard/flynn/pkg/netpolicy/trusttest"
 )
 
@@ -42,54 +43,19 @@ func newTrustTestAPI(t *testing.T) *jobAPI {
 	return &jobAPI{host: h, addJobRateLimitBucket: NewRateLimitBucket(1000)}
 }
 
-type hostTrustRow struct {
-	build, system                                               bool
-	rejectHostNet, rejectHostPID, rejectCgroups, rejectProfiles bool
-}
-
-// TestHostTrustMatrixCharacterisation pins the host's own answers (the
-// build predicate, the system predicate and the AddJob gate) over the
-// shared job shapes. Written before CORE-13's refactor; nil is skipped
-// because the old isBuildJob dereferences it and AddJob never sees nil.
-func TestHostTrustMatrixCharacterisation(t *testing.T) {
-	user := hostTrustRow{rejectHostNet: true, rejectHostPID: true, rejectCgroups: true, rejectProfiles: true}
-	tenantBuild := hostTrustRow{build: true, rejectHostNet: true, rejectHostPID: true}
-	system := hostTrustRow{system: true}
-	want := map[string]hostTrustRow{
-		"empty":                                                     user,
-		"tenant web":                                                user,
-		"tenant app named builder, web":                             user,
-		"tenant app named builder, one-off":                         user,
-		"tenant app claiming plugin meta":                           user,
-		"flynn-system-app=TRUE (malformed)":                         user,
-		"flynn-system-app=1 (malformed)":                            user,
-		"flynn-system-app empty":                                    user,
-		"partition System (wrong case)":                             user,
-		"tenant slugbuilder":                                        tenantBuild,
-		"tenant dockerbuilder":                                      tenantBuild,
-		"image builder (builder/build.go)":                          {build: true, system: true},
-		"app named builder on the system partition, no system meta": system,
-		"system app web (controller)":                               system,
-		"system partition, nil metadata":                            system,
-		// Engines and datastore one-offs: AddJob strips their escape knobs
-		// first, so nothing is left to reject.
-		"system postgres engine":                 system,
-		"datastore plugin one-off (maintenance)": system,
-		"datastore plugin web API":               system,
-		// OLD: the AddJob gate lets a system-marked slugbuilder keep host
-		// network and host PID.
-		"slugbuilder carrying the system marker (no producer today)": {build: true, system: true},
-	}
+// TestAddJobUsesNetpolicyTrust: the AddJob gate refuses host network,
+// host PID, writable cgroups and device profiles exactly where
+// netpolicy.Classify says the job may not keep them. Engines and datastore
+// one-offs are stripped of those knobs first (StripDatastoreEscape), so
+// nothing is left to refuse. The step-1 characterisation differed in one
+// row: a system-marked slugbuilder kept host network and host PID.
+func TestAddJobUsesNetpolicyTrust(t *testing.T) {
 	api := newTrustTestAPI(t)
 	for i, tc := range trusttest.Cases() {
 		if tc.Job == nil {
-			continue
+			continue // AddJob always decodes a job
 		}
-		w, ok := want[tc.Name]
-		if !ok {
-			t.Fatalf("no expectation for %q", tc.Name)
-		}
-		got := hostTrustRow{build: isBuildJob(tc.Job), system: isSystemJob(tc.Job)}
+		tr := netpolicy.Classify(tc.Job)
 		knob := func(n int, set func(*host.Job), field string) bool {
 			j := trusttest.Cases()[i].Job
 			j.ID = fmt.Sprintf("hosttest-trust%d.%d", i, n)
@@ -97,12 +63,65 @@ func TestHostTrustMatrixCharacterisation(t *testing.T) {
 			set(j)
 			return addJobRejects(t, api, j, field)
 		}
-		got.rejectHostNet = knob(0, func(j *host.Job) { j.Config.HostNetwork = true }, "host_network")
-		got.rejectHostPID = knob(1, func(j *host.Job) { j.Config.HostPIDNamespace = true }, "host_pid_namespace")
-		got.rejectCgroups = knob(2, func(j *host.Job) { j.Config.WriteableCgroups = true }, "writeable_cgroups")
-		got.rejectProfiles = knob(3, func(j *host.Job) { j.Profiles = []host.JobProfile{host.JobProfileZFS} }, "profiles")
-		if got != w {
-			t.Errorf("%s: got %+v, want %+v", tc.Name, got, w)
+		escape := !tr.HostTrusted && !tr.Datastore
+		build := escape && !tr.Build
+		check := func(what string, got, want bool) {
+			if got != want {
+				t.Errorf("%s: AddJob rejects %s = %v, want %v (trust %+v)", tc.Name, what, got, want, tr)
+			}
+		}
+		check("host network", knob(0, func(j *host.Job) { j.Config.HostNetwork = true }, "host_network"), escape)
+		check("host PID", knob(1, func(j *host.Job) { j.Config.HostPIDNamespace = true }, "host_pid_namespace"), escape)
+		check("writable cgroups", knob(2, func(j *host.Job) { j.Config.WriteableCgroups = true }, "writeable_cgroups"), build)
+		check("profiles", knob(3, func(j *host.Job) { j.Profiles = []host.JobProfile{host.JobProfileZFS} }, "profiles"), build)
+	}
+	// The one row the merge changed, spelled out.
+	j := &host.Job{ID: "hosttest-sysslug", Partition: "system", Mountspecs: []*host.Mountspec{{}}, Metadata: map[string]string{
+		"flynn-system-app": "true", "flynn-controller.type": "slugbuilder"}}
+	j.Config.HostNetwork = true
+	if !addJobRejects(t, api, j, "host_network") {
+		t.Error("a slugbuilder carrying the system marker must not get host network")
+	}
+}
+
+// TestCgroupsReadonlyFollowsClassify: build jobs (tenant builders and the
+// image builder) always get a writable cgroup; other jobs only when they
+// ask and are host-trusted.
+func TestCgroupsReadonlyFollowsClassify(t *testing.T) {
+	for _, tc := range trusttest.Cases() {
+		if tc.Job == nil {
+			continue
+		}
+		tr := netpolicy.Classify(tc.Job)
+		for _, writeable := range []bool{false, true} {
+			j := tc.Job
+			j.Config.WriteableCgroups = writeable
+			want := !tr.Build && !(writeable && tr.HostTrusted)
+			if got := cgroupsReadonly(j); got != want {
+				t.Errorf("%s (writeable=%v): readonly = %v, want %v", tc.Name, writeable, got, want)
+			}
+		}
+	}
+}
+
+// TestLockUntrustedJobFollowsClassify: container setup keeps host network
+// only for host-trusted jobs, and a writable cgroup for host-trusted and
+// build jobs (the system-marked slugbuilder kept both before CORE-13).
+func TestLockUntrustedJobFollowsClassify(t *testing.T) {
+	for _, tc := range trusttest.Cases() {
+		if tc.Job == nil {
+			continue
+		}
+		tr := netpolicy.Classify(tc.Job)
+		j := tc.Job
+		j.Config.HostNetwork = true
+		j.Config.WriteableCgroups = true
+		lockUntrustedJob(j)
+		if j.Config.HostNetwork != tr.HostTrusted {
+			t.Errorf("%s: host network kept = %v, want %v", tc.Name, j.Config.HostNetwork, tr.HostTrusted)
+		}
+		if want := tr.HostTrusted || tr.Build; j.Config.WriteableCgroups != want {
+			t.Errorf("%s: writable cgroups kept = %v, want %v", tc.Name, j.Config.WriteableCgroups, want)
 		}
 	}
 }

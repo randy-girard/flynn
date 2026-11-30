@@ -724,8 +724,8 @@ func deployContainer(client controller.Client, app *ct.App, prevRelease *ct.Rele
 	jobEnv := dockerBuildJobEnv(os.Getenv("CONTROLLER_KEY"), imageArtifactID, args.String["<rev>"], releaseEnv, app.ID)
 
 	// Build-job capabilities (CAP_SYS_ADMIN/NET_ADMIN/NET_RAW etc.) are applied
-	// centrally by flynn-host for dockerbuilder jobs; see isBuildJob in
-	// host/libcontainer_backend.go.
+	// centrally by flynn-host for dockerbuilder jobs; see netpolicy.Trust
+	// (pkg/netpolicy/trust.go) and host/libcontainer_backend.go.
 	resources := containerBuildResources(prevRelease)
 
 	// Build-job capabilities are applied by flynn-host for dockerbuilder jobs.

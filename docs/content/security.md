@@ -992,9 +992,33 @@ cluster-admin credentials still run on the system partition with
 existing profiles. Non-admin callers also cannot set or change those
 reserved keys on an app (`POST /apps`, `PATCH /apps/:id` meta), so a
 tenant cannot mark its app as a plugin or system app to take a reserved
-name. Host trust (the host API key, host network/PID, build-job
-privileges) depends only on `flynn-system-app` or the system partition;
-the app name `builder` alone is never trusted. The controller strips privileged process fields
+name.
+
+Host trust is decided in one place, `netpolicy.Classify`
+(`pkg/netpolicy/trust.go`). The host's `AddJob` gate, container setup,
+log mux and the controller's one-off memory quota all ask it. A unit test
+fails if a second copy of the rule appears anywhere else in the repo.
+The first matching row wins:
+
+| Job | Network class | Host-trusted | Build runtime |
+| --- | --- | --- | --- |
+| `slugbuilder` or `dockerbuilder` job type, whatever else it carries | build | no | yes |
+| no system marker (any tenant job, whatever its app name, `flynn-plugin` meta included) | user | no | no |
+| system marker, app `builder` with `flynn-system-app=true` (the image builder) | system | yes | yes |
+| system marker, datastore engine | datastore | no | no |
+| system marker, one-off job in a datastore app | system | no | no |
+| system marker, anything else (platform apps, plugin web APIs) | system | yes | no |
+
+The system marker is `flynn-system-app=true` or the `system` partition, and
+it must match exactly (`TRUE` or `System` is not a marker). Host-trusted
+jobs receive `FLYNN_HOST_AUTH_KEY` and may keep host network, host PID,
+writable cgroups, device profiles and host binds. The build runtime is
+seccomp unconfined, the build AppArmor profile, a writable private cgroup,
+the 12 GiB build memory cap and the build capabilities, and a one-off is
+counted at 12 GiB against the account quota only when it gets that cap.
+The app name `builder` alone is never trusted and is not a build.
+
+The controller strips privileged process fields
 from user-app releases at create and again before `PUT /apps/:id/release`
 attaches a release; a cluster-admin or controller key can still create
 privileged releases for system apps. `POST /releases` requires `app_id`

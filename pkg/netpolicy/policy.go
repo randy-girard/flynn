@@ -92,30 +92,6 @@ func ServiceForClass(c Class) string {
 	}
 }
 
-// HostTrusted reports whether a job may receive the host API key and keep
-// host-escape settings. Data-plane engines are system apps, but they are not
-// host-trusted. The image builder and plugin web APIs stay trusted.
-func HostTrusted(job *host.Job) bool {
-	if job == nil {
-		return false
-	}
-	// Engines and one-off jobs in a datastore app (only its web API is
-	// trusted). One-off jobs are system class on the network but run in the
-	// engine's image and release, so they do not get the host key either.
-	if DatastoreAppJob(job) {
-		return false
-	}
-	return isSystemJob(job)
-}
-
-// DatastoreAppJob reports an engine or a one-off job in a datastore app:
-// not the app's web API. Such jobs are not host-trusted, keep only the user
-// job capabilities and lose host-escape settings, whatever their network
-// class.
-func DatastoreAppJob(job *host.Job) bool {
-	return job != nil && !isBuildJob(job) && isSystemJob(job) && isDatastoreProcess(job)
-}
-
 // StripDatastoreEscape removes host-escape knobs from a data-plane job: an
 // engine, or a one-off job in a datastore app (system class on the network,
 // but it runs the engine's image and release). Volume bindings such as
@@ -132,24 +108,6 @@ func StripDatastoreEscape(job *host.Job) {
 	job.Config.AllowedDevices = nil
 	job.Config.AutoCreatedDevices = nil
 	job.Config.Mounts = nil
-}
-
-// ClassifyJob assigns an overlay firewall class. HostNetwork jobs have no
-// overlay IP and should not be registered.
-func ClassifyJob(job *host.Job) Class {
-	if job == nil {
-		return ClassUser
-	}
-	if isBuildJob(job) {
-		return ClassBuild
-	}
-	if !isSystemJob(job) {
-		return ClassUser
-	}
-	if isDatastoreProcess(job) && !isOneOffJob(job) {
-		return ClassDatastore
-	}
-	return ClassSystem
 }
 
 // isOneOffJob reports a job the controller started outside a formation
@@ -179,24 +137,6 @@ func UserMayResolveDiscoverd(leader bool, service string) bool {
 		return true
 	}
 	return false
-}
-
-func isBuildJob(job *host.Job) bool {
-	if job.Metadata == nil {
-		return false
-	}
-	typ := job.Metadata["flynn-controller.type"]
-	return typ == "slugbuilder" || typ == "dockerbuilder"
-}
-
-func isSystemJob(job *host.Job) bool {
-	if job.Partition == "system" {
-		return true
-	}
-	if job.Metadata == nil {
-		return false
-	}
-	return job.Metadata["flynn-system-app"] == "true"
 }
 
 func isDatastoreProcess(job *host.Job) bool {

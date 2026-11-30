@@ -651,22 +651,24 @@ func (h *jobAPI) AddJob(w http.ResponseWriter, r *http.Request, ps httprouter.Pa
 	// Drop host network, host PID, device profiles, and bind mounts before the
 	// system-job allow checks. /data volumes stay.
 	netpolicy.StripDatastoreEscape(job)
-	// SEC-008: reject HostNetwork/HostPIDNamespace unless the job is a system job.
-	// System apps set "flynn-system-app" metadata and use the "system" partition.
-	isSystemJob := job.Metadata["flynn-system-app"] == "true" || job.Partition == "system"
-	if job.Config.HostNetwork && !isSystemJob {
+	// SEC-008: reject HostNetwork/HostPIDNamespace unless the job is
+	// host-trusted, and writable cgroups and device profiles unless it is
+	// host-trusted or a build job. netpolicy.Classify is the only rule (a
+	// tenant build type is never trusted, whatever marker it carries).
+	trust := netpolicy.Classify(job)
+	if job.Config.HostNetwork && !trust.HostTrusted {
 		log.Warn("rejecting non-system job requesting host network")
 		httphelper.ValidationError(w, "host_network", "only allowed for system jobs")
 		h.addJobRateLimitBucket.Put()
 		return
 	}
-	if job.Config.HostPIDNamespace && !isSystemJob {
+	if job.Config.HostPIDNamespace && !trust.HostTrusted {
 		log.Warn("rejecting non-system job requesting host PID namespace")
 		httphelper.ValidationError(w, "host_pid_namespace", "only allowed for system jobs")
 		h.addJobRateLimitBucket.Put()
 		return
 	}
-	if !isSystemJob && !isBuildJob(job) {
+	if !trust.HostTrusted && !trust.Build {
 		if job.Config.WriteableCgroups {
 			log.Warn("rejecting non-system job requesting writable cgroups")
 			httphelper.ValidationError(w, "writeable_cgroups", "only allowed for system and build jobs")

@@ -19,7 +19,7 @@ const MetaDatastoreSystem = "flynn-datastore-system"
 // datastoreSystem reports a platform datastore engine (the system postgres
 // app, which holds the controller, router and blobstore databases).
 func datastoreSystem(job *host.Job) bool {
-	return job != nil && job.Metadata[host.MetaControllerAppName] == "postgres" && isSystemJob(job)
+	return job != nil && job.Metadata[host.MetaControllerAppName] == "postgres" && IsSystemJob(job)
 }
 
 // DatastoreSystemFromMeta reports a registration of a platform engine.

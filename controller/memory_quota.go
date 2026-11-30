@@ -10,6 +10,8 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/host/resource"
+	host "github.com/randy-girard/flynn/host/types"
+	"github.com/randy-girard/flynn/pkg/netpolicy"
 )
 
 // memoryFormation is one formation counted toward an account memory quota.
@@ -306,12 +308,14 @@ func memoryQuotaArg(mem int64) (int, error) {
 	return int(mem), nil
 }
 
-// oneOffMemoryMB is the memory a RunJob or startDetachedJob will actually
-// cap. SetDefaults fills a nil limit with 1 GiB. Build jobs then replace
-// that with 12 GiB when the host can write the build cgroup, and are
-// unlimited when it cannot.
-func oneOffMemoryMB(appName, procType string, resources resource.Resources, buildLimits bool) (int64, error) {
-	if appName == "builder" || procType == "slugbuilder" || procType == "dockerbuilder" {
+// oneOffMemoryMB is the memory the host will actually cap for the one-off
+// job RunJob or startDetachedJob is about to send. SetDefaults fills a nil
+// limit with 1 GiB. Build jobs (netpolicy.IsBuildJob, the host's own rule)
+// then replace that with 12 GiB when the host can write the build cgroup,
+// and are unlimited when it cannot.
+func oneOffMemoryMB(job *host.Job, buildLimits bool) (int64, error) {
+	resources := job.Resources
+	if netpolicy.IsBuildJob(job) {
 		if !buildLimits {
 			return 0, ct.ValidationError{Field: "resources.memory", Message: "build job has no memory limit on this host"}
 		}

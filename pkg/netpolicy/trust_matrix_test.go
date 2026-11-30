@@ -6,52 +6,57 @@ import (
 	"github.com/randy-girard/flynn/pkg/netpolicy/trusttest"
 )
 
-type trustRow struct {
-	class        Class
-	hostTrusted  bool
-	build        bool // netpolicy's own build predicate
-	system       bool
-	datastoreApp bool
-}
-
-// TestTrustMatrixCharacterisation pins netpolicy's answers over the shared
-// job shapes (CORE-13 step 1, written before the refactor).
-func TestTrustMatrixCharacterisation(t *testing.T) {
-	want := map[string]trustRow{
-		"nil":                                                       {class: ClassUser},
-		"empty":                                                     {class: ClassUser},
-		"tenant web":                                                {class: ClassUser},
-		"tenant app named builder, web":                             {class: ClassUser},
-		"tenant app named builder, one-off":                         {class: ClassUser},
-		"tenant app claiming plugin meta":                           {class: ClassUser},
-		"flynn-system-app=TRUE (malformed)":                         {class: ClassUser},
-		"flynn-system-app=1 (malformed)":                            {class: ClassUser},
-		"flynn-system-app empty":                                    {class: ClassUser},
-		"partition System (wrong case)":                             {class: ClassUser},
-		"tenant slugbuilder":                                        {class: ClassBuild, build: true},
-		"tenant dockerbuilder":                                      {class: ClassBuild, build: true},
-		"image builder (builder/build.go)":                          {class: ClassSystem, hostTrusted: true, system: true},
-		"system app web (controller)":                               {class: ClassSystem, hostTrusted: true, system: true},
-		"system partition, nil metadata":                            {class: ClassSystem, hostTrusted: true, system: true},
-		"system postgres engine":                                    {class: ClassDatastore, system: true, datastoreApp: true},
-		"datastore plugin one-off (maintenance)":                    {class: ClassSystem, system: true, datastoreApp: true},
-		"datastore plugin web API":                                  {class: ClassSystem, hostTrusted: true, system: true},
-		"app named builder on the system partition, no system meta": {class: ClassSystem, hostTrusted: true, system: true},
-		// OLD: host-trusted although it is a tenant build class job.
-		"slugbuilder carrying the system marker (no producer today)": {class: ClassBuild, hostTrusted: true, build: true, system: true},
+// TestClassifyDecisionTable is the decision table of Classify over the
+// shared job shapes (see trusttest). The step-1 characterisation of the old
+// copies (commit "test: characterise every host-trust check") differs from
+// it in three rows, each marked CORE-13 below.
+func TestClassifyDecisionTable(t *testing.T) {
+	user := Trust{Class: ClassUser}
+	tenantBuild := Trust{Class: ClassBuild, TenantBuild: true, Build: true}
+	system := Trust{Class: ClassSystem, System: true, HostTrusted: true}
+	want := map[string]Trust{
+		"nil":                               user,
+		"empty":                             user,
+		"tenant web":                        user,
+		"tenant app named builder, web":     user,
+		"tenant app named builder, one-off": user,
+		"tenant app claiming plugin meta":   user,
+		"flynn-system-app=TRUE (malformed)": user,
+		"flynn-system-app=1 (malformed)":    user,
+		"flynn-system-app empty":            user,
+		"partition System (wrong case)":     user,
+		"tenant slugbuilder":                tenantBuild,
+		"tenant dockerbuilder":              tenantBuild,
+		// CORE-13: the host already gave the image builder the build
+		// runtime; netpolicy's old build predicate said no.
+		"image builder (builder/build.go)": {Class: ClassSystem, System: true, HostTrusted: true, ImageBuilder: true, Build: true},
+		// The image builder rule needs flynn-system-app itself, as the
+		// host's old copy did; the partition alone is system trust only.
+		"app named builder on the system partition, no system meta": system,
+		"system app web (controller)":                               system,
+		"system partition, nil metadata":                            system,
+		"system postgres engine":                                    {Class: ClassDatastore, System: true, Datastore: true},
+		"datastore plugin one-off (maintenance)":                    {Class: ClassSystem, System: true, Datastore: true},
+		"datastore plugin web API":                                  system,
+		// CORE-13: a tenant build type is never system or host-trusted,
+		// whatever marker it carries (it was host-trusted, and the AddJob
+		// gate let it keep host network and host PID).
+		"slugbuilder carrying the system marker (no producer today)": tenantBuild,
 	}
 	for _, tc := range trusttest.Cases() {
 		w, ok := want[tc.Name]
 		if !ok {
 			t.Fatalf("no expectation for %q", tc.Name)
 		}
-		got := trustRow{class: ClassifyJob(tc.Job), hostTrusted: HostTrusted(tc.Job), datastoreApp: DatastoreAppJob(tc.Job)}
-		if tc.Job != nil {
-			got.build = isBuildJob(tc.Job)
-			got.system = isSystemJob(tc.Job)
-		}
+		got := Classify(tc.Job)
 		if got != w {
-			t.Errorf("%s: got %+v, want %+v", tc.Name, got, w)
+			t.Errorf("%s:\n got %+v\nwant %+v", tc.Name, got, w)
+		}
+		// The named helpers are views of Classify, never a second rule.
+		if ClassifyJob(tc.Job) != got.Class || HostTrusted(tc.Job) != got.HostTrusted ||
+			IsBuildJob(tc.Job) != got.Build || IsSystemJob(tc.Job) != got.System ||
+			DatastoreAppJob(tc.Job) != got.Datastore {
+			t.Errorf("%s: a helper disagrees with Classify %+v", tc.Name, got)
 		}
 	}
 }

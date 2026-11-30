@@ -673,7 +673,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	// must create its own cgroup subtree (e.g. /sys/fs/cgroup/buildkit) for
 	// each build step. Combined with a cgroup namespace (added below) this is
 	// contained to the job's own cgroup and does not touch the host tree.
-	if cgroupsReadonly(isBuildJob(job), job.Config.WriteableCgroups, job.Metadata["flynn-system-app"] == "true", job.Partition == "system") {
+	if cgroupsReadonly(job) {
 		cgroupMountFlags |= syscall.MS_RDONLY
 	}
 
@@ -788,7 +788,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	// pivot_root/mount to create build-step containers, so build jobs run
 	// seccomp-unconfined (like a typical CI/build sandbox). They are already
 	// privileged (CAP_SYS_ADMIN, writeable cgroups, private cgroup namespace).
-	if seccomp.IsEnabled() && !isBuildJob(job) {
+	if seccomp.IsEnabled() && !netpolicy.IsBuildJob(job) {
 		syscallDenyList := []*configs.Syscall{
 			{Name: "acct", Action: configs.Errno},
 			{Name: "add_key", Action: configs.Errno},
@@ -838,7 +838,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	// change_onexec before NEWUSER so attach is not EPERM.
 	if apparmor.IsEnabled() {
 		profileData, _ := ioutil.ReadFile("/sys/kernel/security/apparmor/profiles")
-		config.AppArmorProfile = apparmorpolicy.ProfileForJob(isBuildJob(job), true, string(profileData))
+		config.AppArmorProfile = apparmorpolicy.ProfileForJob(netpolicy.IsBuildJob(job), true, string(profileData))
 	}
 
 	if !job.Config.HostPIDNamespace {
@@ -847,7 +847,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	// Private cgroup view so /sys/fs/cgroup shows only this job, not sibling
 	// tenants or host systemd units. Build jobs keep a private cgroup ns even
 	// with HostPID so BuildKit's nested runc stays inside the job subtree.
-	if !job.Config.HostPIDNamespace || isBuildJob(job) {
+	if !job.Config.HostPIDNamespace || netpolicy.IsBuildJob(job) {
 		config.Namespaces = append(config.Namespaces, configs.Namespace{Type: configs.NEWCGROUP})
 	}
 
@@ -1032,7 +1032,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	// via the host API). User-pushed app jobs AND user-facing build jobs
 	// (slug/dockerbuilder, which run attacker-controlled build steps) are
 	// deliberately excluded so they cannot authenticate to the host API. See
-	// isSystemJob for the full rationale.
+	// netpolicy.Trust for the decision table.
 	systemEnv := map[string]string{}
 	// Data-plane engines are system apps but must not receive the host API key.
 	if netpolicy.HostTrusted(job) {
@@ -1123,7 +1123,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	// Only when the memory controller is usable for our container cgroups;
 	// otherwise leave unlimited (pre-SEC-004 behavior) so build jobs can run
 	// at all in environments without memory cgroup delegation.
-	if isBuildJob(job) {
+	if netpolicy.IsBuildJob(job) {
 		if l.buildJobMemoryLimits {
 			config.Cgroups.Resources.Memory = 12 * units.GiB * 2 // Hard limit (memory.max) = 24 GiB
 			config.Cgroups.Resources.MemorySwap = 12 * units.GiB // Swap limit, so total = 24 GiB
@@ -2372,53 +2372,6 @@ func bindMount(src, dest string, writeable bool) *configs.Mount {
 	}
 }
 
-// Taken from Kubernetes:
-// https://github.com/kubernetes/kubernetes/blob/d66ae29587e746c40390d61a1253a1bfa7aebd8a/pkg/kubelet/dockertools/docker.go#L323-L336
-// isBuildJob returns true for image builder jobs (flynn-builder building layers like ubuntu-noble)
-// and slugbuilder jobs (git push builds). These jobs need more memory for mksquashfs etc.
-func isBuildJob(job *host.Job) bool {
-	if job.Metadata == nil {
-		return false
-	}
-	// The app name alone is not trusted: a tenant must not gain build
-	// privileges (no seccomp, writable cgroups) by naming an app "builder".
-	// The image builder sets flynn-system-app itself.
-	return (job.Metadata["flynn-controller.app_name"] == "builder" && job.Metadata["flynn-system-app"] == "true") ||
-		job.Metadata["flynn-controller.type"] == "slugbuilder" ||
-		job.Metadata["flynn-controller.type"] == "dockerbuilder"
-}
-
-// isSystemJob reports whether a job is a trusted internal/system Flynn job (as
-// opposed to a user-pushed application job). Only these jobs receive the host
-// API auth key so they can interact with the cluster.
-//
-// A job is trusted if it is a system app ("flynn-system-app" metadata or the
-// "system" partition). The maintainer-run image builder sets
-// "flynn-system-app" itself; the app name "builder" is never trusted.
-//
-// User-facing build jobs (slugbuilder/dockerbuilder) are deliberately EXCLUDED:
-// they execute attacker-controlled code (arbitrary buildpacks and Dockerfile
-// RUN steps from a `git push`), so any container env var — including the host
-// key — is readable by that code. Those builders never call the host API (they
-// talk to the controller/tarreceive/blobstore with a scoped build token); the host
-// API call that launches them is made by the gitreceive receiver, which is a
-// system app and gets the key that way. Giving the key to a slug/dockerbuilder
-// would let any user who can push escalate to the (privileged) host API.
-func isSystemJob(job *host.Job) bool {
-	if job == nil {
-		return false
-	}
-	// Partition is authoritative even when Metadata is unset (common for
-	// synthesized host jobs in tests and some bootstrap paths).
-	if job.Partition == "system" {
-		return true
-	}
-	if job.Metadata == nil {
-		return false
-	}
-	return job.Metadata["flynn-system-app"] == "true"
-}
-
 // lockUntrustedJob strips host-escape knobs a tenant release can set
 // (CAP_SYS_ADMIN, host binds, device profiles, writable cgroups, host net/PID).
 // Host-trusted jobs are unchanged. Data-plane engines are system apps but are
@@ -2435,7 +2388,7 @@ func lockUntrustedJob(job *host.Job) {
 	job.Config.AllowedDevices = nil
 	job.Config.AutoCreatedDevices = nil
 	job.Config.LinuxCapabilities = nil
-	if isBuildJob(job) {
+	if netpolicy.IsBuildJob(job) {
 		job.Config.WriteableCgroups = true
 		job.Config.Mounts = filterSafeJobMounts(job.Config.Mounts)
 		return
@@ -2495,11 +2448,14 @@ func buildJobExtraCapabilities() []string {
 // system jobs that opt into WriteableCgroups get a writable mount; every other
 // job gets read-only cgroups so it cannot manipulate its own resource limits
 // (SEC-011).
-func cgroupsReadonly(isBuild, writeableCgroups, systemApp, systemPartition bool) bool {
-	if isBuild {
+// cgroupsReadonly: build jobs always get a writable (private) cgroup; any
+// other job only when it asks and is host-trusted (netpolicy.Classify).
+func cgroupsReadonly(job *host.Job) bool {
+	t := netpolicy.Classify(job)
+	if t.Build {
 		return false
 	}
-	return !writeableCgroups || (!systemApp && !systemPartition)
+	return !job.Config.WriteableCgroups || !t.HostTrusted
 }
 
 func exposeContainerDiff(job *host.Job) bool {

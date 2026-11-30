@@ -395,7 +395,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		job.Partition = "system"
 	}
 	resource.SetDefaults(&job.Resources)
-	cancelAdmit, err := c.admitOneOff(app, procType, uuid, job.Resources, job.Metadata)
+	cancelAdmit, err := c.admitOneOff(app, job, uuid)
 	if err != nil {
 		respondWithError(w, err)
 		return
@@ -595,7 +595,7 @@ func (c *controllerAPI) startDetachedJob(app *ct.App, newJob *ct.NewJob) (*ct.Jo
 		job.Partition = "system"
 	}
 	resource.SetDefaults(&job.Resources)
-	cancelAdmit, err := c.admitOneOff(app, procType, uuid, job.Resources, job.Metadata)
+	cancelAdmit, err := c.admitOneOff(app, job, uuid)
 	if err != nil {
 		return nil, err
 	}

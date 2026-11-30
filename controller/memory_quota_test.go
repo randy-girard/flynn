@@ -11,6 +11,7 @@ import (
 	tu "github.com/randy-girard/flynn/controller/testutils"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/host/resource"
+	host "github.com/randy-girard/flynn/host/types"
 )
 
 func mibPtr(n int64) *int64 {
@@ -386,56 +387,63 @@ func TestQuotaIgnoresOtherOwners(t *testing.T) {
 	}
 }
 
+func oneOffJob(app, typ string, res resource.Resources) *host.Job {
+	return &host.Job{Resources: res, Metadata: map[string]string{
+		"flynn-controller.app_name": app, "flynn-controller.type": typ}}
+}
+
 func TestQuotaOneOffRunJob(t *testing.T) {
-	mb, err := oneOffMemoryMB("myapp", "runner", nil, true)
+	mb, err := oneOffMemoryMB(oneOffJob("myapp", "runner", nil), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if mb != 1024 {
 		t.Fatalf("default one-off = %d MB, want 1024 (1 GiB from SetDefaults)", mb)
 	}
-	mb, err = oneOffMemoryMB("myapp", "runner", resource.Resources{
+	mb, err = oneOffMemoryMB(oneOffJob("myapp", "runner", resource.Resources{
 		resource.TypeMemory: {Limit: mibPtr(256)},
-	}, true)
+	}), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if mb != 256 {
 		t.Fatalf("explicit one-off = %d MB, want 256", mb)
 	}
-	_, err = oneOffMemoryMB("myapp", "runner", resource.Resources{
+	_, err = oneOffMemoryMB(oneOffJob("myapp", "runner", resource.Resources{
 		resource.TypeMemory: {Limit: mibPtr(0)},
-	}, true)
+	}), true)
 	if err == nil {
 		t.Fatal("one-off Limit 0 must be rejected")
 	}
 }
 
 func TestQuotaSlugbuilderOneOff(t *testing.T) {
-	mb, err := oneOffMemoryMB("myapp", "slugbuilder", resource.Resources{
+	mb, err := oneOffMemoryMB(oneOffJob("myapp", "slugbuilder", resource.Resources{
 		resource.TypeMemory: {Limit: mibPtr(256)},
-	}, true)
+	}), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if mb != 12*1024 {
 		t.Fatalf("slugbuilder = %d MB, want 12288 (12 GiB)", mb)
 	}
-	mb, err = oneOffMemoryMB("builder", "runner", nil, true)
+	// The app name alone is not a build (CORE-13): the host gives a
+	// tenant app named builder its own memory limit, so count that.
+	mb, err = oneOffMemoryMB(oneOffJob("builder", "runner", nil), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mb != 12*1024 {
-		t.Fatalf("builder app = %d MB, want 12288", mb)
+	if mb != 1024 {
+		t.Fatalf("tenant app named builder = %d MB, want 1024", mb)
 	}
-	mb, err = oneOffMemoryMB("myapp", "dockerbuilder", nil, true)
+	mb, err = oneOffMemoryMB(oneOffJob("myapp", "dockerbuilder", nil), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if mb != 12*1024 {
 		t.Fatalf("dockerbuilder = %d MB, want 12288", mb)
 	}
-	_, err = oneOffMemoryMB("myapp", "slugbuilder", nil, false)
+	_, err = oneOffMemoryMB(oneOffJob("myapp", "slugbuilder", nil), false)
 	if err == nil {
 		t.Fatal("slugbuilder must be rejected when the host cannot set the build cap")
 	}

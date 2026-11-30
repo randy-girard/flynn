@@ -9,7 +9,7 @@ import (
 	"github.com/randy-girard/flynn/controller/placement"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
-	"github.com/randy-girard/flynn/host/resource"
+	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/random"
 )
@@ -102,12 +102,13 @@ func (c *controllerAPI) oneOffUsage(account string) (int, int64, error) {
 // one-offs, then reserves it under jobUUID and stamps job meta with the
 // admitted MiB. The returned cancel drops the reservation when AddJob
 // fails. Apps without an owner are not checked or stamped.
-func (c *controllerAPI) admitOneOff(app *ct.App, procType, jobUUID string, resources resource.Resources, meta map[string]string) (func(), error) {
+func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) (func(), error) {
 	noop := func() {}
 	if !scaleQuotaApplies(c, app) {
 		return noop, nil
 	}
-	extra, err := oneOffMemoryMB(app.Name, procType, resources, c.buildJobMemoryAvailable())
+	meta := job.Metadata
+	extra, err := oneOffMemoryMB(job, c.buildJobMemoryAvailable())
 	if err != nil {
 		return noop, err
 	}
