@@ -60,7 +60,13 @@ func ReferencingApp(src Source, appName string) (string, error) {
 	if src == nil || appName == "" {
 		return "", fmt.Errorf("missing datastore name")
 	}
-	refs, err := src.AppRefs()
+	var refs []AppRef
+	var err error
+	if t, ok := src.(targetedSource); ok {
+		refs, err = t.AppRefsFor(appName)
+	} else {
+		refs, err = src.AppRefs()
+	}
 	if err != nil {
 		return "", err
 	}
