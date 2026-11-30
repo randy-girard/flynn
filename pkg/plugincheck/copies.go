@@ -15,10 +15,11 @@ import (
 	"strings"
 )
 
-// SharedHelperFiles are file names of helpers that moved into Flynn
-// (REF-APPLIANCE): the instance admin key helpers (pkg/appliancehttp) and
-// the datastore delete guard (pkg/datastoreguard).
-var SharedHelperFiles = []string{"adminauth.go", "keepdata.go"}
+// SharedHelperFiles are file names of helpers that moved into Flynn:
+// REF-APPLIANCE (the instance admin key helpers in pkg/appliancehttp and the
+// datastore delete guard in pkg/datastoreguard) and REF-PLUGINKIT (the
+// attached-env guard and the instance topology log in pkg/pluginkit).
+var SharedHelperFiles = []string{"adminauth.go", "keepdata.go", "envguard.go", "instance_log.go"}
 
 // SharedHelperFuncs are the top-level function names of those copies.
 var SharedHelperFuncs = []string{
@@ -29,17 +30,34 @@ var SharedHelperFuncs = []string{
 	// datastoreguard
 	"RefuseIfReferenced", "ReferencingApp", "References", "containsHost",
 	"isServiceAlias",
+	// pluginkit: maintenance targets
+	"maintenanceAuto", "parseMaintenanceTargets", "maintenanceSelected",
+	"maintenanceMissing",
+	// pluginkit: adopt
+	"rewriteReleaseIdentity", "originalScale",
+	// pluginkit: attached-env guard
+	"RejectAttachedURLSet",
+	// pluginkit: instance topology log
+	"topologyResourceApps", "writeResourceLogDefault", "buildResourceSyslog",
+	"sendResourceSyslog", "runningRedisJob", "runningPostgresJob",
+	"runningMysqlJob", "runningMongoJob", "runningKafkaJob",
+	"runningClickHouseJob", "redisJob", "postgresJob", "mysqlJob",
 }
 
 // SharedHelperTypes are type names of those copies.
-var SharedHelperTypes = []string{"applianceAuthTransport", "ReleaseSource"}
+var SharedHelperTypes = []string{"applianceAuthTransport", "ReleaseSource", "nameAdopter", "resourceLogTarget"}
 
 // SharedHelperValues are const and var names of those copies.
-var SharedHelperValues = []string{"ApplianceKeyEnv"}
+var SharedHelperValues = []string{"ApplianceKeyEnv", "ErrAttachedEnv", "logaggregatorSyslogAddrs", "syslogWrite"}
 
-// SharedHelperImports are imports only the shared helpers need: a key
-// compare outside pkg/appliancehttp is a copy of Authorized.
-var SharedHelperImports = []string{"crypto/subtle"}
+// SharedHelperImports are imports only the shared helpers need, with the
+// helper to use instead: a key compare outside pkg/appliancehttp is a copy
+// of Authorized, and syslog framing outside pkg/pluginkit is a copy of
+// ResourceLog.
+var SharedHelperImports = map[string]string{
+	"crypto/subtle": "appliancehttp.Authorized",
+	"github.com/randy-girard/flynn/pkg/syslog/rfc6587": "pluginkit.ResourceLog",
+}
 
 var skipDirs = map[string]bool{
 	".git": true, "vendor": true, "node_modules": true, "dist": true,
@@ -54,7 +72,6 @@ func SharedHelperCopies(root string) ([]string, error) {
 	funcs := set(SharedHelperFuncs)
 	types := set(SharedHelperTypes)
 	values := set(SharedHelperValues)
-	imports := set(SharedHelperImports)
 	var found []string
 	fset := token.NewFileSet()
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -83,8 +100,9 @@ func SharedHelperCopies(root string) ([]string, error) {
 			return fmt.Sprintf("%s:%d", rel, fset.Position(p).Line)
 		}
 		for _, imp := range f.Imports {
-			if p, _ := strconv.Unquote(imp.Path.Value); imports[p] {
-				found = append(found, fmt.Sprintf("%s: imports %s (use appliancehttp.Authorized)", at(imp.Pos()), p))
+			p, _ := strconv.Unquote(imp.Path.Value)
+			if use, ok := SharedHelperImports[p]; ok {
+				found = append(found, fmt.Sprintf("%s: imports %s (use %s)", at(imp.Pos()), p, use))
 			}
 		}
 		for _, decl := range f.Decls {

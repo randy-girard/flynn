@@ -63,6 +63,67 @@ func ReferencingApp() {}
 	}
 }
 
+// REF-PLUGINKIT: the maintenance, adopt, attached-env guard and instance
+// log copies that moved into pkg/pluginkit.
+func TestSharedHelperCopiesFindsPluginKitCopies(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "envguard.go", `package kafka
+import "errors"
+var ErrAttachedEnv = errors.New("x")
+func RejectAttachedURLSet(a map[string]string, u map[string]*string) error { return nil }
+`)
+	write(t, root, "cmd/flynn-kafka-api/instance_log.go", `package main
+import "github.com/randy-girard/flynn/pkg/syslog/rfc6587"
+type resourceLogTarget struct{}
+var syslogWrite = func(string, []byte) error { return nil }
+var logaggregatorSyslogAddrs = func() []string { return nil }
+func buildResourceSyslog() {}
+func sendResourceSyslog() { _ = rfc6587.Bytes }
+func runningKafkaJob() {}
+`)
+	write(t, root, "cmd/flynn-kafka-api/maintenance.go", `package main
+type nameAdopter interface{}
+func maintenanceAuto() bool { return false }
+func parseMaintenanceTargets() {}
+func maintenanceSelected() {}
+func maintenanceMissing() {}
+func rewriteReleaseIdentity() {}
+func originalScale() {}
+func topologyResourceApps() {}
+`)
+	got, err := SharedHelperCopies(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(got, "\n")
+	api := filepath.Join("cmd", "flynn-kafka-api")
+	for _, want := range []string{
+		"envguard.go: file name",
+		"envguard.go:3: var ErrAttachedEnv",
+		"envguard.go:4: func RejectAttachedURLSet",
+		filepath.Join(api, "instance_log.go") + ": file name",
+		filepath.Join(api, "instance_log.go") + ":2: imports github.com/randy-girard/flynn/pkg/syslog/rfc6587 (use pluginkit.ResourceLog)",
+		filepath.Join(api, "instance_log.go") + ":3: type resourceLogTarget",
+		filepath.Join(api, "instance_log.go") + ":4: var syslogWrite",
+		filepath.Join(api, "instance_log.go") + ":5: var logaggregatorSyslogAddrs",
+		filepath.Join(api, "instance_log.go") + ":6: func buildResourceSyslog",
+		filepath.Join(api, "instance_log.go") + ":7: func sendResourceSyslog",
+		filepath.Join(api, "instance_log.go") + ":8: func runningKafkaJob",
+		filepath.Join(api, "maintenance.go") + ":2: type nameAdopter",
+		filepath.Join(api, "maintenance.go") + ":3: func maintenanceAuto",
+		filepath.Join(api, "maintenance.go") + ":4: func parseMaintenanceTargets",
+		filepath.Join(api, "maintenance.go") + ":5: func maintenanceSelected",
+		filepath.Join(api, "maintenance.go") + ":6: func maintenanceMissing",
+		filepath.Join(api, "maintenance.go") + ":7: func rewriteReleaseIdentity",
+		filepath.Join(api, "maintenance.go") + ":8: func originalScale",
+		filepath.Join(api, "maintenance.go") + ":9: func topologyResourceApps",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in:\n%s", want, joined)
+		}
+	}
+}
+
 // Code that uses the shared packages, methods that share a name, tests,
 // vendor and hidden directories are not copies.
 func TestSharedHelperCopiesIgnoresUsesAndTests(t *testing.T) {
@@ -110,7 +171,8 @@ func TestFlynnHasNoOtherCopies(t *testing.T) {
 			continue
 		}
 		if strings.HasPrefix(f, filepath.Join("pkg", "appliancehttp")+string(filepath.Separator)) ||
-			strings.HasPrefix(f, filepath.Join("pkg", "datastoreguard")+string(filepath.Separator)) {
+			strings.HasPrefix(f, filepath.Join("pkg", "datastoreguard")+string(filepath.Separator)) ||
+			strings.HasPrefix(f, filepath.Join("pkg", "pluginkit")+string(filepath.Separator)) {
 			continue
 		}
 		stray = append(stray, f)
