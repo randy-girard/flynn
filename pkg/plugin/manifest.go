@@ -176,11 +176,13 @@ type CLI struct {
 	ResourceMissing string `json:"resource_missing,omitempty"`
 
 	// JobToken says the plugin's API accepts plugin CLI jobs through the
-	// controller (NEW-44): a `/bin/flynn-*-api task` action and an owned
-	// action run on the user's app in the plugin's image with a per-job
-	// token (pkg/pluginjob), so a tenant can run them and no plugin key is
-	// copied into the job. Without it those actions read the plugin app's
-	// release and copy its key, which needs an operator login.
+	// controller (NEW-44): a `/bin/flynn-*-api task` action, an owned action
+	// and every app action of a plugin without ResourceEnv (scheduler,
+	// autoscale, github, pipeline:promote; NEW-89) run on the user's app in
+	// the plugin's image with a per-job token (pkg/pluginjob), so a tenant
+	// can run them and no plugin key or env is copied into the job. Without
+	// it those actions read the plugin app's release and copy its key, which
+	// needs an operator login.
 	JobToken bool `json:"job_token,omitempty"`
 
 	Actions []CLIAction `json:"actions,omitempty"`

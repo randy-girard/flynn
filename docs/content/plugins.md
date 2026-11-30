@@ -443,8 +443,10 @@ Those commands appear only after `flynn-host plugin:install` stamps
   tenant's job never gets another app's release env
 - `job_token` (on `cli`) — the plugin API accepts plugin CLI jobs through the
   controller (see [Plugin CLI jobs](#plugin-cli-jobs)). Without it the
-  `/bin/flynn-*-api task` and owned actions keep the operator path: the CLI
-  reads the plugin release and copies its key, which a tenant cannot do
+  `/bin/flynn-*-api task` and owned actions, and every app action of a plugin
+  without `resource_env` (scheduler, autoscale, github, `pipeline:promote`),
+  keep the operator path: the CLI reads the plugin release and copies its key
+  (and its env for `release_env`), which a tenant cannot do
 
 `flynn` and `args` are mutually exclusive on one action. Web system plugins
 should not ship a user `flynn` command; operators manage HTTP/TCP routes with
@@ -661,15 +663,20 @@ widens what a tenant sees.
 ## Plugin CLI jobs
 
 `flynn redis:info`, `redis:wait`, `pg:promote`, `<plugin>:maintenance` and the
-other `/bin/flynn-*-api task` actions call the plugin's API. For a plugin whose
-manifest sets `cli.job_token: true` the CLI sends
+other `/bin/flynn-*-api task` actions call the plugin's API, and so does every
+app action of a plugin without resources (`flynn scheduler:list`,
+`autoscale:set`, `github:connect`, `pipeline:promote`: the plugin's own CLI
+binary). For a plugin whose manifest sets `cli.job_token: true` the CLI sends
 `"plugin": {"plugin": "<plugin app>", "api": true}` and no release. The
 controller then:
 
 - runs the task on the user's app in the plugin app's current release, without
-  that release's env and in the user partition;
+  that release's env (even for a cluster admin, and whatever `release_env`
+  says) and in the user partition;
 - mints a token for that one job (`plugin:job` scope, one grant on the app,
-  30 minutes at most) and sets `FLYNN_PLUGIN_TOKEN`, `FLYNN_PLUGIN_URL`
+  30 minutes at most) that also records who started it: the user id, or that
+  a cluster admin did, and that user's fine permissions on the app. It sets
+  `FLYNN_PLUGIN_TOKEN`, `FLYNN_PLUGIN_URL`
   (`http://controller.discoverd/apps/<app id>/plugin-api`) and
   `FLYNN_PLUGIN_LEADER_URL` (`.../plugin-api-leader`) in the job env, and
   marks the job so its network allows it to resolve and open the controller
@@ -679,7 +686,10 @@ controller then:
   credential (the cluster key too), refuses the token once its job is down, and
   forwards the request to `http://<plugin app>.discoverd/<path>` with no
   controller key and an `X-Flynn-Caller` whose `plugin_job` names the app, its
-  owner account, the job and the plugin app id;
+  owner account, the job, the plugin app id and the starter (`user_id`,
+  `started_by_admin`), and whose one app grant is `plugin:job` plus the
+  starter's permissions on that app (so `caller.Can(appID, "app:scale:write")`
+  is the starter's own right);
 - serves `/apps/:id/plugin-api-leader/*path` the same way, forwarded to
   `http://leader.<plugin app>.discoverd/<path>`, for calls a plugin serves
   only on the discoverd leader of its API (kafka, clickhouse and mongodb
@@ -712,8 +722,15 @@ if err == nil && !pluginjob.Attached(controllerClient, job, "FLYNN_REDIS", name)
 
 Refuse a job caller on every route a tenant task does not need (provision,
 cluster-wide maintenance with `all`, admin routes), and check any app named in
-a body against `job.AppID`/`job.AppName`. Set `job_token` only once the
-plugin's API does this: a CLI sends job tokens to any plugin that declares it.
+a body against `job.AppID`/`job.AppName`. A plugin without resources accepts
+the job caller only for the app in the path when it is `job.AppID` (or its
+name), and checks the permission the route needs with the caller's grant
+(`caller.Can(job.AppID, perm)`). Set `job_token` only once the plugin's API
+does this: a CLI sends job tokens to any plugin that declares it.
+
+Account-wide actions (`scope: account`, such as `pipeline:list`) have no user
+app to run on, so they keep running on the plugin's own app with its key and
+need a cluster admin; a tenant is told to use the plugin's dashboard page.
 
 ## Production
 

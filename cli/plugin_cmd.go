@@ -334,7 +334,7 @@ func executePluginCLI(client controller.Client, spec *plugin.CLI, args *docopt.A
 	if action.Passthrough {
 		config.Args = append(config.Args, extra...)
 	}
-	config.ReleaseEnv = action.ReleaseEnv
+	config.ReleaseEnv = pluginJobReleaseEnv(config, action)
 	config.Data = action.Data
 	cleanup, err := pluginJobIO(config, action, args)
 	if err != nil {
@@ -580,6 +580,9 @@ func pluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CL
 		}
 		return ownedPluginJobConfig(client, spec, action, args)
 	}
+	if action != nil && !action.UsesSystemApp() && strings.TrimSpace(spec.ResourceEnv) == "" && spec.JobToken {
+		return appPluginJobConfig(client, spec, action, args)
+	}
 	if action == nil || action.UsesSystemApp() || strings.TrimSpace(spec.ResourceEnv) == "" || actionUsesResourceEnv(action) {
 		return legacyPluginJobConfig(client, spec, action, args)
 	}
@@ -629,6 +632,48 @@ func pluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CL
 	return &runConfig{
 		App:        appName,
 		Plugin:     req,
+		Env:        env,
+		Args:       jobArgs,
+		DisableLog: true,
+		Exit:       true,
+	}, nil
+}
+
+// appPluginJobConfig is an app command of a plugin without resources
+// (scheduler:list, autoscale:set, github:connect, pipeline:promote) whose API
+// takes plugin job tokens (NEW-89). It runs the plugin's CLI on the user's
+// app in the plugin's current image, with a token for that one job that the
+// controller mints. The plugin API applies the caller's own permissions on
+// that app. No release is read and no plugin key or env is copied.
+func appPluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args) (*runConfig, error) {
+	pluginApp := strings.TrimSpace(spec.App)
+	if pluginApp == "" {
+		return nil, fmt.Errorf("%s plugin CLI is missing the plugin app name", spec.Command)
+	}
+	appName, err := pluginCommandApp(client, "")
+	if err != nil {
+		return nil, err
+	}
+	in := plugin.Interp{App: map[string]string{}, AppName: appName}
+	jobArgs, err := plugin.InterpolateAll(action.Args, in)
+	if err != nil {
+		return nil, err
+	}
+	jobArgs = compactPluginArgs(jobArgs)
+	if action.Append != "" {
+		jobArgs = append(jobArgs, cliutil.List(args, action.Append)...)
+	}
+	env := make(map[string]string, len(action.Env))
+	for k, v := range action.Env {
+		s, err := plugin.Interpolate(v, in)
+		if err != nil {
+			return nil, err
+		}
+		env[k] = s
+	}
+	return &runConfig{
+		App:        appName,
+		Plugin:     &ct.PluginJobRequest{Plugin: pluginApp, API: true},
 		Env:        env,
 		Args:       jobArgs,
 		DisableLog: true,
@@ -755,6 +800,11 @@ func legacyPluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plu
 	}
 	appRelease, err := client.GetAppRelease(appName)
 	if err != nil {
+		if system && isForbidden(err) {
+			// An account or cluster command runs on the plugin's own app;
+			// there is no user app to give a job token for (NEW-89).
+			return nil, fmt.Errorf("%s runs on the %s plugin app, which needs a cluster admin login; use the plugin's dashboard page or ask an operator", pluginActionName(spec, action), appName)
+		}
 		if system {
 			return nil, fmt.Errorf("error getting app release: %s", err)
 		}
@@ -773,6 +823,9 @@ func legacyPluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plu
 
 	in, resourceRelease, err := pluginInterp(client, spec, appRelease, resources, resourceName)
 	if err != nil {
+		if strings.TrimSpace(spec.ResourceEnv) == "" && isForbidden(err) {
+			return nil, fmt.Errorf("%s reads the %s plugin release, which needs a cluster admin login: this plugin's API does not take plugin job tokens yet (no job_token in its manifest); ask an operator to update the plugin", pluginActionName(spec, action), spec.App)
+		}
 		return nil, err
 	}
 	in.AppName = appName
@@ -1179,7 +1232,7 @@ func pluginInterp(client appReleaseGetter, spec *plugin.CLI, appRelease *ct.Rele
 	instanceRelease, err := client.GetAppRelease(in.Resource)
 	if err != nil {
 		if spec.ResourceEnv == "" || !isReleaseMissing(err) {
-			return in, nil, fmt.Errorf("error getting %s release: %s", spec.Command, err)
+			return in, nil, fmt.Errorf("error getting %s release: %w", spec.Command, err)
 		}
 		instanceRelease = nil
 	}
@@ -1589,4 +1642,23 @@ func pluginJobIO(config *runConfig, action *plugin.CLIAction, args *docopt.Args)
 		}
 	}
 	return cleanup, nil
+}
+
+// pluginActionName is the colon form of an action (scheduler:list).
+func pluginActionName(spec *plugin.CLI, action *plugin.CLIAction) string {
+	if action == nil {
+		return spec.Command
+	}
+	return plugin.ColonName(spec.Command, action.Name)
+}
+
+// pluginJobReleaseEnv says whether the job asks for its release's env
+// (release_env). A plugin API job never does: its release is the plugin's,
+// whose env holds the plugin's CONTROLLER_KEY, and the job runs on a user's
+// app (NEW-89). It authenticates with its job token.
+func pluginJobReleaseEnv(config *runConfig, action *plugin.CLIAction) bool {
+	if action == nil || !action.ReleaseEnv {
+		return false
+	}
+	return config == nil || config.Plugin == nil || !config.Plugin.API
 }
