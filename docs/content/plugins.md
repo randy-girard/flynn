@@ -466,7 +466,9 @@ tool such as `redis-cli`, `psql` or a dump, the attached resource
 plugin's and attached to the app and runs the job in the resource's current
 release. The CLI does not read a system app's release for these, so a tenant
 can run them. An action whose templates read `${resource.ENV}` (an appliance
-key) still reads the resource release and needs an operator. Templates
+key) still reads the resource release and needs an operator; the bundled
+plugins have none left (`redis:restore` and `clickhouse:databases` moved to
+plugin API routes that use the appliance key server side, NEW-90). Templates
 allow `${app.ENV}`, `${resource}`, `${resource.ENV}`, and
 `${app.ENV|leader.${resource}.discoverd}`; env values are inserted once and not
 re-expanded.

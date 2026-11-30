@@ -217,7 +217,16 @@ flynn clickhouse:databases:info analytics
 flynn clickhouse:databases:destroy analytics
 ```
 
-Database DDL is executed by the instance admin API with `ON CLUSTER flynn`
+These commands call the clickhouse plugin API with a token for that one job
+(NEW-90); the plugin runs the DDL through the instance admin API with the
+instance's `APPLIANCE_KEY`, which the job never holds. An app user can run them
+on the app's own instance: list and info need `app:resources:read`, create and
+destroy `app:resources:write`; another app's instance is refused. With several
+instances, add the instance name
+(`flynn clickhouse:databases:create analytics clickhouse-harbor-48291`). The
+names `system`, `default` and `information_schema` are refused.
+
+Database DDL runs with `ON CLUSTER flynn`
 and the `Replicated` database engine so schema changes are applied
 consistently across replicas. The tenant user does not receive the `CLUSTER`
 grant. Create
@@ -271,10 +280,9 @@ or `--all`. A resource that is already current is reported as
 `already current` and left running. `flynn-host clickhouse:maintenance
 <name>|<list>|--all` does the same for any resource on the cluster.
 
-Both run `/bin/flynn-clickhouse-api task maintenance` in the plugin's current image with only the plugin's
-API key: the `flynn` form on your app (it reads the key from the `clickhouse-plugin`
-release, so it needs a cluster admin login), the `flynn-host` form on
-`clickhouse-plugin`. The task asks `leader.clickhouse-plugin.discoverd`, the only instance that
+Both run `/bin/flynn-clickhouse-api task maintenance` in the plugin's current image: the `flynn`
+form on your app with a token for that one job (it needs `app:resources:write` on
+the app), the `flynn-host` form on `clickhouse-plugin` with the plugin's API key. The task asks `leader.clickhouse-plugin.discoverd`, the only instance that
 starts maintenance. Set `MAINTENANCE_AUTO=true` on the plugin app to run
 maintenance when the plugin starts.
 

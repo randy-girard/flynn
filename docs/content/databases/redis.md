@@ -204,10 +204,12 @@ put back if the restored instance fails to start. `redis:dump` exits non-zero
 non-RDB file.
 
 `redis:dump`, `redis:cli`, `redis:info`, `redis:wait`, `redis:follow`,
-`redis:promote`, `redis:unfollow`, `redis:upgrade` and `redis:maintenance`
-work with the app owner's own login. `redis:restore` still needs a cluster
-admin: it posts to the instance's admin API with the instance's appliance key,
-which a tenant's job may not read or reach.
+`redis:promote`, `redis:unfollow`, `redis:upgrade`, `redis:maintenance` and
+`redis:restore` work with the app owner's own login. `redis:restore` streams the
+dump to the redis plugin API through the controller with a token for that one
+job and needs `app:resources:write` on the app (NEW-90); the plugin forwards it
+to the instance's admin API with the instance's appliance key, which the job
+never holds. Another app's instance is refused.
 
 ### External access
 
