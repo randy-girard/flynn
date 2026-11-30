@@ -172,12 +172,59 @@ func TestFlynnHasNoOtherCopies(t *testing.T) {
 		}
 		if strings.HasPrefix(f, filepath.Join("pkg", "appliancehttp")+string(filepath.Separator)) ||
 			strings.HasPrefix(f, filepath.Join("pkg", "datastoreguard")+string(filepath.Separator)) ||
-			strings.HasPrefix(f, filepath.Join("pkg", "pluginkit")+string(filepath.Separator)) {
+			strings.HasPrefix(f, filepath.Join("pkg", "pluginkit")+string(filepath.Separator)) ||
+			strings.HasPrefix(f, filepath.Join("pkg", "tenantbackup")+string(filepath.Separator)) {
 			continue
 		}
 		stray = append(stray, f)
 	}
 	if len(stray) != 0 {
 		t.Fatalf("copies of the shared datastore helpers outside their packages:\n%s", strings.Join(stray, "\n"))
+	}
+}
+
+// REF-BACKUP: the tenant backup core, its controller/blobstore client and
+// the schedule loop that moved into pkg/tenantbackup.
+func TestSharedHelperCopiesFindsTenantBackupCopies(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "backup.go", `package mongodb
+var ErrBackupLock = 1
+const BackupKeep = 7
+type BackupStatus struct{}
+type StatusStore interface{}
+func RunBackup() {}
+func BackupDueFor() {}
+func pruneBackups() {}
+`)
+	write(t, root, "cmd/flynn-mongodb-api/backup_client.go", `package main
+type httpStatus struct{}
+func newHTTPBlobs() {}
+`)
+	write(t, root, "cmd/flynn-mongodb-api/backup_schedule.go", `package main
+func planBackupPass() {}
+`)
+	got, err := SharedHelperCopies(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(got, "\n")
+	api := filepath.Join("cmd", "flynn-mongodb-api")
+	for _, want := range []string{
+		"backup.go:2: var ErrBackupLock",
+		"backup.go:3: const BackupKeep",
+		"backup.go:4: type BackupStatus",
+		"backup.go:5: type StatusStore",
+		"backup.go:6: func RunBackup",
+		"backup.go:7: func BackupDueFor",
+		"backup.go:8: func pruneBackups",
+		filepath.Join(api, "backup_client.go") + ": file name",
+		filepath.Join(api, "backup_client.go") + ":2: type httpStatus",
+		filepath.Join(api, "backup_client.go") + ":3: func newHTTPBlobs",
+		filepath.Join(api, "backup_schedule.go") + ": file name",
+		filepath.Join(api, "backup_schedule.go") + ":2: func planBackupPass",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in:\n%s", want, joined)
+		}
 	}
 }

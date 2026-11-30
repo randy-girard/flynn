@@ -18,8 +18,10 @@ import (
 // SharedHelperFiles are file names of helpers that moved into Flynn:
 // REF-APPLIANCE (the instance admin key helpers in pkg/appliancehttp and the
 // datastore delete guard in pkg/datastoreguard) and REF-PLUGINKIT (the
-// attached-env guard and the instance topology log in pkg/pluginkit).
-var SharedHelperFiles = []string{"adminauth.go", "keepdata.go", "envguard.go", "instance_log.go"}
+// attached-env guard and the instance topology log in pkg/pluginkit) and
+// REF-BACKUP (the tenant backup core, catalog/blobstore client and schedule
+// loop in pkg/tenantbackup).
+var SharedHelperFiles = []string{"adminauth.go", "keepdata.go", "envguard.go", "instance_log.go", "backup_client.go", "backup_schedule.go"}
 
 // SharedHelperFuncs are the top-level function names of those copies.
 var SharedHelperFuncs = []string{
@@ -42,13 +44,37 @@ var SharedHelperFuncs = []string{
 	"sendResourceSyslog", "runningRedisJob", "runningPostgresJob",
 	"runningMysqlJob", "runningMongoJob", "runningKafkaJob",
 	"runningClickHouseJob", "redisJob", "postgresJob", "mysqlJob",
+	// tenantbackup: core
+	"RunBackup", "RunRestore", "BackupMiss", "BackupDue", "BackupDueFor",
+	"BackupPhase", "NextBackupSlot", "BackupRetryDelay", "BackupTimestamp",
+	"ParseBackupTimestamp", "BackupOwnerSegment", "BackupObjectKey",
+	"FilterBackupDatabases", "DumpBackendAllowed", "BackupDestinationFromEnv",
+	"TimestampsToDelete", "AdmitBackups", "RunningFresh", "ListedTimestamp",
+	"RedactSecret", "putDatabase", "failBackup", "pruneBackups", "beatUntil",
+	// tenantbackup: catalog and blobstore client
+	"newHTTPStatus", "newHTTPBlobs", "backupHTTPClient", "blobKeyPath",
+	// tenantbackup: schedule
+	"planBackupPass", "resourceCreated",
 }
 
 // SharedHelperTypes are type names of those copies.
-var SharedHelperTypes = []string{"applianceAuthTransport", "ReleaseSource", "nameAdopter", "resourceLogTarget"}
+var SharedHelperTypes = []string{
+	"applianceAuthTransport", "ReleaseSource", "nameAdopter", "resourceLogTarget",
+	// tenantbackup
+	"BackupStatus", "BackupDump", "BackupTarget", "BackupInput", "BackupResult",
+	"BackupDestination", "BackupCandidate", "BlobStore", "StatusStore", "DumpClient",
+	"httpStatus", "httpBlobs", "backupStatusJSON", "backupDumpJSON",
+}
 
 // SharedHelperValues are const and var names of those copies.
-var SharedHelperValues = []string{"ApplianceKeyEnv", "ErrAttachedEnv", "logaggregatorSyslogAddrs", "syslogWrite"}
+var SharedHelperValues = []string{
+	"ApplianceKeyEnv", "ErrAttachedEnv", "logaggregatorSyslogAddrs", "syslogWrite",
+	// tenantbackup
+	"ErrBackupBusy", "ErrBackupBackend", "ErrBackupNotListed", "ErrBackupFollower",
+	"ErrBackupLock", "BackupInterval", "BackupGrace", "BackupKeep", "BackupHostCap",
+	"BackupTick", "BackupRunningStale", "BackupHeartbeatEvery", "BackupRetryMin",
+	"BackupRetryMax", "backupTransferTimeout", "errBackupStatusMissing",
+}
 
 // SharedHelperImports are imports only the shared helpers need, with the
 // helper to use instead: a key compare outside pkg/appliancehttp is a copy
