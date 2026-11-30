@@ -244,6 +244,13 @@ func (s *S) TestPluginAPIProxy(c *C) {
 	c.Assert(r.caller.Can(f.tenant.ID, "app:github:write"), Equals, false)
 	c.Assert(r.caller.UserID, Equals, "")
 
+	// NEW-89: scheduler:enable/disable send PATCH.
+	code, _ = s.pluginProxyReq(c, "PATCH", "/apps/"+f.tenant.ID+"/plugin-api/apps/shop/jobs/1", token, strings.NewReader(`{"enabled":false}`))
+	c.Assert(code, Equals, 201)
+	r = <-got
+	c.Assert(r.method, Equals, "PATCH")
+	c.Assert(r.body, Equals, `{"enabled":false}`)
+
 	// The app name resolves to the same app.
 	code, _ = s.pluginProxyReq(c, "GET", "/apps/"+f.tenant.Name+"/plugin-api/instances/x", token, nil)
 	c.Assert(code, Equals, 201)

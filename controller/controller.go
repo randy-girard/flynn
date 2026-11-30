@@ -559,7 +559,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.POST("/apps/:apps_id/jobs", authz.App(authz.PermAppJobsRun), httphelper.WrapHandler(api.appLookup(api.RunJob)))
 	// The plugin API proxy for plugin CLI jobs (NEW-44): only the per-job
 	// plugin token the controller minted for a job on this app.
-	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		rt.handle(m, "/apps/:apps_id/plugin-api/*path", authz.PluginJob(), httphelper.WrapHandler(api.appLookup(api.PluginAPIProxy)))
 		// The same proxy aimed at the plugin API's discoverd leader (NEW-88).
 		rt.handle(m, "/apps/:apps_id/plugin-api-leader/*path", authz.PluginJob(), httphelper.WrapHandler(api.appLookup(api.PluginAPILeaderProxy)))
