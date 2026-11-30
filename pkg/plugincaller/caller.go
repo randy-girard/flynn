@@ -88,6 +88,13 @@ type PluginJob struct {
 	JobID string `json:"job_id"`
 	// Plugin is the plugin app id the token was minted for.
 	Plugin string `json:"plugin"`
+	// UserID is the user who started the job, empty for the cluster key
+	// (NEW-89). The caller's AppGrants hold that user's permissions on AppID
+	// when the job started; a plugin that acts on another app for this user
+	// (pipeline:promote) must check that app itself.
+	UserID string `json:"user_id,omitempty"`
+	// StartedByAdmin is true when a cluster admin started the job.
+	StartedByAdmin bool `json:"started_by_admin,omitempty"`
 }
 
 // Can reports whether the caller holds perm (for example "app:github:write")

@@ -9,6 +9,7 @@ import (
 
 	. "github.com/flynn/go-check"
 	"github.com/randy-girard/flynn/controller/authorizer"
+	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/pluginjobtoken"
 	tu "github.com/randy-girard/flynn/controller/testutils"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -94,6 +95,31 @@ func (s *S) TestRunJobPluginAPITaskMintsAJobToken(c *C) {
 	c.Assert(claims.PluginAppID, Equals, f.plugin.ID)
 	c.Assert(claims.JobID, Equals, env["FLYNN_JOB_ID"])
 	c.Assert(tok.HasClusterAdmin(), Equals, false)
+	// NEW-89: the token names the starter's own permissions on this app,
+	// so the plugin can apply them; app:jobs:run does not imply scale.
+	c.Assert(claims.Starter.Admin, Equals, false)
+	c.Assert(claims.Starter.Permissions, DeepEquals, authz.ExpandedAppPermissions([]string{"app:jobs:run"}))
+}
+
+// NEW-89: a plugin API task runs in the plugin's release, whose env holds the
+// plugin's CONTROLLER_KEY. It never gets that env, not even for a cluster
+// admin: the job runs on a user's app.
+func (s *S) TestRunJobPluginAPITaskNeverGetsThePluginEnv(c *C) {
+	f := s.newPluginJobFixture(c)
+	rec := s.runJobWithToken(c, f.tenant, &authorizer.Token{ClusterKey: true}, &ct.NewJob{
+		Plugin:     &ct.PluginJobRequest{Plugin: f.plugin.Name, API: true},
+		Args:       []string{"/bin/scheduler-cli", "--app", f.tenant.Name, "list"},
+		ReleaseEnv: true,
+	})
+	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
+	env, _, _ := f.onlyHostJob(c)
+	c.Assert(env["CONTROLLER_KEY"], Equals, "")
+	tok, err := s.api.authorizer.AuthorizeToken(env[ct.PluginJobTokenEnv])
+	c.Assert(err, IsNil)
+	claims, ok := pluginjobtoken.Parse(tok)
+	c.Assert(ok, Equals, true)
+	c.Assert(claims.Starter.Admin, Equals, true)
+	c.Assert(claims.Starter.Permissions, DeepEquals, authz.ExpandedAppPermissions([]string{authz.PermAppAdmin}))
 }
 
 // A resource-image job (redis:cli, a dump) runs in the attached resource's
@@ -195,7 +221,8 @@ func (s *S) TestPluginAPIProxy(c *C) {
 
 	uuid := random.UUID()
 	jobID := cluster.GenerateJobID("host1", uuid)
-	token, _, err := pluginjobtoken.Mint(s.tokenSigner, f.tenant, f.plugin, jobID, time.Minute)
+	starter := pluginjobtoken.Starter{UserID: "user-1", Permissions: []string{"app:jobs:run", "app:scale:write"}}
+	token, _, err := pluginjobtoken.MintFor(s.tokenSigner, f.tenant, f.plugin, jobID, starter, time.Minute)
 	c.Assert(err, IsNil)
 
 	code, body := s.pluginProxyReq(c, "POST", "/apps/"+f.tenant.ID+"/plugin-api/instances/"+f.resource.Name+"/follow?x=1", token, strings.NewReader(`{"app":"shop"}`))
@@ -209,7 +236,12 @@ func (s *S) TestPluginAPIProxy(c *C) {
 	c.Assert(r.body, Equals, `{"app":"shop"}`)
 	c.Assert(r.caller.Admin, Equals, false)
 	c.Assert(r.caller.PluginJob, NotNil)
-	c.Assert(*r.caller.PluginJob, DeepEquals, plugincaller.PluginJob{AppID: f.tenant.ID, AppName: f.tenant.Name, JobID: jobID, Plugin: f.plugin.ID})
+	c.Assert(*r.caller.PluginJob, DeepEquals, plugincaller.PluginJob{AppID: f.tenant.ID, AppName: f.tenant.Name, JobID: jobID, Plugin: f.plugin.ID, UserID: "user-1"})
+	// NEW-89: the starter's permissions on this one app, next to plugin:job.
+	c.Assert(r.caller.AppGrants, DeepEquals, []plugincaller.AppGrant{{AppID: f.tenant.ID, Permissions: []string{"plugin:job", "app:jobs:run", "app:scale:write"}}})
+	c.Assert(r.caller.Can(f.tenant.ID, "app:scale:write"), Equals, true)
+	c.Assert(r.caller.Can(f.tenant.ID, "app:github:write"), Equals, false)
+	c.Assert(r.caller.UserID, Equals, "")
 
 	// The app name resolves to the same app.
 	code, _ = s.pluginProxyReq(c, "GET", "/apps/"+f.tenant.Name+"/plugin-api/instances/x", token, nil)

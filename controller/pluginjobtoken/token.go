@@ -34,7 +34,29 @@ type Claims struct {
 	AppID       string
 	PluginAppID string
 	JobID       string
+	// Starter is who started the job (NEW-89).
+	Starter Starter
 }
+
+// Starter is the caller who started a plugin job, as the controller saw it
+// then (NEW-89). The proxy passes it to the plugin in the signed caller
+// identity, so a plugin API applies that user's own permissions on the job's
+// app. It never becomes a controller grant: the token reaches only the proxy.
+type Starter struct {
+	// UserID is the user who ran the command, empty for the cluster key.
+	UserID string
+	// Admin is true when a cluster admin ran it.
+	Admin bool
+	// Permissions are the starter's fine app permissions on the job's app.
+	Permissions []string
+}
+
+// Starter claims ride in the token's scopes. They match no controller scope.
+const (
+	starterUserScope  = "plugin-job:user:"
+	starterAdminScope = "plugin-job:admin"
+	starterPermScope  = "plugin-job:perm:"
+)
 
 // ClampTTL bounds a requested lifetime to (0, MaxTTL]. Non-positive uses DefaultTTL.
 func ClampTTL(d time.Duration) time.Duration {
@@ -50,6 +72,12 @@ func ClampTTL(d time.Duration) time.Duration {
 // Mint signs a plugin-job token for one job on app that may call the API of
 // plugin through the controller. It returns the token and its expiry.
 func Mint(signer *tokensigner.Signer, app, plugin *ct.App, jobID string, ttl time.Duration) (string, time.Time, error) {
+	return MintFor(signer, app, plugin, jobID, Starter{}, ttl)
+}
+
+// MintFor is Mint for a job that starter started. Only app permissions are
+// kept from starter.Permissions.
+func MintFor(signer *tokensigner.Signer, app, plugin *ct.App, jobID string, starter Starter, ttl time.Duration) (string, time.Time, error) {
 	if signer == nil {
 		return "", time.Time{}, fmt.Errorf("ACCESS_TOKEN_SIGNING_KEY is required to mint a plugin job token")
 	}
@@ -64,11 +92,23 @@ func Mint(signer *tokensigner.Signer, app, plugin *ct.App, jobID string, ttl tim
 	}
 	now := time.Now()
 	exp := now.Add(ClampTTL(ttl))
+	scopes := []string{authz.ScopePluginJob}
+	if id := strings.TrimSpace(starter.UserID); id != "" {
+		scopes = append(scopes, starterUserScope+id)
+	}
+	if starter.Admin {
+		scopes = append(scopes, starterAdminScope)
+	}
+	for _, p := range starter.Permissions {
+		if authz.KnownAppPermission(p) {
+			scopes = append(scopes, starterPermScope+p)
+		}
+	}
 	tok, err := signer.Sign(&api.AccessToken{
 		UserEmail:  userPrefix + plugin.ID + "/" + jobID,
 		IssueTime:  timestamppb.New(now),
 		ExpireTime: timestamppb.New(exp),
-		Scopes:     []string{authz.ScopePluginJob},
+		Scopes:     scopes,
 		AppGrants:  []*api.AppGrant{{AppId: app.ID, Permissions: []string{authz.PermPluginJob}}},
 	})
 	return tok, exp, err
@@ -86,6 +126,18 @@ func Parse(tok *authorizer.Token) (Claims, bool) {
 		return Claims{}, false
 	}
 	c := Claims{PluginAppID: rest[:i], JobID: rest[i+1:]}
+	for _, s := range tok.Scopes {
+		switch {
+		case strings.HasPrefix(s, starterUserScope):
+			c.Starter.UserID = strings.TrimPrefix(s, starterUserScope)
+		case s == starterAdminScope:
+			c.Starter.Admin = true
+		case strings.HasPrefix(s, starterPermScope):
+			if p := strings.TrimPrefix(s, starterPermScope); authz.KnownAppPermission(p) {
+				c.Starter.Permissions = append(c.Starter.Permissions, p)
+			}
+		}
+	}
 	for _, g := range tok.AppGrants {
 		for _, p := range g.Permissions {
 			if p == authz.PermPluginJob && g.AppID != "" {

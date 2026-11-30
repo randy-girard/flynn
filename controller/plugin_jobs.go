@@ -75,10 +75,28 @@ func (c *controllerAPI) resolvePluginJob(app *ct.App, newJob *ct.NewJob, tok *au
 	if req.API && c.tokenSigner == nil {
 		return nil, nil, ct.ValidationError{Field: "plugin.api", Message: "ACCESS_TOKEN_SIGNING_KEY is not configured"}
 	}
-	if !tok.HasClusterAdmin() {
+	// A plugin API task runs the plugin's own release, whose env holds the
+	// plugin's CONTROLLER_KEY: it never gets that env, not even for a cluster
+	// admin, because the job runs on a user's app (NEW-89). It authenticates
+	// with its job token.
+	if req.API || !tok.HasClusterAdmin() {
 		newJob.ReleaseEnv = false
 	}
 	return release, pluginApp, nil
+}
+
+// pluginJobStarter is who starts a plugin job on app, for the job token
+// (NEW-89): a cluster admin, or a user and the fine permissions that user's
+// token holds on app.
+func pluginJobStarter(tok *authorizer.Token, app *ct.App) pluginjobtoken.Starter {
+	if tok.HasClusterAdmin() {
+		return pluginjobtoken.Starter{Admin: true, Permissions: authz.ExpandedAppPermissions([]string{authz.PermAppAdmin})}
+	}
+	st := pluginjobtoken.Starter{Permissions: authz.ExpandedAppPermissions(authz.GrantFor(tok, app.ID))}
+	if authz.UserBound(tok) {
+		st.UserID = tok.UserID
+	}
+	return st
 }
 
 // pluginResourceAttached reports whether resApp is an instance of pluginApp
@@ -210,14 +228,20 @@ func (c *controllerAPI) pluginAPIProxy(ctx context.Context, w http.ResponseWrite
 		}
 	}
 	key := c.pluginCallerKey()
+	// NEW-89: the grant on this app also carries the permissions the job's
+	// starter held on it, so a plugin API applies that user's own rights
+	// (caller.Can). They name this app only.
+	perms := append([]string{authz.PermPluginJob}, claims.Starter.Permissions...)
 	caller := plugincaller.Caller{
-		AppGrants: []plugincaller.AppGrant{{AppID: app.ID, Permissions: []string{authz.PermPluginJob}}},
+		AppGrants: []plugincaller.AppGrant{{AppID: app.ID, Permissions: perms}},
 		PluginJob: &plugincaller.PluginJob{
-			AppID:        app.ID,
-			AppName:      app.Name,
-			OwnerAccount: app.OwnerAccount,
-			JobID:        claims.JobID,
-			Plugin:       pluginApp.ID,
+			AppID:          app.ID,
+			AppName:        app.Name,
+			OwnerAccount:   app.OwnerAccount,
+			JobID:          claims.JobID,
+			Plugin:         pluginApp.ID,
+			UserID:         claims.Starter.UserID,
+			StartedByAdmin: claims.Starter.Admin,
 		},
 	}
 	v, err := plugincaller.Sign(key, caller, out.Method, uri, time.Now())

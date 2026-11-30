@@ -350,7 +350,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	if pluginApp != nil && newJob.Plugin.API {
 		// A plugin API task gets a token for this one job, and may open
 		// the controller, which proxies its calls to the plugin.
-		token, _, err := pluginjobtoken.Mint(c.tokenSigner, app, pluginApp, id, 0)
+		token, _, err := pluginjobtoken.MintFor(c.tokenSigner, app, pluginApp, id, pluginJobStarter(authz.TokenFromContext(ctx), app), 0)
 		if err != nil {
 			respondWithError(w, err)
 			return

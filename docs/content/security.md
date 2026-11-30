@@ -245,17 +245,31 @@ A task that calls the plugin API (`/bin/flynn-*-api task ...` and owned
 actions, for a plugin that sets `cli.job_token`) gets no shared key. The
 controller mints a token for that one job when it creates it: scope
 `plugin:job`, one grant on the app, no user id (it is never expanded into an
-account), 30 minutes at most, and refused as soon as the job is down. The
+account), 30 minutes at most, and refused as soon as the job is down. It also
+records who started the job: the user id (or that a cluster admin did) and
+that user's fine permissions on this one app at that moment. Those never
+become controller grants; the proxy passes them to the plugin. The
 token reaches only `/apps/<its app>/plugin-api/...` (and
 `/plugin-api-leader/...`, the same proxy aimed at the plugin API's discoverd
 leader), which forwards to the
 plugin with a signed caller identity naming the app and the job and no
-controller key; the plugin acts only on resources attached to that app. On the
+controller key; the plugin acts only on resources attached to that app, and a
+plugin without resources (scheduler, autoscale, github, `pipeline:promote`)
+only on that app, with the starter's own permissions on it (an app grant of
+`plugin:job` plus those permissions; `pipeline:promote` also checks each
+target app against the starter, see the pipeline plugin). On the
 network the job is a user job that may also resolve `controller.discoverd`
 and open the controller over TCP; the plugin APIs, the blobstore and the other
-system services stay dropped. A plugin that does not set `job_token` keeps the
-operator path for its API tasks (the CLI reads the plugin release and copies
-its key), which a tenant's credential cannot do.
+system services stay dropped. A plugin API task never gets its release's env,
+not even for a cluster admin: that release is the plugin app's, whose env holds
+the plugin's `CONTROLLER_KEY`, and the job runs on a user's app. A plugin that
+does not set `job_token` keeps the operator path for its API tasks (the CLI
+reads the plugin release and copies its key and, with `release_env`, its whole
+env into a job on the user's app), which a tenant's credential cannot do; the
+CLI then says so. Account-wide plugin commands (`pipeline:list`,
+`pipeline:create`) have no user app to run on: they run on the plugin's own
+app and stay cluster-admin commands; a tenant uses the plugin's dashboard
+page.
 
 ## Browser login (OAuth authorize)
 
