@@ -1,0 +1,883 @@
+// Package tenantbackup is the scheduled tenant backup core the datastore
+// plugins (postgres, mongodb, kafka, clickhouse) used to copy into their own
+// repos (REF-BACKUP): the daily schedule with its per-resource phase and
+// failure backoff, the per-host admission cap, the blobstore object keys,
+// RunBackup/RunRestore over the controller catalog (/tenant-backups) and
+// retention. What differs between engines is the Policy (which names are
+// backup segments) and the DumpClient (how one segment is dumped and
+// restored). Plugins pin Flynn and import it; pkg/plugincheck fails a
+// plugin's unit tests when a copy comes back.
+package tenantbackup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	// Interval is the steady gap between successful dumps of one resource.
+	Interval = 24 * time.Hour
+	// Grace is how long past Interval a success still counts. A miss is
+	// strictly older than Interval+Grace.
+	Grace = time.Hour
+	// Keep is how many successful timestamps one resource retains.
+	Keep = 7
+	// HostCap is how many dumps may run at once on one host.
+	HostCap = 1
+	// Tick is how often the leader looks for due resources. There is no cron.
+	Tick = time.Minute
+	// RunningStale is how long a running attempt may go without a heartbeat
+	// before another attempt may take the lock.
+	RunningStale = 2 * time.Minute
+	// HeartbeatEvery is how often a live dump refreshes that lock.
+	HeartbeatEvery = 30 * time.Second
+	// RetryMin and RetryMax bound the wait after a failed attempt.
+	RetryMin = 5 * time.Minute
+	RetryMax = 6 * time.Hour
+)
+
+var (
+	ErrBusy      = errors.New("a backup is already running for this database")
+	ErrBackend   = errors.New("backups are unavailable while the cluster blobstore is not object storage; an administrator has to configure object storage")
+	ErrNotListed = errors.New("that timestamp is not a backup of this database")
+	ErrFollower  = errors.New("backups run on the primary")
+	ErrLock      = errors.New("backup lock lost")
+)
+
+// Policy is what differs between engines: which names a dump may store as
+// an object key segment.
+type Policy interface {
+	// ValidName reports whether name may be an object key segment.
+	ValidName(name string) error
+	// IgnoreName drops a system name (a catalog, templates, internal topics)
+	// without reporting it as skipped.
+	IgnoreName(name string) bool
+}
+
+// PolicyFuncs adapts two functions to a Policy. A nil Ignore ignores nothing.
+type PolicyFuncs struct {
+	Valid  func(string) error
+	Ignore func(string) bool
+}
+
+func (p PolicyFuncs) ValidName(name string) error {
+	if p.Valid == nil {
+		return fmt.Errorf("backup name policy is not configured")
+	}
+	return p.Valid(name)
+}
+
+func (p PolicyFuncs) IgnoreName(name string) bool {
+	return p.Ignore != nil && p.Ignore(name)
+}
+
+// IdentPolicy accepts identifiers: ASCII letters, digits and underscores
+// (and hyphens when Hyphen is set), not starting with a digit or a hyphen.
+// Reserved names (case-insensitive) and names with a reserved prefix are
+// system names: they are ignored by FilterNames and refused as segments.
+type IdentPolicy struct {
+	Hyphen           bool
+	Reserved         []string
+	ReservedPrefixes []string
+}
+
+func (p IdentPolicy) ValidName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("database name is required")
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || p.Hyphen && c == '-' {
+			continue
+		}
+		if p.Hyphen {
+			return fmt.Errorf("database name must be letters, digits, underscores, and hyphens")
+		}
+		return fmt.Errorf("database name must be letters, digits, and underscores")
+	}
+	if name[0] >= '0' && name[0] <= '9' || name[0] == '-' {
+		if p.Hyphen {
+			return fmt.Errorf("database name cannot start with a digit or a hyphen")
+		}
+		return fmt.Errorf("database name cannot start with a digit")
+	}
+	if p.IgnoreName(name) {
+		return fmt.Errorf("%s is a reserved name", name)
+	}
+	return nil
+}
+
+func (p IdentPolicy) IgnoreName(name string) bool {
+	name = strings.TrimSpace(name)
+	for _, r := range p.Reserved {
+		if strings.EqualFold(name, r) {
+			return true
+		}
+	}
+	for _, pre := range p.ReservedPrefixes {
+		if strings.HasPrefix(name, pre) {
+			return true
+		}
+	}
+	return false
+}
+
+// Destination is the blobstore the cluster already uses. Secrets are not
+// copied onto it.
+type Destination struct {
+	Backend   string `json:"backend"`
+	Bucket    string `json:"bucket,omitempty"`
+	Container string `json:"container,omitempty"`
+	Region    string `json:"region,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	Allowed   bool   `json:"allowed"`
+}
+
+// Target is one primary. ResourceID is the controller resource id. ConnURL
+// is used only inside this process. It is not a job argument.
+type Target struct {
+	ResourceID   string
+	OwnerAccount string
+	App          string
+	Role         string
+	HostID       string
+	ConnURL      string
+}
+
+// Status is the latest attempt for one resource. LastSuccessAt stays put
+// when a later attempt fails.
+type Status struct {
+	ResourceID           string    `json:"resource_id"`
+	AttemptState         string    `json:"attempt_state,omitempty"`
+	AttemptStartedAt     time.Time `json:"attempt_started_at,omitempty"`
+	AttemptFinishedAt    time.Time `json:"attempt_finished_at,omitempty"`
+	AttemptError         string    `json:"attempt_error,omitempty"`
+	AttemptTimestamp     string    `json:"attempt_timestamp,omitempty"`
+	HeartbeatAt          time.Time `json:"heartbeat_at,omitempty"`
+	LastSuccessAt        time.Time `json:"last_success_at,omitempty"`
+	LastSuccessTimestamp string    `json:"last_success_timestamp,omitempty"`
+}
+
+// Dump is one catalogued timestamp, with the segments (databases) in it.
+type Dump struct {
+	Timestamp string   `json:"timestamp"`
+	Databases []string `json:"databases"`
+}
+
+// Result is a finished successful dump.
+type Result struct {
+	Timestamp      string
+	Databases      []string
+	Skipped        []string
+	RetentionError error
+}
+
+// BlobStore is the platform blobstore. Keys come from ObjectKey.
+type BlobStore interface {
+	Put(ctx context.Context, key string, body io.Reader) error
+	Head(ctx context.Context, key string) (int64, error)
+	Get(ctx context.Context, key string) (io.ReadCloser, error)
+	Delete(ctx context.Context, key string) error
+}
+
+// StatusStore is the controller catalog. Dump bytes are not stored here.
+type StatusStore interface {
+	Begin(resourceID, timestamp string, now time.Time) (Status, bool, error)
+	Heartbeat(resourceID, timestamp string, now time.Time) error
+	Finish(resourceID, timestamp, state, errMsg string, databases []string, now time.Time) error
+	Fail(resourceID, errMsg string, now time.Time) error
+	Get(resourceID string) (Status, error)
+	ListDumps(resourceID string) ([]Dump, error)
+	DeleteDump(resourceID, timestamp string) error
+}
+
+// DumpClient dumps and restores one segment. Implementations must not put a
+// password on a process argument list.
+type DumpClient interface {
+	ListDatabases(ctx context.Context, connURL string) ([]string, error)
+	DumpDatabase(ctx context.Context, connURL, database string, w io.Writer) error
+	RestoreDatabase(ctx context.Context, connURL, database string, r io.Reader) error
+}
+
+// Input is one backup or restore, or the refusal to start one.
+type Input struct {
+	Target      Target
+	Now         time.Time
+	Destination Destination
+	Policy      Policy
+	Blobs       BlobStore
+	Status      StatusStore
+	Dump        DumpClient
+	// Prepare, when set, runs after the lock is taken and before anything
+	// is listed or dumped (a snapshot, credentials). Its error is recorded
+	// as a failed attempt, so the schedule backs off instead of retrying it
+	// on every tick.
+	Prepare func(ctx context.Context) error
+}
+
+// Candidate is one resource the scheduler may admit.
+type Candidate struct {
+	ResourceID string
+	HostID     string
+	Due        bool
+	Running    bool
+}
+
+// Miss is true when there is no success, or the last success is strictly
+// older than 24h plus grace. Tenancy does not change this.
+func Miss(lastSuccess, now time.Time) bool {
+	if lastSuccess.IsZero() {
+		return true
+	}
+	return now.UTC().Sub(lastSuccess.UTC()) > Interval+Grace
+}
+
+// Due is true for a first dump, for the daily phase slot, and for a catch-up
+// once the last success is older than 24h plus grace. The slot is the first
+// phase boundary at or after last+24h-grace, so a dump that finished up to
+// one grace period late still has its next run due on the next day's slot
+// and the phase holds instead of sliding into catch-up.
+func Due(lastSuccess, now time.Time, resourceID string) bool {
+	now = now.UTC()
+	if lastSuccess.IsZero() {
+		return true
+	}
+	last := lastSuccess.UTC()
+	if now.Sub(last) > Interval+Grace {
+		return true
+	}
+	slot := NextSlot(last.Add(Interval-Grace), resourceID)
+	return !now.Before(slot)
+}
+
+// Phase is hash(resource id) mod 24h. Resources do not share midnight.
+func Phase(resourceID string) time.Duration {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(resourceID))
+	return time.Duration(h.Sum64() % uint64(Interval))
+}
+
+// NextSlot is the next phase boundary at or after earliest.
+func NextSlot(earliest time.Time, resourceID string) time.Time {
+	earliest = earliest.UTC()
+	phase := Phase(resourceID)
+	epoch := time.Unix(0, 0).UTC()
+	delta := earliest.Sub(epoch) - phase
+	var n int64
+	if delta > 0 {
+		n = int64(delta / Interval)
+		if delta%Interval != 0 {
+			n++
+		}
+	}
+	slot := epoch.Add(phase + time.Duration(n)*Interval)
+	if slot.Before(earliest) {
+		slot = slot.Add(Interval)
+	}
+	return slot
+}
+
+// Timestamp is the object path segment for t. It sorts in time order.
+func Timestamp(t time.Time) string {
+	if t.IsZero() {
+		t = time.Now()
+	}
+	return t.UTC().Format("20060102T150405Z")
+}
+
+// ParseTimestamp accepts only the form Timestamp writes.
+func ParseTimestamp(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	t, err := time.Parse("20060102T150405Z", s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid backup timestamp")
+	}
+	if t.UTC().Format("20060102T150405Z") != s {
+		return time.Time{}, fmt.Errorf("invalid backup timestamp")
+	}
+	return t.UTC(), nil
+}
+
+// OwnerSegment is the first path segment under backups/. An empty
+// owner_account is cluster, the same shared bucket the rest of the
+// controller uses for an unset owner.
+func OwnerSegment(owner string) (string, error) {
+	return segment(owner, "cluster")
+}
+
+func segment(raw, emptyLabel string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		s = emptyLabel
+	}
+	if s == "" || strings.Contains(s, "/") || strings.Contains(s, "\\") || strings.Contains(s, "..") || s == "." {
+		return "", fmt.Errorf("invalid backup path segment")
+	}
+	return s, nil
+}
+
+// ObjectKey is backups/<owner>/<resource UUID>/<timestamp>/<name>. Each
+// object is one segment. Two resources do not share one. name must pass the
+// policy and is never a path.
+func ObjectKey(p Policy, owner, resourceID, timestamp, name string) (string, error) {
+	if p == nil {
+		return "", fmt.Errorf("backup name policy is not configured")
+	}
+	ownerSeg, err := OwnerSegment(owner)
+	if err != nil {
+		return "", err
+	}
+	resSeg, err := segment(resourceID, "")
+	if err != nil {
+		return "", err
+	}
+	if _, err := ParseTimestamp(timestamp); err != nil {
+		return "", err
+	}
+	if err := p.ValidName(name); err != nil {
+		return "", err
+	}
+	if _, err := segment(name, ""); err != nil {
+		return "", err
+	}
+	return "backups/" + ownerSeg + "/" + resSeg + "/" + timestamp + "/" + name, nil
+}
+
+// FilterNames drops names the policy ignores. A name the policy does not
+// accept is returned in skipped so one odd name does not abort the dump of
+// the rest.
+func FilterNames(p Policy, names []string) ([]string, []string) {
+	seen := map[string]bool{}
+	var out, skipped []string
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if p != nil && p.IgnoreName(n) {
+			continue
+		}
+		if p == nil || p.ValidName(n) != nil {
+			if !seen[n] {
+				seen[n] = true
+				skipped = append(skipped, n)
+			}
+			continue
+		}
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	sort.Strings(skipped)
+	return out, skipped
+}
+
+// RetryDelay is how long to wait after a failed attempt. It is the time the
+// resource has been failing, clamped to [RetryMin, RetryMax], so each retry
+// waits about twice as long as the one before. Failing starts when the
+// success window opened, or at created when nothing ever succeeded.
+func RetryDelay(st Status, created time.Time) time.Duration {
+	since := created
+	if !st.LastSuccessAt.IsZero() {
+		since = st.LastSuccessAt.Add(Interval - Grace)
+	}
+	if since.IsZero() || st.AttemptFinishedAt.IsZero() {
+		return RetryMin
+	}
+	gap := st.AttemptFinishedAt.Sub(since)
+	if gap < RetryMin {
+		return RetryMin
+	}
+	if gap > RetryMax {
+		return RetryMax
+	}
+	return gap
+}
+
+// DueFor is Due plus backoff after a failed attempt, measured from
+// AttemptFinishedAt. A failure older than the last success, or any attempt
+// that did not fail, does not delay the next dump.
+func DueFor(st Status, now time.Time, resourceID string, created time.Time) bool {
+	if !Due(st.LastSuccessAt, now, resourceID) {
+		return false
+	}
+	if st.AttemptState != "failed" || st.AttemptFinishedAt.IsZero() {
+		return true
+	}
+	if !st.LastSuccessAt.IsZero() && !st.AttemptFinishedAt.After(st.LastSuccessAt) {
+		return true
+	}
+	return !now.UTC().Before(st.AttemptFinishedAt.UTC().Add(RetryDelay(st, created)))
+}
+
+// DumpBackendAllowed is false for an empty default, the name postgres, or a
+// parsed type that is missing or postgres. Tenancy is not the switch.
+func DumpBackendAllowed(defaultName, backendType string) bool {
+	name := strings.TrimSpace(defaultName)
+	typ := strings.TrimSpace(backendType)
+	if name == "" || strings.EqualFold(name, "postgres") {
+		return false
+	}
+	if typ == "" || strings.EqualFold(typ, "postgres") {
+		return false
+	}
+	return true
+}
+
+// DestinationFromEnv reads DEFAULT_BACKEND and that backend's non-secret
+// fields. A postgres or unset default is not allowed, in either tenancy mode.
+func DestinationFromEnv(env map[string]string) Destination {
+	name := strings.TrimSpace(env["DEFAULT_BACKEND"])
+	if name == "" {
+		name = "postgres"
+	}
+	info := parseBackendTokens(env["BACKEND_"+strings.ToUpper(name)])
+	typ := strings.TrimSpace(info["backend"])
+	if strings.EqualFold(name, "postgres") {
+		typ = "postgres"
+	}
+	dest := Destination{
+		Backend: typ,
+		Allowed: DumpBackendAllowed(name, typ),
+	}
+	if !dest.Allowed {
+		if dest.Backend == "" {
+			dest.Backend = "postgres"
+		}
+		return dest
+	}
+	dest.Bucket = info["bucket"]
+	dest.Container = info["container"]
+	dest.Region = info["region"]
+	dest.Endpoint = publicEndpoint(info["endpoint"])
+	return dest
+}
+
+func parseBackendTokens(raw string) map[string]string {
+	out := map[string]string{}
+	for _, token := range strings.Fields(raw) {
+		kv := strings.SplitN(token, "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(kv[0]))
+		switch k {
+		case "secret_access_key", "account_key", "key", "access_key_id":
+			continue
+		}
+		out[k] = kv[1]
+	}
+	return out
+}
+
+func publicEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	u.User = nil
+	return u.String()
+}
+
+// TimestampsToDelete returns timestamps past the newest keep, plus any
+// timestamp that is not in the compact UTC form.
+func TimestampsToDelete(stamps []string, keep int) []string {
+	if keep < 0 {
+		keep = 0
+	}
+	type item struct {
+		raw string
+		at  time.Time
+	}
+	var ok []item
+	var drop []string
+	seen := map[string]bool{}
+	for _, s := range stamps {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		t, err := ParseTimestamp(s)
+		if err != nil {
+			drop = append(drop, s)
+			continue
+		}
+		ok = append(ok, item{raw: s, at: t})
+	}
+	sort.Slice(ok, func(i, j int) bool {
+		if ok[i].at.Equal(ok[j].at) {
+			return ok[i].raw > ok[j].raw
+		}
+		return ok[i].at.After(ok[j].at)
+	})
+	if len(ok) > keep {
+		for _, it := range ok[keep:] {
+			drop = append(drop, it.raw)
+		}
+	}
+	return drop
+}
+
+// Admit returns due resource ids, at most cap per host, in resource id
+// order. A running attempt on a host uses one of the slots.
+func Admit(in []Candidate, cap int) []string {
+	if cap < 1 {
+		cap = 1
+	}
+	running := map[string]int{}
+	var due []Candidate
+	for _, c := range in {
+		if c.Running {
+			running[c.HostID]++
+		}
+		if c.Due && !c.Running && c.ResourceID != "" {
+			due = append(due, c)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool { return due[i].ResourceID < due[j].ResourceID })
+	admitted := map[string]int{}
+	var out []string
+	for _, c := range due {
+		if running[c.HostID]+admitted[c.HostID] >= cap {
+			continue
+		}
+		admitted[c.HostID]++
+		out = append(out, c.ResourceID)
+	}
+	return out
+}
+
+// PrimaryRole reports whether a stored role is a backup source. Followers
+// and deposed primaries are not.
+func PrimaryRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "follower", "deposed":
+		return false
+	default:
+		return true
+	}
+}
+
+// RedactSecret removes secret from msg. An empty secret leaves msg as it is.
+func RedactSecret(msg, secret string) string {
+	if secret == "" || msg == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, secret, "[redacted]")
+}
+
+// ListedTimestamp reports whether timestamp is one of the catalog dumps.
+func ListedTimestamp(dumps []Dump, timestamp string) bool {
+	timestamp = strings.TrimSpace(timestamp)
+	if timestamp == "" {
+		return false
+	}
+	for _, d := range dumps {
+		if d.Timestamp == timestamp && len(d.Databases) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// RunningFresh reports whether a running attempt still holds the lock.
+func RunningFresh(st Status, now time.Time) bool {
+	if st.AttemptState != "running" {
+		return false
+	}
+	if st.HeartbeatAt.IsZero() {
+		return false
+	}
+	return now.UTC().Sub(st.HeartbeatAt.UTC()) <= RunningStale
+}
+
+func (in Input) now() time.Time {
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return now
+}
+
+// RunBackup dumps every segment of a primary into the blobstore and records
+// the timestamp. A postgres blobstore records a failure and does not Put. A
+// partial timestamp is deleted and is not catalogued.
+func RunBackup(ctx context.Context, in Input) (Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !PrimaryRole(in.Target.Role) {
+		return Result{}, ErrFollower
+	}
+	if in.Status == nil || in.Dump == nil || in.Policy == nil {
+		return Result{}, fmt.Errorf("backup is not configured")
+	}
+	now := in.now()
+	if !in.Destination.Allowed {
+		_ = in.Status.Fail(in.Target.ResourceID, ErrBackend.Error(), now)
+		return Result{}, ErrBackend
+	}
+	if in.Blobs == nil {
+		return Result{}, fmt.Errorf("backup is not configured")
+	}
+	ts := Timestamp(now)
+	if _, started, err := in.Status.Begin(in.Target.ResourceID, ts, now); err != nil {
+		return Result{}, err
+	} else if !started {
+		return Result{}, ErrBusy
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	beatErr := make(chan error, 1)
+	go beatUntil(ctx, in.Status, in.Target.ResourceID, ts, beatErr)
+	if in.Prepare != nil {
+		if err := in.Prepare(ctx); err != nil {
+			return failBackup(in, ts, nil, err)
+		}
+	}
+	names, err := in.Dump.ListDatabases(ctx, in.Target.ConnURL)
+	if err != nil {
+		return failBackup(in, ts, nil, err)
+	}
+	names, skipped := FilterNames(in.Policy, names)
+	if len(names) == 0 {
+		return failBackup(in, ts, nil, fmt.Errorf("no databases to back up"))
+	}
+	var written []string
+	for _, db := range names {
+		select {
+		case <-ctx.Done():
+			return failBackup(in, ts, written, ctx.Err())
+		case err := <-beatErr:
+			return failBackup(in, ts, written, err)
+		default:
+		}
+		key, err := ObjectKey(in.Policy, in.Target.OwnerAccount, in.Target.ResourceID, ts, db)
+		if err != nil {
+			return failBackup(in, ts, written, err)
+		}
+		if err := putDatabase(ctx, in, key, db); err != nil {
+			return failBackup(in, ts, append(written, key), err)
+		}
+		size, err := in.Blobs.Head(ctx, key)
+		if err != nil {
+			return failBackup(in, ts, append(written, key), err)
+		}
+		if size <= 0 {
+			return failBackup(in, ts, append(written, key), fmt.Errorf("backup object %s is empty", db))
+		}
+		written = append(written, key)
+	}
+	if err := in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, now); err != nil {
+		return failBackup(in, ts, written, err)
+	}
+	result := Result{Timestamp: ts, Databases: names, Skipped: skipped}
+	result.RetentionError = prune(ctx, in, ts)
+	return result, nil
+}
+
+func beatUntil(ctx context.Context, status StatusStore, resourceID, timestamp string, errCh chan error) {
+	t := time.NewTicker(HeartbeatEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			if err := status.Heartbeat(resourceID, timestamp, now.UTC()); err != nil {
+				select {
+				case errCh <- err:
+				default:
+				}
+				return
+			}
+		}
+	}
+}
+
+func putDatabase(ctx context.Context, in Input, key, database string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pr, pw := io.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		err := in.Dump.DumpDatabase(ctx, in.Target.ConnURL, database, pw)
+		_ = pw.CloseWithError(err)
+		errCh <- err
+	}()
+	putErr := in.Blobs.Put(ctx, key, pr)
+	if putErr != nil {
+		// Put may have stopped reading. Unblock the dump's writes and cancel
+		// its context, or <-errCh below waits on it forever.
+		_ = pr.CloseWithError(putErr)
+		cancel()
+	}
+	dumpErr := <-errCh
+	_ = pr.Close()
+	if putErr != nil {
+		return putErr
+	}
+	return dumpErr
+}
+
+func failBackup(in Input, ts string, keys []string, cause error) (Result, error) {
+	for _, key := range keys {
+		_ = in.Blobs.Delete(context.Background(), key)
+	}
+	_ = in.Status.Finish(in.Target.ResourceID, ts, "failed", cause.Error(), nil, in.now())
+	return Result{}, cause
+}
+
+// deleteTimestamp deletes the objects of one catalogued timestamp, then its
+// catalog row. The row stays when an object delete fails, so the next prune
+// (or DeleteAll) retries it instead of orphaning the object.
+func deleteTimestamp(ctx context.Context, in Input, d Dump) error {
+	var errs []string
+	for _, db := range d.Databases {
+		key, err := ObjectKey(in.Policy, in.Target.OwnerAccount, in.Target.ResourceID, d.Timestamp, db)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		if err := in.Blobs.Delete(ctx, key); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s: %s", d.Timestamp, strings.Join(errs, "; "))
+	}
+	if err := in.Status.DeleteDump(in.Target.ResourceID, d.Timestamp); err != nil {
+		return fmt.Errorf("%s: %w", d.Timestamp, err)
+	}
+	return nil
+}
+
+func groupDumps(dumps []Dump) ([]string, map[string]Dump) {
+	var stamps []string
+	byStamp := map[string]Dump{}
+	for _, d := range dumps {
+		cur, ok := byStamp[d.Timestamp]
+		if !ok {
+			stamps = append(stamps, d.Timestamp)
+			cur.Timestamp = d.Timestamp
+		}
+		cur.Databases = append(cur.Databases, d.Databases...)
+		byStamp[d.Timestamp] = cur
+	}
+	return stamps, byStamp
+}
+
+func prune(ctx context.Context, in Input, keepTimestamp string) error {
+	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
+	if err != nil {
+		return err
+	}
+	stamps, byStamp := groupDumps(dumps)
+	var errs []string
+	for _, ts := range TimestampsToDelete(stamps, Keep) {
+		if ts == keepTimestamp {
+			continue
+		}
+		if err := deleteTimestamp(ctx, in, byStamp[ts]); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("prune backups: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// DeleteAll deletes every catalogued object of in.Target and its catalog
+// rows. Deprovision calls it before the controller removes the resource
+// (which drops the catalog rows by cascade), so no archive outlives its
+// resource. A timestamp whose object delete fails keeps its row and the
+// error is returned.
+func DeleteAll(ctx context.Context, in Input) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if in.Status == nil || in.Blobs == nil || in.Policy == nil {
+		return fmt.Errorf("backup is not configured")
+	}
+	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
+	if err != nil {
+		return err
+	}
+	stamps, byStamp := groupDumps(dumps)
+	var errs []string
+	for _, ts := range stamps {
+		if err := deleteTimestamp(ctx, in, byStamp[ts]); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("delete backups: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// RunRestore copies a catalogued timestamp back into the same primary.
+// timestamp must be one ListDumps returned. A raw object id or path is not
+// accepted.
+func RunRestore(ctx context.Context, in Input, timestamp string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !PrimaryRole(in.Target.Role) {
+		return ErrFollower
+	}
+	if in.Status == nil || in.Blobs == nil || in.Dump == nil || in.Policy == nil {
+		return fmt.Errorf("backup is not configured")
+	}
+	timestamp = strings.TrimSpace(timestamp)
+	if _, err := ParseTimestamp(timestamp); err != nil {
+		return ErrNotListed
+	}
+	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
+	if err != nil {
+		return err
+	}
+	var databases []string
+	for _, d := range dumps {
+		if d.Timestamp == timestamp {
+			databases = append(databases, d.Databases...)
+		}
+	}
+	if len(databases) == 0 {
+		return ErrNotListed
+	}
+	sort.Strings(databases)
+	for _, db := range databases {
+		key, err := ObjectKey(in.Policy, in.Target.OwnerAccount, in.Target.ResourceID, timestamp, db)
+		if err != nil {
+			return err
+		}
+		body, err := in.Blobs.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		err = in.Dump.RestoreDatabase(ctx, in.Target.ConnURL, db, body)
+		_ = body.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

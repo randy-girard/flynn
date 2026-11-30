@@ -1,0 +1,223 @@
+// Package tenantbackuptest holds in-memory tenantbackup stores for plugin
+// tests.
+package tenantbackuptest
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/randy-girard/flynn/pkg/tenantbackup"
+)
+
+// Blobs is an in-memory BlobStore.
+type Blobs struct {
+	mu      sync.Mutex
+	Objects map[string][]byte
+}
+
+func NewBlobs() *Blobs { return &Blobs{Objects: map[string][]byte{}} }
+
+func (b *Blobs) Put(_ context.Context, key string, body io.Reader) error {
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.Objects[key] = raw
+	return nil
+}
+
+func (b *Blobs) Head(_ context.Context, key string) (int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	raw, ok := b.Objects[key]
+	if !ok {
+		return 0, errors.New("blobstore head: 404 Not Found")
+	}
+	return int64(len(raw)), nil
+}
+
+func (b *Blobs) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	raw, ok := b.Objects[key]
+	if !ok {
+		return nil, errors.New("blobstore get: 404 Not Found")
+	}
+	return io.NopCloser(bytes.NewReader(raw)), nil
+}
+
+func (b *Blobs) Delete(_ context.Context, key string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.Objects, key)
+	return nil
+}
+
+// Keys lists the stored keys in order.
+func (b *Blobs) Keys() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	for k := range b.Objects {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Status is an in-memory StatusStore with the controller's lock rules.
+type Status struct {
+	mu    sync.Mutex
+	rows  map[string]tenantbackup.Status
+	dumps map[string][]tenantbackup.Dump
+}
+
+func NewStatus() *Status {
+	return &Status{rows: map[string]tenantbackup.Status{}, dumps: map[string][]tenantbackup.Dump{}}
+}
+
+func (m *Status) Begin(resourceID, timestamp string, now time.Time) (tenantbackup.Status, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.rows[resourceID]
+	if tenantbackup.RunningFresh(cur, now) {
+		return cur, false, nil
+	}
+	cur.ResourceID = resourceID
+	cur.AttemptState = "running"
+	cur.AttemptTimestamp = timestamp
+	cur.AttemptStartedAt = now
+	cur.HeartbeatAt = now
+	cur.AttemptError = ""
+	m.rows[resourceID] = cur
+	return cur, true, nil
+}
+
+func (m *Status) Heartbeat(resourceID, timestamp string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.rows[resourceID]
+	if !ok || cur.AttemptState != "running" || cur.AttemptTimestamp != timestamp {
+		return tenantbackup.ErrLock
+	}
+	cur.HeartbeatAt = now
+	m.rows[resourceID] = cur
+	return nil
+}
+
+func (m *Status) Finish(resourceID, timestamp, state, errMsg string, databases []string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.rows[resourceID]
+	if !ok || cur.AttemptState != "running" || cur.AttemptTimestamp != timestamp {
+		return tenantbackup.ErrLock
+	}
+	cur.AttemptState = state
+	cur.AttemptFinishedAt = now
+	cur.AttemptError = errMsg
+	cur.HeartbeatAt = now
+	if state == "succeeded" {
+		cur.LastSuccessAt = now
+		cur.LastSuccessTimestamp = timestamp
+		m.dumps[resourceID] = append(m.dumps[resourceID], tenantbackup.Dump{Timestamp: timestamp, Databases: append([]string(nil), databases...)})
+	}
+	m.rows[resourceID] = cur
+	return nil
+}
+
+func (m *Status) Fail(resourceID, errMsg string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.rows[resourceID]
+	if tenantbackup.RunningFresh(cur, now) {
+		return nil
+	}
+	cur.ResourceID = resourceID
+	cur.AttemptState = "failed"
+	cur.AttemptFinishedAt = now
+	cur.AttemptError = errMsg
+	cur.AttemptTimestamp = ""
+	cur.HeartbeatAt = time.Time{}
+	m.rows[resourceID] = cur
+	return nil
+}
+
+func (m *Status) Get(resourceID string) (tenantbackup.Status, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.rows[resourceID]
+	if !ok {
+		return tenantbackup.Status{}, tenantbackup.ErrStatusMissing
+	}
+	return cur, nil
+}
+
+// StatusMap is every row keyed by resource id, like HTTPStatus.StatusMap.
+func (m *Status) StatusMap() (map[string]tenantbackup.Status, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]tenantbackup.Status{}
+	for k, v := range m.rows {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (m *Status) ListDumps(resourceID string) ([]tenantbackup.Dump, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]tenantbackup.Dump(nil), m.dumps[resourceID]...), nil
+}
+
+func (m *Status) DeleteDump(resourceID, timestamp string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var left []tenantbackup.Dump
+	for _, d := range m.dumps[resourceID] {
+		if d.Timestamp != timestamp {
+			left = append(left, d)
+		}
+	}
+	m.dumps[resourceID] = left
+	return nil
+}
+
+// Dump is a DumpClient over fixed segment names. Each dump writes
+// "dump <name>"; restores are recorded in Restored.
+type Dump struct {
+	mu       sync.Mutex
+	Names    []string
+	Restored []string
+}
+
+func (d *Dump) ListDatabases(context.Context, string) ([]string, error) {
+	return append([]string(nil), d.Names...), nil
+}
+
+func (d *Dump) DumpDatabase(_ context.Context, _, name string, w io.Writer) error {
+	_, err := io.WriteString(w, "dump "+name)
+	return err
+}
+
+func (d *Dump) RestoreDatabase(_ context.Context, _, name string, r io.Reader) error {
+	if _, err := io.ReadAll(r); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.Restored = append(d.Restored, name)
+	return nil
+}
+
+var (
+	_ tenantbackup.BlobStore   = (*Blobs)(nil)
+	_ tenantbackup.StatusStore = (*Status)(nil)
+	_ tenantbackup.DumpClient  = (*Dump)(nil)
+)
