@@ -774,6 +774,32 @@ Account-wide actions (`scope: account`, such as `pipeline:list`) have no user
 app to run on, so they keep running on the plugin's own app with its key and
 need a cluster admin; a tenant is told to use the plugin's dashboard page.
 
+## Shared datastore helpers
+
+Datastore plugins (redis, postgres, mysql, mongodb, kafka, clickhouse) import
+these from Flynn instead of keeping their own copies. Each plugin has a unit
+test that calls `pkg/plugincheck.SharedHelperCopies` on its repo and fails if
+a local copy comes back (an `adminauth.go` or `keepdata.go` file, a function
+of the same name, or a `crypto/subtle` key compare).
+
+- `pkg/appliancehttp`: the instance admin HTTP key. `IsolateInstanceEnv`
+  strips `CONTROLLER_KEY`, `AUTH_KEY` and the access-token keys from a new
+  instance's release and sets `APPLIANCE_KEY` (the leader's key for a
+  follower, otherwise a new random one). On the instance, `InstanceKey()`
+  reads `APPLIANCE_KEY` only: there is no fallback to the cluster key, so an
+  instance without `APPLIANCE_KEY` refuses every admin call except
+  `GET /.well-known/status`. `Authorized` compares in constant time and takes
+  HTTP basic, `Authorization: Bearer` or `Auth-Key`; `AuthTransport` adds the
+  key to peer calls. The plugin API itself (`Key()`) still takes the cluster
+  key.
+- `pkg/datastoreguard`: whether an instance app may be deleted (upgrade
+  after-drop, orphan follower reap). `NewControllerSource(client)` gives the
+  guard the plugin's controller client. It lists apps and resources once and
+  reads releases only for apps of the instance's owner account (plugin-created
+  apps have none) or apps attached to a resource that points at the instance.
+  Another account's env that merely names the instance does not hold its data
+  back. A lookup error refuses the delete.
+
 ## Production
 
 With no local checkout, an alias pulls the plugin’s published GitHub Release
