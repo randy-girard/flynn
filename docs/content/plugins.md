@@ -779,9 +779,10 @@ need a cluster admin; a tenant is told to use the plugin's dashboard page.
 Datastore plugins (redis, postgres, mysql, mongodb, kafka, clickhouse) import
 these from Flynn instead of keeping their own copies. Each plugin has a unit
 test that calls `pkg/plugincheck.SharedHelperCopies` on its repo and fails if
-a local copy comes back (an `adminauth.go`, `keepdata.go`, `envguard.go` or
-`instance_log.go` file, a function of the same name, a `crypto/subtle` key
-compare, or `rfc6587` syslog framing).
+a local copy comes back (an `adminauth.go`, `keepdata.go`, `envguard.go`,
+`instance_log.go`, `backup_client.go` or `backup_schedule.go` file, a function
+or type of the same name, a `crypto/subtle` key compare, or `rfc6587` syslog
+framing).
 
 - `pkg/appliancehttp`: the instance admin HTTP key. `IsolateInstanceEnv`
   strips `CONTROLLER_KEY`, `AUTH_KEY` and the access-token keys from a new
@@ -822,6 +823,32 @@ compare, or `rfc6587` syslog framing).
     own log as Flynn system lines (HOSTNAME `<plugin>-plugin`, never a host
     ID) on every logaggregator. Outside a Flynn job (no `DISCOVERD`) nothing
     is looked up.
+- `pkg/tenantbackup`: the scheduled tenant backups of postgres, mongodb,
+  kafka and clickhouse. An engine supplies a `Policy` (which names may be an
+  object key segment: `IdentPolicy` with its reserved names) and a
+  `DumpClient` (list, dump and restore one segment); the rest is shared.
+  - `RunBackup` takes the catalog lock (`POST /tenant-backups/:id/begin`,
+    heartbeat every 30s, stale after 2 minutes), runs the optional `Prepare`
+    step under the lock (so its failure is a recorded failed attempt with
+    backoff), streams each segment to
+    `backups/<owner>/<resource>/<timestamp>/<segment>` in the blobstore,
+    deletes a partial timestamp, and keeps the newest 7. A timestamp whose
+    object delete fails keeps its catalog row and is retried by the next
+    prune. A blobstore that is not object storage records a failure and
+    stores nothing.
+  - `RunRestore` restores only a catalogued timestamp. `DeleteAll` deletes
+    every object and catalog row of a resource; deprovision calls it before
+    the controller removes the resource.
+  - `Scheduler`: every plugin API process registers in the discoverd service
+    `<plugin>-backup`; the leader runs a pass on election and every minute.
+    A resource is due once a day at its own phase (hash of the resource id),
+    or as a catch-up after 25h; a failed attempt waits the time it has been
+    failing (5 minutes to 6 hours). At most one dump runs per host. List
+    errors are logged. `FLYNN_BACKUP_SCHEDULE=off` disables it.
+  - `NewHTTPStatus`/`NewHTTPBlobs`: the controller catalog
+    (`CONTROLLER_URL`) and the blobstore (`BLOBSTORE_URL`), both with
+    `CONTROLLER_KEY`. Catalog calls time out after a minute; a blobstore
+    Put or Get waits up to 6 hours for response headers and streams the body.
 
 ## Production
 
