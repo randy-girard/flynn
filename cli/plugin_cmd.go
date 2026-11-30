@@ -341,7 +341,7 @@ func executePluginCLI(client controller.Client, spec *plugin.CLI, args *docopt.A
 		return err
 	}
 	defer cleanup()
-	return runJob(client, *config)
+	return explainImageTooOld(spec, action, config.App, runJob(client, *config))
 }
 
 // checkPluginActionScope enforces global -a / -r against the action's scope.
@@ -628,6 +628,9 @@ func pluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CL
 		req.API = true
 	} else {
 		req.Resource = in.Resource
+		// NEW-54: the controller refuses an image older than the action
+		// needs; the CLI cannot read a tenant's resource image.
+		req.MinImageVersion = action.MinImageVersion
 	}
 	return &runConfig{
 		App:        appName,
@@ -831,6 +834,9 @@ func legacyPluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plu
 	in.AppName = appName
 	if resourceRelease == nil || resourceRelease.ID == "" {
 		return nil, fmt.Errorf("error getting %s release", spec.Command)
+	}
+	if err := checkLegacyResourceImage(client, spec, action, in.Resource, resourceRelease); err != nil {
+		return nil, explainImageTooOld(spec, action, appName, err)
 	}
 
 	jobArgs, err := plugin.InterpolateAll(action.Args, in)

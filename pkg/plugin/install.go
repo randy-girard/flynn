@@ -282,7 +282,7 @@ func (in *Installer) apply(opts InstallOptions) error {
 		return err
 	}
 
-	artifact, err := in.uploadArtifact(m.Name, dist)
+	artifact, err := in.uploadArtifact(m.Name, dist, m.ImageVersion)
 	if err != nil {
 		return err
 	}
@@ -749,7 +749,7 @@ func (in *Installer) reusableLayerURL(raw, pluginURL string) bool {
 	return canonicalHTTPHost(u.Hostname()) == canonicalHTTPHost(p.Hostname())
 }
 
-func (in *Installer) uploadArtifact(pluginName string, dist *DistArtifact) (*ct.Artifact, error) {
+func (in *Installer) uploadArtifact(pluginName string, dist *DistArtifact, imageVersion int) (*ct.Artifact, error) {
 	httpClient := in.http()
 	layerTmpl, extraMeta, err := in.uploadDistLayers(pluginName, dist)
 	if err != nil {
@@ -780,6 +780,14 @@ func (in *Installer) uploadArtifact(pluginName string, dist *DistArtifact) (*ct.
 		meta[k] = v
 	}
 	meta["blobstore"] = "true"
+	// NEW-54: the image_version this image implements, so the controller
+	// can refuse a CLI action whose min_image_version a resource's (older)
+	// image is below.
+	want := ""
+	if imageVersion > 0 {
+		want = strconv.Itoa(imageVersion)
+		meta[ArtifactMetaImageVersion] = want
+	}
 
 	art := &ct.Artifact{
 		Type:             ct.ArtifactTypeFlynn,
@@ -795,6 +803,11 @@ func (in *Installer) uploadArtifact(pluginName string, dist *DistArtifact) (*ct.
 	}
 	if err := in.Client.CreateArtifact(art); err != nil {
 		return nil, fmt.Errorf("create artifact: %w", err)
+	}
+	// The controller keeps an existing artifact for the same image bytes,
+	// with the meta it was first created with.
+	if got := art.Meta[ArtifactMetaImageVersion]; want != "" && got != want {
+		in.logf("warning: the controller already has this image recorded as image_version %q, not %s; image_version must change with the image: rebuild the plugin image", got, want)
 	}
 	return art, nil
 }

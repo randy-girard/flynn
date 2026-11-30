@@ -447,6 +447,16 @@ Those commands appear only after `flynn-host plugin:install` stamps
   without `resource_env` (scheduler, autoscale, github, `pipeline:promote`),
   keep the operator path: the CLI reads the plugin release and copies its key
   (and its env for `release_env`), which a tenant cannot do
+- `image_version` (top level, an integer) — the version of what this plugin's
+  image offers to the actions that run in a resource's image. The installer
+  stamps it on the image artifact as `flynn.plugin.image_version`. Bump it
+  with the image change a client tool or script needs (it describes the
+  image, so bump it only together with a change to the image)
+- `actions[].min_image_version` — the oldest `image_version` an action that
+  runs in a resource's image needs (see [Resource image versions](#resource-image-versions)).
+  Allowed only on such actions (not `owned`, `flynn`, `account` or `cluster`
+  actions, which run in the plugin's current image) and at most the
+  manifest's `image_version`
 
 `flynn` and `args` are mutually exclusive on one action. Web system plugins
 should not ship a user `flynn` command; operators manage HTTP/TCP routes with
@@ -472,6 +482,33 @@ plugin API routes that use the appliance key server side, NEW-90). Templates
 allow `${app.ENV}`, `${resource}`, `${resource.ENV}`, and
 `${app.ENV|leader.${resource}.discoverd}`; env values are inserted once and not
 re-expanded.
+
+### Resource image versions
+
+A resource keeps the image it was created with until `<plugin>:maintenance`
+moves it to the plugin's current image, but its CLI actions come from the
+plugin's current manifest. A client tool or script that runs in the
+resource's image can therefore be newer than that image (NEW-54: an older
+`flynn-mongodb-api` started its server on an unknown console subcommand and
+the job hung; an older `flynn-clickhouse-cli` still put the password on the
+argv). Such an action sets `min_image_version`, and the CLI sends it with the
+job (`"plugin": {"plugin": ..., "resource": ..., "min_image_version": 1}`).
+The controller reads the image the resource runs now (its current release's
+first artifact) and, when that image's `flynn.plugin.image_version` is lower
+or missing (installed before image versions), refuses the job with `412
+precondition_failed` before anything starts (detail: `field`
+`plugin.min_image_version`, `resource`, `image_version` when known,
+`min_image_version`). The CLI prints:
+
+```text
+clickhouse:cli needs a newer clickhouse image: clickhouse-lake-41016 runs an image that records no image version (installed before image versions); this needs image version 1 or newer.
+To upgrade the resource, run `flynn -a shop clickhouse:maintenance clickhouse-lake-41016` to move it to the plugin's current image, then try again (an operator can also run `flynn-host clickhouse:maintenance clickhouse-lake-41016`)
+```
+
+An action without `min_image_version` runs on any image, whatever it records.
+Plugin API tasks are not affected: they run in the plugin's current image.
+The legacy operator path (an action that reads `${resource.ENV}`) makes the
+same check in the CLI. An older controller ignores the field and runs the job.
 
 Every resource-provider plugin (Postgres, Redis, MariaDB, MongoDB, Kafka,
 ClickHouse) publishes the same `doc`/`actions` contract. Those commands stay

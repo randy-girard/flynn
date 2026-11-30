@@ -95,7 +95,8 @@
       "properties": {
         "plugin": { "description": "plugin app name or id", "type": "string" },
         "resource": { "description": "resource app of that plugin attached to this app", "type": "string" },
-        "api": { "description": "mint FLYNN_PLUGIN_TOKEN and FLYNN_PLUGIN_URL for a task that calls the plugin API", "type": "boolean" }
+        "api": { "description": "mint FLYNN_PLUGIN_TOKEN and FLYNN_PLUGIN_URL for a task that calls the plugin API", "type": "boolean" },
+        "min_image_version": { "description": "refuse (412) unless the resource's current image records this plugin image_version or newer (NEW-54)", "type": "integer", "minimum": 0 }
       }
     }
   }

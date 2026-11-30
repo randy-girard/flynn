@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -341,4 +342,76 @@ func (s *S) TestPluginAPIBaseUsesTheWebService(c *C) {
 
 	bare := s.createTestApp(c, &ct.App{Name: "pj-" + suffix + "-plugin", Meta: map[string]string{"flynn-system-app": "true", "flynn-plugin": "true"}})
 	c.Assert(s.api.pluginAPIBase(bare, false), Equals, "http://"+bare.Name+".discoverd")
+}
+
+// setResourceImage gives the fixture's resource a current release whose
+// image artifact has meta (a plugin image_version stamp or none).
+func (s *S) setResourceImage(c *C, f *pluginJobFixture, meta map[string]string) {
+	art := s.createTestArtifact(c, &ct.Artifact{Meta: meta})
+	f.resourceRel = s.createTestRelease(c, f.resource.ID, &ct.Release{ArtifactIDs: []string{art.ID}})
+	c.Assert(s.c.SetAppRelease(f.resource.ID, f.resourceRel.ID), IsNil)
+}
+
+// NEW-54: an action that runs in the resource's image names the oldest
+// plugin image_version it works with. The controller compares it with the
+// image the resource runs now and refuses an older one (or one that
+// records no version) with a 412 the CLI turns into "run maintenance",
+// before any job starts.
+func (s *S) TestRunJobPluginResourceJobChecksTheImageVersion(c *C) {
+	f := s.newPluginJobFixture(c)
+	run := func(min int) *httptest.ResponseRecorder {
+		return s.runJobWithToken(c, f.tenant, f.tok, &ct.NewJob{
+			Plugin: &ct.PluginJobRequest{Plugin: f.plugin.Name, Resource: f.resource.Name, MinImageVersion: min},
+			Args:   []string{"/bin/redis-console"},
+		})
+	}
+	detail := func(rec *httptest.ResponseRecorder) map[string]interface{} {
+		var body struct {
+			Code    string                 `json:"code"`
+			Message string                 `json:"message"`
+			Detail  map[string]interface{} `json:"detail"`
+		}
+		c.Assert(json.Unmarshal(rec.Body.Bytes(), &body), IsNil)
+		c.Assert(body.Code, Equals, "precondition_failed")
+		body.Detail["message"] = body.Message
+		return body.Detail
+	}
+
+	// The resource's image records no version: no minimum runs, a
+	// minimum is refused and says the version is unknown.
+	rec := run(0)
+	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
+	rec = run(1)
+	c.Assert(rec.Code, Equals, 412, Commentf("%s", rec.Body.String()))
+	d := detail(rec)
+	c.Assert(d["field"], Equals, "plugin.min_image_version")
+	c.Assert(d["resource"], Equals, f.resource.Name)
+	c.Assert(d["min_image_version"], Equals, float64(1))
+	_, known := d["image_version"]
+	c.Assert(known, Equals, false)
+	c.Assert(d["message"], Matches, ".*records no image version.*")
+
+	s.setResourceImage(c, f, map[string]string{"flynn.plugin.image_version": "2"})
+	rec = run(3)
+	c.Assert(rec.Code, Equals, 412, Commentf("%s", rec.Body.String()))
+	d = detail(rec)
+	c.Assert(d["image_version"], Equals, float64(2))
+	c.Assert(d["min_image_version"], Equals, float64(3))
+	c.Assert(d["message"], Matches, ".*"+f.resource.Name+" runs image version 2; this needs image version 3 or newer.*")
+	for _, min := range []int{0, 1, 2} {
+		rec = run(min)
+		c.Assert(rec.Code, Equals, 200, Commentf("min %d: %s", min, rec.Body.String()))
+	}
+	jobs, err := f.hc.ListJobs()
+	c.Assert(err, IsNil)
+	c.Assert(jobs, HasLen, 4)
+}
+
+func (s *S) TestRunJobPluginJobRejectsANegativeMinImageVersion(c *C) {
+	f := s.newPluginJobFixture(c)
+	rec := s.runJobWithToken(c, f.tenant, f.tok, &ct.NewJob{
+		Plugin: &ct.PluginJobRequest{Plugin: f.plugin.Name, Resource: f.resource.Name, MinImageVersion: -1},
+		Args:   []string{"true"},
+	})
+	c.Assert(rec.Code, Equals, 400, Commentf("%s", rec.Body.String()))
 }

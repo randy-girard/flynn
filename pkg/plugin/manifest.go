@@ -66,8 +66,15 @@ type Manifest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	GenerateEnv  []string          `json:"generate_env,omitempty"`
 	CLI          *CLI              `json:"cli,omitempty"`
-	Hooks        *Hooks            `json:"hooks,omitempty"`
-	Wait         string            `json:"wait,omitempty"`
+	// ImageVersion is the version of what this plugin's image offers to the
+	// CLI actions that run in a resource's image (client tools, console and
+	// dump scripts). Bump it when such an action needs something an older
+	// image does not have, and set that action's min_image_version (NEW-54).
+	// The installer stamps it on the image artifact
+	// (ArtifactMetaImageVersion). Zero means not versioned.
+	ImageVersion int    `json:"image_version,omitempty"`
+	Hooks        *Hooks `json:"hooks,omitempty"`
+	Wait         string `json:"wait,omitempty"`
 	// Setup is operator questions asked during flynn-host plugin:install
 	// when stdin is a TTY. Non-interactive installs use Default, Generate,
 	// existing env, or FLYNN_PLUGIN_SETUP_<ENV>.
@@ -221,6 +228,13 @@ type CLIAction struct {
 	// release, with only the plugin API key (APIAuthEnv) in its env, and
 	// gets the attached resource names as its last argument.
 	Owned bool `json:"owned,omitempty"`
+	// MinImageVersion is the oldest plugin image_version this action works
+	// with (NEW-54). It applies to an action that runs in the resource's own
+	// image, which stays on the image it was created or last maintained
+	// with: the controller refuses the job when the resource's image is
+	// older (or records no version), and the CLI tells the user to run
+	// <command>:maintenance first. Zero means any image.
+	MinImageVersion int `json:"min_image_version,omitempty"`
 }
 
 // MatchAction returns the action whose Name tokens are all true in docopt
@@ -520,7 +534,7 @@ func (m *Manifest) Validate() error {
 			}
 		}
 	}
-	return nil
+	return m.validateImageVersions()
 }
 
 func (m *Manifest) AppMeta() map[string]string {

@@ -154,6 +154,13 @@ security changes, as it runs in a container on the Flynn cluster. The CLI uses
 a `--password` argument. External clients should
 still pass `FLYNN_CLICKHOUSE_TRUSTED_CERT`.
 
+`clickhouse:cli` runs `/bin/flynn-clickhouse-cli` from the resource's own
+image, so it needs that image to be image version 1 or newer (the version
+that keeps the password off the argv). A resource whose image is older, or
+was installed before plugin images recorded a version, is refused with a
+message to run `flynn clickhouse:maintenance <name>` first (see
+[Resource image versions](../plugins.md#resource-image-versions)).
+
 ### Dumping and restoring
 
 `flynn clickhouse:dump` writes every user database to the platform blobstore

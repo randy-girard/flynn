@@ -955,6 +955,11 @@ type PluginJobRequest struct {
 	Plugin   string `json:"plugin"`
 	Resource string `json:"resource,omitempty"`
 	API      bool   `json:"api,omitempty"`
+	// MinImageVersion is the action's min_image_version (NEW-54): the
+	// controller refuses a Resource job with 412 precondition_failed when
+	// the resource's current image records an older plugin image_version,
+	// or none. Zero runs on any image.
+	MinImageVersion int `json:"min_image_version,omitempty"`
 }
 
 // PluginJobTokenEnv carries the per-job plugin token in a plugin API job.

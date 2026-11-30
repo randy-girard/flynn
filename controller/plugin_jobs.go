@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
 	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/plugin"
 	"github.com/randy-girard/flynn/pkg/plugincaller"
 	"golang.org/x/net/context"
 )
@@ -72,6 +74,14 @@ func (c *controllerAPI) resolvePluginJob(app *ct.App, newJob *ct.NewJob, tok *au
 	if err != nil {
 		return nil, nil, ct.ValidationError{Field: "plugin", Message: fmt.Sprintf("%s has no release", releaseApp.Name)}
 	}
+	if req.MinImageVersion < 0 {
+		return nil, nil, ct.ValidationError{Field: "plugin.min_image_version", Message: "must not be negative"}
+	}
+	if releaseApp != pluginApp && req.MinImageVersion > 0 {
+		if err := c.checkResourceImage(releaseApp, release, req.MinImageVersion); err != nil {
+			return nil, nil, err
+		}
+	}
 	if req.API && c.tokenSigner == nil {
 		return nil, nil, ct.ValidationError{Field: "plugin.api", Message: "ACCESS_TOKEN_SIGNING_KEY is not configured"}
 	}
@@ -83,6 +93,36 @@ func (c *controllerAPI) resolvePluginJob(app *ct.App, newJob *ct.NewJob, tok *au
 		newJob.ReleaseEnv = false
 	}
 	return release, pluginApp, nil
+}
+
+// checkResourceImage refuses a resource-image job whose action needs a newer
+// plugin image than the resource runs (NEW-54). A resource stays on the
+// image it was created or last maintained with, while the action comes from
+// the plugin's current manifest, so an older image may not have what the
+// action runs. The 412 names the resource and both versions; the CLI adds
+// how to roll the resource forward (<plugin>:maintenance).
+func (c *controllerAPI) checkResourceImage(resApp *ct.App, release *ct.Release, need int) error {
+	var art *ct.Artifact
+	if len(release.ArtifactIDs) > 0 {
+		if data, err := c.artifactRepo.Get(release.ArtifactIDs[0]); err == nil {
+			art = data.(*ct.Artifact)
+		}
+	}
+	err := plugin.CheckImageVersion(resApp.Name, art, need)
+	tooOld, ok := err.(*plugin.ImageTooOldError)
+	if !ok {
+		return err
+	}
+	detail := map[string]interface{}{
+		"field":             "plugin.min_image_version",
+		"resource":          resApp.Name,
+		"min_image_version": tooOld.Need,
+	}
+	if tooOld.Known {
+		detail["image_version"] = tooOld.Have
+	}
+	raw, _ := json.Marshal(detail)
+	return httphelper.JSONError{Code: httphelper.PreconditionFailedErrorCode, Message: tooOld.Error(), Detail: raw}
 }
 
 // pluginJobStarter is who starts a plugin job on app, for the job token
