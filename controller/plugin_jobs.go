@@ -155,10 +155,32 @@ func (c *controllerAPI) pluginAPIBase(pluginApp *ct.App, leader bool) string {
 	if c.pluginAPIBaseFn != nil {
 		return c.pluginAPIBaseFn(pluginApp, leader)
 	}
+	svc := c.pluginAPIService(pluginApp)
 	if leader {
-		return "http://leader." + pluginApp.Name + ".discoverd"
+		return "http://leader." + svc + ".discoverd"
 	}
-	return "http://" + pluginApp.Name + ".discoverd"
+	return "http://" + svc + ".discoverd"
+}
+
+// pluginAPIService is the discoverd service the plugin's API registers: the
+// one its current release's web process names (scheduler, github; NEW-89),
+// else the plugin app's name (redis-plugin, postgres-plugin).
+func (c *controllerAPI) pluginAPIService(pluginApp *ct.App) string {
+	if c.appRepo != nil {
+		if rel, err := c.appRepo.GetRelease(pluginApp.ID); err == nil && rel != nil {
+			if web, ok := rel.Processes["web"]; ok {
+				for _, p := range web.Ports {
+					if p.Service != nil && strings.TrimSpace(p.Service.Name) != "" {
+						return strings.TrimSpace(p.Service.Name)
+					}
+				}
+				if strings.TrimSpace(web.Service) != "" {
+					return strings.TrimSpace(web.Service)
+				}
+			}
+		}
+	}
+	return pluginApp.Name
 }
 
 // pluginCallerKey is the key the plugin verifies the caller header with:

@@ -13,6 +13,7 @@ import (
 	"github.com/randy-girard/flynn/controller/pluginjobtoken"
 	tu "github.com/randy-girard/flynn/controller/testutils"
 	ct "github.com/randy-girard/flynn/controller/types"
+	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/netpolicy"
 	"github.com/randy-girard/flynn/pkg/plugincaller"
@@ -315,4 +316,22 @@ func (s *S) TestRunJobForeignResourceReleaseDropsReleaseEnv(c *C) {
 	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
 	env, _, _ := f.onlyHostJob(c)
 	c.Assert(env["APPLIANCE_KEY"], Equals, "")
+}
+
+// NEW-89: scheduler, autoscale, github and pipeline register their API as
+// scheduler.discoverd, github.discoverd, ..., not <plugin app>.discoverd. The
+// proxy aims at the service the plugin's web process registers, and falls
+// back to the app name (redis-plugin, postgres-plugin) when it names none.
+func (s *S) TestPluginAPIBaseUsesTheWebService(c *C) {
+	suffix := random.String(6)
+	named := s.createTestApp(c, &ct.App{Name: "pj-" + suffix + "-sched", Meta: map[string]string{"flynn-system-app": "true", "flynn-plugin": "true"}})
+	rel := s.createTestRelease(c, named.ID, &ct.Release{Processes: map[string]ct.ProcessType{
+		"web": {Ports: []ct.Port{{Port: 8080, Proto: "tcp", Service: &host.Service{Name: "sched-" + suffix, Create: true}}}},
+	}})
+	c.Assert(s.c.SetAppRelease(named.ID, rel.ID), IsNil)
+	c.Assert(s.api.pluginAPIBase(named, false), Equals, "http://sched-"+suffix+".discoverd")
+	c.Assert(s.api.pluginAPIBase(named, true), Equals, "http://leader.sched-"+suffix+".discoverd")
+
+	bare := s.createTestApp(c, &ct.App{Name: "pj-" + suffix + "-plugin", Meta: map[string]string{"flynn-system-app": "true", "flynn-plugin": "true"}})
+	c.Assert(s.api.pluginAPIBase(bare, false), Equals, "http://"+bare.Name+".discoverd")
 }

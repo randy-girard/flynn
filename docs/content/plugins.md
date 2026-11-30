@@ -686,14 +686,16 @@ controller then:
 - serves `/apps/:id/plugin-api/*path` to that token only: it refuses the token
   on every other controller route and on another app, refuses every other
   credential (the cluster key too), refuses the token once its job is down, and
-  forwards the request to `http://<plugin app>.discoverd/<path>` with no
+  forwards the request to `http://<service>.discoverd/<path>` (the service the
+  plugin's web process registers, such as `scheduler` or `redis-plugin`; the
+  plugin app's name when it names none) with no
   controller key and an `X-Flynn-Caller` whose `plugin_job` names the app, its
   owner account, the job, the plugin app id and the starter (`user_id`,
   `started_by_admin`), and whose one app grant is `plugin:job` plus the
   starter's permissions on that app (so `caller.Can(appID, "app:scale:write")`
   is the starter's own right);
 - serves `/apps/:id/plugin-api-leader/*path` the same way, forwarded to
-  `http://leader.<plugin app>.discoverd/<path>`, for calls a plugin serves
+  `http://leader.<service>.discoverd/<path>`, for calls a plugin serves
   only on the discoverd leader of its API (kafka, clickhouse and mongodb
   maintenance and scale);
 - streams both bodies without buffering or a timeout, so a dump or a restore
