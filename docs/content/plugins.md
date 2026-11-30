@@ -725,7 +725,8 @@ cluster-wide maintenance with `all`, admin routes), and check any app named in
 a body against `job.AppID`/`job.AppName`. A plugin without resources accepts
 the job caller only for the app in the path when it is `job.AppID` (or its
 name), and checks the permission the route needs with the caller's grant
-(`caller.Can(job.AppID, perm)`). Set `job_token` only once the plugin's API
+(`pluginjob.CallerFromRequest`, then `caller.Can(caller.PluginJob.AppID,
+perm)`). Set `job_token` only once the plugin's API
 does this: a CLI sends job tokens to any plugin that declares it.
 
 Account-wide actions (`scope: account`, such as `pipeline:list`) have no user

@@ -69,6 +69,20 @@ func SetAuth(req *http.Request) {
 // it) and self is the plugin's own app id (FLYNN_APP_ID): a job token minted
 // for another plugin is refused. ErrNoJob means there is no caller header.
 func FromRequest(r *http.Request, key, self string) (*plugincaller.PluginJob, error) {
+	c, err := CallerFromRequest(r, key, self)
+	if err != nil {
+		return nil, err
+	}
+	job := *c.PluginJob
+	return &job, nil
+}
+
+// CallerFromRequest is FromRequest returning the whole caller (NEW-89). Its
+// AppGrants hold, on PluginJob.AppID only, plugin:job and the permissions the
+// job's starter had on that app, so c.Can(job.AppID, "app:scale:write") is
+// that user's own right. PluginJob.UserID and StartedByAdmin name the
+// starter. The caller is never an admin.
+func CallerFromRequest(r *http.Request, key, self string) (*plugincaller.Caller, error) {
 	c, err := plugincaller.FromRequest(r, key)
 	if errors.Is(err, plugincaller.ErrNoCaller) {
 		return nil, ErrNoJob
@@ -80,8 +94,7 @@ func FromRequest(r *http.Request, key, self string) (*plugincaller.PluginJob, er
 	if c.Admin || c.PluginJob == nil || self == "" || c.PluginJob.Plugin != self || strings.TrimSpace(c.PluginJob.AppID) == "" {
 		return nil, errInvalid
 	}
-	job := *c.PluginJob
-	return &job, nil
+	return c, nil
 }
 
 // Lister lists the resources attached to an app (the plugin's controller

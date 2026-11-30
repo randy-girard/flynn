@@ -125,3 +125,29 @@ func TestLeaderAPIBase(t *testing.T) {
 		t.Fatalf("operator leader base %q", got)
 	}
 }
+
+// NEW-89: a plugin without resources checks the starter's own permissions on
+// the job's app, so it needs the whole caller, not only the job.
+func TestCallerFromRequest(t *testing.T) {
+	job := &plugincaller.PluginJob{AppID: "a1", AppName: "shop", JobID: "h-j1", Plugin: "self", UserID: "u1"}
+	in := plugincaller.Caller{AppGrants: []plugincaller.AppGrant{{AppID: "a1", Permissions: []string{"plugin:job", "app:scale:write"}}}, PluginJob: job}
+	c, err := CallerFromRequest(signed(t, key, in, "PUT", "/apps/shop/policy"), key, "self")
+	if err != nil || c == nil || c.PluginJob == nil || c.PluginJob.UserID != "u1" {
+		t.Fatalf("caller %+v err %v", c, err)
+	}
+	if !c.Can("a1", "app:scale:write") || c.Can("a1", "app:github:write") || c.Can("a2", "app:scale:write") {
+		t.Fatalf("permissions %+v", c.AppGrants)
+	}
+	for name, r := range map[string]*http.Request{
+		"other plugin": signed(t, key, plugincaller.Caller{PluginJob: &plugincaller.PluginJob{AppID: "a1", JobID: "j", Plugin: "other"}}, "GET", "/x"),
+		"admin caller": signed(t, key, plugincaller.Caller{Admin: true, PluginJob: job}, "GET", "/x"),
+		"user caller":  signed(t, key, plugincaller.Caller{UserID: "u1"}, "GET", "/x"),
+	} {
+		if c, err := CallerFromRequest(r, key, "self"); err == nil {
+			t.Errorf("%s: accepted %+v", name, c)
+		}
+	}
+	if _, err := CallerFromRequest(httptest.NewRequest("GET", "/x", nil), key, "self"); !errors.Is(err, ErrNoJob) {
+		t.Errorf("no header: err %v, want ErrNoJob", err)
+	}
+}
