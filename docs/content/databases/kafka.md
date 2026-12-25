@@ -87,7 +87,10 @@ and the same path on hosted and self-hosted clusters as
 [MongoDB](mongodb.md#scaling-the-cluster). `system` does not shrink when set
 back to `manual`. On one or two hosts failover is unavailable. A down broker
 keeps its volume and is not given a new id. Scaling down drains each removed
-broker first. A scale finishes with a one-at-a-time broker roll; each broker
+broker first, and removes a broker that is down before one that is up. A scale
+that would add a broker while one is down, or keep one that is down, is refused:
+scale to the number of brokers that are up to remove the ones that are gone. A
+scale finishes with a one-at-a-time broker roll; each broker
 keeps its volume and node id. A broker rejoins automatically when its Flynn
 host returns or its job is rescheduled. The dashboard records topology changes
 as events `P19` (node added), `P20` (node removed), `P21` (node rejoined), and
@@ -111,7 +114,9 @@ New provisions use `kafka+ssl://leader.<cluster>.discoverd:9092` for
 `KAFKA_URL`, `KAFKA_BROKER_URLS`, and `FLYNN_KAFKA_BOOTSTRAP_SERVERS`, and
 `leader.<cluster>.discoverd` for `KAFKA_HOST`. User jobs cannot resolve the
 bare `<cluster>.discoverd` name (discoverd returns NXDOMAIN). One leader is
-enough to bootstrap; clients learn the other brokers from metadata. The broker
+enough to bootstrap; clients learn the other brokers from metadata. When the
+broker that holds the name stops, another one takes it at once; when its host
+dies, after 10 to 30 seconds. The broker
 certificate covers `leader.<cluster>.discoverd`.
 
 The app release also receives `FLYNN_KAFKA_TLS_ENABLED`, `FLYNN_KAFKA_TRUSTED_CERT`,
