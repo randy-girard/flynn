@@ -384,7 +384,7 @@ func rollbackTags(original *ct.Formation) map[string]map[string]string {
 // all of these hold:
 //
 //   - the deploy is not a sirenia deploy and no release involved has a
-//     process type with volumes: data formations are never scaled here;
+//     process type with data volumes: data formations are never scaled here;
 //   - its release was never the app's current release (the old release of
 //     any deployment) and no deployment completed it, and it is not one of
 //     this deploy's releases;
@@ -441,8 +441,8 @@ func (c *context) zeroFailedDeploymentFormations(l log15.Logger, deployment *ct.
 		log.Error("error getting the new release, leaving failed-deployment formations alone", "release.id", deployment.NewReleaseID, "err", err)
 		return
 	}
-	if hasVolumes(newRelease) {
-		log.Info("not cleaning up failed-deployment formations of an app with volumes", "release.id", deployment.NewReleaseID)
+	if hasDataVolumes(newRelease) {
+		log.Info("not cleaning up failed-deployment formations of an app with data volumes", "release.id", deployment.NewReleaseID)
 		return
 	}
 	current, err := c.client.GetFormation(deployment.AppID, deployment.NewReleaseID)
@@ -479,8 +479,8 @@ func (c *context) zeroFailedDeploymentFormations(l log15.Logger, deployment *ct.
 		if !running {
 			continue
 		}
-		if rel, err := c.client.GetRelease(rid); err != nil || hasVolumes(rel) {
-			log.Warn("leaving a failed deployment's formation alone: its release has volumes or could not be read", "release.id", rid, "processes", form.Processes, "err", err)
+		if rel, err := c.client.GetRelease(rid); err != nil || hasDataVolumes(rel) {
+			log.Warn("leaving a failed deployment's formation alone: its release has data volumes or could not be read", "release.id", rid, "processes", form.Processes, "err", err)
 			continue
 		}
 		if reason := leftoverNotCovered(form, current, newRelease, jobs); reason != "" {
@@ -545,9 +545,9 @@ func leftoverNotCovered(leftover, current *ct.Formation, currentRelease *ct.Rele
 	return ""
 }
 
-// hasVolumes tells whether r keeps data. A volume that is deleted with its job
+// hasDataVolumes tells whether r keeps data. A volume that is deleted with its job
 // is scratch space.
-func hasVolumes(r *ct.Release) bool {
+func hasDataVolumes(r *ct.Release) bool {
 	if r == nil {
 		return false
 	}

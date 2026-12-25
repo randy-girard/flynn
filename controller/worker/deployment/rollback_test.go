@@ -261,7 +261,7 @@ func controllerReleases(f *fakeFormationCluster, ids ...string) {
 	for _, id := range ids {
 		f.releases[id] = &ct.Release{ID: id, Processes: map[string]ct.ProcessType{
 			"scheduler": {Omni: true},
-			"web":       {},
+			"web":       {Volumes: []ct.VolumeReq{{Path: "/tmp", DeleteOnStop: true}}},
 			"worker":    {},
 		}}
 	}
@@ -630,20 +630,27 @@ func TestZeroFailedFormationsKeepsALeftoverWhileTheNewJobsAreNotUp(t *testing.T)
 // hold data: the repair never scales them, whatever the counts. A volume that
 // goes with its job (a plugin API's /tmp) holds none.
 func TestZeroFailedFormationsSkipsSireniaAndVolumeApps(t *testing.T) {
+	none := ct.ProcessType{}
+	data := ct.ProcessType{Volumes: []ct.VolumeReq{{Path: "/data"}}}
+	scratch := ct.ProcessType{Volumes: []ct.VolumeReq{{Path: "/scratch", DeleteOnStop: true}}}
 	for _, tc := range []struct {
-		name     string
-		strategy string
-		volumes  []ct.VolumeReq
-		want     int
+		name      string
+		strategy  string
+		left, cur ct.ProcessType
+		want      int
 	}{
-		{"sirenia", "sirenia", nil, 3},
-		{"volumes", "all-at-once", []ct.VolumeReq{{Path: "/tmp", DeleteOnStop: true}, {Path: "/data"}}, 3},
-		{"scratch volume", "all-at-once", []ct.VolumeReq{{Path: "/tmp", DeleteOnStop: true}}, 0},
+		{"sirenia", "sirenia", none, none, 3},
+		{"data", "all-at-once", data, data, 3},
+		{"data in the leftover", "all-at-once", data, scratch, 3},
+		{"data in the current release", "all-at-once", scratch, data, 3},
+		{"data after scratch", "all-at-once", ct.ProcessType{Volumes: append(scratch.Volumes[:1:1], data.Volumes...)}, scratch, 3},
+		{"data before scratch", "all-at-once", ct.ProcessType{Volumes: append(data.Volumes[:1:1], scratch.Volumes...)}, scratch, 3},
+		{"deprecated data", "all-at-once", ct.ProcessType{DeprecatedData: true}, none, 3},
+		{"scratch", "all-at-once", scratch, scratch, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeFormationCluster("devnode1")
-			for _, id := range []string{"left", "cur"} {
-				pt := ct.ProcessType{Volumes: tc.volumes}
+			for id, pt := range map[string]ct.ProcessType{"left": tc.left, "cur": tc.cur} {
 				f.releases[id] = &ct.Release{ID: id, Processes: map[string]ct.ProcessType{"postgres": pt}}
 			}
 			f.formations["left"] = &ct.Formation{AppID: "pg", ReleaseID: "left", Processes: map[string]int{"postgres": 3}}
