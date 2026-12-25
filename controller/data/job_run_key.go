@@ -25,9 +25,12 @@ type JobRunKey struct {
 	Job *ct.Job
 	// Started is set once the host accepted the job.
 	Started bool
-	// Age is how long ago the claim was made (or last taken over), by the
+	// Age is how long ago the claim was made, renewed or taken over, by the
 	// database's clock.
 	Age time.Duration
+	// stamp is the claim's created_at as read. TakeOver replaces the claim
+	// only if it is unchanged.
+	stamp string
 }
 
 // JobRunKeyRepo stores run-request idempotency keys.
@@ -87,7 +90,7 @@ func (r *JobRunKeyRepo) Get(appID, key string) (*JobRunKey, error) {
 	k := &JobRunKey{AppID: appID, Key: key, Job: &ct.Job{}}
 	var body string
 	var age float64
-	if err := r.db.QueryRow("job_run_key_select", appID, key).Scan(&k.RequestHash, &body, &k.Started, &age); err != nil {
+	if err := r.db.QueryRow("job_run_key_select", appID, key).Scan(&k.RequestHash, &body, &k.Started, &age, &k.stamp); err != nil {
 		if err == pgx.ErrNoRows {
 			err = ErrNotFound
 		}
@@ -118,14 +121,16 @@ func (r *JobRunKeyRepo) Release(appID, key, jobID string) error {
 	return r.db.Exec("job_run_key_release", appID, key, jobID)
 }
 
-// TakeOver replaces an unstarted claim for oldJobID with job. False means
-// the claim changed in the meantime.
-func (r *JobRunKeyRepo) TakeOver(appID, key, oldJobID string, job *ct.Job) (bool, error) {
+// TakeOver replaces the unstarted claim prior, as it was read, with job.
+// False means the claim changed in the meantime: it was started, released,
+// taken over, or renewed by its own request, which is then alive and about
+// to send its job.
+func (r *JobRunKeyRepo) TakeOver(prior *JobRunKey, job *ct.Job) (bool, error) {
 	body, err := json.Marshal(job)
 	if err != nil {
 		return false, err
 	}
-	return r.changed(r.db.QueryRow("job_run_key_take_over", appID, key, oldJobID, job.ID, job.HostID, string(body)))
+	return r.changed(r.db.QueryRow("job_run_key_take_over", prior.AppID, prior.Key, prior.Job.ID, job.ID, job.HostID, string(body), prior.stamp))
 }
 
 func (r *JobRunKeyRepo) changed(row postgres.Scanner) (bool, error) {

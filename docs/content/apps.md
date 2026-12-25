@@ -215,8 +215,12 @@ request again, and the controller answers with the job that is already
 running instead of starting another. The same holds when the worker that
 runs the deployment is replaced mid-deploy: the next worker waits for the
 command that is already running. A later deployment of the same release runs
-the command again only if no earlier run for that release succeeded; while
-one is still running, it waits for that one.
+the command again only if no earlier run for that release exited 0; while
+the job list shows one still running, it waits for that one. A release job
+that is stuck therefore holds up later deploys of that release until their
+timeout; the error names the job, and `flynn -a APP kill JOB` clears it. A
+release job whose host was lost before it finished has no exit status and
+counts as not run.
 
 The dashboard Resources tab shows the Procfile command (or, for Docker
 deploys, the container command) for each process type. `release` is listed as

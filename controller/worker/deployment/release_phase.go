@@ -15,7 +15,8 @@ import (
 // is retried. It is longer than the controller's start grace for a keyed
 // run (2 minutes): a request that died between claiming its key and
 // reaching a host is answered with 503 until then, and the retry after that
-// takes the key over. A var so tests can shorten it.
+// takes the key over. It is not cut to the app's deploy timeout, which can
+// be as short as that grace. A var so tests can shorten it.
 var releaseRunRetryBudget = 3 * time.Minute
 
 func (d *DeployJob) listJobsForRelease(what string, log log15.Logger) ([]*ct.Job, error) {
@@ -48,7 +49,10 @@ func (d *DeployJob) runReleasePhase(log log15.Logger) error {
 		// that gave up on its run request: wait for it, never run two.
 		log.Info("release command is already running, waiting for it", "job.id", running.ID)
 		if err := d.waitReleaseJob(running.ID, log); err != nil {
-			return err
+			if errors.Is(err, worker.ErrStopped) {
+				return err
+			}
+			return fmt.Errorf("%w (waited for release job %s, which was already running when this deploy started; if it is stuck, stop it with `flynn -a %s kill %s` and deploy again)", err, running.ID, d.AppID, running.ID)
 		}
 		log.Info("release command complete")
 		return nil
@@ -94,13 +98,12 @@ func (d *DeployJob) releaseRunKey() string {
 // releaseRunRetryBudget.
 //
 // A controller from before EDGE-80 does not have the keyed run path and
-// answers 404. When that is the answer to the very first request, this
-// attempt started nothing, and the command is run the old way: once, without
-// a key, not retried. Two cases must not fall back, because a job may
-// already exist: an earlier keyed request of this attempt failed first (old
-// and new controllers answering during a controller roll), or an earlier
-// attempt at this deployment (a worker that was replaced) started one, which
-// the job list shows once the scheduler has recorded it.
+// answers 404. The worker and the controller API are one release, so that
+// is a controller instance a controller deploy has not replaced yet: the
+// request is sent again until a current instance answers. There is no
+// fallback to a run without a key: nothing can tell whether an earlier
+// request, of this worker or of one it replaced, already started the
+// command on a current instance.
 func (d *DeployJob) startReleaseJob(req *ct.NewJob, log log15.Logger) (*ct.Job, error) {
 	key := d.releaseRunKey()
 	if key == "" {
@@ -109,39 +112,23 @@ func (d *DeployJob) startReleaseJob(req *ct.NewJob, log log15.Logger) (*ct.Job, 
 	keyed := *req
 	keyed.IdempotencyKey = key
 	var job *ct.Job
-	attempts := 0
-	budget := releaseRunRetryBudget
-	if d.timeout > 0 && d.timeout < budget {
-		budget = d.timeout
-	}
-	err := retryAPICall("start the release command", budget, d.stop, log, func() (err error) {
-		attempts++
+	err := retryAPICall("start the release command", releaseRunRetryBudget, d.stop, log, func() (err error) {
 		job, err = d.client.RunJobDetached(d.AppID, &keyed)
-		return err
+		if !keyedRunUnknown(err) {
+			return err
+		}
+		// 404: the app is gone, or an older controller answered
+		if _, appErr := d.client.GetApp(d.AppID); errors.Is(appErr, controller.ErrNotFound) {
+			return err
+		}
+		return errKeyedRunUnknown
 	})
-	if err == nil {
-		return job, nil
-	}
-	if !keyedRunUnknown(err) {
-		return nil, err
-	}
-	if attempts > 1 {
-		return nil, fmt.Errorf("a run request failed and the controller that answered the retry does not know idempotency keys, so the release command may already be running; not starting it again: %s", err)
-	}
-	jobs, listErr := d.listJobsForRelease("list jobs before running the release command without a key", log)
-	if listErr != nil {
-		return nil, listErr
-	}
-	if ct.ReleasePhaseCompleted(jobs, d.NewReleaseID) {
-		return nil, errors.New("the controller does not know idempotency keys and a release command of this release has finished in the meantime; not starting it again")
-	}
-	if running := ct.ReleasePhaseRunning(jobs, d.NewReleaseID); running != nil {
-		log.Info("controller does not know idempotency keys, but the release command is already running; waiting for it", "job.id", running.ID)
-		return running, nil
-	}
-	log.Warn("controller does not know idempotency keys, running the release command without one (not retried)", "err", err)
-	return d.client.RunJobDetached(d.AppID, req)
+	return job, err
 }
+
+// errKeyedRunUnknown is the 404 of a controller instance from before
+// EDGE-80. It is retried.
+var errKeyedRunUnknown = errors.New("this controller instance does not know POST /apps/:id/keyed-jobs (it is older than the worker); retrying until a current instance answers")
 
 // keyedRunUnknown reports the answer of a controller from before EDGE-80
 // to a keyed run request: it has no such path.
@@ -180,7 +167,10 @@ func (d *DeployJob) waitReleaseJob(jobID string, log log15.Logger) error {
 			polls.answered(log)
 		}
 		if err == nil && job != nil && job.State == ct.JobStateDown {
-			if job.ExitStatus != nil && *job.ExitStatus != 0 {
+			if job.ExitStatus == nil {
+				return ct.ReleasePhaseNoExitError(job)
+			}
+			if *job.ExitStatus != 0 {
 				return ct.ReleasePhaseExitError(int(*job.ExitStatus))
 			}
 			return nil

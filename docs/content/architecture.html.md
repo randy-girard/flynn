@@ -341,21 +341,25 @@ answer that a retry would not change (a 404 for a deleted app or release,
 401, 403, a validation error, a conflict) still fails the deploy at once. A
 scale request that was written and then failed (a job did not start, the
 scale timed out) is the scale's outcome and is not retried. The run request
-that starts the release command is retried too, for 3 minutes, and a repeat
-does not start the command a second time: the request goes to `POST
-/apps/:id/keyed-jobs` with an idempotency key (`deployment:<deployment id>`),
-and the controller answers a repeat with the job the first request started
-(see [one-off jobs](production.html.md)). While the first request is still
-handing its job to a host, a repeat gets a 503 and is sent again. A
-controller from before idempotency keys has no such path and answers 404;
-the deploy then sends the request once to `/jobs` without a key and does not
-retry it. If an earlier keyed request had already failed, the deploy fails
-instead, because that request may have started the command. A release
+that starts the release command is retried too, for 3 minutes whatever the
+app's deploy timeout, and a repeat does not start the command a second time:
+the request goes to `POST /apps/:id/keyed-jobs` with an idempotency key
+(`deployment:<deployment id>`), and the controller answers a repeat with the
+job the first request started (see [one-off jobs](production.html.md)).
+While the first request is still handing its job to a host, a repeat gets a
+503 and is sent again. A controller instance from before idempotency keys
+has no such path and answers 404; during a controller deploy the request is
+sent again until a current instance answers, and the deploy fails if none
+does within the 3 minutes. It never sends the run without a key. A release
 command of the new release that the job list shows as still running (started
 by a worker that was replaced, or by a deploy that gave up on its run
-request) is waited for, not started again. A worker that is told to stop
-while it starts or waits for the release command leaves the deployment
-running for the next worker instead of rolling it back. When `flynn-host
+request) is waited for, not started again; if it never ends, the deploy
+fails at its timeout with an error that names the job and how to stop it. A
+release job that ended without an exit status (its host was lost, or it
+never started) does not count as a run: the deploy that waited for it fails,
+and a later deploy runs the command. A worker that is told to stop while it
+starts or waits for the release command leaves the deployment running for
+the next worker instead of rolling it back. When `flynn-host
 update` replaces a host-infra job, a failed job list from the host while the
 replacement starts is also a missed poll until the replacement's deadline. The new
 release's host-infra formation is written before the first job stops, with an

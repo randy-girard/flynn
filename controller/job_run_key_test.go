@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	. "github.com/flynn/go-check"
 	"github.com/randy-girard/flynn/controller/authorizer"
 	tu "github.com/randy-girard/flynn/controller/testutils"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/controller/utils"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 )
@@ -416,12 +420,25 @@ func (s *S) TestJobRunKeyRepoFencing(c *C) {
 	c.Assert(prior.RequestHash, Equals, "hash")
 	c.Assert(prior.Started, Equals, false)
 
+	// a's request renews after another request read the claim: it is alive
+	// and about to send its job, so a takeover of the claim as it was read
+	// must lose
 	ok, err := repo.Renew(app.ID, "k", a.ID)
 	c.Assert(err, IsNil)
 	c.Assert(ok, Equals, true)
-	ok, err = repo.TakeOver(app.ID, "k", a.ID, b)
+	ok, err = repo.TakeOver(prior, b)
+	c.Assert(err, IsNil)
+	c.Assert(ok, Equals, false)
+	// a takeover of the claim as it is now wins
+	prior, err = repo.Get(app.ID, "k")
+	c.Assert(err, IsNil)
+	ok, err = repo.TakeOver(prior, b)
 	c.Assert(err, IsNil)
 	c.Assert(ok, Equals, true)
+	// and only once
+	ok, err = repo.TakeOver(prior, a)
+	c.Assert(err, IsNil)
+	c.Assert(ok, Equals, false)
 	// a lost its claim: it may neither renew, start, nor release b's
 	ok, err = repo.Renew(app.ID, "k", a.ID)
 	c.Assert(err, IsNil)
@@ -441,7 +458,9 @@ func (s *S) TestJobRunKeyRepoFencing(c *C) {
 	ok, err = repo.Renew(app.ID, "k", b.ID)
 	c.Assert(err, IsNil)
 	c.Assert(ok, Equals, false)
-	ok, err = repo.TakeOver(app.ID, "k", b.ID, a)
+	cur, err := repo.Get(app.ID, "k")
+	c.Assert(err, IsNil)
+	ok, err = repo.TakeOver(cur, a)
 	c.Assert(err, IsNil)
 	c.Assert(ok, Equals, false)
 	c.Assert(repo.Release(app.ID, "k", b.ID), IsNil)
@@ -462,10 +481,53 @@ func (s *S) TestJobRunKeyDeploymentPrefixIsReserved(c *C) {
 	c.Assert(oneOffJobTrusted(app, appTok), Equals, false)
 }
 
-func (s *S) TestHostRefusedJob(c *C) {
-	c.Assert(hostRefusedJob(httphelper.JSONError{Code: httphelper.RatelimitedErrorCode}), Equals, true)
-	c.Assert(hostRefusedJob(errors.New("httpclient: raw req: unexpected status 500")), Equals, true)
-	c.Assert(hostRefusedJob(errors.New("net/http: timeout awaiting response headers")), Equals, false)
-	c.Assert(hostRefusedJob(errors.New("read tcp 10.0.0.1:1113: connection reset by peer")), Equals, false)
-	c.Assert(hostRefusedJob(nil), Equals, false)
+func (s *S) TestJobNotStarted(c *C) {
+	refusedDial := &url.Error{Op: "Put", URL: "http://10.0.0.1:1113/host/jobs/x",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
+	resetMidRequest := &url.Error{Op: "Put", URL: "http://10.0.0.1:1113/host/jobs/x",
+		Err: &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}}
+	// nothing was started: the key is freed
+	c.Assert(jobNotStarted(httphelper.JSONError{Code: httphelper.RatelimitedErrorCode}), Equals, true)
+	c.Assert(jobNotStarted(httphelper.JSONError{Code: httphelper.ValidationErrorCode}), Equals, true)
+	c.Assert(jobNotStarted(errors.New("httpclient: raw req: unexpected status 500")), Equals, true)
+	c.Assert(jobNotStarted(refusedDial), Equals, true)
+	// the host may have, or has, the job: the claim stays
+	c.Assert(jobNotStarted(errors.New("net/http: timeout awaiting response headers")), Equals, false)
+	c.Assert(jobNotStarted(resetMidRequest), Equals, false)
+	c.Assert(jobNotStarted(httphelper.JSONError{Code: httphelper.ObjectExistsErrorCode}), Equals, false)
+	c.Assert(jobNotStarted(httphelper.JSONError{Code: httphelper.ConflictErrorCode}), Equals, false)
+	c.Assert(jobNotStarted(errors.New("httpclient: raw req: unexpected status 409")), Equals, false)
+	c.Assert(jobNotStarted(nil), Equals, false)
+}
+
+// The host the controller picked cannot be reached at all: nothing was sent,
+// so the key is free and the repeat runs the job on another host at once.
+func (s *S) TestRunJobIdempotencyKeyFreedWhenTheHostCannotBeDialled(c *C) {
+	defer shortRunKeyWaits(time.Hour, time.Hour)()
+	app, release, hc := s.runKeyFixture(c, "run-key-dial")
+	req := &ct.NewJob{ReleaseID: release.ID, Args: []string{"x"}, IdempotencyKey: "k"}
+	hc.AddJobErr = &url.Error{Op: "Put", URL: "http://host/host/jobs/x",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
+	hc.GetJobErr = hc.AddJobErr
+	status, _ := s.runOnce(c, app.ID, req)
+	c.Assert(status, Not(Equals), 200)
+
+	healthy := tu.NewFakeHostClient(fakeHostID(), false)
+	s.cc.SetHosts(map[string]utils.HostClient{healthy.ID(): healthy})
+	job, err := s.c.RunJobDetached(app.ID, req)
+	c.Assert(err, IsNil)
+	c.Assert(job.HostID, Equals, healthy.ID())
+	c.Assert(hostJobCount(healthy), Equals, 1)
+}
+
+// The hash that ties a key to its request is of the body as it was sent.
+func (s *S) TestJobRunRequestHash(c *C) {
+	a, err := jobRunRequestHash(ct.NewJob{ReleaseID: "r", Args: []string{"x"}, Env: map[string]string{"A": "1", "B": "2"}, IdempotencyKey: "k1"})
+	c.Assert(err, IsNil)
+	b, err := jobRunRequestHash(ct.NewJob{ReleaseID: "r", Args: []string{"x"}, Env: map[string]string{"B": "2", "A": "1"}, IdempotencyKey: "k2"})
+	c.Assert(err, IsNil)
+	c.Assert(a, Equals, b)
+	d, err := jobRunRequestHash(ct.NewJob{ReleaseID: "r", Args: []string{"y"}})
+	c.Assert(err, IsNil)
+	c.Assert(d, Not(Equals), a)
 }

@@ -228,6 +228,13 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		respondWithError(w, err)
 		return
 	}
+	// The hash that ties an idempotency key to its request is of the body
+	// as sent, before the controller resolves or strips anything in it.
+	runKeyHash, err := jobRunRequestHash(newJob)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
 
 	app := c.getApp(ctx)
 	if err := refuseDatastoreRunJob(app, req); err != nil {
@@ -284,14 +291,8 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		return
 	}
 	runKey := newJob.IdempotencyKey
-	var runKeyHash string
 	if runKey != "" {
 		if err := jobRunKeyAllowed(app, runKey, authz.TokenFromContext(ctx)); err != nil {
-			respondWithError(w, err)
-			return
-		}
-		var err error
-		if runKeyHash, err = jobRunRequestHash(newJob); err != nil {
 			respondWithError(w, err)
 			return
 		}
@@ -521,6 +522,12 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	}
 
 	if runKey != "" {
+		// A client that has gone away (the deployer gave up) gets no job
+		// started behind its back; the deferred release frees the key.
+		if err := req.Context().Err(); err != nil {
+			logger.Warn("the client of a keyed run request went away before its job was sent, not starting it", "app", app.ID, "key", runKey, "job.id", job.ID, "err", err)
+			return
+		}
 		// Renew the claim: the start grace runs from here, and a request
 		// that stalled until a repeat took its key over sends nothing.
 		mine, err := c.jobRunKeyRepo.Renew(app.ID, runKey, job.ID)
@@ -540,10 +547,10 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		return client.AddJob(job)
 	}, httphelper.IsRetryableError)
 	if err != nil {
-		if runKey != "" && hostRefusedJob(err) {
-			// The host answered and refused: nothing was started, the key
-			// is free. After a timeout or a broken connection the claim
-			// stays, because the host may still accept the job.
+		if runKey != "" && jobNotStarted(err) {
+			// Nothing was started, the key is free. After a timeout or a
+			// connection that broke mid-request the claim stays, because
+			// the host may still accept the job.
 			releaseRunKey()
 		}
 		respondWithError(w, httphelper.JSONError{
@@ -564,7 +571,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 			// The host call outlasted jobRunKeyStartGrace and a repeat took
 			// the key over: that one's job is the answer, stop ours.
 			msg := "the job was stopped"
-			if stopErr := client.StopJob(job.ID); stopErr != nil {
+			if stopErr := stopSurplusJob(client, job.ID); stopErr != nil {
 				logger.Error("error stopping the job of a run request whose key was taken over", "app", app.ID, "key", runKey, "job.id", job.ID, "err", stopErr)
 				msg = fmt.Sprintf("stopping job %s failed (%s): stop it by hand", job.ID, stopErr)
 			}

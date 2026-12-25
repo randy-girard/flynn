@@ -254,7 +254,7 @@ VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (app_id, run_key) DO NOTHING
 RETURNING job_id`
 	jobRunKeySelectQuery = `
-SELECT request_hash, job, started_at IS NOT NULL, extract(epoch FROM now() - created_at)::float8
+SELECT request_hash, job, started_at IS NOT NULL, extract(epoch FROM now() - created_at)::float8, created_at::text
 FROM job_run_keys WHERE app_id = $1 AND run_key = $2`
 	jobRunKeyMarkStartedQuery = `
 UPDATE job_run_keys SET started_at = COALESCE(started_at, now())
@@ -269,9 +269,11 @@ RETURNING job_id`
 	jobRunKeyReleaseQuery = `
 DELETE FROM job_run_keys
 WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL`
+	// only the claim as it was read: a renewal in between (created_at moved)
+	// means its request is alive and about to send its job
 	jobRunKeyTakeOverQuery = `
 UPDATE job_run_keys SET job_id = $4, host_id = $5, job = $6, created_at = now()
-WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL
+WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL AND created_at = $7::timestamptz
 RETURNING job_id`
 	// keyed build locks (EDGE-40): the same lease for a name that is not an
 	// app, such as a pipeline's preview repo cache

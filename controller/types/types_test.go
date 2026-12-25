@@ -705,3 +705,10 @@ func TestReleasePhaseRunning(t *testing.T) {
 		t.Fatal("empty release id matched")
 	}
 }
+
+// A release job that is down without an exit status did not report success.
+func TestReleasePhaseCompletedNeedsAnExitStatus(t *testing.T) {
+	if ReleasePhaseCompleted([]*Job{{ReleaseID: "rel-1", Type: ProcessTypeRelease, State: JobStateDown}}, "rel-1") {
+		t.Fatal("a release job with no exit status counted as completed")
+	}
+}

@@ -69,7 +69,10 @@ func ReleasePhaseNewJob(release *Release) *NewJob {
 }
 
 // ReleasePhaseCompleted reports a successful `release` job for this release
-// (gitreceive already ran it before DeployAppRelease).
+// (gitreceive already ran it before DeployAppRelease). Only a job that
+// exited 0 counts. A job that is down with no exit status never reported
+// one: its host was lost, or it did not start (EDGE-80); that is not a
+// migration that ran.
 func ReleasePhaseCompleted(jobs []*Job, releaseID string) bool {
 	if releaseID == "" {
 		return false
@@ -78,7 +81,7 @@ func ReleasePhaseCompleted(jobs []*Job, releaseID string) bool {
 		if j == nil || j.ReleaseID != releaseID || !IsReleaseProcessType(j.Type) {
 			continue
 		}
-		if j.State == JobStateDown && (j.ExitStatus == nil || *j.ExitStatus == 0) {
+		if j.State == JobStateDown && j.ExitStatus != nil && *j.ExitStatus == 0 {
 			return true
 		}
 	}
@@ -103,6 +106,16 @@ func ReleasePhaseRunning(jobs []*Job, releaseID string) *Job {
 		}
 	}
 	return nil
+}
+
+// ReleasePhaseNoExitError is a release job that ended without an exit
+// status: its host was lost while it ran, or it never started.
+func ReleasePhaseNoExitError(job *Job) error {
+	why := "its host was lost or it did not start"
+	if job != nil && job.HostError != nil && *job.HostError != "" {
+		why = *job.HostError
+	}
+	return fmt.Errorf("release command ended without an exit status (%s); it is not known to have run", why)
 }
 
 // ReleasePhaseExitError is a non-zero exit from the release command.

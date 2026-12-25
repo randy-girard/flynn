@@ -3,6 +3,7 @@ package deployment
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,8 +26,14 @@ type releaseRunController struct {
 	// failBeforeStart fails that many run requests before anything started.
 	failBeforeStart int
 	// rejectKey answers a keyed request the way a controller from before
-	// EDGE-80 does: 404, it has no keyed run path.
-	rejectKey bool
+	// EDGE-80 does: 404, it has no keyed run path. rejectFirst does so for
+	// that many keyed requests only (old instances not yet replaced).
+	rejectKey   bool
+	rejectFirst int
+	// appGone makes GetApp answer 404.
+	appGone bool
+	// noExit ends every job without an exit status.
+	noExit bool
 	// listed is what the job list shows besides the cluster's own jobs.
 	listed []*ct.Job
 	// neverDone keeps every job running.
@@ -44,7 +51,10 @@ func (r *releaseRunController) RunJobDetached(appID string, req *ct.NewJob) (*ct
 	r.rmu.Lock()
 	defer r.rmu.Unlock()
 	r.keys = append(r.keys, req.IdempotencyKey)
-	if r.rejectKey && req.IdempotencyKey != "" {
+	if req.IdempotencyKey != "" && (r.rejectKey || r.rejectFirst > 0) {
+		if r.rejectFirst > 0 {
+			r.rejectFirst--
+		}
 		return nil, controller.ErrNotFound
 	}
 	if r.failBeforeStart > 0 {
@@ -76,8 +86,20 @@ func (r *releaseRunController) GetJob(appID, jobID string) (*ct.Job, error) {
 	if r.neverDone {
 		return &ct.Job{ID: jobID, State: ct.JobStateUp}, nil
 	}
+	if r.noExit {
+		return &ct.Job{ID: jobID, State: ct.JobStateDown}, nil
+	}
 	zero := int32(0)
 	return &ct.Job{ID: jobID, State: ct.JobStateDown, ExitStatus: &zero}, nil
+}
+
+func (r *releaseRunController) GetApp(appID string) (*ct.App, error) {
+	r.rmu.Lock()
+	defer r.rmu.Unlock()
+	if r.appGone {
+		return nil, controller.ErrNotFound
+	}
+	return &ct.App{ID: appID}, nil
 }
 
 // JobList is the fake cluster's jobs plus listed.
@@ -132,65 +154,106 @@ func TestReleasePhaseRetriesRefusedRun(t *testing.T) {
 	}
 }
 
-// A controller from before EDGE-80 refuses the key. The deploy then runs the
-// release command the old way: once, without a key.
-func TestReleasePhaseFallsBackWhenControllerRefusesTheKey(t *testing.T) {
+// A controller instance from before EDGE-80 has no keyed run path and
+// answers 404. The deploy sends the request again until a current instance
+// answers, and never sends a run without a key.
+func TestReleasePhaseRetriesUntilACurrentControllerAnswers(t *testing.T) {
 	shortTransientBudgets(t)
-	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), rejectKey: true}
+	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), rejectFirst: 3}
 	if err := releasePhaseJob(c).runReleasePhase(log15.New()); err != nil {
-		t.Fatalf("release phase failed against a controller without idempotency_key: %v", err)
+		t.Fatalf("release phase failed while old controller instances were still answering: %v", err)
 	}
-	if len(c.started) != 1 || len(c.keys) != 2 || c.keys[1] != "" {
-		t.Fatalf("started=%d keys=%q, want one job and a second request without a key", len(c.started), c.keys)
+	if len(c.started) != 1 || len(c.keys) != 4 {
+		t.Fatalf("started=%d requests=%d, want 1 and 4", len(c.started), len(c.keys))
+	}
+	for _, k := range c.keys {
+		if k != "deployment:dep-1" {
+			t.Fatalf("a run request was sent with key %q", k)
+		}
 	}
 }
 
-// The unkeyed fallback is never retried: a timed-out unkeyed request may
-// have started the job.
-func TestReleasePhaseUnkeyedFallbackIsNotRetried(t *testing.T) {
+// When only old controllers answer, the deploy fails after its budget. It
+// does not fall back to a run without a key, whatever happened before: a
+// timed-out keyed request, or a worker it replaced, may have started the
+// command on a current instance.
+func TestReleasePhaseNeverRunsWithoutAKey(t *testing.T) {
 	shortTransientBudgets(t)
-	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), rejectKey: true, failAfterStart: 1}
-	err := releasePhaseJob(c).runReleasePhase(log15.New())
-	if err == nil {
-		t.Fatal("a timed-out unkeyed run request was retried or ignored")
-	}
-	if len(c.started) != 1 {
-		t.Fatalf("release command started %d times, want once", len(c.started))
-	}
-}
-
-// A keyed request that failed and whose retry is then refused as unknown (a
-// roll with old and new controllers) must not fall back to an unkeyed run:
-// the first request may have started the job.
-func TestReleasePhaseNoUnkeyedFallbackAfterATransientFailure(t *testing.T) {
-	shortTransientBudgets(t)
-	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), failAfterStart: 1}
-	d := releasePhaseJob(c)
-	// the first request reaches a new controller and times out; from then
-	// on an old controller answers.
-	d.client = &flipToRejecting{releaseRunController: c}
-	err := d.runReleasePhase(log15.New())
-	if err == nil {
-		t.Fatal("want an error, the run cannot be made safe")
-	}
-	if len(c.started) != 1 {
-		t.Fatalf("release command started %d times, want once", len(c.started))
+	for _, failAfterStart := range []int{0, 1} {
+		c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), failAfterStart: failAfterStart}
+		d := releasePhaseJob(c)
+		d.client = &flipToRejecting{releaseRunController: c, after: failAfterStart}
+		err := d.runReleasePhase(log15.New())
+		if err == nil {
+			t.Fatal("want an error: no current controller answered")
+		}
+		if !strings.Contains(err.Error(), "keyed-jobs") {
+			t.Fatalf("error does not name the cause: %v", err)
+		}
+		if len(c.started) != failAfterStart {
+			t.Fatalf("release command started %d times, want %d", len(c.started), failAfterStart)
+		}
+		for _, k := range c.keys {
+			if k == "" {
+				t.Fatal("a run request without a key was sent")
+			}
+		}
 	}
 }
 
+// flipToRejecting answers like a current controller for `after` requests,
+// then like an old one.
 type flipToRejecting struct {
 	*releaseRunController
+	after int
 	calls int
 }
 
 func (f *flipToRejecting) RunJobDetached(appID string, req *ct.NewJob) (*ct.Job, error) {
 	f.calls++
-	if f.calls > 1 {
+	if f.calls > f.after {
 		f.releaseRunController.rmu.Lock()
 		f.releaseRunController.rejectKey = true
 		f.releaseRunController.rmu.Unlock()
 	}
 	return f.releaseRunController.RunJobDetached(appID, req)
+}
+
+// A 404 because the app is gone is an answer, not an old controller: the
+// deploy fails at once.
+func TestReleasePhaseFailsFastWhenTheAppIsGone(t *testing.T) {
+	shortTransientBudgets(t)
+	releaseRunRetryBudget = time.Minute
+	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), rejectKey: true, appGone: true}
+	start := time.Now()
+	err := releasePhaseJob(c).runReleasePhase(log15.New())
+	if err == nil || !errors.Is(err, controller.ErrNotFound) {
+		t.Fatalf("err = %v, want not found", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %s", d)
+	}
+}
+
+// A release job that ends without an exit status (its host was lost, or it
+// never started) did not run the command to its end: the deploy fails, it
+// does not move traffic to the new release.
+func TestReleasePhaseJobWithoutExitStatusFailsTheDeploy(t *testing.T) {
+	shortTransientBudgets(t)
+	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), noExit: true}
+	err := releasePhaseJob(c).runReleasePhase(log15.New())
+	if err == nil || !strings.Contains(err.Error(), "without an exit status") {
+		t.Fatalf("err = %v, want the missing exit status", err)
+	}
+	// and a later attempt does not take that job for a completed run
+	c2 := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1")}
+	c2.listed = []*ct.Job{{ID: "h1-lost", ReleaseID: "new", Type: ct.ProcessTypeRelease, State: ct.JobStateDown}}
+	if err := releasePhaseJob(c2).runReleasePhase(log15.New()); err != nil {
+		t.Fatal(err)
+	}
+	if len(c2.started) != 1 {
+		t.Fatalf("a release job with no exit status was taken for a completed run (%d starts)", len(c2.started))
+	}
 }
 
 // The worker is told to stop while it retries the run request. The
@@ -240,11 +303,10 @@ func TestReleasePhaseWaitsForARunningReleaseJob(t *testing.T) {
 	}
 }
 
-// Worker 1 started the keyed job on a new controller and was replaced.
-// Worker 2 takes the deployment over and is answered by an old controller
-// (404). It must not run the command a second time without a key: the job
-// list shows the first one.
-func TestReleasePhaseSecondWorkerOldControllerDoesNotStartAgain(t *testing.T) {
+// Worker 1 started the keyed job and was replaced. Worker 2 takes the
+// deployment over while only old controller instances answer the run path.
+// It waits for the job the job list shows and starts nothing.
+func TestReleasePhaseSecondWorkerWaitsForTheFirstWorkersJob(t *testing.T) {
 	shortTransientBudgets(t)
 	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1")}
 	d1 := releasePhaseJob(c)
@@ -254,13 +316,25 @@ func TestReleasePhaseSecondWorkerOldControllerDoesNotStartAgain(t *testing.T) {
 	}
 	c.rejectKey = true
 	c.listed = []*ct.Job{{ID: first.ID, ReleaseID: "new", Type: ct.ProcessTypeRelease, State: ct.JobStateUp}}
-	d2 := releasePhaseJob(c)
-	job, err := d2.startReleaseJob(ct.ReleasePhaseNewJob(d2.newRelease), log15.New())
-	if err != nil {
+	if err := releasePhaseJob(c).runReleasePhase(log15.New()); err != nil {
 		t.Fatal(err)
 	}
-	if len(c.started) != 1 || job.ID != first.ID {
-		t.Fatalf("started %d jobs, second worker got %s; want the first job %s and no second start", len(c.started), job.ID, first.ID)
+	if len(c.started) != 1 || len(c.waited) == 0 || c.waited[0] != first.ID {
+		t.Fatalf("started %d jobs, waited for %v; want one job and a wait for %s", len(c.started), c.waited, first.ID)
+	}
+}
+
+// A running release job that never ends fails the deploy at its timeout,
+// and the error says which job and how to clear it.
+func TestReleasePhaseStuckEarlierJobErrorNamesTheJob(t *testing.T) {
+	shortTransientBudgets(t)
+	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), neverDone: true}
+	c.listed = []*ct.Job{{ID: "h1-stuck", ReleaseID: "new", Type: ct.ProcessTypeRelease, State: ct.JobStateUp}}
+	d := releasePhaseJob(c)
+	d.timeout = 300 * time.Millisecond
+	err := d.runReleasePhase(log15.New())
+	if err == nil || !strings.Contains(err.Error(), "h1-stuck") || !strings.Contains(err.Error(), "kill h1-stuck") {
+		t.Fatalf("err = %v, want the stuck job and how to stop it", err)
 	}
 }
 
@@ -289,10 +363,39 @@ func TestReleasePhaseLaterDeploymentOfTheSameRelease(t *testing.T) {
 }
 
 // The run request is retried for longer than the controller's start grace,
-// so a claim whose request died can be taken over within one deploy.
+// also for an app whose deploy timeout is shorter, so a claim whose request
+// died can be taken over within one deploy.
 func TestReleaseRunRetryBudgetOutlastsTheStartGrace(t *testing.T) {
 	const controllerStartGrace = 2 * time.Minute // controller/job_run_key.go jobRunKeyStartGrace
 	if releaseRunRetryBudget <= controllerStartGrace {
 		t.Fatalf("releaseRunRetryBudget = %s, must be longer than %s", releaseRunRetryBudget, controllerStartGrace)
 	}
+	shortTransientBudgets(t)
+	releaseRunRetryBudget = 3 * time.Second
+	// 503 for 1.2 s (a claim in its grace), with a deploy timeout that is
+	// shorter than that
+	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1")}
+	d := releasePhaseJob(c)
+	d.timeout = time.Second
+	d.client = &busyUntil{releaseRunController: c, until: time.Now().Add(1200 * time.Millisecond)}
+	if err := d.runReleasePhase(log15.New()); err != nil {
+		t.Fatalf("the run retry was cut to the deploy timeout: %v", err)
+	}
+	if len(c.started) != 1 {
+		t.Fatalf("started %d", len(c.started))
+	}
+}
+
+// busyUntil answers 503 "still starting" until a time, like a claim in its
+// start grace.
+type busyUntil struct {
+	*releaseRunController
+	until time.Time
+}
+
+func (b *busyUntil) RunJobDetached(appID string, req *ct.NewJob) (*ct.Job, error) {
+	if time.Now().Before(b.until) {
+		return nil, err503
+	}
+	return b.releaseRunController.RunJobDetached(appID, req)
 }

@@ -503,21 +503,25 @@ A detached one-off can be made safe to send twice. `POST
 `idempotency_key` (1 to 200 characters, the caller's choice, scoped to the
 app). The first request with a key starts the job; a repeat with the same key
 starts nothing and returns the first job. A repeat whose body differs from
-the first request's gets a `409`. If the first request is still handing its
-job to a host, the repeat gets a `503` with `retry: true` (the controller
-client retries those). A request that died before its job reached a host is
-taken over by a repeat 2 minutes after it last touched its claim, or after
-10 minutes when the host it chose does not answer; the request that lost
-its claim sends nothing, and if the host accepted its job in the meantime
-that job is stopped. That last case (a host that stalls for the whole 2
-minutes with the request in hand and then accepts it, or a host that was
-unreachable for 10 minutes while it ran the job) is the one in which a job
-can start twice. A key whose job the host answered and refused is free
-again; after a timeout or a broken connection to the host the claim stays,
-because the host may still accept the job. Keys are kept for 30 days, and a
-cluster restore drops the keys of the cluster the backup came from. Keys
-that start with `deployment:` are the deployer's and need cluster-admin
-credentials. The path is separate from
+the first request's (the body as sent, without the key) gets a `409`. If the
+first request is still handing its job to a host, the repeat gets a `503`
+with `retry: true` (the controller client retries those for 10 seconds). A
+request that died before its job reached a host is taken over by a repeat 2
+minutes after it last touched its claim, or after 10 minutes when the host
+it chose does not answer; a request that lost its claim sends nothing. A key
+is free again at once when its job was certainly not started: the host
+answered and refused it, or the connection to the host could not be made.
+After a timeout or a connection that broke mid-request the claim stays,
+because the host may still accept the job. A job can still start twice in
+two cases: a controller that is paused for the whole 2 minutes inside the
+call to the host, whose job the host then accepts (the controller tries to
+stop that job, and logs it if it cannot), and a host that ran the job while
+it was unreachable for 10 minutes. Each key stands alone: a request with a
+different key, such as the next deployment's, is not held back by an
+unsettled claim. Keys are kept for 30 days, and a cluster restore drops the
+keys of the cluster the backup came from. Keys that start with
+`deployment:` are the deployer's and need cluster-admin credentials. The
+path is separate from
 `/jobs` on purpose: a controller that predates it answers `404`, where it
 would ignore the key on `/jobs` and start a second job. `/jobs` refuses a
 body with a key, and an attached job (`flynn run` with a terminal) cannot

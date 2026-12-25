@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -30,9 +31,16 @@ import (
 //
 // A request renews its claim right before it sends the job to the host, so
 // the grace covers only that call, and a request that lost its claim to a
-// takeover sends nothing. What the scheme cannot exclude is a request that
-// stalls for the whole grace inside the host call and is then accepted: its
-// job is stopped when the call returns, but may have run for a moment.
+// takeover sends nothing. A takeover replaces only the claim it read, so it
+// loses against a renewal.
+//
+// Two cases remain in which a second job can start, both far outside normal
+// operation. A request that stalls inside the host call for the whole grace
+// (a paused controller process) and is then accepted: the controller tries
+// to stop its job when the call returns, but it may have run for a moment,
+// and a job stopped before its container exists is recorded by the host as
+// exit 0. And a host that ran the job while neither the controller nor the
+// scheduler could reach it for jobRunKeyAbandonAfter.
 //
 // These are vars so tests can shorten them.
 var (
@@ -154,7 +162,7 @@ func (c *controllerAPI) claimJobRunKey(app *ct.App, key, requestHash string, ans
 	if err != nil || job != nil {
 		return job, err
 	}
-	took, err := c.jobRunKeyRepo.TakeOver(app.ID, key, stale.Job.ID, answer)
+	took, err := c.jobRunKeyRepo.TakeOver(stale, answer)
 	if err != nil {
 		return nil, err
 	}
@@ -165,17 +173,44 @@ func (c *controllerAPI) claimJobRunKey(app *ct.App, key, requestHash string, ans
 	return nil, nil
 }
 
-// hostRefusedJob reports whether err is the host's own answer to AddJob: it
-// received the request and refused it, so the job was not started. A
-// timeout or a broken connection proves nothing: the host may accept the job
-// after the caller gave up.
-func hostRefusedJob(err error) bool {
+// jobNotStarted reports whether a failed AddJob proves that the host did
+// not start the job, so the key can be freed for a repeat (which may pick
+// another host):
+//
+//   - the request never left: the connection to the host could not be made;
+//   - the host received it and refused it (its JSON error or an error
+//     status), other than "exists", which says the job is there.
+//
+// A timeout or a connection that broke after the request was sent proves
+// nothing: the host may accept the job after the caller gave up.
+func jobNotStarted(err error) bool {
 	if err == nil {
 		return false
 	}
 	var je httphelper.JSONError
 	if errors.As(err, &je) {
+		return je.Code != httphelper.ObjectExistsErrorCode && je.Code != httphelper.ConflictErrorCode
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
 		return true
 	}
-	return strings.Contains(err.Error(), "unexpected status ")
+	msg := err.Error()
+	if strings.Contains(msg, "unexpected status 409") {
+		return false
+	}
+	return strings.Contains(msg, "unexpected status ")
+}
+
+// stopSurplusJob stops the job of a request whose key was taken over while
+// the host was accepting it.
+func stopSurplusJob(h interface{ StopJob(string) error }, jobID string) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = h.StopJob(jobID); err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 200 * time.Millisecond)
+	}
+	return err
 }
