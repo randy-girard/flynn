@@ -177,12 +177,17 @@ func FormationScale(m *Manifest, cluster map[string]string) map[string]int {
 
 // pluginMustStopPreviousFirst is true when the old plugin jobs have to
 // exit before the replacement can start: data volumes (not the scratch volumes
-// that each job gets for itself), omni/host-network processes, or a singleton / web=1 formation that cannot place a second job.
+// that each job gets for itself) or omni/host-network in a process that runs, or
+// a singleton / web=1 formation that cannot place a second job.
 // HA plugin apps (dashboard web=2) scale the new release first so the
 // router keeps backends during plugin:update.
 func pluginMustStopPreviousFirst(m *Manifest, cluster map[string]string, prevForm *ct.Formation) bool {
 	if m != nil {
-		for _, p := range m.App.Processes {
+		next := FormationScale(m, cluster)
+		for name, p := range m.App.Processes {
+			if next[name] == 0 && (prevForm == nil || prevForm.Processes[name] == 0) {
+				continue
+			}
 			keepsVolume := slices.ContainsFunc(p.Volumes, func(v ct.VolumeReq) bool { return !v.DeleteOnStop })
 			if keepsVolume || p.Omni || p.HostNetwork || p.DeprecatedData {
 				return true

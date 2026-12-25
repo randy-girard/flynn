@@ -581,9 +581,9 @@ compiled-in list.
   answers a larger one with 413. `/tmp` in a job is memory and counts against
   its limit, so give the API process a volume there:
   `"volumes": [{"path": "/tmp", "delete_on_stop": true}]`. An update of a
-  plugin with a data volume stops the old jobs first; a volume that is deleted
-  with its job does not count, so the API keeps serving. The postgres,
-  mongodb and clickhouse plugins use these helpers.
+  plugin that runs a process with a data volume stops the old jobs first. A
+  volume that is deleted with its job does not count, so an API with two jobs
+  keeps serving. The postgres, mongodb and clickhouse plugins use these helpers.
 - `surfaces` is one or more of `app.resources` (Resources tab card),
   `app.deploy` (Deploy tab mount), `cluster.settings`, or `cluster.nav`.
   GitHub-style integrations use deploy/settings, not a Resources card.

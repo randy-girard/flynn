@@ -281,6 +281,22 @@ func TestFormationScaleAndGeneratedEnv(t *testing.T) {
 	if pluginMustStopPreviousFirst(tmp, map[string]string{"SINGLETON": "false"}, &ct.Formation{Processes: map[string]int{"web": 2}}) {
 		t.Fatal("a scratch volume must not stop the old API during plugin:update")
 	}
+	// The mongodb and mysql manifests keep an engine process at 0.
+	engine := &Manifest{App: AppSpec{
+		Processes: map[string]ct.ProcessType{"mongodb": {Volumes: []ct.VolumeReq{{Path: "/data"}}}, "web": {}},
+		Scale:     map[string]int{"mongodb": 0},
+	}}
+	ha := map[string]string{"SINGLETON": "false"}
+	if pluginMustStopPreviousFirst(engine, ha, &ct.Formation{Processes: map[string]int{"mongodb": 0, "web": 2}}) {
+		t.Fatal("the volume of a process that does not run must not stop the old API")
+	}
+	if !pluginMustStopPreviousFirst(engine, ha, &ct.Formation{Processes: map[string]int{"mongodb": 1, "web": 2}}) {
+		t.Fatal("the old release runs a process with a data volume")
+	}
+	engine.App.Scale["mongodb"] = 1
+	if !pluginMustStopPreviousFirst(engine, ha, &ct.Formation{Processes: map[string]int{"web": 2}}) {
+		t.Fatal("the new release runs a process with a data volume")
+	}
 
 	zeros := previousReleaseScaleDown(
 		&ct.Release{Processes: map[string]ct.ProcessType{"web": {}, "worker": {}}},
