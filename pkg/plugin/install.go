@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
+	discoverd "github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/appliancehttp"
 	"github.com/randy-girard/flynn/pkg/attempt"
@@ -88,6 +90,9 @@ type Installer struct {
 	// dbRuntimeAPI, if set, is the catalog GET/PUT used by plugin install.
 	// Tests replace this; the default is Client.
 	dbRuntimeAPI dbRuntimeAPI
+	// Instances, if set, lists the instances of a discoverd service. Tests
+	// replace this; the default asks the local discoverd.
+	Instances func(service string) ([]*discoverd.Instance, error)
 	// BlobstorePrefix overrides http://blobstore.discoverd/plugins for tests.
 	BlobstorePrefix string
 	// AllowExternalLayers fetches image.json LayerURL hosts that are not
@@ -377,7 +382,14 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 			waitFor = dep.timeout
 		}
 		in.logf("waiting for %s (timeout %s; discoverd has no service until the web job starts)", ping, waitFor)
-		if err := waitHTTPLog(in.http(), ping, waitFor, in.logf); err != nil {
+		var addr string
+		var err error
+		if service := discoverdService(ping); service != "" && dep != nil && dep.retireAfterReady {
+			addr, err = in.waitRelease(service, dep.newID, ping, waitFor)
+		} else {
+			err = waitHTTPLog(in.http(), ping, waitFor, in.logf)
+		}
+		if err != nil {
 			in.restorePreviousRelease(app, dep)
 			return fmt.Errorf("plugin %s did not become ready: %w", m.Name, err)
 		}
@@ -385,7 +397,7 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 			in.retirePreviousRelease(app, dep)
 			dep.retireAfterReady = false
 		}
-		in.startClusterUpgrades(m)
+		in.startClusterUpgrades(m, addr)
 	}
 
 	// hooks.install (or upgrade) after the app is up so operator logs are not
@@ -987,9 +999,12 @@ func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact,
 	dep := &pluginDeploy{prev: prev, timeout: timeout, newID: release.ID}
 
 	if prev != nil && prev.ID != release.ID {
-		if f, err := in.Client.GetFormation(app.ID, prev.ID); err == nil {
-			dep.prevForm = f
+		f, err := in.Client.GetFormation(app.ID, prev.ID)
+		if err != nil && err != controller.ErrNotFound {
+			// Without it a failed update could not start the old jobs again.
+			return nil, fmt.Errorf("read the formation of release %s: %w", prev.ID, err)
 		}
+		dep.prevForm = f
 		if pluginMustStopPreviousFirst(m, cluster, dep.prevForm) {
 			if zeros := previousReleaseScaleDown(prev, dep.prevForm); len(zeros) > 0 {
 				in.logf("stopping previous %s release %s so the new job can be placed", app.Name, prev.ID)
@@ -1582,7 +1597,8 @@ var clusterUpgradesRetryDelay = 2 * time.Second
 // the job that is stopping and get EOF or a reset (NEW-34): a transport
 // error is retried until clusterUpgradesTimeout. The plugin side is
 // idempotent (a running upgrade is reported, not started again).
-func (in *Installer) startClusterUpgrades(m *Manifest) {
+// startClusterUpgrades asks the job at addr, or any job of the plugin.
+func (in *Installer) startClusterUpgrades(m *Manifest, addr string) {
 	u := m.ClusterUpgradesURL()
 	if u == "" {
 		return
@@ -1598,6 +1614,7 @@ func (in *Installer) startClusterUpgrades(m *Manifest) {
 			return
 		}
 		req.Close = true
+		dialInstance(req, addr)
 		appliancehttp.SetAuth(req, appliancehttp.Key())
 		res, err = in.http().Do(req)
 		if err == nil {
@@ -1783,45 +1800,98 @@ func waitHTTP(httpClient *http.Client, rawURL string, timeout time.Duration) err
 	return waitHTTPLog(httpClient, rawURL, timeout, nil)
 }
 
+// discoverdService is the service of a http://<service>.discoverd URL.
+func discoverdService(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	name, ok := strings.CutSuffix(u.Hostname(), ".discoverd")
+	if !ok {
+		return ""
+	}
+	return name[strings.LastIndex(name, ".")+1:]
+}
+
+// dialInstance sends req to addr and keeps its Host header.
+func dialInstance(req *http.Request, addr string) {
+	if addr != "" {
+		req.Host, req.URL.Host = req.URL.Host, addr
+	}
+}
+
+// waitRelease waits until a job of release answers rawURL, and returns its
+// address. The jobs of the old release have the same service name and answer
+// too while an update keeps them up.
+func (in *Installer) waitRelease(service, release, rawURL string, timeout time.Duration) (addr string, err error) {
+	list := in.Instances
+	if list == nil {
+		list = func(service string) ([]*discoverd.Instance, error) { return discoverd.NewService(service).Instances() }
+	}
+	err = waitLog(rawURL, timeout, in.logf, func(deadline time.Time) error {
+		insts, err := list(service)
+		if err != nil {
+			return err
+		}
+		last := errors.New("no job of the new release is up yet")
+		for _, inst := range insts {
+			if inst.Meta["FLYNN_RELEASE_ID"] != release {
+				continue
+			}
+			if last = probeHTTP(in.http(), rawURL, inst.Addr, deadline); last == nil {
+				addr = inst.Addr
+				return nil
+			}
+		}
+		return last
+	})
+	return addr, err
+}
+
 func waitHTTPLog(httpClient *http.Client, rawURL string, timeout time.Duration, logf func(string, ...interface{})) error {
+	return waitLog(rawURL, timeout, logf, func(deadline time.Time) error {
+		return probeHTTP(httpClient, rawURL, "", deadline)
+	})
+}
+
+// probeHTTP asks for rawURL once, at addr if it is set.
+func probeHTTP(httpClient *http.Client, rawURL, addr string, deadline time.Time) error {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), min(waitHTTPProbeTimeout, time.Until(deadline)))
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	dialInstance(req, addr)
+	// Close each probe so keep-alive cannot pin a draining discoverd IP.
+	req.Close = true
+	res, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return fmt.Errorf("status %s", res.Status)
+	}
+	return nil
+}
+
+func waitLog(what string, timeout time.Duration, logf func(string, ...interface{}), probe func(deadline time.Time) error) error {
 	deadline := time.Now().Add(timeout)
 	var last error
 	// Skip the first miss. Scale is NoWait, so discoverd has no service until
 	// the job heartbeats; logging object_not_found looks like a failed install.
 	lastLog := time.Now()
 	for time.Now().Before(deadline) {
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-		if err != nil {
-			return err
-		}
-		probe := waitHTTPProbeTimeout
-		if remaining := time.Until(deadline); remaining < probe {
-			probe = remaining
-		}
-		if probe <= 0 {
-			break
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), probe)
-		// Close each probe so keep-alive cannot pin a draining discoverd IP.
-		req = req.WithContext(ctx)
-		req.Close = true
-		res, err := httpClient.Do(req)
-		cancel()
-		if err == nil {
-			res.Body.Close()
-			if res.StatusCode >= 200 && res.StatusCode < 300 {
-				return nil
-			}
-			last = fmt.Errorf("status %s", res.Status)
-		} else {
-			last = err
+		if last = probe(deadline); last == nil {
+			return nil
 		}
 		if logf != nil && time.Since(lastLog) >= waitHTTPLogInterval {
 			lastLog = time.Now()
-			logf("still waiting for %s: %s", rawURL, waitHTTPProgress(last))
+			logf("still waiting for %s: %s", what, waitHTTPProgress(last))
 		}
 		time.Sleep(waitHTTPRetryDelay)
 	}

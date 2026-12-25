@@ -290,6 +290,9 @@ func TestFormationScaleAndGeneratedEnv(t *testing.T) {
 	if pluginMustStopPreviousFirst(engine, ha, &ct.Formation{Processes: map[string]int{"mongodb": 0, "web": 2}}) {
 		t.Fatal("the volume of a process that does not run must not stop the old API")
 	}
+	if !pluginMustStopPreviousFirst(engine, ha, nil) {
+		t.Fatal("nothing is known about the old release")
+	}
 	if !pluginMustStopPreviousFirst(engine, ha, &ct.Formation{Processes: map[string]int{"mongodb": 1, "web": 2}}) {
 		t.Fatal("the old release runs a process with a data volume")
 	}
