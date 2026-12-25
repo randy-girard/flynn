@@ -578,8 +578,10 @@ compiled-in list.
   logs the reason and breaks the connection, so the browser does not keep a
   short file. `pluginui.ReadDumpUpload` with `pluginui.MaxDumpUpload` (512 MiB)
   reads a whole upload to a file in `/tmp` before the restore starts, and
-  answers a larger one with 413. `/tmp` in a job is memory and counts against
-  its limit, so give the API process a volume there:
+  answers a larger one with 413. The dashboard proxy passes a dump and the file
+  of `api/restore` on while they arrive; for other routes it takes up to 16 MiB
+  of request body. `/tmp` in a job is memory and counts against its limit, so
+  give the API process a volume there:
   `"volumes": [{"path": "/tmp", "delete_on_stop": true}]`. An update of a
   plugin that runs a process with a data volume stops the old jobs first. A
   volume that is deleted with its job does not count, so an API with two jobs
@@ -833,9 +835,11 @@ framing).
     replacement takes the original name and restarts on a copy of its
     release with the name rewritten in env, service and args (and, for a TLS
     instance, a new server certificate for the original name) at its
-    original process counts. `Verify` is an optional last check (redis and
-    mysql switchover). Any error undoes every step and leaves both apps
-    running as before.
+    original process counts. Optional hooks make this a switchover: `Stopped`
+    (the original is stopped; has the replacement its last writes?),
+    `Prepare` (change the release, for example from follower to primary) and
+    `Verify` (a last check under the original name). Any error undoes every
+    step and leaves both apps running as before.
   - Resource locks (`NewLocks`): the jobs of a plugin API exclude each other
     when they scale, upgrade, fail over or repair a resource. `Acquire`
     registers a discoverd instance for the resource; the oldest one holds the
@@ -843,6 +847,10 @@ framing).
     seconds loses the lock while it still works, so call `Check` before each
     step that must not run twice (delete a job, change a formation). Tests use
     `pluginkittest.Discoverd`.
+  - Retired apps (`RetiredReaper`): Adopt stamps the app it puts aside
+    (`flynn-retired-at`). `Reap` deletes it after 7 days, unless it runs or
+    an attached app still points at it. `Of` lists those of one instance, to
+    delete them with the resource. Postgres uses both.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
     Detach frees them. `flynn env:set`/`env:unset` and every datastore
