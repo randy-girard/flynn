@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	. "github.com/flynn/go-check"
@@ -10,6 +11,7 @@ import (
 	. "github.com/randy-girard/flynn/controller/testutils"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/host/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/random"
 	"github.com/randy-girard/flynn/pkg/typeconv"
 )
@@ -112,6 +114,23 @@ func (TestSuite) TestStartJobRetryAfterAddJobFailureUsesOtherHost(c *C) {
 		stream.Close()
 		if calls > 1 {
 			c.Fatalf("run %d: failing_host got %d AddJob calls before ok_host ran the job, want at most 1", run, calls)
+		}
+	}
+}
+
+// A host that answers AddJob with 409 volumes_in_use has not taken the
+// job: only "conflict" and "object_exists" mean the job is already there
+// (CORE-24-F2). Treating the volume refusal as a duplicate would leave the
+// job placed on paper and never started.
+func TestAddJobConflictIsNotVolumesInUse(t *testing.T) {
+	for code, want := range map[httphelper.ErrorCode]bool{
+		httphelper.ConflictErrorCode:     true,
+		httphelper.ObjectExistsErrorCode: true,
+		httphelper.VolumesInUseErrorCode: false,
+		httphelper.UnknownErrorCode:      false,
+	} {
+		if got := addJobConflict(httphelper.JSONError{Code: code, Message: "x"}); got != want {
+			t.Errorf("addJobConflict(%s) = %v, want %v", code, got, want)
 		}
 	}
 }

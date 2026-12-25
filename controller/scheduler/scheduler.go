@@ -2146,7 +2146,9 @@ outer:
 		log.Info("adding job to the cluster", "host.id", req.Host.ID)
 		err = req.Host.client.AddJob(req.Config)
 		if err == nil || addJobConflict(err) {
-			// 409 means this job is already on the host. Retrying would
+			// conflict or object_exists means this job is already on
+			// the host (volumes_in_use, also a 409, does not: the host
+			// refused the job). Retrying would
 			// clear HostID and place a second copy on another host.
 			return
 		}

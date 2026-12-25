@@ -110,6 +110,11 @@ const (
 	// RequestTimeoutErrorCode is an upload whose body stopped arriving
 	// (HTTP 408).
 	RequestTimeoutErrorCode ErrorCode = "request_timeout"
+	// VolumesInUseErrorCode is flynn-host refusing a job because a volume
+	// it mounts is in use by another job on that host (HTTP 409). It is
+	// not ConflictErrorCode: from AddJob that one means "this job is
+	// already here", and the scheduler then stops trying.
+	VolumesInUseErrorCode ErrorCode = "volumes_in_use"
 )
 
 var ErrRequestBodyTooBig = errors.New("httphelper: request body too big")
@@ -130,6 +135,7 @@ var errorResponseCodes = map[ErrorCode]int{
 	ServiceUnavailableErrorCode:  503,
 	InsufficientStorageErrorCode: 507,
 	RequestTimeoutErrorCode:      408,
+	VolumesInUseErrorCode:        409,
 }
 
 type JSONError struct {

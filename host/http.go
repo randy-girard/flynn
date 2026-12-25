@@ -737,9 +737,15 @@ func (h *jobAPI) AddJob(w http.ResponseWriter, r *http.Request, ps httprouter.Pa
 
 	if err := h.host.state.AddJob(job); err != nil {
 		log.Error("error adding job to state database", "err", err)
-		if err == ErrJobExists {
+		var busy ErrVolumesInUse
+		switch {
+		case err == ErrJobExists:
 			httphelper.ConflictError(w, err.Error())
-		} else {
+		case errors.As(err, &busy):
+			// The caller's request is fine and so is this host: the
+			// volume is held by another job here (CORE-24-F2).
+			httphelper.Error(w, httphelper.JSONError{Code: httphelper.VolumesInUseErrorCode, Message: busy.Error()})
+		default:
 			httphelper.Error(w, err)
 		}
 		h.addJobRateLimitBucket.Put()

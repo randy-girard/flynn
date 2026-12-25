@@ -95,6 +95,11 @@ func (s ResourceCheckSuite) TestOwnJobPortsEmpty(c *C) {
 
 func postAddJob(t *testing.T, api *jobAPI, job *host.Job) int {
 	t.Helper()
+	return postAddJobResponse(t, api, job).Code
+}
+
+func postAddJobResponse(t *testing.T, api *jobAPI, job *host.Job) *httptest.ResponseRecorder {
+	t.Helper()
 	body, err := json.Marshal(job)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +111,7 @@ func postAddJob(t *testing.T, api *jobAPI, job *host.Job) int {
 	if rr.Code != 200 {
 		t.Logf("%s: %d %s", job.ID, rr.Code, rr.Body.String())
 	}
-	return rr.Code
+	return rr
 }
 
 func stateDBUsers(s *State) int {
@@ -143,9 +148,24 @@ func TestAddJobConflictReleasesStateDB(t *testing.T) {
 	if code := postAddJob(t, api, newJob("job-a")); code != 409 {
 		t.Fatalf("duplicate add: status %d, want 409", code)
 	}
-	// A second job on the volume job-a is using fails with ErrVolumesInUse.
-	if code := postAddJob(t, api, newJob("job-b")); code < 400 {
-		t.Fatalf("volume in use: status %d, want an error", code)
+	// A second job on the volume job-a is using is a 409 that names the
+	// volume, under its own code: "conflict" from AddJob means "this job
+	// is already here" to the scheduler, which then stops trying
+	// (CORE-24-F2).
+	rr := postAddJobResponse(t, api, newJob("job-b"))
+	var busy struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Retry   bool   `json:"retry"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &busy); err != nil {
+		t.Fatalf("volume in use: body %q: %v", rr.Body.String(), err)
+	}
+	if rr.Code != 409 || busy.Code != "volumes_in_use" || !strings.Contains(busy.Message, vol[0].VolumeID) {
+		t.Fatalf("volume in use: %d %+v, want 409 volumes_in_use naming %s", rr.Code, busy, vol[0].VolumeID)
+	}
+	if busy.Retry {
+		t.Fatal("volume in use is marked retry: the volume stays busy until its job stops")
 	}
 	// A job rejected by validation, before the state is touched.
 	bad := newJob("job-c")
