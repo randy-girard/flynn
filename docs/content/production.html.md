@@ -492,7 +492,9 @@ that the same role filter allows, so a user app's one-off runs on an app
 host and a control-plane one-off (a system app or plugin app) on a core
 host. With no such host the request fails with `503` and the job is not
 started; it is never sent to a host of the other role. In `mixed` the
-controller still skips hosts that are shutting down. `slugbuilder` and
+controller still skips hosts that are shutting down. A tenant's one-off
+also skips hosts that are at their `flynn-max-processes` (see
+[Apps](apps.md)). `slugbuilder` and
 `dockerbuilder` run on the user app, so a build runs on an app host.
 gitreceive stays on a core host.
 

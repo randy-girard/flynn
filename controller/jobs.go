@@ -291,13 +291,19 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		entrypoint = *e
 	}
 
-	client, err := c.pickOneOffHost(app)
+	uuid := random.UUID()
+	client, releasePick, err := c.pickOneOffHost(app, uuid)
 	if err != nil {
 		respondWithError(w, err)
 		return
 	}
+	started := false
+	defer func() {
+		if !started {
+			releasePick()
+		}
+	}()
 
-	uuid := random.UUID()
 	hostID := client.ID()
 	id := cluster.GenerateJobID(hostID, uuid)
 	name := ""
@@ -453,6 +459,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		return
 	}
 	scheduled = true
+	started = true
 
 	if attach {
 		// TODO(titanous): This Wait could block indefinitely if something goes
@@ -540,11 +547,17 @@ func (c *controllerAPI) startDetachedJob(app *ct.App, newJob *ct.NewJob) (*ct.Jo
 	if e := utils.GetEntrypoint(artifacts, ""); e != nil {
 		entrypoint = *e
 	}
-	client, err := c.pickOneOffHost(app)
+	uuid := random.UUID()
+	client, releasePick, err := c.pickOneOffHost(app, uuid)
 	if err != nil {
 		return nil, err
 	}
-	uuid := random.UUID()
+	started := false
+	defer func() {
+		if !started {
+			releasePick()
+		}
+	}()
 	hostID := client.ID()
 	id := cluster.GenerateJobID(hostID, uuid)
 	env := make(map[string]string, len(entrypoint.Env)+len(release.Env)+len(newJob.Env)+4)
@@ -609,6 +622,7 @@ func (c *controllerAPI) startDetachedJob(app *ct.App, newJob *ct.NewJob) (*ct.Jo
 		cancelAdmit()
 		return nil, fmt.Errorf("schedule failed: %s", err.Error())
 	}
+	started = true
 	return &ct.Job{
 		ID:        job.ID,
 		UUID:      uuid,

@@ -241,6 +241,37 @@ func (r *JobRepo) ListActiveForApp(appID string) ([]*ct.Job, error) {
 	return scanJobRows(rows)
 }
 
+// TenantJobsByHost counts, per host, the placed jobs that are not down yet
+// and count toward the host's flynn-max-processes: jobs of tenant apps and
+// of datastores (the scheduler's countsTowardHostProcessCap), except those
+// of a process type its release marks omni. One-off jobs are counted.
+func (r *JobRepo) TenantJobsByHost() (map[string]int, error) {
+	rows, err := r.db.Query(`
+SELECT j.host_id, count(*)
+FROM job_cache j
+JOIN apps a ON a.app_id = j.app_id
+LEFT JOIN releases rel ON rel.release_id = j.release_id
+WHERE j.state IN ('pending', 'starting', 'up', 'stopping')
+  AND j.host_id IS NOT NULL AND j.host_id <> ''
+  AND (a.meta->>'flynn-datastore' = 'true' OR COALESCE(a.meta->>'flynn-system-app', '') <> 'true')
+  AND COALESCE(rel.processes->j.process_type->>'omni', 'false') <> 'true'
+GROUP BY j.host_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
 func (r *JobRepo) ListActive() ([]*ct.Job, error) {
 	rows, err := r.db.Query("job_list_active")
 	if err != nil {

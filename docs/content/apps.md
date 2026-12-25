@@ -507,6 +507,19 @@ need a hosted account, and an empty owner is not a reason to stop. A
 The per-host `flynn-max-processes` tag is a separate limit on how many
 tenant jobs one machine will run.
 
+A one-off job (`flynn run`, a release phase, a plugin CLI job, anything
+started through `POST /apps/:id/jobs`; builds are not one-offs, the
+scheduler places them) gets its host from the controller, not the
+scheduler. A one-off of a tenant app or of a tenant's datastore is not sent
+to a host that is at its `flynn-max-processes`. Running one-offs and builds
+count toward that number here, which they do not for the scheduler. When
+every host the job may run on is at its limit the request fails with a
+retryable 503 ("no host has room for this job"). With several controller
+processes, a burst of one-offs can pass the limit by a few jobs for about a
+second. A platform app's one-off (cluster
+backups, `flynn-host` jobs) is not held back by the limit. A one-off does
+not look at reserved CPU or memory.
+
 ## Logs
 
 Flynn automatically logs everything that app processes write to the standard

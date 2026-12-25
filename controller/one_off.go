@@ -165,22 +165,25 @@ func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) 
 	}, nil
 }
 
-// pickOneOffHost chooses a random host for a one-off. Hosts that are
-// shutting down are skipped. While placement is split, the host must also
+// pickOneOffHost chooses a random host for a one-off among those that may
+// take it. Hosts that are shutting down are skipped, and for a tenant's job
+// so are hosts at their flynn-max-processes (pickOneOffHostBelowCap). The
+// returned func gives the pick back; call it when the job was not started.
+// While placement is split, the host must also
 // pass placement.HostAllows for the app's role, the same filter the
 // scheduler uses for formation jobs, so a user one-off never lands on a
 // flynn-role=core host.
-func (c *controllerAPI) pickOneOffHost(app *ct.App) (utils.HostClient, error) {
+func (c *controllerAPI) pickOneOffHost(app *ct.App, jobUUID string) (utils.HostClient, func(), error) {
 	hosts, err := c.clusterClient.Hosts()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(hosts) == 0 {
-		return nil, fmt.Errorf("no hosts found")
+		return nil, nil, fmt.Errorf("no hosts found")
 	}
 	mode, err := c.workloadPlacement()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	class := placement.Classify(app, false)
 	allowed := make([]utils.HostClient, 0, len(hosts))
@@ -198,7 +201,7 @@ func (c *controllerAPI) pickOneOffHost(app *ct.App) (utils.HostClient, error) {
 		if mode == placement.ModeSplit {
 			msg = fmt.Sprintf("no host that is not shutting down has %s=%s, which placement split requires for this job", placement.TagRole, class.Role)
 		}
-		return nil, httphelper.JSONError{Code: httphelper.ServiceUnavailableErrorCode, Message: msg}
+		return nil, nil, httphelper.JSONError{Code: httphelper.ServiceUnavailableErrorCode, Message: msg}
 	}
-	return allowed[random.Math.Intn(len(allowed))], nil
+	return c.pickOneOffHostBelowCap(allowed, app, jobUUID, random.Math.Intn)
 }
