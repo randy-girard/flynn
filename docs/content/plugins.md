@@ -836,6 +836,13 @@ framing).
     original process counts. `Verify` is an optional last check (redis and
     mysql switchover). Any error undoes every step and leaves both apps
     running as before.
+  - Resource locks (`NewLocks`): the jobs of a plugin API exclude each other
+    when they scale, upgrade, fail over or repair a resource. `Acquire`
+    registers a discoverd instance for the resource; the oldest one holds the
+    lock, and it goes with the job. A job that cannot reach discoverd for 10
+    seconds loses the lock while it still works, so call `Check` before each
+    step that must not run twice (delete a job, change a formation). Tests use
+    `pluginkittest.Discoverd`.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
     Detach frees them. `flynn env:set`/`env:unset` and every datastore
