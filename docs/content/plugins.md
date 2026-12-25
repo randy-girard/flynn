@@ -571,6 +571,11 @@ compiled-in list.
   these claims, so a plugin that enforces them works with any dashboard
   version and a new dashboard works with older plugins; the order of
   dashboard and plugin updates does not matter.
+  A dump download uses `pluginui.ServeDump`, which streams it and breaks the
+  connection when the dump fails halfway; a dump upload uses
+  `pluginui.ReadDumpUpload` with `pluginui.MaxDumpUpload` (512 MiB), which reads
+  the whole file to disk before the restore starts and answers a larger one
+  with 413.
 - `surfaces` is one or more of `app.resources` (Resources tab card),
   `app.deploy` (Deploy tab mount), `cluster.settings`, or `cluster.nav`.
   GitHub-style integrations use deploy/settings, not a Resources card.
