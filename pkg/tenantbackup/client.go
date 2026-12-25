@@ -374,8 +374,20 @@ func (b *HTTPBlobs) request(ctx context.Context, method, key string, body io.Rea
 	if body != nil {
 		req.Header.Set("Content-Type", "application/octet-stream")
 	}
+	return b.do(req)
+}
+
+// do sends req. The URL in an error holds the key, and with it the account
+// that had the resource when it was backed up. App users read these errors,
+// so it is left out.
+func (b *HTTPBlobs) do(req *http.Request) (*http.Response, error) {
 	req.SetBasicAuth("", b.key)
-	return b.http.Do(req)
+	res, err := b.http.Do(req)
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = fmt.Errorf("blobstore %s: %w", strings.ToLower(req.Method), ue.Err)
+	}
+	return res, err
 }
 
 func (b *HTTPBlobs) Put(ctx context.Context, key string, body io.Reader) error {
@@ -440,8 +452,7 @@ func (b *HTTPBlobs) List(ctx context.Context, dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.SetBasicAuth("", b.key)
-	res, err := b.http.Do(req)
+	res, err := b.do(req)
 	if err != nil {
 		return nil, err
 	}

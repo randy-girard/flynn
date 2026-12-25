@@ -682,6 +682,7 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("backup is not configured")
 	}
 	ts := Timestamp(now)
+	asked := time.Now()
 	last, started, err := in.Status.Begin(in.Target.ResourceID, ts, now)
 	if err != nil {
 		return Result{}, err
@@ -691,7 +692,7 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	go beatUntil(ctx, heartbeatEvery, cancel, in.Status, in.Target.ResourceID, ts)
+	go beatUntil(ctx, heartbeatEvery, lockLease, asked, cancel, in.Status, in.Target.ResourceID, ts)
 	if in.Prepare != nil {
 		if err := in.Prepare(ctx); err != nil {
 			return failBackup(in, ts, nil, err)
@@ -740,19 +741,32 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 	if retentionErr == nil {
 		retentionErr = deleteOld(ctx, in, ts, last.LastSuccessTimestamp)
 	}
-	if err := in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, in.Target.OwnerAccount, now); err != nil {
+	err = in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, in.Target.OwnerAccount, now)
+	if errors.Is(err, ErrLock) {
 		return failBackup(in, ts, written, err)
+	}
+	if err != nil {
+		// The controller may have catalogued the backup before the answer was
+		// lost, so its objects stay. If it did not, the next backup deletes
+		// them.
+		return failBackup(in, ts, nil, fmt.Errorf("record the backup: %w", err))
 	}
 	return Result{Timestamp: ts, Databases: names, Skipped: skipped, RetentionError: retentionErr}, nil
 }
 
-// heartbeatEvery is HeartbeatEvery, shorter in tests.
-var heartbeatEvery = HeartbeatEvery
+// heartbeatEvery is HeartbeatEvery, shorter in tests. lockLease is how long
+// a backup goes on after the last heartbeat that worked: another may take
+// the lock after RunningStale.
+var heartbeatEvery, lockLease = HeartbeatEvery, RunningStale - HeartbeatEvery
 
-// beatUntil keeps the backup lock until ctx ends. When another one has the
-// lock it cancels the backup. Any other error (a controller that restarts)
-// is tried again at the next tick.
-func beatUntil(ctx context.Context, every time.Duration, cancel context.CancelCauseFunc, status StatusStore, resourceID, timestamp string) {
+// beatUntil keeps the backup lock until ctx ends. It cancels the backup when
+// another one has the lock, and before another one may take it: lease after
+// the start of the last heartbeat that worked, first that of Begin. Until
+// then any other error (a controller that restarts) is tried again at the
+// next tick.
+func beatUntil(ctx context.Context, every, lease time.Duration, held time.Time, cancel context.CancelCauseFunc, status StatusStore, resourceID, timestamp string) {
+	expired := time.AfterFunc(lease-time.Since(held), func() { cancel(ErrLock) })
+	defer expired.Stop()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -760,9 +774,13 @@ func beatUntil(ctx context.Context, every time.Duration, cancel context.CancelCa
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			if err := status.Heartbeat(resourceID, timestamp, now.UTC()); errors.Is(err, ErrLock) {
+			err := status.Heartbeat(resourceID, timestamp, now.UTC())
+			if errors.Is(err, ErrLock) {
 				cancel(ErrLock)
 				return
+			}
+			if err == nil {
+				expired.Reset(lease - time.Since(now))
 			}
 		}
 	}
@@ -865,13 +883,13 @@ func deleteOld(ctx context.Context, in Input, timestamp, lastSuccess string) err
 	if lastSuccess != "" && !keep[lastSuccess] {
 		return fmt.Errorf("the catalog does not list the last backup, %s", lastSuccess)
 	}
-	return errors.Join(prune(ctx, in, dumps, timestamp), deleteObjects(ctx, in, dumps, keep))
+	return errors.Join(prune(ctx, in, dumps, timestamp), deleteObjects(ctx, in, dumps, func(ts string) bool { return keep[ts] }))
 }
 
 // deleteObjects deletes every object of in.Target except those of the
-// timestamps in keep. It looks under the current owner and under each owner
+// timestamps that keep holds for. It looks under the current owner and under each owner
 // in dumps.
-func deleteObjects(ctx context.Context, in Input, dumps []Dump, keep map[string]bool) error {
+func deleteObjects(ctx context.Context, in Input, dumps []Dump, keep func(timestamp string) bool) error {
 	owners := []string{in.Target.OwnerAccount}
 	for _, d := range dumps {
 		if o := d.owner(in.Target); !slices.Contains(owners, o) {
@@ -897,7 +915,7 @@ func deleteObjects(ctx context.Context, in Input, dumps []Dump, keep map[string]
 		}
 		for _, sub := range stamps {
 			ts, isDir := strings.CutSuffix(strings.TrimPrefix(sub, dir+"/"), "/")
-			if !isDir || keep[ts] {
+			if !isDir || keep(ts) {
 				continue
 			}
 			keys, err := in.Blobs.List(ctx, dir+"/"+ts)
@@ -950,6 +968,12 @@ func prune(ctx context.Context, in Input, dumps []Dump, keepTimestamp string) er
 // error is returned. Deprovision calls it through DeleteForDeprovision; the
 // Scheduler calls it for a deleted resource that still has a status row.
 func DeleteAll(ctx context.Context, in Input) error {
+	return deleteUpTo(ctx, in, "")
+}
+
+// deleteUpTo is DeleteAll without the objects of a timestamp after last, if
+// that is set.
+func deleteUpTo(ctx context.Context, in Input, last string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -962,12 +986,16 @@ func DeleteAll(ctx context.Context, in Input) error {
 	}
 	stamps, byStamp := groupDumps(dumps)
 	var errs []string
+	later := func(ts string) bool { return last != "" && ts > last }
 	for _, ts := range stamps {
+		if later(ts) {
+			continue
+		}
 		if err := deleteTimestamp(ctx, in, byStamp[ts]); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}
-	if err := deleteObjects(ctx, in, dumps, nil); err != nil {
+	if err := deleteObjects(ctx, in, dumps, later); err != nil {
 		errs = append(errs, err.Error())
 	}
 	if len(errs) > 0 {

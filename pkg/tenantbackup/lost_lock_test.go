@@ -67,7 +67,7 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 
 // One failed heartbeat does not lose the lock: the next one keeps it.
 func TestBackupKeepsItsLockAfterAFailedHeartbeat(t *testing.T) {
-	SetHeartbeatEvery(t, time.Millisecond)
+	SetLockTimes(t, time.Millisecond, time.Hour)
 	st := &flakyBeats{Status: tenantbackuptest.NewStatus()}
 	st.down.Store(true)
 	dump := &heldDump{started: make(chan struct{}), release: make(chan struct{}), obeys: true}
@@ -92,7 +92,7 @@ func TestBackupThatLostItsLockToARestoreFails(t *testing.T) {
 		"the dump ends before a heartbeat": time.Hour,
 	} {
 		t.Run(name, func(t *testing.T) {
-			SetHeartbeatEvery(t, every)
+			SetLockTimes(t, every, time.Hour)
 			st := &flakyBeats{Status: tenantbackuptest.NewStatus()}
 			in := lockInput(st, &lockDump{})
 			in.Now = time.Now().Add(-24 * time.Hour)

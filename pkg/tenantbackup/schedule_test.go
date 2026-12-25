@@ -105,9 +105,11 @@ func (r *recordRuns) list() []string {
 func TestPassSkipsFollowersOfTheLease(t *testing.T) {
 	runs := &recordRuns{}
 	log := &recordLog{}
+	lists := 0
 	s := &Scheduler{
 		Service: "test-backup",
 		Resources: func() ([]*ct.Resource, error) {
+			lists++
 			return []*ct.Resource{{ID: "a", Env: map[string]string{"FLYNN_POSTGRES_ROLE": "primary"}}}, nil
 		},
 		Statuses: func() (map[string]Status, error) { return map[string]Status{}, nil },
@@ -117,8 +119,9 @@ func TestPassSkipsFollowersOfTheLease(t *testing.T) {
 	}
 	s.SetLeader(func() bool { return false })
 	s.Pass(time.Now())
-	if got := runs.list(); len(got) != 0 {
-		t.Fatalf("follower of the lease dumped: %v", got)
+	// The runs of a pass start in the background.
+	if got := runs.list(); lists != 0 || len(got) != 0 {
+		t.Fatalf("follower of the lease listed resources %d times and dumped %v", lists, got)
 	}
 	s.SetLeader(func() bool { return true })
 	s.Pass(time.Now())

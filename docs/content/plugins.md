@@ -859,8 +859,12 @@ framing).
     backoff), streams each segment to
     `backups/<owner>/<resource>/<timestamp>/<segment>` in the blobstore,
     where `<owner>` is the account that owned the resource when the backup
-    started (the catalog keeps it, because a transfer does not move objects),
-    and deletes a partial timestamp. It keeps the newest 7. Before it records
+    started (the catalog keeps it, because a transfer does not move objects;
+    for backups from before it did, that is the account at the time of the
+    update, so those of an app transferred earlier are not found),
+    and deletes a partial timestamp. It stops when 90 seconds passed since the
+    last heartbeat that worked, before another may take the lock. It keeps the
+    newest 7. Before it records
     the success, still under the lock, it deletes older ones and the objects
     that no catalog row names, which an attempt that never finished left. A
     timestamp whose object delete fails keeps its catalog row and is retried
@@ -881,7 +885,7 @@ framing).
     name that several resources share deletes nothing). It deletes every
     object and catalog row of the resource, and answers after at most 5
     seconds: `ErrStillDeleting` means that the rest is deleted in the
-    background. Log its error, and do not refuse the delete because of it.
+    background. A backup made after the call stays. Log its error, and do not refuse the delete because of it.
   - `Scheduler`: every plugin API process registers in the discoverd service
     `<plugin>-backup`; the leader runs a pass on election and every minute.
     A resource is due once a day at its own phase (hash of the resource id),

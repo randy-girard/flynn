@@ -332,13 +332,15 @@ const deprovisionWait = 5 * time.Second
 // DeleteForDeprovision is DeleteAll for a provider's DELETE. After
 // deprovisionWait it returns ErrStillDeleting and goes on in the background,
 // also when ctx ends. What it cannot delete, a later pass of the Scheduler
-// does.
+// does. A backup from after the call stays: if the deprovision fails, the
+// resource is still backed up.
 func DeleteForDeprovision(ctx context.Context, in Input) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	done := make(chan error, 1)
-	go func() { done <- DeleteAll(context.WithoutCancel(ctx), in) }()
+	last := Timestamp(in.now())
+	go func() { done <- deleteUpTo(context.WithoutCancel(ctx), in, last) }()
 	t := time.NewTimer(deprovisionWait)
 	defer t.Stop()
 	select {

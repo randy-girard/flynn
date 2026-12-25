@@ -108,7 +108,7 @@ func (m *Status) Begin(resourceID, timestamp string, now time.Time) (tenantbacku
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur := m.rows[resourceID]
-	if tenantbackup.RunningFresh(cur, now) || tenantbackup.RestoringFresh(cur, now) {
+	if tenantbackup.RunningFresh(cur, now) || tenantbackup.RestoringFresh(cur, now) || tenantbackup.ListedTimestamp(m.dumps[resourceID], timestamp) {
 		return cur, false, nil
 	}
 	delete(m.restores, resourceID)

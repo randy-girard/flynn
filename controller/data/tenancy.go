@@ -780,8 +780,25 @@ func (r *TenancyRepo) AccessibleApps(userID string) ([]AppAccess, error) {
 	return out, rows.Err()
 }
 
+// moveResources + a condition + moveResourcesTo gives resources to account $2.
+// Tenant backups stay stored under the account they were made for. A backup
+// without one (from an older controller) is of the account the resource has
+// until now, so that is written down first (NEW-118).
+const (
+	moveResources = `
+		WITH moved AS (
+			SELECT resource_id, COALESCE(owner_account, '') AS owner FROM resources WHERE deleted_at IS NULL AND `
+	moveResourcesTo = `
+			FOR UPDATE
+		), kept AS (
+			UPDATE tenant_backup_dumps d SET owner_account = moved.owner FROM moved
+			WHERE d.resource_id = moved.resource_id AND d.owner_account IS NULL
+		)
+		UPDATE resources r SET owner_account=$2 FROM moved WHERE r.resource_id = moved.resource_id`
+)
+
 func (r *TenancyRepo) SetResourceOwner(resourceID, owner string) error {
-	return r.db.Exec(`UPDATE resources SET owner_account=$2 WHERE resource_id=$1 AND deleted_at IS NULL`, resourceID, owner)
+	return r.db.Exec(moveResources+`resource_id=$1`+moveResourcesTo, resourceID, owner)
 }
 
 func (r *TenancyRepo) SetAppOwner(appID, owner string) error {
@@ -804,11 +821,9 @@ func (r *TenancyRepo) SharedResourceBlocksTransfer(appID, newOwner string) (bool
 }
 
 func (r *TenancyRepo) MoveAppResources(appID, owner string) error {
-	return r.db.Exec(`
-		UPDATE resources SET owner_account=$2
-		WHERE deleted_at IS NULL AND resource_id IN (
-			SELECT resource_id FROM app_resources WHERE app_id=$1 AND deleted_at IS NULL
-		)`, appID, owner)
+	return r.db.Exec(moveResources+`resource_id IN (
+				SELECT resource_id FROM app_resources WHERE app_id=$1 AND deleted_at IS NULL
+			)`+moveResourcesTo, appID, owner)
 }
 
 // AccountUsage is current consumption for quota checks.

@@ -5,10 +5,10 @@ import (
 	"time"
 )
 
-// SetHeartbeatEvery makes this test's backups and restores refresh their
-// lock every d.
-func SetHeartbeatEvery(t *testing.T, d time.Duration) {
-	old := heartbeatEvery
-	heartbeatEvery = d
-	t.Cleanup(func() { heartbeatEvery = old })
+// SetLockTimes makes this test's backups and restores refresh their lock
+// every d, and a backup stop when no refresh worked for lease.
+func SetLockTimes(t *testing.T, every, lease time.Duration) {
+	oldEvery, oldLease := heartbeatEvery, lockLease
+	heartbeatEvery, lockLease = every, lease
+	t.Cleanup(func() { heartbeatEvery, lockLease = oldEvery, oldLease })
 }

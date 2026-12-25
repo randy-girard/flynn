@@ -8,6 +8,7 @@ import (
 	"time"
 
 	. "github.com/flynn/go-check"
+	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/pkg/tenantbackup"
 	"github.com/randy-girard/flynn/pkg/tenantbackup/tenantbackuptest"
 )
@@ -137,7 +138,7 @@ func (s *S) TestTenantBackupTransferredWhileItRuns(c *C) {
 	c.Check(blobs.Keys(), HasLen, 0)
 }
 
-// While a controller from before migration 107 still runs, it catalogues
+// While a controller from before migration 108 still runs, it catalogues
 // backups without an owner. That is not the same as "no account".
 func (s *S) TestTenantBackupCataloguedByAnOlderController(c *C) {
 	in, blobs, _, cleanup := s.backupClient(c, "d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1")
@@ -169,6 +170,7 @@ func (s *S) TestTenantBackupFinishOwner(c *C) {
 		return dumps[0].Owner
 	}
 	begin := func() {
+		c.Assert(in.Status.DeleteDump(id, ts), IsNil) // a timestamp is used once
 		_, ok, err := in.Status.Begin(id, ts, time.Now())
 		c.Assert(err, IsNil)
 		c.Assert(ok, Equals, true)
@@ -185,4 +187,96 @@ func (s *S) TestTenantBackupFinishOwner(c *C) {
 	begin()
 	c.Assert(finish(`,"owner_account":"org:x"`), Equals, 200)
 	c.Check(*owner(), Equals, "org:x")
+}
+
+// While a controller from before migration 108 still runs, a backup has no
+// recorded owner: it is the one the resource has. A transfer after that
+// writes it down.
+func (s *S) TestTransferRecordsTheOwnerOfOlderBackups(c *C) {
+	const appID = "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2"
+	in, blobs, _, cleanup := s.backupClient(c, "a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2")
+	defer cleanup()
+	id, ctx := in.Target.ResourceID, context.Background()
+	c.Assert(s.hc.db.Exec(`INSERT INTO apps (app_id, name, owner_account) VALUES ($1, 'backup-transfer', 'user:old')`, appID), IsNil)
+	c.Assert(s.hc.db.Exec(`INSERT INTO app_resources (app_id, resource_id) VALUES ($1, $2)`, appID, id), IsNil)
+	defer s.hc.db.Exec(`DELETE FROM app_resources WHERE app_id = $1`, appID)
+	in.Now = time.Now().Add(-48 * time.Hour)
+	for _, to := range []struct {
+		owner string
+		move  func(owner string) error
+	}{
+		{"org:new", func(owner string) error { return s.api.tenancy.MoveAppResources(appID, owner) }},
+		{"user:last", func(owner string) error { return s.api.tenancy.SetResourceOwner(id, owner) }},
+	} {
+		res, err := tenantbackup.RunBackup(ctx, in)
+		c.Assert(err, IsNil)
+		c.Assert(s.hc.db.Exec(`UPDATE tenant_backup_dumps SET owner_account = NULL WHERE resource_id = $1 AND dump_timestamp = $2`, id, res.Timestamp), IsNil)
+		c.Assert(to.move(to.owner), IsNil)
+		in.Target.OwnerAccount, in.Now = to.owner, in.Now.Add(24*time.Hour)
+		c.Check(tenantbackup.RunRestore(ctx, in, res.Timestamp), IsNil)
+	}
+	c.Check(tenantbackup.DeleteAll(ctx, in), IsNil)
+	c.Check(blobs.Keys(), HasLen, 0)
+}
+
+// Forget waits for the row that a Finish holds, and then must see the backup
+// that Finish catalogued.
+func (s *S) TestForgetDuringFinishKeepsTheRow(c *C) {
+	in, _, _, cleanup := s.backupClient(c, "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2")
+	defer cleanup()
+	const ts = "20261225T160000Z"
+	id := in.Target.ResourceID
+	_, ok, err := in.Status.Begin(id, ts, time.Now())
+	c.Assert(err, IsNil)
+	c.Assert(ok, Equals, true)
+	c.Check(in.Status.Forget(id), Equals, tenantbackup.ErrBusy) // live, and backed up
+	c.Assert(s.api.tenantBackupRepo.TouchHeartbeat(id, time.Now().Add(-3*time.Minute)), IsNil)
+	c.Assert(s.hc.db.Exec(`UPDATE resources SET deleted_at = now() WHERE resource_id = $1`, id), IsNil)
+
+	tx, err := s.hc.db.Begin()
+	c.Assert(err, IsNil)
+	defer tx.Rollback()
+	// What Finish does, up to its commit.
+	c.Assert(tx.Exec(`UPDATE tenant_backup_status SET attempt_state = 'succeeded', heartbeat_at = now() - interval '3 minutes' WHERE resource_id = $1`, id), IsNil)
+	c.Assert(tx.Exec(`INSERT INTO tenant_backup_dumps (resource_id, dump_timestamp, database_name, owner_account) VALUES ($1, $2, 'appdb', 'user:old')`, id, ts), IsNil)
+	done := make(chan error, 1)
+	go func() { done <- s.api.tenantBackupRepo.Forget(id) }()
+	time.Sleep(500 * time.Millisecond)
+	c.Assert(tx.Commit(), IsNil)
+	c.Check(<-done, Equals, data.ErrTenantBackupLock)
+	_, err = s.api.tenantBackupRepo.Get(id)
+	c.Check(err, IsNil)
+}
+
+// A second backup with the timestamp of the first would overwrite its
+// objects, and delete them if it fails.
+func (s *S) TestTenantBackupTimestampIsUsedOnce(c *C) {
+	in, _, _, cleanup := s.backupClient(c, "c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2")
+	defer cleanup()
+	in.Now = time.Now()
+	_, err := tenantbackup.RunBackup(context.Background(), in)
+	c.Assert(err, IsNil)
+	_, err = tenantbackup.RunBackup(context.Background(), in)
+	c.Check(err, Equals, tenantbackup.ErrBusy)
+	in.Now = in.Now.Add(time.Second)
+	_, err = tenantbackup.RunBackup(context.Background(), in)
+	c.Check(err, IsNil)
+}
+
+// While an older controller still runs, a backup that it starts does not see
+// the restore lock. This one does not let it go on.
+func (s *S) TestBackupStartedByAnOlderControllerDuringARestore(c *C) {
+	in, _, _, cleanup := s.backupClient(c, "e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2")
+	defer cleanup()
+	const ts = "20261226T000000Z"
+	id, now := in.Target.ResourceID, time.Now()
+	_, err := tenantbackup.RunBackup(context.Background(), in)
+	c.Assert(err, IsNil)
+	ok, err := in.Status.BeginRestore(id, "token", now)
+	c.Assert(err, IsNil)
+	c.Assert(ok, Equals, true)
+	c.Assert(s.hc.db.Exec(`UPDATE tenant_backup_status SET attempt_state = 'running', attempt_timestamp = $2, heartbeat_at = now() WHERE resource_id = $1`, id, ts), IsNil)
+	c.Check(in.Status.Heartbeat(id, ts, now), Equals, tenantbackup.ErrLock)
+	c.Check(in.Status.Finish(id, ts, "succeeded", "", []string{"appdb"}, "user:old", now), Equals, tenantbackup.ErrLock)
+	c.Check(in.Status.Finish(id, ts, "failed", "no lock", nil, "user:old", now), IsNil)
 }

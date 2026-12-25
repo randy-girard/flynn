@@ -57,6 +57,8 @@ func mapBackupWriteErr(err error) error {
 
 // Begin takes the running lock unless a heartbeat newer than 2 minutes
 // or a restore already holds it. The 2 minutes are server now(), not the caller's clock.
+// A timestamp that is catalogued already is refused in the same way: it is
+// part of the object keys.
 func (r *TenantBackupRepo) Begin(resourceID, timestamp string) (*ct.TenantBackup, bool, error) {
 	row := r.db.QueryRow(`
 		INSERT INTO tenant_backup_status (
@@ -74,6 +76,7 @@ func (r *TenantBackupRepo) Begin(resourceID, timestamp string) (*ct.TenantBackup
 			restore_heartbeat_at = NULL,
 			updated_at = now()
 		WHERE `+tenantBackupIdle+`
+			AND NOT EXISTS (SELECT 1 FROM tenant_backup_dumps d WHERE d.resource_id = $1 AND d.dump_timestamp = $2)
 		RETURNING `+tenantBackupCols,
 		resourceID, timestamp,
 	)
@@ -95,7 +98,12 @@ func (r *TenantBackupRepo) Begin(resourceID, timestamp string) (*ct.TenantBackup
 const tenantBackupIdle = `(tenant_backup_status.attempt_state IS DISTINCT FROM 'running'
 			OR tenant_backup_status.heartbeat_at IS NULL
 			OR tenant_backup_status.heartbeat_at < now() - interval '2 minutes')
-			AND (tenant_backup_status.restore_heartbeat_at IS NULL
+			AND ` + tenantBackupNoRestore
+
+// tenantBackupNoRestore is a status row that no fresh restore holds. Begin
+// checks it, but not that of a controller from before the restore lock, so
+// Heartbeat and Finish check it too.
+const tenantBackupNoRestore = `(tenant_backup_status.restore_heartbeat_at IS NULL
 			OR tenant_backup_status.restore_heartbeat_at < now() - interval '2 minutes')`
 
 // BeginRestore takes the restore lock for token unless a backup or another
@@ -144,7 +152,7 @@ func (r *TenantBackupRepo) Heartbeat(resourceID, timestamp string) (*ct.TenantBa
 	row := r.db.QueryRow(`
 		UPDATE tenant_backup_status
 		SET heartbeat_at = now(), updated_at = now()
-		WHERE resource_id = $1 AND attempt_state = 'running' AND attempt_timestamp = $2
+		WHERE resource_id = $1 AND attempt_state = 'running' AND attempt_timestamp = $2 AND `+tenantBackupNoRestore+`
 		RETURNING `+tenantBackupCols,
 		resourceID, timestamp,
 	)
@@ -176,7 +184,7 @@ func (r *TenantBackupRepo) Finish(resourceID, timestamp, state, errMsg string, d
 				last_success_at = now(),
 				last_success_timestamp = $2,
 				updated_at = now()
-			WHERE resource_id = $1 AND attempt_state = 'running' AND attempt_timestamp = $2
+			WHERE resource_id = $1 AND attempt_state = 'running' AND attempt_timestamp = $2 AND `+tenantBackupNoRestore+`
 			RETURNING `+tenantBackupCols,
 			resourceID, timestamp,
 		)
@@ -256,19 +264,34 @@ func (r *TenantBackupRepo) Get(resourceID string) (*ct.TenantBackup, error) {
 // catalogued, or a backup or restore runs: the plugin deletes the objects
 // first, and the catalog is what names them.
 func (r *TenantBackupRepo) Forget(resourceID string) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Lock the row first. The DELETE then sees what a Finish that held it
+	// catalogued.
 	var id string
-	err := r.db.QueryRow(`
+	err = tx.QueryRow(`SELECT resource_id::text FROM tenant_backup_status WHERE resource_id = $1 FOR UPDATE`, resourceID).Scan(&id)
+	if err == pgx.ErrNoRows {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRow(`
 		DELETE FROM tenant_backup_status
 		WHERE resource_id = $1 AND `+tenantBackupIdle+`
 			AND EXISTS (SELECT 1 FROM resources r WHERE r.resource_id = $1 AND r.deleted_at IS NOT NULL)
 			AND NOT EXISTS (SELECT 1 FROM tenant_backup_dumps d WHERE d.resource_id = $1)
 		RETURNING resource_id::text`, resourceID).Scan(&id)
 	if err == pgx.ErrNoRows {
-		if _, err = r.Get(resourceID); err == nil {
-			err = ErrTenantBackupLock
-		}
+		return ErrTenantBackupLock
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // List returns every status row, with the provider and owner of its resource
