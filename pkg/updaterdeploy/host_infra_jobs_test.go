@@ -12,6 +12,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 type fakeInfraHost struct {
@@ -1004,5 +1005,23 @@ func TestReplaceHostInfraFailsFastOnPermanentListJobsError(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("took %s", d)
+	}
+}
+
+// A stop the host refuses with retry:true (its state database is closing
+// for a host update) is retried, as the generic 500 it replaced was
+// (CORE-24-F1).
+func TestIsTransientHostStopHonoursRetryFlag(t *testing.T) {
+	for _, msg := range []string{"state DB closed", "the state database is closing for a host update"} {
+		err := httphelper.JSONError{Code: httphelper.ServiceUnavailableErrorCode, Message: msg, Retry: true}
+		if !isTransientHostStop(err) {
+			t.Errorf("retryable %q is not transient", msg)
+		}
+		if !isTransientHostStop(fmt.Errorf("stop job: %w", err)) {
+			t.Errorf("wrapped retryable %q is not transient", msg)
+		}
+	}
+	if isTransientHostStop(httphelper.JSONError{Code: httphelper.ValidationErrorCode, Message: "bad job"}) {
+		t.Error("a validation error is transient")
 	}
 }

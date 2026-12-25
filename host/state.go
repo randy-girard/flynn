@@ -54,6 +54,11 @@ type State struct {
 	stateDB       *bolt.DB
 	dbUsers       int
 	dbCond        *sync.Cond
+	// dbDraining is set while a host update waits for dbUsers to reach zero
+	// (DrainDB). New jobs and job stops are refused meanwhile; see
+	// AcquireForRequest. Jobs being resurrected at boot hold no reference
+	// and are not waited for (they are not started by a request).
+	dbDraining bool
 
 	backend Backend
 
@@ -254,6 +259,7 @@ func (s *State) OpenDB() error {
 		return fmt.Errorf("could not open db: %s", err)
 	}
 	s.stateDB = stateDB
+	s.dbDraining = false
 	if err := s.stateDB.Update(func(tx *bolt.Tx) error {
 		// idempotently create buckets.  (errors ignored because they're all compile-time impossible args checks.)
 		tx.CreateBucketIfNotExists([]byte("jobs"))
@@ -289,7 +295,61 @@ func (s *State) CloseDB() error {
 		return err
 	}
 	s.stateDB = nil
+	s.dbDraining = false
 	return nil
+}
+
+// ErrDBClosing is returned by AcquireForRequest while a host update waits for
+// the state DB to be released.
+var ErrDBClosing = errors.New("state DB is closing for a host update")
+
+// DrainDB stops job start and stop requests from taking the state DB
+// (AcquireForRequest returns ErrDBClosing) and waits up to timeout for every
+// current user to release it. It returns nil once there are none, so a CloseDB that follows does not
+// wait on a job that is still starting. On timeout it returns an error that
+// names the number of users left.
+//
+// Either way those requests stay refused until ResumeDB, or until the DB is
+// closed and opened again. Acquire is not refused: a job that already runs
+// must still be able to persist a change of state, and those callers hold
+// the reference only for a local write.
+//
+// A host update calls this before it closes the HTTP listener, so a
+// reference that is never released costs a failed update, not a host with no
+// API (CORE-24-F1).
+func (s *State) DrainDB(timeout time.Duration) error {
+	s.dbCond.L.Lock()
+	defer s.dbCond.L.Unlock()
+	if s.stateDB == nil {
+		return nil
+	}
+	s.dbDraining = true
+	if s.dbUsers == 0 {
+		return nil
+	}
+	deadline := time.Now().Add(timeout)
+	// sync.Cond has no timed wait, so wake the waiter at the deadline
+	wake := time.AfterFunc(timeout, func() {
+		s.dbCond.L.Lock()
+		s.dbCond.Broadcast()
+		s.dbCond.L.Unlock()
+	})
+	defer wake.Stop()
+	for s.dbUsers > 0 {
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("timed out after %s waiting for %d user(s) of the state database", timeout, s.dbUsers)
+		}
+		s.dbCond.Wait()
+	}
+	return nil
+}
+
+// ResumeDB lets job requests take the state DB again after a DrainDB whose
+// update did not go ahead.
+func (s *State) ResumeDB() {
+	s.dbCond.L.Lock()
+	defer s.dbCond.L.Unlock()
+	s.dbDraining = false
 }
 
 // closeDBWaitLogInterval is how often CloseDB logs while it waits for users.
@@ -330,6 +390,24 @@ func (s *State) Acquire() error {
 	defer s.dbCond.L.Unlock()
 	if s.stateDB == nil {
 		return ErrDBClosed
+	}
+	s.dbUsers++
+	return nil
+}
+
+// AcquireForRequest is Acquire for an API request that starts or stops a
+// job. Those keep their reference while the backend works (a start until the
+// container runs, a stop until the job is gone, which can take the whole
+// stop grace period), so they are refused with ErrDBClosing while a host
+// update drains the state DB (DrainDB).
+func (s *State) AcquireForRequest() error {
+	s.dbCond.L.Lock()
+	defer s.dbCond.L.Unlock()
+	if s.stateDB == nil {
+		return ErrDBClosed
+	}
+	if s.dbDraining {
+		return ErrDBClosing
 	}
 	s.dbUsers++
 	return nil

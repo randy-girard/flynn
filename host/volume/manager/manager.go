@@ -113,6 +113,52 @@ func (m *Manager) CloseDB() error {
 	return nil
 }
 
+// LockDBForClose takes the DB mutex for a CloseLockedDB that follows, waiting
+// at most timeout for the operations that hold it through LockDB (a volume
+// create or destroy, a layer import, a snapshot stream from another host,
+// which has no bound of its own). While it is held, new volume operations
+// wait.
+//
+// A host update calls this before it closes the HTTP listener, so that a
+// long volume operation costs a failed update and not a host with no API
+// (CORE-24-F1). The caller must follow with CloseLockedDB or UnlockDBForClose.
+//
+// It polls with TryLock, so it is not fair: while volume operations queue
+// one behind the other it can miss every gap and time out, which refuses
+// the update. A blocking Lock is not an option here, because a waiting
+// writer would stop ReceiveSnapshot, which holds the read lock and then
+// wants the manager mutex, behind an operation that holds that mutex and
+// waits for the read lock.
+func (m *Manager) LockDBForClose(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for !m.dbMtx.TryLock() {
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("timed out after %s waiting for volume operations to release the volume database", timeout)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil
+}
+
+// UnlockDBForClose gives up a LockDBForClose without closing the DB.
+func (m *Manager) UnlockDBForClose() {
+	m.dbMtx.Unlock()
+}
+
+// CloseLockedDB closes the persistence DB and releases the lock taken by
+// LockDBForClose.
+func (m *Manager) CloseLockedDB() error {
+	defer m.dbMtx.Unlock()
+	if m.db == nil {
+		return nil
+	}
+	if err := m.db.Close(); err != nil {
+		return err
+	}
+	m.db = nil
+	return nil
+}
+
 // LockDB acquires a read lock on the DB mutex so that it cannot be closed
 // until the caller has finished performing actions which will lead to changes
 // being persisted to the DB.

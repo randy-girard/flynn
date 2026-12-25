@@ -53,6 +53,9 @@ type Host struct {
 
 	listener net.Listener
 
+	// updateMtx admits one POST /host/update at a time.
+	updateMtx sync.Mutex
+
 	maxJobConcurrency uint64
 
 	// authMtx guards authKey and joinToken: POST /host/auth-key can set
@@ -253,22 +256,35 @@ func (h *Host) rateLimitMiddleware(next http.Handler) http.Handler {
 
 var ErrNotFound = errors.New("host: unknown job")
 
+// stateDBUnavailable turns the two "the state DB is going away" errors into a
+// retryable 503: a host update is draining it (ErrDBClosing), or has closed
+// it and the new daemon has not taken over yet (ErrDBClosed). The caller can
+// retry here or use another host. Other errors pass through.
+func stateDBUnavailable(err error) error {
+	if err == ErrDBClosing || err == ErrDBClosed {
+		return httphelper.JSONError{Code: httphelper.ServiceUnavailableErrorCode, Message: err.Error(), Retry: true}
+	}
+	return err
+}
+
 func (h *Host) StopJob(id string) error {
 	return h.StopJobWithReason(id, "")
 }
 
 func (h *Host) StopJobWithReason(id, reason string) error {
-	if strings.TrimSpace(reason) != "" {
-		h.state.SetStopReason(id, reason)
-	}
 	log := h.log.New("fn", "StopJob", "job.id", id, "reason", reason)
 
 	log.Info("acquiring state database")
-	if err := h.state.Acquire(); err != nil {
+	if err := h.state.AcquireForRequest(); err != nil {
 		log.Error("error acquiring state database", "err", err)
-		return err
+		return stateDBUnavailable(err)
 	}
 	defer h.state.Release()
+	// Only a stop that goes ahead records its reason: the write needs the
+	// database, and a refused stop must not mark the job.
+	if strings.TrimSpace(reason) != "" {
+		h.state.SetStopReason(id, reason)
+	}
 
 	job := h.state.GetJob(id)
 	if job == nil {
@@ -704,9 +720,9 @@ func (h *jobAPI) AddJob(w http.ResponseWriter, r *http.Request, ps httprouter.Pa
 	}
 
 	log.Info("acquiring state database")
-	if err := h.host.state.Acquire(); err != nil {
+	if err := h.host.state.AcquireForRequest(); err != nil {
 		log.Error("error acquiring state database", "err", err)
-		httphelper.Error(w, err)
+		httphelper.Error(w, stateDBUnavailable(err))
 		h.addJobRateLimitBucket.Put()
 		return
 	}
@@ -973,6 +989,12 @@ func (h *jobAPI) Update(w http.ResponseWriter, req *http.Request, _ httprouter.P
 	log.Info("updating host")
 	err := h.host.Update(&cmd)
 	if err != nil {
+		if _, ok := err.(updateBusyError); ok {
+			// nothing was closed: this daemon still serves, and the
+			// update can be tried again
+			httphelper.ServiceUnavailableError(w, err.Error())
+			return
+		}
 		httphelper.Error(w, err)
 		return
 	}
@@ -1306,6 +1328,22 @@ func (h *Host) CloseDBs() error {
 	return h.vman.CloseDB()
 }
 
+// closeDBsForUpdate is CloseDBs for an update that already holds the volume
+// DB through vman.LockDBForClose.
+func (h *Host) closeDBsForUpdate() error {
+	// On an early return the volume database lock is given back: the
+	// caller exits, and the exit handlers close that database.
+	if err := h.state.CloseDB(); err != nil {
+		h.vman.UnlockDBForClose()
+		return err
+	}
+	if err := h.sman.CloseDB(); err != nil {
+		h.vman.UnlockDBForClose()
+		return err
+	}
+	return h.vman.CloseLockedDB()
+}
+
 func (h *Host) OpenLogs(buffers host.LogBuffers) error {
 	return h.backend.OpenLogs(buffers)
 }
@@ -1389,10 +1427,10 @@ func (h *Host) stopDiskWatch() {
 
 func (h *Host) Close() error {
 	h.stopDiskWatch()
-	if h.listener != nil {
-		return h.listener.Close()
-	}
-	return nil
+	// closeListener, not a plain Close: a failed update can leave the shared
+	// socket in blocking mode, and Close would then wait for an Accept that
+	// only returns when the next connection arrives.
+	return closeListener(h.listener)
 }
 
 func newHTTPListener(addr string) (net.Listener, error) {

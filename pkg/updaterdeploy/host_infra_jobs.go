@@ -15,6 +15,7 @@ import (
 	"github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/httpclient"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 // hostInfraApps are persistent host-daemon jobs. Controller all-at-once
@@ -375,6 +376,11 @@ func jobStillActive(jobs map[string]host.ActiveJob, id string) bool {
 func isTransientHostStop(err error) bool {
 	if err == nil {
 		return false
+	}
+	// The host marks what it wants retried, such as a stop refused while
+	// its state database is closing for a host update.
+	if httphelper.IsRetryableError(err) {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "timeout") ||
