@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	dropInheritedGitEnv()
 	os.Setenv("GITRECEIVED_BIN", os.Args[0])
 	os.Setenv("GITRECEIVE_TEST_RUN_MAIN", "1")
 	os.Exit(m.Run())
