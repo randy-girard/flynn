@@ -17,6 +17,9 @@ const MaxDumpUpload = 512 << 20
 
 var errNoDumpFile = errors.New("missing dump file")
 
+// uploadFormRoom is what a form around the file may add to the body.
+const uploadFormRoom = 1 << 20
+
 // ServeDump sends what dump writes as a file download while it is written: a
 // plugin API serves every tenant, so it never holds a whole dump in memory.
 // dump gets a context that ends when the browser leaves. An error before the
@@ -105,11 +108,19 @@ func ReadDumpUpload(r *http.Request, max int64) (io.ReadCloser, error) {
 		return nil, err
 	}
 	mr, err := r.MultipartReader()
-	if errors.Is(err, http.ErrNotMultipart) {
-		return spoolUpload(r.Body, max)
-	}
-	if err != nil {
+	form := !errors.Is(err, http.ErrNotMultipart)
+	if err != nil && form {
 		return nil, err
+	}
+	limit := max
+	if form {
+		limit += uploadFormRoom
+	}
+	if r.ContentLength > limit {
+		return nil, &UploadTooLargeError{Max: max}
+	}
+	if !form {
+		return spoolUpload(r.Body, max)
 	}
 	var f io.ReadCloser
 	fail := func(err error) (io.ReadCloser, error) {

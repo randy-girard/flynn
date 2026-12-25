@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -188,6 +189,31 @@ func TestReadDumpUploadRejectsOversizeBody(t *testing.T) {
 	left, _ := os.ReadDir(os.TempDir())
 	if len(left) != 0 {
 		t.Fatalf("temporary files left behind: %v", left)
+	}
+}
+
+type unreadBody struct{ t *testing.T }
+
+func (b unreadBody) Read([]byte) (int, error) {
+	b.t.Error("read a body whose length is over the limit")
+	return 0, io.EOF
+}
+
+// The browser says how long the body is: a file over the limit is refused
+// before it is written to disk.
+func TestReadDumpUploadRefusesByContentLength(t *testing.T) {
+	for name, r := range map[string]*http.Request{
+		"raw body": {Method: "POST", Header: http.Header{}, ContentLength: 6},
+		"form": {Method: "POST", Header: http.Header{"Content-Type": {"multipart/form-data; boundary=x"}},
+			ContentLength: 6 + uploadFormRoom},
+	} {
+		r.URL = &url.URL{Path: "/restore"}
+		r.Body = io.NopCloser(unreadBody{t})
+		_, err := ReadDumpUpload(r, 5)
+		var large *UploadTooLargeError
+		if !errors.As(err, &large) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
