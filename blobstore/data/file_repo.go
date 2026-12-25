@@ -162,9 +162,12 @@ func (r *FileRepo) ListFilesExcludingDefaultBackend(prefix string) ([]BackendFil
 	return res, rows.Err()
 }
 
+// ListDeletedFilesForCleanup lists the deleted files whose object may still be
+// in an external backend. An object that a live file names too is not listed.
 func (r *FileRepo) ListDeletedFilesForCleanup() ([]BackendFile, error) {
-	rows, err := r.db.Query(
-		"SELECT file_id, external_id, backend, name FROM files WHERE backend != 'postgres' AND deleted_at IS NOT NULL",
+	rows, err := r.db.Query(`
+		SELECT file_id, external_id, backend, name FROM files f WHERE backend != 'postgres' AND deleted_at IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM files live WHERE live.external_id = f.external_id AND live.backend = f.backend AND live.deleted_at IS NULL)`,
 	)
 	if err != nil {
 		return nil, err

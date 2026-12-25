@@ -326,3 +326,81 @@ func TestListFilesExcludingDefaultBackendAcceptsNullSize(t *testing.T) {
 		t.Fatalf("unexpected listing %+v", files)
 	}
 }
+
+// NEW-109: a DELETE marks the rows first, so a second one after an outage of
+// the object storage finds nothing and answers 200. The server deletes the
+// objects that stayed.
+func TestServerDeletesObjectsAnOutageLeft(t *testing.T) {
+	db := initDB(t)
+	defer db.Close()
+	ext := newFakeExternalBackend()
+	r := data.NewFileRepo(db, []backend.Backend{backend.Postgres, ext}, ext.Name())
+	dir := "/outage-" + random.String(8)
+	for _, n := range []string{"/gone", "/live"} {
+		if err := r.Put(dir+n, bytes.NewReader([]byte("x")), 0, "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ext.failDel = true
+	if err := r.Delete(dir + "/gone"); err == nil {
+		t.Fatal("the failed delete is not reported")
+	}
+	if deleted, failed, err := deleteLeftObjects(r); err != nil || deleted != 0 || failed == 0 {
+		t.Fatalf("during the outage: deleted %d, failed %d, %v", deleted, failed, err)
+	}
+	ext.failDel = false
+	if err := r.Delete(dir + "/gone"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ext.objects) != 2 {
+		t.Fatalf("%d objects before the sweep", len(ext.objects))
+	}
+	if deleted, failed, err := deleteLeftObjects(r); err != nil || deleted == 0 || failed != 0 {
+		t.Fatalf("after the outage: deleted %d, failed %d, %v", deleted, failed, err)
+	}
+	if len(ext.objects) != 1 || readBlob(t, r, dir+"/live") != "x" {
+		t.Fatalf("%d objects after the sweep", len(ext.objects))
+	}
+	if deleted, failed, err := deleteLeftObjects(r); err != nil || deleted+failed != 0 {
+		t.Fatalf("a second sweep: deleted %d, failed %d, %v", deleted, failed, err)
+	}
+}
+
+// The server cannot reach the objects of a backend that is not configured.
+// It says nothing about them every ten minutes; `cleanup` does.
+func TestServerPassesOverUnconfiguredBackends(t *testing.T) {
+	good := &fakeBackend{name: "s3"}
+	repo := &fakeCleanupRepo{files: []data.BackendFile{
+		{Backend: good, FileInfo: backend.FileInfo{ID: "1", Name: "/a"}},
+		{FileInfo: backend.FileInfo{ID: "2", Name: "/b"}},
+	}}
+	if deleted, failed, err := deleteLeftObjects(repo); err != nil || deleted != 1 || failed != 0 {
+		t.Fatalf("deleted %d, failed %d, %v", deleted, failed, err)
+	}
+	repo.listErr = errors.New("connection lost")
+	if _, _, err := deleteLeftObjects(repo); err == nil {
+		t.Fatal("the list error is lost")
+	}
+}
+
+// An object that a live row names too stays, whatever a deleted row says.
+func TestCleanupKeepsAnObjectOfALiveRow(t *testing.T) {
+	db := initDB(t)
+	defer db.Close()
+	ext := newFakeExternalBackend()
+	r := data.NewFileRepo(db, []backend.Backend{backend.Postgres, ext}, ext.Name())
+	name := "/shared-" + random.String(8)
+	if err := r.Put(name, bytes.NewReader([]byte("x")), 0, "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO files (external_id, backend, name, type, deleted_at) SELECT external_id, backend, name, type, now() FROM files WHERE name = $1`, name); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec(`DELETE FROM files WHERE name = $1`, name)
+	if _, _, err := deleteLeftObjects(r); err != nil {
+		t.Fatal(err)
+	}
+	if len(ext.objects) != 1 {
+		t.Fatal("the object of a live file was deleted")
+	}
+}

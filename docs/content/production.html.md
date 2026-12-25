@@ -748,17 +748,18 @@ builds replace their cache tarballs) follows the same rule on S3, GCS, Azure, an
 MinIO: the new upload goes to a new backend object, and the replaced object is
 deleted only after the new one is committed. A failed or interrupted overwrite
 leaves the old content readable. If that delete fails, the replaced object stays
-in the bucket; `flynn -a blobstore run /bin/flynn-blobstore cleanup` removes
-such leftovers.
+in the bucket until the blobstore deletes such leftovers, which it does every 10
+minutes.
 
 A `DELETE` works the same way: the objects are marked deleted first, then
 removed from the bucket. When a bucket delete fails, or the objects' backend is
 no longer configured, the request returns an error, the objects are no longer
-served, and they stay listed for `cleanup`. `cleanup` forgets an object once it
-is gone from the bucket (one already missing counts as gone), and exits
-non-zero with a count when any object could not be deleted, including objects
-on a backend this release has no credentials for. Re-run it after fixing the
-cause.
+served, and the blobstore tries again every 10 minutes for the backends that are
+configured. `flynn -a blobstore run /bin/flynn-blobstore cleanup` does the same
+at once. Both forget an object once it is gone from the bucket (one already
+missing counts as gone). `cleanup` exits non-zero with a count when any object
+could not be deleted, including objects on a backend this release has no
+credentials for. Re-run it after fixing the cause.
 
 On the Postgres backend a download holds no database transaction or
 connection between the chunks it reads, so a slow client does not use up the

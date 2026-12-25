@@ -244,6 +244,7 @@ func runServer(_ *docopt.Args) error {
 	log.Printf("PUT limits: MAX_OBJECT_SIZE=%d APP_QUOTA=%d (0 is unlimited) UPLOAD_IDLE_TIMEOUT=%s (0s is off)", lim.maxObject, lim.appQuota, lim.idleTimeout)
 	log.Printf("GET limits: DOWNLOAD_IDLE_TIMEOUT=%s (0s is off); deleted objects are unlinked after DELETED_OBJECT_GRACE=%s", lim.downloadIdleTimeout, deletedGrace)
 	go sweepUploads(repo)
+	go sweepLeftObjects(repo)
 	lim.deleted = make(chan struct{}, 1)
 	go trimDeletedObjectsLoop(repo, lim.appQuota, lim.deleted)
 	go sweepDeletedObjects(repo, deletedGrace, lim.appQuota)
