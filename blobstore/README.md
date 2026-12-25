@@ -82,7 +82,8 @@ connections after 2 minutes. tarreceive and gitreceive use the same timeouts
 A GET of a Postgres-backed object holds no transaction and no pool connection
 while its client reads: the large object is read with one `lo_get` statement
 per chunk of up to 256 KiB (`backend.NewLargeObjectStream`), also for Range
-requests; a chunk read is tried again when its pooled connection had died.
+requests; a chunk read is tried again when its connection had died or dies
+during the read (a Postgres restart or failover).
 Nothing pins the large object, so an overwrite or a DELETE does not unlink it:
 the row is marked deleted and keeps its `file_oid`, and the server's sweep
 (`FileRepo.SweepDeletedObjects`, every 10 minutes) unlinks large objects whose
@@ -93,19 +94,22 @@ the old object to its end; one that outlives the grace fails mid-body.
 deleted row, so it is unlinked the same way, and `cleanup` leaves a deleted
 row that still names a large object to the sweep. When more than `APP_QUOTA`
 bytes of deleted objects wait for the sweep, the oldest are unlinked early
-(`FileRepo.TrimDeletedObjects`, after every PUT and DELETE).
+(`FileRepo.TrimDeletedObjects`, woken by every PUT and DELETE and run outside
+the request). A download whose object went away mid-body is logged.
 
 Migration 4 turns the `delete_file` trigger function into a no-op and does
 not drop the trigger: the drop would need an exclusive lock on `files`, which
 an instance of the previous release holds shared for as long as a download
-lasts.
+lasts. It adds no index either (a release from before the upload rework holds
+a write lock on `files` for a whole upload); the sweep scans the table.
 
-A GET whose client reads nothing for `DOWNLOAD_IDLE_TIMEOUT` (default `60s`)
+A GET whose client takes no data for `DOWNLOAD_IDLE_TIMEOUT` (default `60s`)
 is cut off: the write deadline of the connection is moved forward before every
-write of at most 16 KiB. The connection's send buffer is set to 64 KiB for a
-download, because a blocked write is woken only when about a third of the
-send buffer has drained; a client that takes in about 45 KiB within the
-timeout is served to the end. `0` or `off` turns it off.
+write of at most 16 KiB, and the connection's unsent data is limited to 64 KiB
+(`TCP_NOTSENT_LOWAT`), so a blocked write is woken as soon as the client makes
+room and throughput is not capped. A client whose reads do not reopen its
+receive window (less than about 1/16 of its receive buffer within the timeout)
+looks stalled and is cut off too. `0` or `off` turns it off.
 
 A DELETE marks the objects deleted, then removes them from their backend. If a
 backend delete fails, or a backend named by a row is no longer configured, the

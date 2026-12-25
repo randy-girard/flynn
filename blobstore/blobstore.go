@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -80,13 +81,18 @@ func handler(r *data.FileRepo, lim putLimits) http.Handler {
 			out := w
 			var idle *idleWriter
 			if lim.downloadIdleTimeout > 0 && req.Method == "GET" {
-				limitSendBuffer(req)
+				limitUnsent(req)
 				idle = newIdleWriter(w, lim.downloadIdleTimeout)
 				out = idle
 			}
-			http.ServeContent(out, req, path, file.ModTime, file)
+			src := &readErrors{ReadSeeker: file}
+			http.ServeContent(out, req, path, file.ModTime, src)
 			if idle != nil && idle.done() {
-				log.Printf("GET %s: the client took less than one write (about %d KiB) in %s after %d bytes, the download was cut off", path, downloadSendBuffer>>10, lim.downloadIdleTimeout, idle.written)
+				log.Printf("GET %s: the client took no data for %s after %d bytes, the download was cut off", path, lim.downloadIdleTimeout, idle.written)
+			}
+			if err := src.failed(); err != nil {
+				// the status line said 200 long ago; say why the body is short
+				log.Printf("GET %s: reading the object failed mid-download, the client got a short body: %s", path, err)
 			}
 		case "PUT":
 			var err error
@@ -129,7 +135,7 @@ func handler(r *data.FileRepo, lim putLimits) http.Handler {
 				return
 			}
 			// an overwrite leaves the replaced object for the sweep
-			trimDeletedObjects(r, lim.appQuota)
+			lim.objectDeleted()
 			w.WriteHeader(200)
 		case "DELETE":
 			err := r.Delete(path)
@@ -137,7 +143,7 @@ func handler(r *data.FileRepo, lim putLimits) http.Handler {
 				errorResponse(w, err)
 				return
 			}
-			trimDeletedObjects(r, lim.appQuota)
+			lim.objectDeleted()
 			w.WriteHeader(200)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -238,6 +244,8 @@ func runServer(_ *docopt.Args) error {
 	log.Printf("PUT limits: MAX_OBJECT_SIZE=%d APP_QUOTA=%d (0 is unlimited) UPLOAD_IDLE_TIMEOUT=%s (0s is off)", lim.maxObject, lim.appQuota, lim.idleTimeout)
 	log.Printf("GET limits: DOWNLOAD_IDLE_TIMEOUT=%s (0s is off); deleted objects are unlinked after DELETED_OBJECT_GRACE=%s", lim.downloadIdleTimeout, deletedGrace)
 	go sweepUploads(repo)
+	lim.deleted = make(chan struct{}, 1)
+	go trimDeletedObjectsLoop(repo, lim.appQuota, lim.deleted)
 	go sweepDeletedObjects(repo, deletedGrace, lim.appQuota)
 	gcInterval, gcGrace, err := layerGCFromEnv()
 	if err != nil {
@@ -257,9 +265,7 @@ func runServer(_ *docopt.Args) error {
 		return status.Healthy
 	}))
 
-	srv := &http.Server{Addr: addr, Handler: wrapHandler(mux), ConnContext: connContext}
-	applyServerTimeouts(srv)
-	return srv.ListenAndServe()
+	return newServer(addr, mux).ListenAndServe()
 }
 
 // sweepDeletedObjects unlinks the large objects of rows deleted more than
@@ -275,6 +281,41 @@ func sweepDeletedObjects(repo *data.FileRepo, grace time.Duration, maxKept int64
 		trimDeletedObjects(repo, maxKept)
 		time.Sleep(sweepInterval)
 	}
+}
+
+// trimDeletedObjectsLoop trims after a PUT or DELETE said that an object
+// was deleted or replaced. It runs outside the request, one trim at a time
+// in this instance.
+func trimDeletedObjectsLoop(repo *data.FileRepo, maxKept int64, deleted <-chan struct{}) {
+	for range deleted {
+		trimDeletedObjects(repo, maxKept)
+	}
+}
+
+// readErrors remembers the first error, other than the end of the object
+// or a close by the handler, that reading a download's object returned.
+type readErrors struct {
+	io.ReadSeeker
+	mu  sync.Mutex
+	err error
+}
+
+func (r *readErrors) Read(p []byte) (int, error) {
+	n, err := r.ReadSeeker.Read(p)
+	if err != nil && err != io.EOF && err != backend.ErrStreamClosed {
+		r.mu.Lock()
+		if r.err == nil {
+			r.err = err
+		}
+		r.mu.Unlock()
+	}
+	return n, err
+}
+
+func (r *readErrors) failed() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
 }
 
 // trimDeletedObjects unlinks the oldest deleted objects before their grace
@@ -388,14 +429,16 @@ $$ LANGUAGE plpgsql`,
 	// lasts (the bug fixed here), so the drop would wait for the slowest
 	// of them, and every query on files, of both releases, would queue
 	// behind the waiting drop. Replacing the function takes no lock on
-	// the table.
+	// the table. For the same reason there is no index for the sweep's
+	// query: CREATE INDEX would wait for every open writer of a release
+	// that still holds its transaction for a whole upload. The sweep runs
+	// in the background and scans the table.
 	dbMigrations.Add(4,
 		`CREATE OR REPLACE FUNCTION delete_file() RETURNS TRIGGER AS $$
 			BEGIN
 				RETURN NEW;
 			END;
 		$$ LANGUAGE plpgsql`,
-		`CREATE INDEX files_deleted_objects_idx ON files (deleted_at) WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL`,
 	)
 
 	register("server", runServer, `

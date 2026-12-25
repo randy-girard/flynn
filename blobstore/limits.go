@@ -39,6 +39,9 @@ type putLimits struct {
 	// downloadIdleTimeout cuts off a GET whose client reads nothing for
 	// this long.
 	downloadIdleTimeout time.Duration
+	// deleted is told when a PUT replaced or a DELETE deleted an object,
+	// so the retained objects are trimmed (nil: nobody trims).
+	deleted chan struct{}
 }
 
 func putLimitsFromEnv(repo *data.FileRepo) (putLimits, error) {
@@ -138,4 +141,16 @@ func appForPath(p string) (string, bool) {
 		return strings.TrimSuffix(parts[1], ".tar"), true
 	}
 	return "", false
+}
+
+// objectDeleted wakes the trim of retained deleted objects; one pending
+// wake-up is enough.
+func (l putLimits) objectDeleted() {
+	if l.deleted == nil {
+		return
+	}
+	select {
+	case l.deleted <- struct{}{}:
+	default:
+	}
 }

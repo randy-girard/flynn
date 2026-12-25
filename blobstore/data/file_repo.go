@@ -988,8 +988,12 @@ func (r *FileRepo) DeleteIdleLayer(names []string, grace time.Duration) (bool, i
 	return true, freed, errors.Join(errs...)
 }
 
-// deletedObjectBatch is how many deleted rows one sweep query lists.
-const deletedObjectBatch = 100
+// deletedObjectBatch is how many deleted rows one sweep query lists;
+// trimBatch is how many a trim unlinks before it looks at the total again.
+const (
+	deletedObjectBatch = 100
+	trimBatch          = 10
+)
 
 // SweepDeletedObjects unlinks the Postgres large objects of rows that were
 // deleted or overwritten more than grace ago, and reports how many. Until
@@ -1000,10 +1004,20 @@ const deletedObjectBatch = 100
 // unlinked in its own transaction: one that fails is reported and left for
 // the next sweep, and does not hold back the others.
 func (r *FileRepo) SweepDeletedObjects(grace time.Duration) (int, error) {
-	return r.sweepDeleted(
-		`SELECT file_id::text, size FROM files
-		WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL AND deleted_at <= now() - make_interval(secs => $1)
-		AND file_id::text <> ALL($2) ORDER BY deleted_at LIMIT $3`, -1, grace.Seconds())
+	var total, skip int
+	var errs sweepErrors
+	for {
+		n, skipped, _, listed, err := r.sweepDeleted(grace, skip, deletedObjectBatch, -1, &errs)
+		total += n
+		skip += skipped
+		if err != nil {
+			errs.add(err)
+			return total, errs.err()
+		}
+		if listed < deletedObjectBatch {
+			return total, errs.err()
+		}
+	}
 }
 
 // TrimDeletedObjects keeps the large objects of deleted and overwritten
@@ -1011,74 +1025,110 @@ func (r *FileRepo) SweepDeletedObjects(grace time.Duration) (int, error) {
 // the oldest are unlinked now, whatever the grace, and a download that
 // still reads one of those fails. Without it an app that overwrites one
 // object in a loop would fill the database volume within the grace while
-// its quota, which counts live objects, never notices (EDGE-71).
+// its quota, which counts live objects, never notices (EDGE-71). The total
+// is read again after every few objects, so trims that run at the same
+// time (one per instance) do not each unlink the whole excess.
 func (r *FileRepo) TrimDeletedObjects(maxBytes int64) (int, error) {
-	var kept int64
-	if err := r.db.QueryRow("SELECT COALESCE(SUM(size), 0)::bigint FROM files WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL").Scan(&kept); err != nil {
-		return 0, err
+	var total, skip int
+	var errs sweepErrors
+	for {
+		var kept int64
+		if err := r.db.QueryRow("SELECT COALESCE(SUM(size), 0)::bigint FROM files WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL").Scan(&kept); err != nil {
+			errs.add(err)
+			return total, errs.err()
+		}
+		if kept <= maxBytes {
+			return total, errs.err()
+		}
+		n, skipped, _, listed, err := r.sweepDeleted(0, skip, trimBatch, kept-maxBytes, &errs)
+		total += n
+		skip += skipped
+		if err != nil {
+			errs.add(err)
+			return total, errs.err()
+		}
+		if listed == 0 || (n == 0 && listed < trimBatch) {
+			return total, errs.err()
+		}
 	}
-	if kept <= maxBytes {
-		return 0, nil
-	}
-	return r.sweepDeleted(
-		`SELECT file_id::text, size FROM files
-		WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL AND $1::float8 IS NOT NULL
-		AND file_id::text <> ALL($2) ORDER BY deleted_at LIMIT $3`, kept-maxBytes, 0)
 }
 
-// sweepDeleted unlinks the objects of the deleted rows that list selects,
-// oldest first, until none is left or, with free >= 0, until free bytes
-// were freed.
-func (r *FileRepo) sweepDeleted(list string, free int64, arg float64) (int, error) {
-	var total int
-	var freed int64
-	var errs []error
-	failed := []string{}
-	for {
-		rows, err := r.db.Query(list, arg, failed, deletedObjectBatch)
-		if err != nil {
-			return total, errors.Join(append(errs, err)...)
+// sweepErrors collects what a sweep could not unlink, without growing
+// with the number of rows.
+type sweepErrors struct {
+	first []error
+	n     int
+}
+
+func (e *sweepErrors) add(err error) {
+	e.n++
+	if len(e.first) < 5 {
+		e.first = append(e.first, err)
+	}
+}
+
+func (e *sweepErrors) err() error {
+	if e.n == 0 {
+		return nil
+	}
+	err := errors.Join(e.first...)
+	if e.n > len(e.first) {
+		err = fmt.Errorf("%w\n(and %d more)", err, e.n-len(e.first))
+	}
+	return err
+}
+
+// sweepDeleted lists up to limit rows deleted more than grace ago, oldest
+// first, after the skip oldest (rows an earlier pass could not unlink),
+// and unlinks their objects until, with free >= 0, free bytes were freed.
+// It reports how many it unlinked, how many it had to leave, the bytes
+// freed and how many it listed.
+func (r *FileRepo) sweepDeleted(grace time.Duration, skip, limit int, free int64, errs *sweepErrors) (unlinked, left int, freed int64, listed int, err error) {
+	rows, err := r.db.Query(
+		`SELECT file_id::text, size FROM files
+		WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL AND deleted_at <= now() - make_interval(secs => $1)
+		ORDER BY deleted_at, file_id LIMIT $2 OFFSET $3`, grace.Seconds(), limit, skip)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	var ids []string
+	var sizes []int64
+	for rows.Next() {
+		var id string
+		var size *int64
+		if err := rows.Scan(&id, &size); err != nil {
+			rows.Close()
+			return 0, 0, 0, 0, err
 		}
-		var ids []string
-		var sizes []int64
-		for rows.Next() {
-			var id string
-			var size *int64
-			if err := rows.Scan(&id, &size); err != nil {
-				rows.Close()
-				return total, errors.Join(append(errs, err)...)
-			}
-			ids = append(ids, id)
-			if size == nil {
-				sizes = append(sizes, 0)
-			} else {
-				sizes = append(sizes, *size)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return total, errors.Join(append(errs, err)...)
-		}
-		for i, id := range ids {
-			if free >= 0 && freed >= free {
-				return total, errors.Join(errs...)
-			}
-			done, err := r.unlinkDeleted(id)
-			if err != nil {
-				// left for the next sweep; the others go on
-				errs = append(errs, fmt.Errorf("file %s: %w", id, err))
-			}
-			if err != nil || !done {
-				failed = append(failed, id)
-				continue
-			}
-			total++
-			freed += sizes[i]
-		}
-		if len(ids) < deletedObjectBatch || len(failed) > 10*deletedObjectBatch {
-			return total, errors.Join(errs...)
+		ids = append(ids, id)
+		if size == nil {
+			sizes = append(sizes, 0)
+		} else {
+			sizes = append(sizes, *size)
 		}
 	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	listed = len(ids)
+	for i, id := range ids {
+		if free >= 0 && freed >= free {
+			break
+		}
+		done, err := r.unlinkDeleted(id)
+		if err != nil {
+			// left for the next sweep; the others go on
+			errs.add(fmt.Errorf("file %s: %w", id, err))
+		}
+		if err != nil || !done {
+			left++
+			continue
+		}
+		unlinked++
+		freed += sizes[i]
+	}
+	return unlinked, left, freed, listed, nil
 }
 
 // unlinkDeleted unlinks the large object of the deleted row id and clears

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/randy-girard/flynn/pkg/httphelper"
@@ -86,39 +87,48 @@ func wrapHandler(h http.Handler) http.Handler {
 // errBodyIdle is returned by a body that saw no data for its timeout.
 var errBodyIdle = uploadlimit.ErrIdle
 
-// downloadSendBuffer is the socket send buffer of a connection that serves
-// a download with an idle timeout. A blocked write is woken only when a
-// good part of the send buffer has drained (a third, on Linux), and the
-// timeout runs per write; with the default buffer, which grows to
-// megabytes, a client that reads steadily but slowly would not drain that
-// much within the timeout and would be cut off. With this buffer a client
-// passes the timeout if it takes in about 45 KiB within it (under 1 KiB/s
-// at the default 60 s).
-const downloadSendBuffer = 64 << 10
+// downloadUnsentLimit is how much data not yet sent the kernel takes for a
+// connection that serves a download with an idle timeout
+// (TCP_NOTSENT_LOWAT). The timeout runs per write, and a blocked write is
+// woken only when room for it appears; with the default, megabytes are
+// queued and the writer sees no progress for as long as the client takes
+// to drain them. The limit bounds unsent data only, so it does not cap what
+// is in flight and costs no throughput (a small send buffer would).
+//
+// What the server cannot see is a client that reads less than its own
+// receive window reopens for: Linux announces more window only when about
+// 1/16 of the receive buffer is free, so a client that reads steadily, but
+// less than that within the timeout, looks stalled and is cut off.
+const downloadUnsentLimit = 64 << 10
 
 type connKey struct{}
 
 // connContext is the server's ConnContext: it lets a handler reach its
-// connection (limitSendBuffer).
+// connection (limitUnsent).
 func connContext(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, connKey{}, c)
 }
 
-// limitSendBuffer sets downloadSendBuffer on the request's connection.
-func limitSendBuffer(req *http.Request) {
-	type sendBuffer interface{ SetWriteBuffer(int) error }
-	if c, ok := req.Context().Value(connKey{}).(sendBuffer); ok {
-		_ = c.SetWriteBuffer(downloadSendBuffer)
+// newServer is the blobstore's HTTP server for h.
+func newServer(addr string, h http.Handler) *http.Server {
+	srv := &http.Server{Addr: addr, Handler: wrapHandler(h), ConnContext: connContext}
+	applyServerTimeouts(srv)
+	return srv
+}
+
+// limitUnsent sets downloadUnsentLimit on the request's connection.
+func limitUnsent(req *http.Request) {
+	if c, ok := req.Context().Value(connKey{}).(syscall.Conn); ok {
+		_ = setUnsentLimit(c, downloadUnsentLimit)
 	}
 }
 
 // idleWriter is a response writer for a download whose client may stop
 // reading. Before every write it moves the connection's write deadline
 // idle into the future, so a write that is not taken within that time
-// fails and the handler returns. Writes are at most idleWriteSize, well
-// under what the send buffer hands on when it wakes a blocked write, so a
-// client that keeps reading (see downloadSendBuffer for how slowly) does
-// not meet the deadline.
+// fails and the handler returns. Writes are at most idleWriteSize, so a
+// client that keeps taking data (see downloadUnsentLimit for how slowly)
+// does not meet the deadline.
 type idleWriter struct {
 	http.ResponseWriter
 	rc      *http.ResponseController

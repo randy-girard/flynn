@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx"
 	"github.com/randy-girard/flynn/blobstore/backend"
 	"github.com/randy-girard/flynn/blobstore/data"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
+	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 )
 
 // EDGE-71: a slow or stalled download of a Postgres-backed blob must not
@@ -277,11 +279,11 @@ func TestGetRangeOfPostgresObject(t *testing.T) {
 	}
 }
 
-// downloadServer serves h the way the blobstore server does: through
-// wrapHandler and with the connection in the request context.
+// downloadServer serves h with the blobstore's own server (newServer, as
+// runServer does).
 func downloadServer(h http.Handler) *httptest.Server {
-	srv := httptest.NewUnstartedServer(wrapHandler(h))
-	srv.Config.ConnContext = connContext
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = newServer("", h)
 	srv.Start()
 	return srv
 }
@@ -357,7 +359,7 @@ func TestGetWithStalledClientIsCutOff(t *testing.T) {
 func TestGetWithSlowClientIsNotCutOff(t *testing.T) {
 	db := pooledDB(t)
 	r := pgRepo(db)
-	idle := time.Second
+	idle := 3 * time.Second
 	srv := downloadServer(handler(r, putLimits{downloadIdleTimeout: idle}))
 	defer srv.Close()
 	name := "/slow-get-" + random.String(8)
@@ -370,11 +372,16 @@ func TestGetWithSlowClientIsNotCutOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	// A small receive buffer: the client's kernel announces more window
+	// only when about 1/16 of it is free, and reads that do not reach that
+	// are invisible to the server (see downloadUnsentLimit). This test is
+	// about the server's side: a write is woken for the room the client
+	// makes.
 	conn.(*net.TCPConn).SetReadBuffer(64 << 10)
 	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: blobstore\r\nConnection: close\r\n\r\n", name); err != nil {
 		t.Fatal(err)
 	}
-	// 20 MiB at once, then 256 KiB/s in 25 ms steps for 6 idle timeouts,
+	// 20 MiB at once, then 256 KiB/s in 25 ms steps for 3 idle timeouts,
 	// then the rest
 	var got bytes.Buffer
 	read := func(n int) {
@@ -385,7 +392,7 @@ func TestGetWithSlowClientIsNotCutOff(t *testing.T) {
 	}
 	read(20 << 20)
 	start := time.Now()
-	for time.Since(start) < 6*idle {
+	for time.Since(start) < 3*idle {
 		read(6400)
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -558,8 +565,8 @@ func TestSeekInsideFetchedBytes(t *testing.T) {
 	}
 }
 
-// A GET works right after the pool's connections died (a Postgres restart
-// or failover).
+// A GET works right after every connection of the pool died (a Postgres
+// restart or failover), and a download in flight goes on.
 func TestGetAfterPoolConnectionsDied(t *testing.T) {
 	db := pooledDB(t)
 	r := pgRepo(db)
@@ -568,25 +575,51 @@ func TestGetAfterPoolConnectionsDied(t *testing.T) {
 	if err := r.Put(name, bytes.NewReader(body), 0, "application/octet-stream"); err != nil {
 		t.Fatal(err)
 	}
-	kill := func() {
+	cfg, err := pgtestutils.ConnConfigForDatabase("blobstoretest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	killer, err := pgx.Connect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer killer.Close()
+	// fill the pool: hold as many transactions as it has connections,
+	// then give them back, so all of them sit idle
+	fill := func() {
 		t.Helper()
-		// every backend of this database but the one asking
-		if err := db.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"); err != nil {
-			t.Fatal(err)
+		var txs []*postgres.DBTx
+		for i := 0; i < postgres.MaxPoolConnections; i++ {
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			txs = append(txs, tx)
+		}
+		for _, tx := range txs {
+			tx.Rollback()
 		}
 	}
-	for i := 0; i < 5; i++ {
-		// open a few connections so the pool holds idle ones, then kill
-		for j := 0; j < 3; j++ {
-			if _, err := r.Get(name, false); err != nil {
-				t.Fatalf("round %d: HEAD: %v", i, err)
-			}
+	kill := func() {
+		t.Helper()
+		// every backend of this database but the killer's own
+		var n int
+		if err := killer.QueryRow("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()").Scan(&n); err != nil {
+			t.Fatal(err)
 		}
+		if n < postgres.MaxPoolConnections {
+			t.Fatalf("killed %d connections, want the pool's %d: the test proves nothing", n, postgres.MaxPoolConnections)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for i := 0; i < 3; i++ {
+		fill()
 		kill()
 		f, err := r.Get(name, true)
 		if err != nil {
 			t.Fatalf("round %d: GET after the pool's connections died: %v", i, err)
 		}
+		fill()
 		kill()
 		got, err := io.ReadAll(f)
 		f.Close()
@@ -670,7 +703,7 @@ func TestPurgeDeletedLeavesLargeObjectForSweep(t *testing.T) {
 }
 
 // Overwriting one object in a loop does not pile up replaced objects
-// beyond the cap, whatever the grace.
+// beyond the cap, whatever the grace: a PUT wakes the trim.
 func TestOverwritesDoNotPileUpBeyondTheCap(t *testing.T) {
 	db := pooledDB(t)
 	r := pgRepo(db)
@@ -678,7 +711,10 @@ func TestOverwritesDoNotPileUpBeyondTheCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	const quota = 2 << 20
-	srv := downloadServer(handler(r, putLimits{appQuota: quota, usage: r.AppUsage}))
+	lim := putLimits{appQuota: quota, usage: r.AppUsage, deleted: make(chan struct{}, 1)}
+	go trimDeletedObjectsLoop(r, lim.appQuota, lim.deleted)
+	defer close(lim.deleted)
+	srv := downloadServer(handler(r, lim))
 	defer srv.Close()
 	name := "/" + random.String(8) + "-cache.tgz"
 	body := blobBody(1<<20, 11)
@@ -695,11 +731,95 @@ func TestOverwritesDoNotPileUpBeyondTheCap(t *testing.T) {
 		}
 	}
 	// the live one and at most quota bytes of replaced ones
-	if kept := countLargeObjects(t, db) - before; kept > 3 {
+	var kept int
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if kept = countLargeObjects(t, db) - before; kept <= 3 {
+			break
+		}
+	}
+	if kept > 3 {
 		t.Fatalf("%d large objects are kept after 12 overwrites of a 1 MiB object with a 2 MiB cap", kept)
 	}
 	if got := readBlob(t, r, name); got != string(body) {
 		t.Fatal("the live object is not the last one written")
+	}
+}
+
+// Trims that run at the same time (one per instance) together unlink the
+// excess, not each of them the whole excess.
+func TestConcurrentTrimsKeepTheCap(t *testing.T) {
+	db := pooledDB(t)
+	r := pgRepo(db)
+	if _, err := r.SweepDeletedObjects(0); err != nil {
+		t.Fatal(err)
+	}
+	const objects, size, keep = 200, 1000, 150
+	for i := 0; i < objects; i++ {
+		if err := db.Exec("INSERT INTO files (name, backend, type, file_oid, size, deleted_at) VALUES ($1, 'postgres', 'text/plain', lo_create(0), $2, now() - make_interval(secs => $3))",
+			fmt.Sprintf("/trim-%s-%d", random.String(6), i), size, float64(objects-i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	errc := make(chan error, 5)
+	for i := 0; i < 5; i++ {
+		go func() {
+			_, err := r.TrimDeletedObjects(keep * size)
+			errc <- err
+		}()
+	}
+	for i := 0; i < 5; i++ {
+		if err := <-errc; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var left int
+	if err := db.QueryRow("SELECT count(*) FROM files WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL").Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	// each trim may finish the few objects it had in hand
+	if left > keep || left < keep-5*10 {
+		t.Fatalf("%d deleted objects are left of %d with a cap of %d", left, objects, keep)
+	}
+	if _, err := r.SweepDeletedObjects(0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A download whose object goes away mid-body is reported: its status was
+// 200 long before.
+func TestReadErrorsRemembersTheFirstFailure(t *testing.T) {
+	db := pooledDB(t)
+	r := pgRepo(db)
+	name := "/readerr-" + random.String(8)
+	if err := r.Put(name, bytes.NewReader(blobBody(1<<20, 12)), 0, "application/octet-stream"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.Get(name, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &readErrors{ReadSeeker: f}
+	if _, err := src.Read(make([]byte, 10)); err != nil || src.failed() != nil {
+		t.Fatalf("first read: %v %v", err, src.failed())
+	}
+	if err := r.Delete(name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SweepDeletedObjects(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, src); err == nil {
+		t.Fatal("reading a swept object returned no error")
+	}
+	if src.failed() == nil {
+		t.Fatal("the failure was not remembered")
+	}
+	// a close by the handler is not a failure of the object
+	f.Close()
+	src2 := &readErrors{ReadSeeker: f}
+	src2.Read(make([]byte, 1))
+	if src2.failed() != nil {
+		t.Fatalf("a read of a closed stream counts as a failure: %v", src2.failed())
 	}
 }
 

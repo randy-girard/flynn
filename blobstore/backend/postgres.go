@@ -227,27 +227,44 @@ func (l *loStream) Close() error {
 	return nil
 }
 
-// loGetAttempts is how often one chunk read is tried.
-const loGetAttempts = 3
+// readAttempts is how often one read is tried: once for every connection
+// the pool can hold, which may all be dead after a Postgres restart, and
+// then a few on connections dialled since.
+const readAttempts = postgres.MaxPoolConnections + 3
 
 // loGet reads n bytes of the large object at off with one statement. It is
 // a read that can be repeated, so it is tried again when the connection
 // failed (a pooled connection that died with a Postgres restart or
-// failover); an answer from Postgres, such as a missing object, is final.
+// failover, or one that Postgres closed mid-statement); an answer from
+// Postgres, such as a missing object, is final.
 func loGet(db *postgres.DB, oid pgx.Oid, off int64, n int) ([]byte, error) {
 	var chunk []byte
 	err := RetryRead(func() error {
 		chunk = nil
-		return db.QueryRow("SELECT lo_get($1, $2, $3)", oid, off, int32(n)).Scan(&chunk)
+		if err := db.QueryRow("SELECT lo_get($1, $2, $3)", oid, off, int32(n)).Scan(&chunk); err != nil {
+			return err
+		}
+		if len(chunk) == 0 && n > 0 {
+			// pgx reports a connection that died in the middle of the
+			// row as a row without a value
+			return errEmptyChunk
+		}
+		return nil
 	})
+	if err == errEmptyChunk {
+		// every attempt: the object is shorter than its row says
+		return nil, nil
+	}
 	return chunk, err
 }
 
-// RetryRead runs an idempotent read up to loGetAttempts times while it
+var errEmptyChunk = errors.New("blobstore: empty large object chunk")
+
+// RetryRead runs an idempotent read up to readAttempts times while it
 // fails on the connection and not with an answer from Postgres.
 func RetryRead(read func() error) error {
 	var err error
-	for attempt := 0; attempt < loGetAttempts; attempt++ {
+	for attempt := 0; attempt < readAttempts; attempt++ {
 		if err = read(); err == nil || !connectionError(err) {
 			return err
 		}
@@ -256,12 +273,20 @@ func RetryRead(read func() error) error {
 }
 
 func connectionError(err error) bool {
+	if err == errEmptyChunk {
+		return true
+	}
 	// a busy pool was already waited for
 	if err == pgx.ErrNoRows || strings.Contains(err.Error(), "Acquire connection timeout") {
 		return false
 	}
 	var pgErr pgx.PgError
-	return !errors.As(err, &pgErr)
+	if errors.As(err, &pgErr) {
+		// Postgres closing the connection (shutdown, crash, cannot
+		// connect now) is not an answer to the statement
+		return pgErr.Severity == "FATAL" || strings.HasPrefix(pgErr.Code, "57P")
+	}
+	return true
 }
 
 // Delete takes the large object info.Oid away from the row info.ID (migrate

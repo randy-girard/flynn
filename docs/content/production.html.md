@@ -769,9 +769,12 @@ only `DELETED_OBJECT_GRACE` (1 hour) after the change, so deleting objects,
 releases or unused Docker layers frees database space with that delay.
 `APP_QUOTA` counts live objects only. So that an app which overwrites an
 object over and over cannot fill the database within the grace, the data
-waiting for removal is kept to `APP_QUOTA` bytes in total, across all apps:
-beyond that the oldest is removed early, and a download still reading it
-fails mid-body. `blobstore:migrate --delete` hands the Postgres copy of a
+waiting for removal is kept to `APP_QUOTA` bytes in total, across all apps
+(100 GiB by default, so on a database volume with less free space than
+that, lower `APP_QUOTA` or `DELETED_OBJECT_GRACE`): beyond that the oldest
+is removed early, shortly after the PUT or DELETE that went over, and a
+download still reading it fails mid-body; the blobstore logs such a
+download. `blobstore:migrate --delete` hands the Postgres copy of a
 moved object to the same delayed removal; each moved object leaves one
 deleted row in the `files` table. A release from before this change that is
 run against a database a newer blobstore has migrated no longer removes the
@@ -872,7 +875,7 @@ images.
 | `LAYER_GC_INTERVAL` | `blobstore` | off | How often the blobstore deletes Docker image layers that no artifact uses (see [Unused Docker layers](#unused-docker-layers)). A duration (`6h`); unset or `0` is off. |
 | `LAYER_GC_GRACE` | `blobstore` | `24h` | How old an unused layer must be before the layer GC deletes it. |
 | `UPLOAD_IDLE_TIMEOUT` | `blobstore` | `60s` | How long a PUT body may send nothing. A stalled upload is then cut off with `408 Request Timeout`, nothing is stored, and an overwritten object keeps its old content. |
-| `DOWNLOAD_IDLE_TIMEOUT` | `blobstore` | `60s` | How long one write of a GET to its client may take. A download whose client stopped reading is then cut off (the connection is closed mid-body). A client that keeps reading is not cut off as long as it takes in about 45 KiB within the timeout (under 1 KiB per second at the default). |
+| `DOWNLOAD_IDLE_TIMEOUT` | `blobstore` | `60s` | How long a GET's client may take no data. A download whose client stopped reading is then cut off (the connection is closed mid-body). A client that reads very slowly can look stalled: its kernel asks for more only when about 1/16 of its receive buffer is free, so with a buffer that has grown to several megabytes a client reading less than a few hundred KiB within the timeout (about 4 to 17 KiB per second at the default) is cut off too. Raise the timeout for such clients. |
 | `DELETED_OBJECT_GRACE` | `blobstore` | `1h` | Postgres backend only: how long the data of a deleted or overwritten object is kept before the server removes it, so a download that started before the change can finish. The server looks every 10 minutes, so the space is freed up to 10 minutes after the grace. `0` or `off` does not keep it for ever: it is removed at the next look, and a download still reading it then fails mid-body. |
 
 The idle timeouts are a duration (`90s`, `5m`) or a number of seconds; `0` or
