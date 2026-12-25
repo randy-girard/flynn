@@ -46,8 +46,9 @@ them as databases-skipped in the archive's resources.json.
 
 Plugin add-ons (flynn addons, such as scheduler and its jobs) cannot be put
 in the file either: the export fails and names them. --skip-addons exports
-without them, prints a warning, and lists them as addons-skipped in
-resources.json; the import warns that the new app does not have them.
+without them, prints a warning, and lists them in the archive's addons.json;
+the import warns that the new app does not have them. It also exports when
+the add-ons cannot be listed (an add-on plugin that is down).
 
 Options:
 	-f, --file=<file>   name of file to export to (defaults to stdout)
@@ -156,9 +157,14 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 	if err := tw.WriteJSON("release.json", release); err != nil {
 		return fmt.Errorf("error exporting release: %s", err)
 	}
-	if len(plan.manifest.Resources) > 0 || len(plan.manifest.AddonsSkipped) > 0 {
+	if len(plan.manifest.Resources) > 0 {
 		if err := tw.WriteJSON(exportManifestEntry, &plan.manifest); err != nil {
 			return fmt.Errorf("error exporting resources: %s", err)
+		}
+	}
+	if len(plan.addons.AddonsSkipped) > 0 {
+		if err := tw.WriteJSON(exportAddonsEntry, &plan.addons); err != nil {
+			return fmt.Errorf("error exporting the list of skipped add-ons: %s", err)
 		}
 	}
 
@@ -386,6 +392,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		mysqlDump     io.Reader
 		uploadSize    int64
 		manifest      *exportResourceManifest
+		skippedAddons *exportAddonManifest
 		resourceDumps = map[string]*os.File{}
 	)
 	numResources := 0
@@ -457,6 +464,11 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			manifest = &exportResourceManifest{}
 			if err := json.NewDecoder(tr).Decode(manifest); err != nil {
 				return fmt.Errorf("error decoding resources: %s", err)
+			}
+		case exportAddonsEntry:
+			skippedAddons = &exportAddonManifest{}
+			if err := json.NewDecoder(tr).Decode(skippedAddons); err != nil {
+				return fmt.Errorf("error decoding the list of skipped add-ons: %s", err)
 			}
 		case "artifacts.json":
 			if err := json.NewDecoder(tr).Decode(&artifacts); err != nil {
@@ -590,7 +602,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			exportLogf("WARNING: not copying %s's database connection env to %s: %s. The copy does not use the source app's databases; pass --keep-database-env to share them.", oldName, app.Name, strings.Join(dropped, ", "))
 		}
 	}
-	warnSkippedAddons(manifest, app.Name)
+	warnSkippedAddons(skippedAddons, app.Name)
 	if manifest != nil {
 		for _, r := range manifest.Resources {
 			if r.Skipped {

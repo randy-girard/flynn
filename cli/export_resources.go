@@ -43,11 +43,16 @@ type exportResourceManifest struct {
 	// DatabasesSkipped names the resources whose data is not in the
 	// archive because the export ran with --skip-databases.
 	DatabasesSkipped []string `json:"databases-skipped,omitempty"`
-	// AddonsSkipped names the plugin add-ons the app had (flynn addons
-	// with backend plugin, such as scheduler) that are not in the archive
-	// because the export ran with --skip-addons. Import does not create
-	// them.
-	AddonsSkipped []string `json:"addons-skipped,omitempty"`
+}
+
+// exportAddonManifest is addons.json in an app export: the plugin add-ons
+// the app had (flynn addons with backend plugin, such as scheduler) that
+// are not in the archive because the export ran with --skip-addons. Import
+// does not create them. It is its own entry, not part of resources.json: an
+// older import reads a resources.json as the full list of the app's
+// database env keys, and ignores an entry it does not know.
+type exportAddonManifest struct {
+	AddonsSkipped []string `json:"addons-skipped"`
 }
 
 type exportResource struct {
@@ -67,6 +72,7 @@ type exportResource struct {
 
 const (
 	exportManifestEntry = "resources.json"
+	exportAddonsEntry   = "addons.json"
 	exportPostgresEntry = "postgres.dump"
 	exportMysqlEntry    = "mysql.dump"
 	exportResourceDir   = "resources/"
@@ -98,6 +104,7 @@ type pluginResourceDump struct {
 // exportPlan is decided before anything is written, so an export that would
 // leave out a database fails before it downloads layers.
 type exportPlan struct {
+	addons      exportAddonManifest
 	manifest    exportResourceManifest
 	legacyPG    *runConfig
 	legacyMySQL *runConfig
@@ -210,7 +217,13 @@ func planExportAddons(client controller.Client, appName string, plan *exportPlan
 		if errors.Is(err, controller.ErrNotFound) {
 			return nil
 		}
-		return fmt.Errorf("error listing the app's plugin add-ons: %s", err)
+		// The controller asks every installed add-on plugin, so one that
+		// is down fails the list. --skip-addons exports anyway.
+		if opts.SkipAddons {
+			exportLogf("WARNING: --skip-addons: could not list the app's plugin add-ons (%s); none are in the export, and it does not say which the app had.", err)
+			return nil
+		}
+		return fmt.Errorf("error listing the app's plugin add-ons: %s\nAn add-on plugin that is down fails this list. Rerun with --skip-addons to export without add-ons.", err)
 	}
 	var names []string
 	for _, a := range addons {
@@ -228,24 +241,24 @@ func planExportAddons(client controller.Client, appName string, plan *exportPlan
 	}
 	sort.Strings(names)
 	if !opts.SkipAddons {
-		return fmt.Errorf("the export cannot include %d plugin add-on(s) of %s: %s.\nAn add-on and what it holds (the scheduler's jobs, for example) are not in an export, and the import does not create them. Note what you need to set up again on the copy (`flynn -a %s addons`), then rerun with --skip-addons to export without them.",
+		return fmt.Errorf("the export cannot include %d plugin add-on(s) of %s: %s.\nAn add-on and what it holds are not in an export, and the import does not create them. Save what you need to set up again on the copy with the add-on's own commands (for the scheduler: `flynn -a %s scheduler:list`), then rerun with --skip-addons to export without them.",
 			len(names), appName, strings.Join(names, ", "), appName)
 	}
-	plan.manifest.AddonsSkipped = names
+	plan.addons.AddonsSkipped = names
 	for _, n := range names {
-		exportLogf("WARNING: --skip-addons: the export does not include the plugin add-on %s; an app imported from it will not have it.", n)
+		exportLogf("WARNING: --skip-addons: the export does not include the plugin add-on %s or what it holds; an app imported from it will not have it.", n)
 	}
 	return nil
 }
 
 // warnSkippedAddons tells an import which add-ons the source app had that
 // the new app does not.
-func warnSkippedAddons(manifest *exportResourceManifest, appName string) {
-	if manifest == nil {
+func warnSkippedAddons(addons *exportAddonManifest, appName string) {
+	if addons == nil {
 		return
 	}
-	for _, n := range manifest.AddonsSkipped {
-		exportLogf("WARNING: the export does not include the plugin add-on %s (left out with --skip-addons); %s does not have it. Add it with `flynn -a %s addons:create %s` and set it up again.", n, appName, appName, n)
+	for _, n := range addons.AddonsSkipped {
+		exportLogf("WARNING: the export does not include the plugin add-on %s (left out with --skip-addons); %s does not have it. Add it with `flynn -a %s addons:create %s` and set it up again; the export holds none of its settings.", n, appName, appName, n)
 	}
 }
 
@@ -409,10 +422,7 @@ func databaseEnvKey(k, v string) bool {
 // keys; an older archive falls back to databaseEnvKey.
 func importDropDatabaseEnv(env map[string]string, manifest *exportResourceManifest) []string {
 	drop := map[string]bool{}
-	// A manifest without resources (written only to record skipped
-	// add-ons) says nothing about env keys: an app without resources had
-	// no manifest before, and is treated the same.
-	if manifest != nil && len(manifest.Resources) > 0 {
+	if manifest != nil {
 		for _, r := range manifest.Resources {
 			for _, k := range r.EnvKeys {
 				drop[k] = true

@@ -756,9 +756,19 @@ func TestExportSkipAddonsWarnsAndRecordsSkipped(t *testing.T) {
 	if err := runExport(args, client); err != nil {
 		t.Fatal(err)
 	}
-	m := readExportManifest(t, tarFiles(t, path))
+	files := tarFiles(t, path)
+	var m exportAddonManifest
+	if err := json.Unmarshal(files["demo/addons.json"], &m); err != nil {
+		t.Fatalf("addons.json: %v (%v)", err, sortedNames(files))
+	}
 	if len(m.AddonsSkipped) != 1 || m.AddonsSkipped[0] != "scheduler" {
 		t.Fatalf("addons-skipped = %v, want [scheduler]", m.AddonsSkipped)
+	}
+	// An import from before EDGE-83 takes a resources.json for the full
+	// list of the app's database env keys; one written only for add-ons
+	// would make it keep a hand-set DATABASE_URL.
+	if _, ok := files["demo/resources.json"]; ok {
+		t.Fatal("an app without resources got a resources.json")
 	}
 	if !strings.Contains(logs.String(), "scheduler") || !strings.Contains(logs.String(), "WARNING") {
 		t.Fatalf("no warning for the skipped add-on: %q", logs.String())
@@ -779,25 +789,31 @@ func TestExportPluginAddonListErrors(t *testing.T) {
 	if err := runExport(exportDBArgs(path, false), dbExportClient{env: map[string]string{}, addonsErr: controller.ErrNotFound}); err != nil {
 		t.Fatalf("a controller without the add-on API failed the export: %v", err)
 	}
-	if _, ok := tarFiles(t, path)["demo/resources.json"]; ok {
-		t.Fatal("an app without resources or add-ons got a resources.json")
+	for _, n := range []string{"demo/resources.json", "demo/addons.json"} {
+		if _, ok := tarFiles(t, path)[n]; ok {
+			t.Fatalf("an app without resources or add-ons got %s", n)
+		}
 	}
-}
-
-// An archive whose resources.json only records skipped add-ons drops a
-// hand-set database URL on import like an archive without one.
-func TestImportDropsDatabaseEnvWithAddonOnlyManifest(t *testing.T) {
-	env := map[string]string{"DATABASE_URL": "postgres://u:p@db.example.com/x", "KEEP": "1"}
-	dropped := importDropDatabaseEnv(env, &exportResourceManifest{AddonsSkipped: []string{"scheduler"}})
-	if len(dropped) != 1 || dropped[0] != "DATABASE_URL" || env["KEEP"] != "1" {
-		t.Fatalf("dropped %v, env %v", dropped, env)
+	// one add-on plugin that is down fails the list for every app:
+	// --skip-addons exports anyway and says so
+	logs := captureExportLog(t)
+	args := exportDBArgs(path, false)
+	args.Bool["--skip-addons"] = true
+	if err := runExport(args, dbExportClient{env: map[string]string{}, addonsErr: errors.New("boom")}); err != nil {
+		t.Fatalf("--skip-addons did not export when the add-ons could not be listed: %v", err)
+	}
+	if !strings.Contains(logs.String(), "could not list") {
+		t.Fatalf("no warning: %q", logs.String())
+	}
+	if !strings.Contains(err.Error(), "--skip-addons") {
+		t.Fatalf("the list error does not name --skip-addons: %v", err)
 	}
 }
 
 // Import says which add-ons the copy does not have.
 func TestImportWarnsAboutSkippedAddons(t *testing.T) {
 	logs := captureExportLog(t)
-	warnSkippedAddons(&exportResourceManifest{AddonsSkipped: []string{"scheduler"}}, "copy")
+	warnSkippedAddons(&exportAddonManifest{AddonsSkipped: []string{"scheduler"}}, "copy")
 	if !strings.Contains(logs.String(), "scheduler") || !strings.Contains(logs.String(), "copy") {
 		t.Fatalf("log = %q", logs.String())
 	}
