@@ -1233,8 +1233,8 @@ func (MigrateSuite) TestMigrateStripsCloneURLCredentials(c *C) {
 	taffyID, taffyRelease, taffyJob, otherJob := random.UUID(), random.UUID(), random.UUID(), random.UUID()
 	c.Assert(db.Exec(`INSERT INTO apps (app_id, name) VALUES ($1, 'taffy')`, taffyID), IsNil)
 	c.Assert(db.Exec(`INSERT INTO releases (release_id, app_id) VALUES ($1, $2)`, taffyRelease, taffyID), IsNil)
-	const args = `["/bin/taffy","app","https://x-access-token:ghs_1@github.com/a/b.git","main","me@example.com","-m","clone_url=https://ghp_1@github.com/a/b.git","-e","DB=https://u:p@example.com/"]`
-	const cleanArgs = `["/bin/taffy","app","https://github.com/a/b.git","main","me@example.com","-m","clone_url=https://github.com/a/b.git","-e","DB=https://u:p@example.com/"]`
+	const args = `["/bin/taffy","app","https://x-access-token:ghs_1@github.com/a/b.git","main","me@example.com","-m","clone_url=https://ghp_1@github.com/a/b.git","-mclone_url=https://u:p@github.com/a/b.git","--meta=clone_url=https://ghp_1@github.com/a/b.git","-e","DB=https://u:p@example.com/"]`
+	const cleanArgs = `["/bin/taffy","app","https://github.com/a/b.git","main","me@example.com","-m","clone_url=https://github.com/a/b.git","-mclone_url=https://github.com/a/b.git","--meta=clone_url=https://github.com/a/b.git","-e","DB=https://u:p@example.com/"]`
 	for id, app := range map[string]string{taffyJob: taffyID, otherJob: appID} {
 		c.Assert(db.Exec(`INSERT INTO job_cache (job_id, cluster_id, app_id, release_id, state, args) VALUES ($1::uuid, $1::text, $2, $3, 'down', $4::text::jsonb)`, id, app, taffyRelease, args), IsNil)
 		c.Assert(db.Exec(`INSERT INTO events (app_id, object_type, object_id, data) VALUES ($1, 'job', $2::text, jsonb_build_object('args', $3::text::jsonb))`, app, id, args), IsNil)
