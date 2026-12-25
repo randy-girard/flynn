@@ -227,7 +227,7 @@ type backupEngine struct {
 
 func addBackupLine(add func(Row), api API, now time.Time) {
 	engines := []backupEngine{
-		{"postgres", "/providers/postgres/resources", "primaries", postgresBackupResources},
+		{"postgres", "/providers/postgres/resources", "primaries", servedBackupResources("FLYNN_POSTGRES")},
 		{"mongodb", "/providers/mongodb/resources", "resources", idBackupResources},
 		{"kafka", "/providers/kafka/resources", "resources", idBackupResources},
 		{"clickhouse", "/providers/clickhouse/resources", "resources", idBackupResources},
@@ -341,17 +341,6 @@ func backupMissAction(names []string) string {
 	return verb + ", or wait for the scheduled dump. This check does not dump. " + backupVolumeAction
 }
 
-func postgresBackupResources(resources []*ct.Resource) []*ct.Resource {
-	var out []*ct.Resource
-	for _, res := range resources {
-		if res == nil || strings.TrimSpace(res.ID) == "" || !postgresResourceIsPrimary(res.Env) {
-			continue
-		}
-		out = append(out, res)
-	}
-	return out
-}
-
 func idBackupResources(resources []*ct.Resource) []*ct.Resource {
 	var out []*ct.Resource
 	for _, res := range resources {
@@ -363,9 +352,10 @@ func idBackupResources(resources []*ct.Resource) []*ct.Resource {
 	return out
 }
 
-// servedBackupResources is the redis or mysql resources the plugin's schedule
-// backs up. nameEnv is the resource env key that names the instance; the role
-// and the leader are nameEnv_ROLE and nameEnv_LEADER. A replica of a listed
+// servedBackupResources is the postgres, redis or mysql resources the
+// plugin's schedule backs up. nameEnv is the resource env key that names the
+// instance; the role and the leader are nameEnv_ROLE and nameEnv_LEADER, on
+// an old postgres resource without the FLYNN_ prefix. A replica of a listed
 // resource is covered by that resource's backup. A platform replica has no
 // resource, so when one has taken over, the old primary's resource is the one
 // backed up although it now reads as deposed or as a follower: of the
@@ -379,6 +369,12 @@ func servedBackupResources(nameEnv string) func([]*ct.Resource) []*ct.Resource {
 				listed[strings.TrimSpace(ref)] = true
 			}
 		}
+		env := func(res *ct.Resource, suffix string) string {
+			if v := strings.TrimSpace(res.Env[nameEnv+suffix]); v != "" {
+				return v
+			}
+			return strings.TrimSpace(res.Env[strings.TrimPrefix(nameEnv, "FLYNN_")+suffix])
+		}
 		created := func(res *ct.Resource) time.Time {
 			if res.CreatedAt == nil {
 				return time.Time{}
@@ -388,13 +384,13 @@ func servedBackupResources(nameEnv string) func([]*ct.Resource) []*ct.Resource {
 		var out []*ct.Resource
 		oldest := map[string]int{} // unlisted leader -> index in out
 		for _, res := range resources {
-			switch strings.ToLower(strings.TrimSpace(res.Env[nameEnv+"_ROLE"])) {
+			switch strings.ToLower(env(res, "_ROLE")) {
 			case "follower", "deposed":
 			default:
 				out = append(out, res)
 				continue
 			}
-			leader := strings.TrimSpace(res.Env[nameEnv+"_LEADER"])
+			leader := env(res, "_LEADER")
 			if leader == "" || listed[leader] {
 				continue
 			}
@@ -418,22 +414,6 @@ func NotFound(err error) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "not found")
-}
-
-func postgresResourceIsPrimary(env map[string]string) bool {
-	role := ""
-	if env != nil {
-		role = strings.TrimSpace(env["FLYNN_POSTGRES_ROLE"])
-		if role == "" {
-			role = strings.TrimSpace(env["POSTGRES_ROLE"])
-		}
-	}
-	switch strings.ToLower(role) {
-	case "follower", "deposed":
-		return false
-	default:
-		return true
-	}
 }
 
 func tenantBackupMiss(last *time.Time, now time.Time) bool {

@@ -1504,8 +1504,19 @@ func TestProductionCheckBackupLine(t *testing.T) {
 
 	// NEW-106: redis and mysql have scheduled backups. redis:dump and
 	// mysql:dump only write a file, so the action names backups:create.
-	for _, engine := range []string{"redis", "mysql"} {
+	// NEW-114: postgres takes over the same way.
+	for _, engine := range []string{"redis", "mysql", "postgres"} {
 		key := "FLYNN_" + strings.ToUpper(engine)
+		command, volumes := engine+":backups:create", "; tenant volumes are outside flynn-host backup"
+		if engine == "postgres" {
+			command, volumes = "pg dump", ""
+		}
+		fixture := func(rows []*ct.Resource) *productionFixture {
+			if engine == "postgres" {
+				return &productionFixture{env: s3, resources: rows, now: now}
+			}
+			return &productionFixture{env: s3, engineResources: map[string][]*ct.Resource{engine: rows}, now: now}
+		}
 		created := now.Add(-72 * time.Hour)
 		later := created.Add(time.Hour)
 		row := func(id, name, role, leader string, at time.Time) *ct.Resource {
@@ -1535,23 +1546,29 @@ func TestProductionCheckBackupLine(t *testing.T) {
 			{"and then a follower was added", []*ct.Resource{row("r3", "db-c", "follower", "db-x", later), row("r1", "db-a", "follower", "db-x", created)}, "r1"},
 		} {
 			t.Run(engine+"/"+tc.name, func(t *testing.T) {
-				f := &productionFixture{env: s3, engineResources: map[string][]*ct.Resource{engine: tc.rows}, now: now}
+				f := fixture(tc.rows)
 				got, err := f.run(t)
 				assertFailed(t, err)
-				miss := mustCheck(t, got, "fail", "backup", engine+" primaries missing a current dump: 1; tenant volumes are outside flynn-host backup")
-				if !strings.Contains(miss.action, "Run flynn "+engine+":backups:create, or wait for the scheduled dump") {
+				miss := mustCheck(t, got, "fail", "backup", engine+" primaries missing a current dump: 1"+volumes)
+				if !strings.Contains(miss.action, "Run flynn "+command+", or wait for the scheduled dump") {
 					t.Fatalf("action %q", miss.action)
 				}
-				f = &productionFixture{
-					env: s3, engineResources: map[string][]*ct.Resource{engine: tc.rows},
-					backups: []*ct.TenantBackup{{ResourceID: tc.backed, LastSuccessAt: &fresh}}, now: now,
-				}
+				f = fixture(tc.rows)
+				f.backups = []*ct.TenantBackup{{ResourceID: tc.backed, LastSuccessAt: &fresh}}
 				got, err = f.run(t)
 				assertPassed(t, err)
 				mustCheck(t, got, "ok", "backup", engine+" dumps current (1); tenant volumes are outside flynn-host backup")
 			})
 		}
 	}
+
+	t.Run("postgres/old key names", func(t *testing.T) {
+		old := &ct.Resource{ID: "r1", Env: map[string]string{"FLYNN_POSTGRES": "db-a", "POSTGRES_ROLE": "deposed", "POSTGRES_LEADER": "db-x"}}
+		f := &productionFixture{env: s3, resources: []*ct.Resource{old}, now: now}
+		got, err := f.run(t)
+		assertFailed(t, err)
+		mustCheck(t, got, "fail", "backup", "postgres primaries missing a current dump: 1")
+	})
 
 	t.Run("other engine list error fails", func(t *testing.T) {
 		f := &productionFixture{
