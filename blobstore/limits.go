@@ -36,6 +36,9 @@ type putLimits struct {
 	usage func(app, exclude string) (int64, error)
 	// idleTimeout cuts off a PUT body that sends nothing for this long.
 	idleTimeout time.Duration
+	// downloadIdleTimeout cuts off a GET whose client reads nothing for
+	// this long.
+	downloadIdleTimeout time.Duration
 }
 
 func putLimitsFromEnv(repo *data.FileRepo) (putLimits, error) {

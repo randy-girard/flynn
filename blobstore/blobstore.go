@@ -77,7 +77,17 @@ func handler(r *data.FileRepo, lim putLimits) http.Handler {
 			w.Header().Set("Content-Length", strconv.FormatInt(file.Size, 10))
 			w.Header().Set("Content-Type", file.Type)
 			w.Header().Set("Etag", fmt.Sprintf(`"%s"`, file.ETag))
-			http.ServeContent(w, req, path, file.ModTime, file)
+			out := w
+			var idle *idleWriter
+			if lim.downloadIdleTimeout > 0 && req.Method == "GET" {
+				limitSendBuffer(req)
+				idle = newIdleWriter(w, lim.downloadIdleTimeout)
+				out = idle
+			}
+			http.ServeContent(out, req, path, file.ModTime, file)
+			if idle != nil && idle.done() {
+				log.Printf("GET %s: the client took less than one write (about %d KiB) in %s after %d bytes, the download was cut off", path, downloadSendBuffer>>10, lim.downloadIdleTimeout, idle.written)
+			}
 		case "PUT":
 			var err error
 			if src := req.Header.Get("Blobstore-Copy-From"); src != "" {
@@ -118,6 +128,8 @@ func handler(r *data.FileRepo, lim putLimits) http.Handler {
 				errorResponse(w, err)
 				return
 			}
+			// an overwrite leaves the replaced object for the sweep
+			trimDeletedObjects(r, lim.appQuota)
 			w.WriteHeader(200)
 		case "DELETE":
 			err := r.Delete(path)
@@ -125,6 +137,7 @@ func handler(r *data.FileRepo, lim putLimits) http.Handler {
 				errorResponse(w, err)
 				return
 			}
+			trimDeletedObjects(r, lim.appQuota)
 			w.WriteHeader(200)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -215,8 +228,17 @@ func runServer(_ *docopt.Args) error {
 	if lim.idleTimeout, err = uploadIdleTimeoutFromEnv(); err != nil {
 		return err
 	}
+	if lim.downloadIdleTimeout, err = downloadIdleTimeoutFromEnv(); err != nil {
+		return err
+	}
+	deletedGrace, err := deletedObjectGraceFromEnv()
+	if err != nil {
+		return err
+	}
 	log.Printf("PUT limits: MAX_OBJECT_SIZE=%d APP_QUOTA=%d (0 is unlimited) UPLOAD_IDLE_TIMEOUT=%s (0s is off)", lim.maxObject, lim.appQuota, lim.idleTimeout)
+	log.Printf("GET limits: DOWNLOAD_IDLE_TIMEOUT=%s (0s is off); deleted objects are unlinked after DELETED_OBJECT_GRACE=%s", lim.downloadIdleTimeout, deletedGrace)
 	go sweepUploads(repo)
+	go sweepDeletedObjects(repo, deletedGrace, lim.appQuota)
 	gcInterval, gcGrace, err := layerGCFromEnv()
 	if err != nil {
 		return err
@@ -235,9 +257,37 @@ func runServer(_ *docopt.Args) error {
 		return status.Healthy
 	}))
 
-	srv := &http.Server{Addr: addr, Handler: wrapHandler(mux)}
+	srv := &http.Server{Addr: addr, Handler: wrapHandler(mux), ConnContext: connContext}
 	applyServerTimeouts(srv)
 	return srv.ListenAndServe()
+}
+
+// sweepDeletedObjects unlinks the large objects of rows deleted more than
+// grace ago, now and then, and keeps what is waiting for that to maxKept
+// bytes (0 is no cap). Every instance sweeps.
+func sweepDeletedObjects(repo *data.FileRepo, grace time.Duration, maxKept int64) {
+	for {
+		if n, err := repo.SweepDeletedObjects(grace); err != nil {
+			log.Printf("Error unlinking the large objects of deleted files (%d unlinked): %s", n, err)
+		} else if n > 0 {
+			log.Printf("Unlinked the large objects of %d deleted files", n)
+		}
+		trimDeletedObjects(repo, maxKept)
+		time.Sleep(sweepInterval)
+	}
+}
+
+// trimDeletedObjects unlinks the oldest deleted objects before their grace
+// when more than maxKept bytes of them are waiting (0 is no cap).
+func trimDeletedObjects(repo *data.FileRepo, maxKept int64) {
+	if maxKept <= 0 {
+		return
+	}
+	if n, err := repo.TrimDeletedObjects(maxKept); err != nil {
+		log.Printf("Error unlinking deleted objects over the cap of %d bytes (%d unlinked): %s", maxKept, n, err)
+	} else if n > 0 {
+		log.Printf("More than %d bytes of deleted objects were waiting for DELETED_OBJECT_GRACE; unlinked the oldest %d early", maxKept, n)
+	}
 }
 
 // sweepUploads deletes the objects of abandoned uploads now and then. Every
@@ -324,6 +374,28 @@ $$ LANGUAGE plpgsql`,
   updated_at timestamptz NOT NULL DEFAULT now()
 )`,
 		`CREATE INDEX ON uploads (updated_at)`,
+	)
+
+	// EDGE-71: a download reads its large object without a transaction, so
+	// the object of a replaced or deleted row can no longer be unlinked by
+	// the change itself: a download that started before it is still
+	// reading. The row keeps its file_oid and the server's sweep unlinks
+	// the object after DELETED_OBJECT_GRACE (FileRepo.SweepDeletedObjects).
+	//
+	// The trigger stays and its function becomes a no-op. DROP TRIGGER
+	// needs an ACCESS EXCLUSIVE lock on files; an instance of the previous
+	// release holds a lock on files for as long as each of its downloads
+	// lasts (the bug fixed here), so the drop would wait for the slowest
+	// of them, and every query on files, of both releases, would queue
+	// behind the waiting drop. Replacing the function takes no lock on
+	// the table.
+	dbMigrations.Add(4,
+		`CREATE OR REPLACE FUNCTION delete_file() RETURNS TRIGGER AS $$
+			BEGIN
+				RETURN NEW;
+			END;
+		$$ LANGUAGE plpgsql`,
+		`CREATE INDEX files_deleted_objects_idx ON files (deleted_at) WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL`,
 	)
 
 	register("server", runServer, `

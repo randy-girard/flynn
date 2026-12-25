@@ -3,6 +3,8 @@ package backend
 import (
 	"errors"
 	"io"
+	"strings"
+	"sync"
 
 	"github.com/jackc/pgx"
 	"github.com/randy-girard/flynn/pkg/postgres"
@@ -97,8 +99,8 @@ func (l *loReader) Read(p []byte) (int, error) {
 	if rest := l.size - l.off; n > rest {
 		n = rest
 	}
-	var chunk []byte
-	if err := l.db.QueryRow("SELECT lo_get($1, $2, $3)", l.oid, l.off, int32(n)).Scan(&chunk); err != nil {
+	chunk, err := loGet(l.db, l.oid, l.off, int(n))
+	if err != nil {
 		return 0, err
 	}
 	if len(chunk) == 0 {
@@ -108,11 +110,177 @@ func (l *loReader) Read(p []byte) (int, error) {
 	return copy(p, chunk), nil
 }
 
+// loStreamChunk is the most a download stream fetches with one statement,
+// and so what one open download holds in memory. loStreamFirst is what it
+// fetches after a seek; sequential reads double that up to loStreamChunk,
+// so a request for many small ranges does not fetch a full chunk for each.
+const (
+	loStreamChunk = 256 << 10
+	loStreamFirst = 16 << 10
+)
+
+// NewLargeObjectStream is a seekable read of the size bytes of the large
+// object oid, for a download. Like NewLargeObjectReader it reads with one
+// lo_get statement per chunk and holds no transaction and no pool connection
+// between them, so a client that reads slowly, or not at all, keeps nothing
+// of the database busy (EDGE-71).
+//
+// Nothing pins the object: the caller relies on the large object of a
+// replaced or deleted row staying until FileRepo.SweepDeletedObjects unlinks
+// it. A read after that fails. (Postgres hands out an oid again only after
+// its counter wrapped; a stream that outlives both the sweep and a wrap
+// could read the object that got its oid.)
+//
+// The stream is safe for a Close that runs while a Read is in flight:
+// http.ServeContent reads a multi-range body in a goroutine it does not
+// wait for when the client goes away.
+func NewLargeObjectStream(db *postgres.DB, oid pgx.Oid, size int64) FileStream {
+	return &loStream{db: db, oid: oid, size: size}
+}
+
+type loStream struct {
+	db   *postgres.DB
+	oid  pgx.Oid
+	size int64
+
+	mu     sync.Mutex
+	closed bool
+	// off is the position of the next Read.
+	off int64
+	// buf holds fetched bytes of the object starting at bufOff.
+	buf    []byte
+	bufOff int64
+	// next is the size of the next fetch.
+	next int
+}
+
+// ErrStreamClosed is returned by a read of a closed stream.
+var ErrStreamClosed = errors.New("blobstore: read of a closed stream")
+
+func (l *loStream) Read(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return 0, ErrStreamClosed
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if l.off >= l.size {
+		return 0, io.EOF
+	}
+	if l.off < l.bufOff || l.off >= l.bufOff+int64(len(l.buf)) {
+		n := l.next
+		if n < loStreamFirst {
+			n = loStreamFirst
+		}
+		if n > loStreamChunk {
+			n = loStreamChunk
+		}
+		l.next = n * 2
+		if rest := l.size - l.off; int64(n) > rest {
+			n = int(rest)
+		}
+		chunk, err := loGet(l.db, l.oid, l.off, n)
+		if err != nil {
+			return 0, err
+		}
+		if len(chunk) == 0 {
+			// the object is shorter than its row says
+			return 0, io.ErrUnexpectedEOF
+		}
+		l.buf, l.bufOff = chunk, l.off
+	}
+	n := copy(p, l.buf[l.off-l.bufOff:])
+	l.off += int64(n)
+	return n, nil
+}
+
+func (l *loStream) Seek(offset int64, whence int) (int64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var abs int64
+	switch whence {
+	case io.SeekStart:
+		abs = offset
+	case io.SeekCurrent:
+		abs = l.off + offset
+	case io.SeekEnd:
+		abs = l.size + offset
+	default:
+		return 0, errors.New("blobstore: invalid whence")
+	}
+	if abs < 0 {
+		return 0, errors.New("blobstore: negative position")
+	}
+	if abs != l.off {
+		// fetched bytes are kept: the new position may be among them
+		l.off, l.next = abs, 0
+	}
+	return abs, nil
+}
+
+func (l *loStream) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed, l.buf = true, nil
+	return nil
+}
+
+// loGetAttempts is how often one chunk read is tried.
+const loGetAttempts = 3
+
+// loGet reads n bytes of the large object at off with one statement. It is
+// a read that can be repeated, so it is tried again when the connection
+// failed (a pooled connection that died with a Postgres restart or
+// failover); an answer from Postgres, such as a missing object, is final.
+func loGet(db *postgres.DB, oid pgx.Oid, off int64, n int) ([]byte, error) {
+	var chunk []byte
+	err := RetryRead(func() error {
+		chunk = nil
+		return db.QueryRow("SELECT lo_get($1, $2, $3)", oid, off, int32(n)).Scan(&chunk)
+	})
+	return chunk, err
+}
+
+// RetryRead runs an idempotent read up to loGetAttempts times while it
+// fails on the connection and not with an answer from Postgres.
+func RetryRead(read func() error) error {
+	var err error
+	for attempt := 0; attempt < loGetAttempts; attempt++ {
+		if err = read(); err == nil || !connectionError(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func connectionError(err error) bool {
+	// a busy pool was already waited for
+	if err == pgx.ErrNoRows || strings.Contains(err.Error(), "Acquire connection timeout") {
+		return false
+	}
+	var pgErr pgx.PgError
+	return !errors.As(err, &pgErr)
+}
+
+// Delete takes the large object info.Oid away from the row info.ID (migrate
+// calls it once the row points at its copy in another backend). The object
+// is not unlinked here: a download may still be reading it (EDGE-71). It is
+// handed to a new row that is already deleted, which the server's sweep
+// (FileRepo.SweepDeletedObjects) unlinks after its grace like the object of
+// any other deleted row.
 func (p pg) Delete(tx *postgres.DBTx, info FileInfo) error {
-	if err := tx.Exec("SELECT lo_unlink($1)", info.Oid); err != nil {
+	if info.Oid == nil {
+		return nil
+	}
+	if err := tx.Exec(
+		"INSERT INTO files (name, backend, type, file_oid, size, deleted_at) VALUES ($1, 'postgres', $2, $3, $4, now())",
+		info.Name, info.Type, *info.Oid, info.Size,
+	); err != nil {
 		return err
 	}
-	return tx.Exec("UPDATE files SET file_oid = NULL WHERE file_id = $1", info.ID)
+	return tx.Exec("UPDATE files SET file_oid = NULL WHERE file_id = $1 AND file_oid = $2", info.ID, *info.Oid)
 }
 
 func (p pg) Open(tx *postgres.DBTx, info FileInfo, txControl bool) (FileStream, error) {

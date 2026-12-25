@@ -760,6 +760,23 @@ non-zero with a count when any object could not be deleted, including objects
 on a backend this release has no credentials for. Re-run it after fixing the
 cause.
 
+On the Postgres backend a download holds no database transaction or
+connection between the chunks it reads, so a slow client does not use up the
+blobstore's connection pool (an open download holds up to 256 KiB of memory
+in the blobstore instead). An object that is overwritten or deleted while
+it is downloaded is still served whole: its data is removed by the server
+only `DELETED_OBJECT_GRACE` (1 hour) after the change, so deleting objects,
+releases or unused Docker layers frees database space with that delay.
+`APP_QUOTA` counts live objects only. So that an app which overwrites an
+object over and over cannot fill the database within the grace, the data
+waiting for removal is kept to `APP_QUOTA` bytes in total, across all apps:
+beyond that the oldest is removed early, and a download still reading it
+fails mid-body. `blobstore:migrate --delete` hands the Postgres copy of a
+moved object to the same delayed removal; each moved object leaves one
+deleted row in the `files` table. A release from before this change that is
+run against a database a newer blobstore has migrated no longer removes the
+data of deleted objects at all; run a current release to have it removed.
+
 The equivalent `flynn -a blobstore env:set` / `flynn -a blobstore run /bin/flynn-blobstore migrate --delete` path still works.
 
 On Flynn older than v20160924.0 the migrate binary was `/bin/flynn-blobstore-migrate`.
@@ -855,6 +872,8 @@ images.
 | `LAYER_GC_INTERVAL` | `blobstore` | off | How often the blobstore deletes Docker image layers that no artifact uses (see [Unused Docker layers](#unused-docker-layers)). A duration (`6h`); unset or `0` is off. |
 | `LAYER_GC_GRACE` | `blobstore` | `24h` | How old an unused layer must be before the layer GC deletes it. |
 | `UPLOAD_IDLE_TIMEOUT` | `blobstore` | `60s` | How long a PUT body may send nothing. A stalled upload is then cut off with `408 Request Timeout`, nothing is stored, and an overwritten object keeps its old content. |
+| `DOWNLOAD_IDLE_TIMEOUT` | `blobstore` | `60s` | How long one write of a GET to its client may take. A download whose client stopped reading is then cut off (the connection is closed mid-body). A client that keeps reading is not cut off as long as it takes in about 45 KiB within the timeout (under 1 KiB per second at the default). |
+| `DELETED_OBJECT_GRACE` | `blobstore` | `1h` | Postgres backend only: how long the data of a deleted or overwritten object is kept before the server removes it, so a download that started before the change can finish. The server looks every 10 minutes, so the space is freed up to 10 minutes after the grace. `0` or `off` does not keep it for ever: it is removed at the next look, and a download still reading it then fails mid-body. |
 
 The idle timeouts are a duration (`90s`, `5m`) or a number of seconds; `0` or
 `off` turns one off. A body that keeps sending, however slowly, is never cut

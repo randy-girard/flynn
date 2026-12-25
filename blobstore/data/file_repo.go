@@ -190,25 +190,30 @@ func (r *FileRepo) ListDeletedFilesForCleanup() ([]BackendFile, error) {
 	return res, rows.Err()
 }
 
-// Get is like Open, except the FileStream is not populated (useful for HEAD requests)
+// Get returns the live object name. With body its FileStream reads the
+// object; without, it only knows the size (useful for HEAD requests).
+//
+// No transaction is open when Get returns, and none is held while the
+// stream is read: the caller is usually a download, whose client decides how
+// long that takes (EDGE-71). An object that is replaced or deleted while it
+// is read stays readable until the sweep removes it: a Postgres large object
+// is unlinked by SweepDeletedObjects, not by the change.
 func (r *FileRepo) Get(name string, body bool) (*backend.File, error) {
-	tx, err := r.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-
 	var info backend.FileInfo
 	var backendName string
 	var externalID *string
 	var sha512 []byte
-	if err := tx.QueryRow(
-		"SELECT file_id, file_oid, external_id, backend, name, type, size, sha512, updated_at FROM files WHERE name = $1 AND deleted_at IS NULL",
-		name,
-	).Scan(&info.ID, &info.Oid, &externalID, &backendName, &info.Name, &info.Type, &info.Size, &sha512, &info.ModTime); err != nil {
+	// tried again on a dead pooled connection, as Begin did when Get ran
+	// in a transaction
+	if err := backend.RetryRead(func() error {
+		return r.db.QueryRow(
+			"SELECT file_id, file_oid, external_id, backend, name, type, size, sha512, updated_at FROM files WHERE name = $1 AND deleted_at IS NULL",
+			name,
+		).Scan(&info.ID, &info.Oid, &externalID, &backendName, &info.Name, &info.Type, &info.Size, &sha512, &info.ModTime)
+	}); err != nil {
 		if err == pgx.ErrNoRows {
 			err = backend.ErrNotFound
 		}
-		tx.Rollback()
 		return nil, err
 	}
 	if externalID != nil {
@@ -216,18 +221,20 @@ func (r *FileRepo) Get(name string, body bool) (*backend.File, error) {
 	}
 	info.ETag = base64.StdEncoding.EncodeToString(sha512)
 	if !body {
-		tx.Rollback()
 		return &backend.File{FileInfo: info, FileStream: fakeSizeSeekerFileStream{info.Size}}, nil
 	}
 
 	b, err := r.getBackend(backendName)
 	if err != nil {
-		tx.Rollback()
 		return nil, err
 	}
-	stream, err := b.Open(tx, info, true)
-	if err != nil {
-		tx.Rollback()
+	var stream backend.FileStream
+	if b.Name() == "postgres" {
+		if info.Oid == nil {
+			return nil, backend.ErrNotFound
+		}
+		stream = backend.NewLargeObjectStream(r.db, *info.Oid, info.Size)
+	} else if stream, err = b.Open(nil, info, false); err != nil {
 		return nil, err
 	}
 	// txcheck:handoff Open was given txControl, so the stream owns tx: the
@@ -492,8 +499,8 @@ func (r *FileRepo) finishUpload(u *upload, h resumable.Hash, prev *liveFile) (*r
 			return nil, errAppendConflict
 		}
 		if old.ID != "" && oldBackend != "postgres" {
-			// the Postgres backend's large object is unlinked by a trigger
-			// in this transaction; others are deleted after the commit
+			// the Postgres backend's large object is unlinked later by
+			// SweepDeletedObjects; others are deleted after the commit
 			if oldExternalID != nil {
 				old.ExternalID = *oldExternalID
 			}
@@ -723,7 +730,7 @@ func (r *FileRepo) Delete(name string) error {
 	var errs []error
 	for name, files := range backendFiles {
 		if name == "postgres" {
-			// no need to call delete, it is done automatically by a trigger
+			// the large object is unlinked later by SweepDeletedObjects
 			continue
 		}
 		b, err := r.getBackend(name)
@@ -745,8 +752,17 @@ func (r *FileRepo) Delete(name string) error {
 // PurgeDeleted removes the row of a deleted file once `flynn-blobstore
 // cleanup` has deleted its backend object, so the next run does not list it
 // again. A live row is never removed.
+//
+// A deleted row can still name a Postgres large object: `migrate` without
+// --delete leaves the object on the row it moved to another backend. That
+// object is unlinked by the sweep, which finds it through the row, so such
+// a row is not removed here; it is handed to the sweep as a deleted
+// Postgres row, which cleanup no longer lists (EDGE-71).
 func (r *FileRepo) PurgeDeleted(id string) error {
-	return r.db.Exec("DELETE FROM files WHERE file_id = $1 AND deleted_at IS NOT NULL", id)
+	if err := r.db.Exec("UPDATE files SET backend = 'postgres', external_id = NULL WHERE file_id = $1 AND deleted_at IS NOT NULL AND file_oid IS NOT NULL", id); err != nil {
+		return err
+	}
+	return r.db.Exec("DELETE FROM files WHERE file_id = $1 AND deleted_at IS NOT NULL AND file_oid IS NULL", id)
 }
 
 // SetBackend points the row id at its copy info in backend b (migrate).
@@ -939,7 +955,7 @@ func (r *FileRepo) DeleteIdleLayer(names []string, grace time.Duration) (bool, i
 		}
 		freed += size
 		if backendName != "postgres" {
-			// the Postgres large object is unlinked by the trigger
+			// the Postgres large object is unlinked by SweepDeletedObjects
 			external[backendName] = append(external[backendName], info)
 		}
 	}
@@ -970,4 +986,130 @@ func (r *FileRepo) DeleteIdleLayer(names []string, grace time.Duration) (bool, i
 		}
 	}
 	return true, freed, errors.Join(errs...)
+}
+
+// deletedObjectBatch is how many deleted rows one sweep query lists.
+const deletedObjectBatch = 100
+
+// SweepDeletedObjects unlinks the Postgres large objects of rows that were
+// deleted or overwritten more than grace ago, and reports how many. Until
+// then the object stays, so a download that started before the change can
+// finish (EDGE-71); the row keeps its file_oid until the sweep clears it.
+// Every instance sweeps; a row another sweep is working on is skipped. A
+// large object that a live row names is never unlinked. Each object is
+// unlinked in its own transaction: one that fails is reported and left for
+// the next sweep, and does not hold back the others.
+func (r *FileRepo) SweepDeletedObjects(grace time.Duration) (int, error) {
+	return r.sweepDeleted(
+		`SELECT file_id::text, size FROM files
+		WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL AND deleted_at <= now() - make_interval(secs => $1)
+		AND file_id::text <> ALL($2) ORDER BY deleted_at LIMIT $3`, -1, grace.Seconds())
+}
+
+// TrimDeletedObjects keeps the large objects of deleted and overwritten
+// rows that the sweep has not unlinked yet to maxBytes in total: beyond it
+// the oldest are unlinked now, whatever the grace, and a download that
+// still reads one of those fails. Without it an app that overwrites one
+// object in a loop would fill the database volume within the grace while
+// its quota, which counts live objects, never notices (EDGE-71).
+func (r *FileRepo) TrimDeletedObjects(maxBytes int64) (int, error) {
+	var kept int64
+	if err := r.db.QueryRow("SELECT COALESCE(SUM(size), 0)::bigint FROM files WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL").Scan(&kept); err != nil {
+		return 0, err
+	}
+	if kept <= maxBytes {
+		return 0, nil
+	}
+	return r.sweepDeleted(
+		`SELECT file_id::text, size FROM files
+		WHERE deleted_at IS NOT NULL AND file_oid IS NOT NULL AND $1::float8 IS NOT NULL
+		AND file_id::text <> ALL($2) ORDER BY deleted_at LIMIT $3`, kept-maxBytes, 0)
+}
+
+// sweepDeleted unlinks the objects of the deleted rows that list selects,
+// oldest first, until none is left or, with free >= 0, until free bytes
+// were freed.
+func (r *FileRepo) sweepDeleted(list string, free int64, arg float64) (int, error) {
+	var total int
+	var freed int64
+	var errs []error
+	failed := []string{}
+	for {
+		rows, err := r.db.Query(list, arg, failed, deletedObjectBatch)
+		if err != nil {
+			return total, errors.Join(append(errs, err)...)
+		}
+		var ids []string
+		var sizes []int64
+		for rows.Next() {
+			var id string
+			var size *int64
+			if err := rows.Scan(&id, &size); err != nil {
+				rows.Close()
+				return total, errors.Join(append(errs, err)...)
+			}
+			ids = append(ids, id)
+			if size == nil {
+				sizes = append(sizes, 0)
+			} else {
+				sizes = append(sizes, *size)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return total, errors.Join(append(errs, err)...)
+		}
+		for i, id := range ids {
+			if free >= 0 && freed >= free {
+				return total, errors.Join(errs...)
+			}
+			done, err := r.unlinkDeleted(id)
+			if err != nil {
+				// left for the next sweep; the others go on
+				errs = append(errs, fmt.Errorf("file %s: %w", id, err))
+			}
+			if err != nil || !done {
+				failed = append(failed, id)
+				continue
+			}
+			total++
+			freed += sizes[i]
+		}
+		if len(ids) < deletedObjectBatch || len(failed) > 10*deletedObjectBatch {
+			return total, errors.Join(errs...)
+		}
+	}
+}
+
+// unlinkDeleted unlinks the large object of the deleted row id and clears
+// its file_oid. False without an error means another sweep has the row or
+// already did it.
+func (r *FileRepo) unlinkDeleted(id string) (bool, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	var oid pgx.Oid
+	if err := tx.QueryRow(
+		"SELECT file_oid FROM files WHERE file_id = $1 AND deleted_at IS NOT NULL AND file_oid IS NOT NULL FOR UPDATE SKIP LOCKED", id,
+	).Scan(&oid); err != nil {
+		tx.Rollback()
+		if err == pgx.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	// unlink unless it is already gone or a live row names it
+	if err := tx.Exec(
+		`SELECT lo_unlink(m.oid) FROM pg_largeobject_metadata m
+		WHERE m.oid = $1 AND NOT EXISTS (SELECT 1 FROM files f WHERE f.file_oid = $1 AND f.deleted_at IS NULL)`, oid,
+	); err != nil {
+		tx.Rollback()
+		return false, err
+	}
+	if err := tx.Exec("UPDATE files SET file_oid = NULL WHERE file_id = $1", id); err != nil {
+		tx.Rollback()
+		return false, err
+	}
+	return true, tx.Commit()
 }
