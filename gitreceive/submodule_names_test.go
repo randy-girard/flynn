@@ -277,7 +277,11 @@ func configList(t *testing.T, modules string) []byte {
 	if err := os.WriteFile(f, []byte(modules), 0644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("git", "config", "-f", f, "--list", "-z").Output()
+	cmd := exec.Command("git", "config", "-f", f, "--list", "-z")
+	// In a git worktree mounted into a container, .git names a directory that
+	// is not there, and git stops with 128 inside the checkout.
+	cmd.Dir = filepath.Dir(f)
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("git config: %v", err)
 	}
