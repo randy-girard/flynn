@@ -201,11 +201,24 @@ func (s *S) TestTenantBackupRestoreLock(c *C) {
 	c.Assert(post("/restore/end", `{"token":"t1"}`), Equals, 200)
 	c.Assert(status(), DeepEquals, before)
 
-	// A restore whose plugin died loses the lock after two minutes.
+	c.Assert(post("/restore/begin", `{"token":"`+strings.Repeat("t", 65)+`"}`), Equals, 400)
+	c.Assert(post("/restore/pause", `{"token":"t1"}`), Equals, 404)
+
+	// A restore whose plugin died loses the lock after two minutes, to a
+	// backup or to another restore.
+	silent := func(age string) {
+		c.Assert(s.hc.db.Exec(`UPDATE tenant_backup_status SET restore_heartbeat_at = now() - $2::interval WHERE resource_id = $1`, resourceID, age), IsNil)
+	}
 	c.Assert(post("/restore/begin", `{"token":"t3"}`), Equals, 200)
-	c.Assert(s.hc.db.Exec(`UPDATE tenant_backup_status SET restore_heartbeat_at = now() - interval '3 minutes' WHERE resource_id = $1`, resourceID), IsNil)
-	c.Assert(post("/begin", `{"timestamp":"20261225T180000Z"}`), Equals, 200)
+	silent("110 seconds")
+	c.Assert(post("/begin", `{"timestamp":"20261225T180000Z"}`), Equals, http.StatusConflict)
+	c.Assert(post("/restore/begin", `{"token":"t4"}`), Equals, http.StatusConflict)
+	silent("130 seconds")
+	c.Assert(post("/restore/begin", `{"token":"t4"}`), Equals, 200)
 	c.Assert(post("/restore/heartbeat", `{"token":"t3"}`), Equals, http.StatusConflict)
+	silent("130 seconds")
+	c.Assert(post("/begin", `{"timestamp":"20261225T180000Z"}`), Equals, 200)
+	c.Assert(post("/restore/heartbeat", `{"token":"t4"}`), Equals, http.StatusConflict)
 }
 
 // The owner is part of a dump's object keys, and a transfer moves only the
