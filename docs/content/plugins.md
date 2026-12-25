@@ -861,22 +861,33 @@ framing).
     where `<owner>` is the account that owned the resource then (the catalog
     keeps it, because a transfer does not move objects), deletes a partial timestamp, and keeps the newest 7. A timestamp whose
     object delete fails keeps its catalog row and is retried by the next
-    prune. A blobstore that is not object storage records a failure and
-    stores nothing.
+    prune. Before it records the success it deletes objects of the resource
+    that no catalog row names, which an attempt that never finished left. A
+    blobstore that is not object storage records a failure and stores nothing.
   - `RunRestore` restores only a catalogued timestamp. It holds a restore lock
     (`POST /tenant-backups/:id/restore/begin`, `heartbeat`, `end`) that
     excludes backups and other restores of the resource. It goes stale like
     the backup lock, and never changes the record of the last attempt. A
     controller without that route serves the restore without a lock.
-    `DeleteAll` deletes
-    every object and catalog row of a resource; deprovision calls it before
-    the controller removes the resource.
+  - A provider's `DELETE` calls `DeleteResourceBackups` (or
+    `DeleteForDeprovision` with the resource it found). It deletes every
+    object and catalog row of the resource, and answers after at most 5
+    seconds: `ErrStillDeleting` means that the rest is deleted in the
+    background. Log its error, and do not refuse the delete because of it.
   - `Scheduler`: every plugin API process registers in the discoverd service
     `<plugin>-backup`; the leader runs a pass on election and every minute.
     A resource is due once a day at its own phase (hash of the resource id),
     or as a catch-up after 25h; a failed attempt waits the time it has been
     failing (5 minutes to 6 hours). At most one dump runs per host. List
     errors are logged. `FLYNN_BACKUP_SCHEDULE=off` disables it.
+  - A `Scheduler` with `Provider` set also deletes the backups that the
+    provider's deleted resources still have (the plugin stopped half way, or
+    object storage refused), and then their status rows
+    (`DELETE /tenant-backups/:id`, refused while the resource exists, has
+    catalogued backups, or a backup or restore runs). One that fails is
+    tried again an hour later. It needs a controller whose `GET
+    /tenant-backups` says `provider` and `resource_deleted_at`; with an older
+    one nothing is deleted.
   - `NewHTTPStatus`/`NewHTTPBlobs`: the controller catalog
     (`CONTROLLER_URL`) and the blobstore (`BLOBSTORE_URL`), both with
     `CONTROLLER_KEY`. Catalog calls time out after a minute; a blobstore

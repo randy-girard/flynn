@@ -100,6 +100,8 @@ func (okBlobs) Get(context.Context, string) (io.ReadCloser, error) {
 }
 func (okBlobs) Delete(context.Context, string) error { return nil }
 
+func (okBlobs) List(context.Context, string) ([]string, error) { return nil, nil }
+
 type oddNameDump struct{}
 
 func (oddNameDump) ListDatabases(context.Context, string) ([]string, error) {

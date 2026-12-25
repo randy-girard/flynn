@@ -179,6 +179,12 @@ type Status struct {
 	LastSuccessTimestamp string    `json:"last_success_timestamp,omitempty"`
 	// RestoreHeartbeatAt is set while a restore holds the lock.
 	RestoreHeartbeatAt time.Time `json:"restore_heartbeat_at,omitempty"`
+	// Provider, OwnerAccount and ResourceDeletedAt describe the resource.
+	// Only the status list has them, and only from a controller that sends
+	// them.
+	Provider          string    `json:"provider,omitempty"`
+	OwnerAccount      string    `json:"owner_account,omitempty"`
+	ResourceDeletedAt time.Time `json:"resource_deleted_at,omitempty"`
 }
 
 // Dump is one catalogued timestamp, with the segments (databases) in it.
@@ -205,6 +211,9 @@ type BlobStore interface {
 	Head(ctx context.Context, key string) (int64, error)
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	Delete(ctx context.Context, key string) error
+	// List returns the keys directly under dir. One that has keys of its
+	// own ends in "/".
+	List(ctx context.Context, dir string) ([]string, error)
 }
 
 // StatusStore is the controller catalog. Dump bytes are not stored here.
@@ -216,6 +225,9 @@ type StatusStore interface {
 	Get(resourceID string) (Status, error)
 	ListDumps(resourceID string) ([]Dump, error)
 	DeleteDump(resourceID, timestamp string) error
+	// Forget drops the status row of a deleted resource that has no dumps
+	// left and that no backup or restore holds.
+	Forget(resourceID string) error
 	// BeginRestore takes the restore lock for token, unless a running
 	// backup or another restore holds the resource. It leaves the record
 	// of the last attempt alone.
@@ -667,9 +679,11 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("backup is not configured")
 	}
 	ts := Timestamp(now)
-	if _, started, err := in.Status.Begin(in.Target.ResourceID, ts, now); err != nil {
+	last, started, err := in.Status.Begin(in.Target.ResourceID, ts, now)
+	if err != nil {
 		return Result{}, err
-	} else if !started {
+	}
+	if !started {
 		return Result{}, ErrBusy
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -714,11 +728,14 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 		}
 		written = append(written, key)
 	}
+	// Under the lock, so what the catalog does not name is of no running
+	// attempt.
+	strayErr := deleteUncatalogued(ctx, in, ts, last.LastSuccessTimestamp)
 	if err := in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, now); err != nil {
 		return failBackup(in, ts, written, err)
 	}
 	result := Result{Timestamp: ts, Databases: names, Skipped: skipped}
-	result.RetentionError = prune(ctx, in, ts)
+	result.RetentionError = errors.Join(prune(ctx, in, ts), strayErr)
 	return result, nil
 }
 
@@ -821,6 +838,71 @@ func (d Dump) owner(t Target) string {
 	return t.OwnerAccount
 }
 
+// deleteUncatalogued deletes the objects of in.Target that no catalog row
+// names, except those of keepTimestamp: an attempt that never finished. A
+// catalog without lastSuccess is not believed: retention keeps the newest.
+func deleteUncatalogued(ctx context.Context, in Input, keepTimestamp, lastSuccess string) error {
+	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{keepTimestamp: true}
+	for _, d := range dumps {
+		keep[d.Timestamp] = true
+	}
+	if lastSuccess != "" && !keep[lastSuccess] {
+		return fmt.Errorf("the catalog does not list the last backup, %s", lastSuccess)
+	}
+	return deleteObjects(ctx, in, dumps, keep)
+}
+
+// deleteObjects deletes every object of in.Target except those of the
+// timestamps in keep. It looks under the current owner and under each owner
+// in dumps.
+func deleteObjects(ctx context.Context, in Input, dumps []Dump, keep map[string]bool) error {
+	owners := []string{in.Target.OwnerAccount}
+	for _, d := range dumps {
+		if o := d.owner(in.Target); !slices.Contains(owners, o) {
+			owners = append(owners, o)
+		}
+	}
+	res, err := segment(in.Target.ResourceID, "")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, o := range owners {
+		owner, err := OwnerSegment(o)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		dir := "backups/" + owner + "/" + res
+		stamps, err := in.Blobs.List(ctx, dir)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, sub := range stamps {
+			ts, isDir := strings.CutSuffix(strings.TrimPrefix(sub, dir+"/"), "/")
+			if !isDir || keep[ts] {
+				continue
+			}
+			keys, err := in.Blobs.List(ctx, dir+"/"+ts)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			for _, key := range keys {
+				if err := in.Blobs.Delete(ctx, key); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func groupDumps(dumps []Dump) ([]string, map[string]Dump) {
 	var stamps []string
 	byStamp := map[string]Dump{}
@@ -857,12 +939,10 @@ func prune(ctx context.Context, in Input, keepTimestamp string) error {
 	return nil
 }
 
-// DeleteAll deletes every catalogued object of in.Target and its catalog
-// rows. Deprovision calls it before the controller removes the resource:
-// the controller only soft-deletes a resource, so its catalog rows are not
-// dropped by the foreign key and nothing else would delete the archives. A
-// timestamp whose object delete fails keeps its row and the
-// error is returned.
+// DeleteAll deletes every object of in.Target, catalogued or not, and its
+// catalog rows. A timestamp whose object delete fails keeps its row and the
+// error is returned. Deprovision calls it through DeleteForDeprovision; the
+// Scheduler calls it for a deleted resource that still has a status row.
 func DeleteAll(ctx context.Context, in Input) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -880,6 +960,9 @@ func DeleteAll(ctx context.Context, in Input) error {
 		if err := deleteTimestamp(ctx, in, byStamp[ts]); err != nil {
 			errs = append(errs, err.Error())
 		}
+	}
+	if err := deleteObjects(ctx, in, dumps, nil); err != nil {
+		errs = append(errs, err.Error())
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("delete backups: %s", strings.Join(errs, "; "))

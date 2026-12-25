@@ -17,6 +17,11 @@ type TenantBackup struct {
 	UpdatedAt            *time.Time `json:"updated_at,omitempty"`
 	// RestoreHeartbeatAt is set while a restore holds the lock.
 	RestoreHeartbeatAt *time.Time `json:"restore_heartbeat_at,omitempty"`
+	// Provider (its name), OwnerAccount and ResourceDeletedAt describe the
+	// resource. Only the list sets them.
+	Provider          string     `json:"provider,omitempty"`
+	OwnerAccount      string     `json:"owner_account,omitempty"`
+	ResourceDeletedAt *time.Time `json:"resource_deleted_at,omitempty"`
 }
 
 // TenantBackupDump is one timestamp this job stored, with the databases in it.

@@ -59,6 +59,7 @@ DELETE /providers/x-providers-id/resources/x-resources-id: allow=cluster-key,clu
 DELETE /runtimes/x-runtimes-id: allow=cluster-key,cluster-admin-jwt
 DELETE /sinks/x-sink-id: allow=cluster-key,cluster-admin-jwt
 DELETE /tenant-backups/x-resource-id/dumps/x-timestamp: allow=cluster-key,cluster-admin-jwt
+DELETE /tenant-backups/x-resource-id: allow=cluster-key,cluster-admin-jwt
 DELETE /tokens/x-tokens-id: allow=cluster-key,cluster-admin-jwt,user,user-app-admin
 DELETE /users/x-users-id: allow=cluster-key,cluster-admin-jwt
 GET /.well-known/oauth-authorization-server: public

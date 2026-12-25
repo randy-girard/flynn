@@ -194,6 +194,8 @@ func TestRouteAuthzCases(t *testing.T) {
 		{"cluster_key_can_get_capacity", clusterKey, http.MethodGet, "/cluster/capacity", true},
 		{"cluster_key_can_list_tenant_backups", clusterKey, http.MethodGet, "/tenant-backups", true},
 		{"cluster_key_can_begin_tenant_backup", clusterKey, http.MethodPost, "/tenant-backups/11111111-1111-1111-1111-111111111111/begin", true},
+		{"cluster_key_can_forget_tenant_backups", clusterKey, http.MethodDelete, "/tenant-backups/11111111-1111-1111-1111-111111111111", true},
+		{"app_write_cannot_forget_tenant_backups", appWrite, http.MethodDelete, "/tenant-backups/11111111-1111-1111-1111-111111111111", false},
 		{"app_read_cannot_list_tenant_backups", appRead, http.MethodGet, "/tenant-backups", false},
 		{"app_write_cannot_begin_tenant_backup", appWrite, http.MethodPost, "/tenant-backups/11111111-1111-1111-1111-111111111111/begin", false},
 		{"user_cannot_list_tenant_backups", &authorizer.Token{UserID: "u1"}, http.MethodGet, "/tenant-backups", false},

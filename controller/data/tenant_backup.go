@@ -26,11 +26,16 @@ const tenantBackupCols = `resource_id::text, attempt_state, attempt_started_at, 
 
 func scanTenantBackup(s postgres.Scanner) (*ct.TenantBackup, error) {
 	b := &ct.TenantBackup{}
-	err := s.Scan(
+	return scanTenantBackupInto(s, b)
+}
+
+// scanTenantBackupInto scans tenantBackupCols and then more.
+func scanTenantBackupInto(s postgres.Scanner, b *ct.TenantBackup, more ...interface{}) (*ct.TenantBackup, error) {
+	err := s.Scan(append([]interface{}{
 		&b.ResourceID, &b.AttemptState, &b.AttemptStartedAt, &b.AttemptFinishedAt,
 		&b.AttemptError, &b.AttemptTimestamp, &b.HeartbeatAt, &b.LastSuccessAt,
 		&b.LastSuccessTimestamp, &b.UpdatedAt, &b.RestoreHeartbeatAt,
-	)
+	}, more...)...)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -239,17 +244,44 @@ func (r *TenantBackupRepo) Get(resourceID string) (*ct.TenantBackup, error) {
 	return scanTenantBackup(r.db.QueryRow(`SELECT `+tenantBackupCols+` FROM tenant_backup_status WHERE resource_id = $1`, resourceID))
 }
 
-// List returns every status row. An empty catalog is an empty slice.
+// Forget drops the status row of a deleted resource. It refuses with
+// ErrTenantBackupLock while the resource exists, a backup of it is
+// catalogued, or a backup or restore runs: the plugin deletes the objects
+// first, and the catalog is what names them.
+func (r *TenantBackupRepo) Forget(resourceID string) error {
+	var id string
+	err := r.db.QueryRow(`
+		DELETE FROM tenant_backup_status
+		WHERE resource_id = $1 AND `+tenantBackupIdle+`
+			AND EXISTS (SELECT 1 FROM resources r WHERE r.resource_id = $1 AND r.deleted_at IS NOT NULL)
+			AND NOT EXISTS (SELECT 1 FROM tenant_backup_dumps d WHERE d.resource_id = $1)
+		RETURNING resource_id::text`, resourceID).Scan(&id)
+	if err == pgx.ErrNoRows {
+		if _, err = r.Get(resourceID); err == nil {
+			err = ErrTenantBackupLock
+		}
+	}
+	return err
+}
+
+// List returns every status row, with the provider and owner of its resource
+// and when that was deleted.
 func (r *TenantBackupRepo) List() ([]*ct.TenantBackup, error) {
-	rows, err := r.db.Query(`SELECT ` + tenantBackupCols + ` FROM tenant_backup_status ORDER BY resource_id`)
+	rows, err := r.db.Query(`
+		SELECT ` + tenantBackupCols + `, provider, owner, deleted_at
+		FROM tenant_backup_status JOIN (
+			SELECT r.resource_id AS id, r.deleted_at, COALESCE(r.owner_account, '') AS owner, COALESCE(p.name, '') AS provider
+			FROM resources r LEFT JOIN providers p ON p.provider_id = r.provider_id
+		) res ON res.id = tenant_backup_status.resource_id
+		ORDER BY resource_id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*ct.TenantBackup
 	for rows.Next() {
-		st, err := scanTenantBackup(rows)
-		if err != nil {
+		st := &ct.TenantBackup{}
+		if _, err := scanTenantBackupInto(rows, st, &st.Provider, &st.OwnerAccount, &st.ResourceDeletedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, st)

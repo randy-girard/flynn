@@ -60,6 +60,8 @@ func TestBackupsAreFoundAfterATransfer(t *testing.T) {
 	if restored != 2 {
 		t.Fatalf("%d restores", restored)
 	}
+	// An attempt from before the transfer that never finished.
+	put(t, blobs, "backups/user:old/res-1/"+oldStamp+"/appdb")
 	if err := DeleteAll(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}

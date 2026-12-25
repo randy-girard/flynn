@@ -2,7 +2,9 @@ package tenantbackup
 
 import (
 	"context"
+	"errors"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,7 +24,8 @@ type Logger interface {
 // registers in the discoverd service Service; only its leader runs passes,
 // once on becoming leader and then every Tick. A pass admits the due
 // resources (at most HostCap per host, with backoff after a failure) and
-// runs each in its own goroutine. FLYNN_BACKUP_SCHEDULE=off disables it.
+// runs each in its own goroutine. It also deletes the backups that deleted
+// resources of Provider still have. FLYNN_BACKUP_SCHEDULE=off disables it.
 type Scheduler struct {
 	// Service is the discoverd lease name, such as "kafka-backup".
 	Service string
@@ -36,6 +39,13 @@ type Scheduler struct {
 	// Statuses is the catalog keyed by resource id. Nil reads it from the
 	// controller (NewHTTPStatus().StatusMap).
 	Statuses func() (map[string]Status, error)
+	// Provider is the plugin's controller provider name, such as "kafka".
+	// Empty leaves the backups of deleted resources alone.
+	Provider string
+	// Catalog and Blobs are the stores those backups are deleted from. Nil
+	// is NewHTTPStatus() and NewHTTPBlobs().
+	Catalog StatusStore
+	Blobs   BlobStore
 	// Discoverd is the client for the lease. Nil is discoverd.NewClient()
 	// with DISCOVERD_AUTH_KEY.
 	Discoverd func() *discoverd.Client
@@ -47,6 +57,11 @@ type Scheduler struct {
 	leader   atomic.Bool
 	isLeader func() bool
 	inflight sync.Map
+
+	sweeping atomic.Bool
+	// sweepRetry is when a resource whose delete failed is tried again.
+	// Only the running sweep uses it.
+	sweepRetry map[string]time.Time
 }
 
 // Start runs the lease loop in the background unless
@@ -179,6 +194,7 @@ func (s *Scheduler) Pass(now time.Time) {
 		}
 		return true
 	})
+	s.sweep(now, resources, list, running)
 	for _, id := range Plan(now, resources, list, running, s.Host) {
 		if _, loaded := s.inflight.LoadOrStore(id, true); loaded {
 			continue
@@ -231,7 +247,7 @@ func ResourceCreated(res *ct.Resource) time.Time {
 	return *res.CreatedAt
 }
 
-// DeleteResourceBackups runs DeleteAll for the resource whose ExternalID
+// DeleteResourceBackups runs DeleteForDeprovision for the resource whose ExternalID
 // (or ID) is ref: the id a provider's DELETE receives. A ref no resource
 // has is not an error (nothing was ever backed up under it).
 func DeleteResourceBackups(ctx context.Context, resources []*ct.Resource, ref string, in Input) error {
@@ -244,7 +260,99 @@ func DeleteResourceBackups(ctx context.Context, resources []*ct.Resource, ref st
 			continue
 		}
 		in.Target = Target{ResourceID: res.ID, OwnerAccount: res.OwnerAccount}
-		return DeleteAll(ctx, in)
+		return DeleteForDeprovision(ctx, in)
 	}
 	return nil
 }
+
+// ErrStillDeleting is a deprovision whose backups are still being deleted.
+var ErrStillDeleting = errors.New("the resource's tenant backups are still being deleted in the background")
+
+// deprovisionWait is how long a provider's DELETE waits for the backups to
+// be deleted. The controller waits 10 seconds for its answer.
+const deprovisionWait = 5 * time.Second
+
+// DeleteForDeprovision is DeleteAll for a provider's DELETE. After
+// deprovisionWait it returns ErrStillDeleting and goes on in the background,
+// also when ctx ends. What it cannot delete, a later pass of the Scheduler
+// does.
+func DeleteForDeprovision(ctx context.Context, in Input) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	done := make(chan error, 1)
+	go func() { done <- DeleteAll(context.WithoutCancel(ctx), in) }()
+	t := time.NewTimer(deprovisionWait)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-t.C:
+		return ErrStillDeleting
+	}
+}
+
+// anyName is the policy for deleting: a stored name was checked when it was
+// stored, and ObjectKey refuses one that is a path.
+var anyName = PolicyFuncs{Valid: func(string) error { return nil }}
+
+// sweep deletes, in the background and one after another, the backups of
+// deleted resources of s.Provider and then their status rows. A resource
+// with a backup or restore in progress waits for a later pass, one whose
+// delete failed for sweepRetryAfter.
+func (s *Scheduler) sweep(now time.Time, live []*ct.Resource, statuses map[string]Status, running map[string]bool) {
+	if s.Provider == "" {
+		return
+	}
+	isLive := map[string]bool{}
+	for _, res := range live {
+		if res != nil {
+			isLive[res.ID] = true
+		}
+	}
+	var gone []Status
+	for id, st := range statuses {
+		if id == "" || st.Provider != s.Provider || st.ResourceDeletedAt.IsZero() || isLive[id] || running[id] || RunningFresh(st, now) || RestoringFresh(st, now) {
+			continue
+		}
+		st.ResourceID = id
+		gone = append(gone, st)
+	}
+	if len(gone) == 0 || !s.sweeping.CompareAndSwap(false, true) {
+		return
+	}
+	sort.Slice(gone, func(i, j int) bool { return gone[i].ResourceID < gone[j].ResourceID })
+	go func() {
+		defer s.sweeping.Store(false)
+		in := Input{Policy: anyName, Status: s.Catalog, Blobs: s.Blobs}
+		if in.Status == nil {
+			in.Status = NewHTTPStatus()
+		}
+		if in.Blobs == nil {
+			in.Blobs = NewHTTPBlobs()
+		}
+		retry := map[string]time.Time{}
+		for _, st := range gone {
+			if at := s.sweepRetry[st.ResourceID]; now.Before(at) {
+				retry[st.ResourceID] = at
+				continue
+			}
+			in.Target = Target{ResourceID: st.ResourceID, OwnerAccount: st.OwnerAccount}
+			err := DeleteAll(context.Background(), in)
+			if err == nil {
+				err = in.Status.Forget(st.ResourceID)
+			}
+			if err != nil {
+				retry[st.ResourceID] = now.Add(sweepRetryAfter)
+				s.errorf("delete the tenant backups of a deleted resource", "service", s.Service, "err", err, "resource", st.ResourceID)
+			}
+		}
+		s.sweepRetry = retry
+	}()
+}
+
+// sweepRetryAfter is the wait after a failed delete.
+const sweepRetryAfter = time.Hour
+
+// Sweeping reports whether leftovers are being deleted.
+func (s *Scheduler) Sweeping() bool { return s.sweeping.Load() }

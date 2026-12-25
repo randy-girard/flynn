@@ -18,6 +18,8 @@ func (putFailBlobs) Get(context.Context, string) (io.ReadCloser, error) {
 }
 func (putFailBlobs) Delete(context.Context, string) error { return nil }
 
+func (putFailBlobs) List(context.Context, string) ([]string, error) { return nil, nil }
+
 type putFailStatus struct{ finished chan string }
 
 func (putFailStatus) Begin(string, string, time.Time) (Status, bool, error) {
@@ -95,3 +97,4 @@ func TestRunBackupReturnsWhenPutFailsEarly(t *testing.T) {
 func (putFailStatus) BeginRestore(string, string, time.Time) (bool, error) { return true, nil }
 func (putFailStatus) HeartbeatRestore(string, string, time.Time) error     { return nil }
 func (putFailStatus) EndRestore(string, string) error                      { return nil }
+func (putFailStatus) Forget(string) error                                  { return nil }

@@ -425,6 +425,8 @@ func (m *memBlobs) Delete(_ context.Context, key string) error {
 	return nil
 }
 
+func (m *memBlobs) List(context.Context, string) ([]string, error) { return nil, nil }
+
 type memStatus struct {
 	rows  map[string]Status
 	dumps map[string][]Dump
@@ -573,3 +575,4 @@ var pgPolicy = IdentPolicy{Reserved: []string{"postgres", "template0", "template
 func (m *memStatus) BeginRestore(string, string, time.Time) (bool, error) { return true, nil }
 func (m *memStatus) HeartbeatRestore(string, string, time.Time) error     { return nil }
 func (m *memStatus) EndRestore(string, string) error                      { return nil }
+func (m *memStatus) Forget(string) error                                  { return nil }

@@ -236,3 +236,55 @@ func (s *S) TestTenantBackupDumpKeepsItsOwner(c *C) {
 		{Timestamp: "20261225T160000Z", Databases: []string{"db_a", "db_b"}, OwnerAccount: "user:old"},
 	})
 }
+
+// NEW-109: a resource delete keeps the resource's row, so the catalog's
+// foreign keys never fire. The status list says which resources are gone and
+// whose they were, and the plugin drops a row once nothing needs it.
+func (s *S) TestTenantBackupRowOfADeletedResource(c *C) {
+	providerID := "edededed-eded-4ded-8ded-edededededed"
+	resourceID := "acacacac-acac-4cac-8cac-acacacacacac"
+	c.Assert(s.hc.db.Exec(`INSERT INTO providers (provider_id, name, url) VALUES ($1, $2, $3)`,
+		providerID, "tenant-backup-gone", "http://tenant-backup-gone.example"), IsNil)
+	defer func() {
+		_ = s.hc.db.Exec(`DELETE FROM resources WHERE provider_id = $1`, providerID)
+		_ = s.hc.db.Exec(`DELETE FROM providers WHERE provider_id = $1`, providerID)
+	}()
+	c.Assert(s.hc.db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env, owner_account) VALUES ($1, $2, 'ext-gone', '{}', 'user:shop')`,
+		resourceID, providerID), IsNil)
+	base := "/tenant-backups/" + resourceID
+	step := func(method, path, body string, code int) {
+		c.Assert(s.backupJSON(c, method, base+path, body).Code, Equals, code, Commentf("%s %s", method, path))
+	}
+	row := func() *ct.TenantBackup {
+		var all []*ct.TenantBackup
+		c.Assert(json.Unmarshal(s.backupJSON(c, http.MethodGet, "/tenant-backups", "").Body, &all), IsNil)
+		for _, b := range all {
+			if b.ResourceID == resourceID {
+				return b
+			}
+		}
+		return nil
+	}
+	const ts = "20261225T160000Z"
+	step(http.MethodPost, "/begin", `{"timestamp":"`+ts+`"}`, 200)
+	step(http.MethodPost, "/finish", `{"state":"succeeded","timestamp":"`+ts+`","databases":["appdb"]}`, 200)
+	c.Assert(row().Provider, Equals, "tenant-backup-gone")
+	c.Assert(row().OwnerAccount, Equals, "user:shop")
+	c.Assert(row().ResourceDeletedAt, IsNil)
+
+	step(http.MethodDelete, "/dumps/"+ts, "", 200)
+	step(http.MethodDelete, "", "", 409) // the resource is there
+	step(http.MethodPost, "/begin", `{"timestamp":"`+ts+`"}`, 200)
+	c.Assert(s.hc.db.Exec(`UPDATE resources SET deleted_at = now() WHERE resource_id = $1`, resourceID), IsNil)
+	c.Assert(row().ResourceDeletedAt, NotNil)
+	step(http.MethodDelete, "", "", 409) // a backup is running
+	step(http.MethodPost, "/finish", `{"state":"succeeded","timestamp":"`+ts+`","databases":["appdb"]}`, 200)
+	step(http.MethodDelete, "", "", 409) // its objects are named here only
+	step(http.MethodDelete, "/dumps/"+ts, "", 200)
+	step(http.MethodPost, "/restore/begin", `{"token":"t"}`, 200)
+	step(http.MethodDelete, "", "", 409) // a restore is running
+	step(http.MethodPost, "/restore/end", `{"token":"t"}`, 200)
+	step(http.MethodDelete, "", "", 200)
+	c.Assert(row(), IsNil)
+	step(http.MethodDelete, "", "", 404)
+}

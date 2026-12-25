@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +60,24 @@ func (b *Blobs) Delete(_ context.Context, key string) error {
 	defer b.mu.Unlock()
 	delete(b.Objects, key)
 	return nil
+}
+
+// List returns the keys directly under dir, like the blobstore.
+func (b *Blobs) List(_ context.Context, dir string) ([]string, error) {
+	var out []string
+	for _, k := range b.Keys() {
+		rest, ok := strings.CutPrefix(k, dir+"/")
+		if !ok {
+			continue
+		}
+		if name, _, sub := strings.Cut(rest, "/"); sub {
+			rest = name + "/"
+		}
+		if key := dir + "/" + rest; !slices.Contains(out, key) {
+			out = append(out, key)
+		}
+	}
+	return out, nil
 }
 
 // Keys lists the stored keys in order.
@@ -239,6 +259,32 @@ func (m *Status) DeleteDump(resourceID, timestamp string) error {
 	}
 	m.dumps[resourceID] = left
 	return nil
+}
+
+// Forget drops the status row of a deleted resource, with the controller's
+// conditions.
+func (m *Status) Forget(resourceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.rows[resourceID]
+	if !ok {
+		return nil
+	}
+	if now := time.Now(); cur.ResourceDeletedAt.IsZero() || len(m.dumps[resourceID]) > 0 || tenantbackup.RunningFresh(cur, now) || tenantbackup.RestoringFresh(cur, now) {
+		return errors.New("the backups of this resource are still in use")
+	}
+	delete(m.rows, resourceID)
+	return nil
+}
+
+// MarkDeleted sets what the status list says about the resource. A zero at
+// is a resource that is not deleted.
+func (m *Status) MarkDeleted(resourceID, provider, owner string, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.rows[resourceID]
+	cur.Provider, cur.OwnerAccount, cur.ResourceDeletedAt = provider, owner, at
+	m.rows[resourceID] = cur
 }
 
 // Dump is a DumpClient over fixed segment names. Each dump writes

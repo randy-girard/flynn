@@ -24,8 +24,11 @@ const (
 	TransferTimeout = 6 * time.Hour
 	// statusTimeout bounds one controller catalog call, body included.
 	statusTimeout = time.Minute
-	// metaTimeout bounds a blobstore Head or Delete.
+	// metaTimeout bounds a blobstore Head, Delete or List.
 	metaTimeout = 2 * time.Minute
+	// maxReply bounds a JSON answer. The status list has a row for each
+	// resource that has backups.
+	maxReply = 64 << 20
 )
 
 // ErrStatusMissing is a resource the catalog has no status row for yet.
@@ -42,6 +45,9 @@ type statusJSON struct {
 	LastSuccessAt        *time.Time `json:"last_success_at"`
 	LastSuccessTimestamp string     `json:"last_success_timestamp"`
 	RestoreHeartbeatAt   *time.Time `json:"restore_heartbeat_at"`
+	Provider             string     `json:"provider"`
+	OwnerAccount         string     `json:"owner_account"`
+	ResourceDeletedAt    *time.Time `json:"resource_deleted_at"`
 }
 
 func (s statusJSON) status() Status {
@@ -66,6 +72,10 @@ func (s statusJSON) status() Status {
 	}
 	if s.RestoreHeartbeatAt != nil {
 		out.RestoreHeartbeatAt = *s.RestoreHeartbeatAt
+	}
+	out.Provider, out.OwnerAccount = s.Provider, s.OwnerAccount
+	if s.ResourceDeletedAt != nil {
+		out.ResourceDeletedAt = *s.ResourceDeletedAt
 	}
 	return out
 }
@@ -282,6 +292,18 @@ func (s *HTTPStatus) DeleteDump(resourceID, timestamp string) error {
 	return fmt.Errorf("delete dump: status %d", code)
 }
 
+// Forget drops the status row of a deleted resource.
+func (s *HTTPStatus) Forget(resourceID string) error {
+	code, err := s.do(http.MethodDelete, "/tenant-backups/"+url.PathEscape(resourceID), nil, nil)
+	if err != nil {
+		return err
+	}
+	if code == http.StatusConflict {
+		return ErrBusy
+	}
+	return nil
+}
+
 func (s *HTTPStatus) do(method, path string, in, out any) (int, error) {
 	var body io.Reader
 	if in != nil {
@@ -304,7 +326,7 @@ func (s *HTTPStatus) do(method, path string, in, out any) (int, error) {
 		return 0, err
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	raw, err := readReply(res.Body)
 	if err != nil {
 		return res.StatusCode, err
 	}
@@ -321,6 +343,14 @@ func (s *HTTPStatus) do(method, path string, in, out any) (int, error) {
 		return res.StatusCode, fmt.Errorf("controller %s: %s", res.Status, msg)
 	}
 	return res.StatusCode, nil
+}
+
+func readReply(r io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxReply+1))
+	if err == nil && len(raw) > maxReply {
+		err = fmt.Errorf("the answer is larger than %d MiB", maxReply>>20)
+	}
+	return raw, err
 }
 
 func blobKeyPath(key string) string {
@@ -394,4 +424,39 @@ func (b *HTTPBlobs) Delete(ctx context.Context, key string) error {
 		return nil
 	}
 	return fmt.Errorf("blobstore delete: %s", res.Status)
+}
+
+// List returns the keys directly under dir. A key that is not under it is
+// dropped: the caller deletes what List returns.
+func (b *HTTPBlobs) List(ctx context.Context, dir string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, metaTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.base+"/?"+url.Values{"dir": {"/" + dir}}.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth("", b.key)
+	res, err := b.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("blobstore list: %s", res.Status)
+	}
+	raw, err := readReply(res.Body)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	if err := json.Unmarshal(raw, &paths); err != nil {
+		return nil, fmt.Errorf("blobstore list: %w", err)
+	}
+	var out []string
+	for _, p := range paths {
+		if key := strings.TrimPrefix(p, "/"); strings.HasPrefix(key, dir+"/") {
+			out = append(out, key)
+		}
+	}
+	return out, nil
 }

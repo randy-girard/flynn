@@ -740,6 +740,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.PUT("/cluster/placement", authz.ClusterOnly(), httphelper.WrapHandler(api.PutClusterPlacement))
 	rt.GET("/tenant-backups", authz.ClusterOnly(), httphelper.WrapHandler(api.ListTenantBackups))
 	rt.GET("/tenant-backups/:resource_id", authz.ClusterOnly(), httphelper.WrapHandler(api.GetTenantBackup))
+	rt.DELETE("/tenant-backups/:resource_id", authz.ClusterOnly(), httphelper.WrapHandler(api.ForgetTenantBackup))
 	rt.POST("/tenant-backups/:resource_id/begin", authz.ClusterOnly(), httphelper.WrapHandler(api.BeginTenantBackup))
 	rt.POST("/tenant-backups/:resource_id/heartbeat", authz.ClusterOnly(), httphelper.WrapHandler(api.HeartbeatTenantBackup))
 	rt.POST("/tenant-backups/:resource_id/finish", authz.ClusterOnly(), httphelper.WrapHandler(api.FinishTenantBackup))

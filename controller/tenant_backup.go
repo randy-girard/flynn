@@ -281,6 +281,26 @@ func (c *controllerAPI) ListTenantBackupDumps(ctx context.Context, w http.Respon
 	httphelper.JSON(w, 200, list)
 }
 
+// ForgetTenantBackup drops the status row of a deleted resource that has no
+// backups left: DELETE /tenant-backups/:resource_id.
+func (c *controllerAPI) ForgetTenantBackup(ctx context.Context, w http.ResponseWriter, _ *http.Request) {
+	id, err := c.tenantBackupID(ctx)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	err = c.tenantBackupRepo.Forget(id)
+	if err == data.ErrTenantBackupLock {
+		httphelper.JSON(w, http.StatusConflict, map[string]string{"error": "the resource exists, has backups, or is in use by a backup or restore"})
+		return
+	}
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 func (c *controllerAPI) DeleteTenantBackupDump(ctx context.Context, w http.ResponseWriter, _ *http.Request) {
 	id, err := c.tenantBackupID(ctx)
 	if err != nil {
