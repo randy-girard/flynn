@@ -109,6 +109,17 @@ func (r Requirement) Also(scopes ...string) Requirement {
 	return r
 }
 
+// AppRole reports whether a broader role on some app could open this route,
+// so that a refusal there is about app roles and not about the account or
+// the cluster.
+func (r Requirement) AppRole() bool {
+	switch r.kind {
+	case rkAppAccess, rkCreateRelease, rkManageProvider, rkGitHubCatalog:
+		return r.declared
+	}
+	return false
+}
+
 // Declared is false for the zero Requirement.
 func (r Requirement) Declared() bool { return r.declared }
 

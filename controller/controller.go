@@ -345,9 +345,12 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 				logger.Info("scoped token rejected", "scope", strings.Join(auth.Scopes, ","), "caller", auth.UserID, "method", r.Method, "path", r.URL.Path, "reason", "route")
 			}
 			const msg = "this credential is not allowed to perform this operation on the controller"
-			if auth != nil && !auth.ClusterKey && !auth.HasClusterAdmin() && len(auth.Scopes) > 0 {
-				// a token limited to app grants: the CLI adds advice
-				// about dashboard app roles
+			if req, appRef, ok := controllerRoutes.Lookup(r.Method, r.URL.Path); ok && req.AppRole() && authz.UserBound(auth) && !authz.IsPlatformAppName(appRef) {
+				// A user's token on a route that a broader role on the
+				// app would open: the CLI adds advice about app roles.
+				// Decided by the route, not by the token's scopes: a
+				// dashboard or flynn login token carries app grants and
+				// no scopes.
 				httphelper.ForbiddenAppGrant(w, msg)
 			} else {
 				httphelper.Forbidden(w, msg)

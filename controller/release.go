@@ -49,7 +49,7 @@ func (c *controllerAPI) CreateRelease(ctx context.Context, w http.ResponseWriter
 			httphelper.Forbidden(w, "system apps require the cluster controller credential")
 			return
 		}
-		httphelper.Forbidden(w, "this credential is not allowed to create a release for this app")
+		httphelper.ForbiddenAppGrant(w, "this credential is not allowed to create a release for this app")
 		return
 	}
 	if !authz.CanManageInternalProcessLimits(tok, app.ID) && !authz.CanManageInternalProcessLimits(tok, app.Name) {

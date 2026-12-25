@@ -275,6 +275,10 @@ func TestForbiddenAppGrant(t *testing.T) {
 	if rr.Code != 403 {
 		t.Fatalf("status %d", rr.Code)
 	}
+	// the marker is a wire value between CLI and controller versions
+	if !strings.Contains(rr.Body.String(), `"detail":{"hint":"app_grant"}`) {
+		t.Fatalf("body %s", rr.Body.String())
+	}
 	var got JSONError
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
