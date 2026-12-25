@@ -146,7 +146,7 @@ func (p *ReverseProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	Observe(p.Service, time.Since(start), res.StatusCode)
 
 	prepareResponseHeaders(res)
-	p.writeResponse(rw, res)
+	copyErr := p.writeResponse(rw, res)
 	if location := res.Header.Get("Location"); location != "" {
 		l = l.New("location", location)
 	}
@@ -164,6 +164,17 @@ func (p *ReverseProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		"write_req_headers", durationMilliseconds(trace.HeadersWritten.Sub(trace.ConnectDone)),
 		"read_res_first_byte", durationMilliseconds(trace.FirstByte.Sub(trace.HeadersWritten)),
 	)
+	abortOn(rw, copyErr)
+}
+
+// abortOn breaks the connection (HTTP/1) or the stream (HTTP/2) of an answer
+// that was not copied whole. After a normal return, net/http ends a chunked
+// answer as if it were complete, and a client keeps half a file as the whole.
+func abortOn(rw http.ResponseWriter, copyErr error) {
+	if copyErr != nil {
+		_ = http.NewResponseController(rw).Flush() // What there is, is sent.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func durationMilliseconds(d time.Duration) string {
@@ -217,7 +228,7 @@ func (p *ReverseProxy) serveUpgrade(rw http.ResponseWriter, l log15.Logger, req 
 	prepareResponseHeaders(res)
 	if res.StatusCode != 101 {
 		res.Header.Set("Connection", "close")
-		p.writeResponse(rw, res)
+		abortOn(rw, p.writeResponse(rw, res))
 		return
 	}
 
@@ -332,11 +343,11 @@ func prepareResponseHeaders(res *http.Response) {
 	}
 }
 
-func (p *ReverseProxy) writeResponse(rw http.ResponseWriter, res *http.Response) {
+func (p *ReverseProxy) writeResponse(rw http.ResponseWriter, res *http.Response) error {
 	copyHeader(rw.Header(), res.Header)
 
 	rw.WriteHeader(res.StatusCode)
-	p.copyResponse(rw, res.Body)
+	return p.copyResponse(rw, res.Body)
 }
 
 func isConnectionUpgrade(h http.Header) bool {
@@ -348,7 +359,7 @@ func isConnectionUpgrade(h http.Header) bool {
 	return false
 }
 
-func (p *ReverseProxy) copyResponse(dst io.Writer, src io.Reader) {
+func (p *ReverseProxy) copyResponse(dst io.Writer, src io.Reader) error {
 	if p.FlushInterval != 0 {
 		if wf, ok := dst.(writeFlusher); ok {
 			mlw := &maxLatencyWriter{
@@ -362,7 +373,8 @@ func (p *ReverseProxy) copyResponse(dst io.Writer, src io.Reader) {
 		}
 	}
 
-	io.Copy(dst, src)
+	_, err := io.Copy(dst, src)
+	return err
 }
 
 func copyHeader(dst, src http.Header) {
