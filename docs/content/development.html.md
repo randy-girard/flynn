@@ -331,6 +331,22 @@ the builder VM (or CI’s Ubuntu runner) can.
 `make test` is `test-unit` plus `test-integration`. Skip the second with
 `SKIP_INTEGRATION_TESTS=1`.
 
+`pkg/txcheck` is a source check that runs with the unit tests. It reads every
+Go file outside `vendor`, `testdata`, `node_modules`, dot directories and
+test files, and fails when it finds a function that opens a database
+transaction with `Begin()` and has a way out (return, `break`, `continue`,
+end of block) with no `Commit` or `Rollback` before it. A leaked transaction
+holds a pool connection until the process exits. Add `defer tx.Rollback()`
+after the `Begin` error check. A return that hands the open transaction to
+something else that closes it (a stream that rolls back in `Close`) carries a
+`// txcheck:handoff <who closes it>` comment on the same line or just above.
+
+It is a syntax check, not a proof. It reports code it cannot follow, such as
+a rollback done inside a helper or under a condition, or a `Begin` written in
+another form than `tx, err := x.Begin()`; a deferred rollback settles the
+first two. It does not see a transaction opened by a method or by a function
+of another package that returns it. The package comment has the full list.
+
 ### Smoke script regressions
 
 These are fast host checks. They do **not** boot VMs. They assert that

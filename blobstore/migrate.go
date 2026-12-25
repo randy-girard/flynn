@@ -136,6 +136,10 @@ func moveFile(db *postgres.DB, repo migrateRepo, f data.BackendFile, delete bool
 			discard()
 			return err
 		}
+		// Does nothing once tx is committed or rolled back below. The
+		// explicit rollbacks stay: discard() needs a pool connection of
+		// its own, so tx must be closed before it runs.
+		defer tx.Rollback()
 	}
 	stream, err := f.Backend.Open(tx, f.FileInfo, false)
 	if err != nil {
@@ -159,6 +163,10 @@ func moveFile(db *postgres.DB, repo migrateRepo, f data.BackendFile, delete bool
 			discard()
 			return err
 		}
+		// Does nothing once tx is committed or rolled back below. The
+		// explicit rollbacks stay: discard() needs a pool connection of
+		// its own, so tx must be closed before it runs.
+		defer tx.Rollback()
 	}
 	if err := repo.SetBackend(tx, f.ID, b, dst); err != nil {
 		tx.Rollback()

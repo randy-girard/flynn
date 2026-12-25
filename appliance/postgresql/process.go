@@ -611,6 +611,10 @@ func (p *Process) assumePrimary(downstream *discoverd.Instance) (err error) {
 		log.Error("error acquiring connection", "err", err)
 		return err
 	}
+	// The cleanup above also rolls back on error; this keeps the rule that
+	// every Begin has a deferred Rollback (pkg/txcheck). It does nothing
+	// after Commit.
+	defer tx.Rollback()
 	if _, err := tx.Exec("SET TRANSACTION READ WRITE"); err != nil {
 		log.Error("error setting transaction read-write", "err", err)
 		return err

@@ -230,6 +230,8 @@ func (r *FileRepo) Get(name string, body bool) (*backend.File, error) {
 		tx.Rollback()
 		return nil, err
 	}
+	// txcheck:handoff Open was given txControl, so the stream owns tx: the
+	// postgres backend rolls it back in Close, the others already did.
 	return &backend.File{FileInfo: info, FileStream: stream}, nil
 }
 
