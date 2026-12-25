@@ -27,7 +27,11 @@ func (c *controllerAPI) deployGitHub(app *ct.App, branch, sha string, fromWebhoo
 		return nil, err
 	}
 	if sha == "" {
-		sha, err = api.CommitSHA(conn.InstallationID, conn.Owner, conn.Repo, branch)
+		// A tag can have the name of the branch.
+		sha, err = c.branchHead(conn, branch)
+		if githubapp.NoSuchCommit(err) {
+			sha, err = api.CommitSHA(conn.InstallationID, conn.Owner, conn.Repo, branch)
+		}
 		if err != nil {
 			return nil, err
 		}

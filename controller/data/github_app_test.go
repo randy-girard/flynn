@@ -105,6 +105,15 @@ func TestPendingDeploySteps(t *testing.T) {
 	claim("a", false)
 	pending("")
 
+	// A push whose place is not known follows only the commit it was made on.
+	must(repo.SetPendingAfter(conn, "b", "a"))
+	pending("b")
+	must(repo.SetPendingAfter(conn, "x", "a"))
+	pending("b")
+	must(repo.SetPendingAfter(conn, "c", "b"))
+	pending("c")
+	claim("c", true)
+
 	// A failed launch puts it back, unless a newer push waits by now.
 	must(repo.RestorePending(conn, "a"))
 	pending("a")
@@ -126,6 +135,7 @@ func TestPendingDeploySteps(t *testing.T) {
 	// A late event does not deploy the same commit again.
 	claim("b", true)
 	must(repo.SetPending(conn, "a"))
+	must(repo.SetPendingAfter(conn, "a", ""))
 	pending("")
 	must(repo.SetPending(conn, "b"))
 	pending("b")

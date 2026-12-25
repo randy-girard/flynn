@@ -193,6 +193,7 @@ var preparedStatements = map[string]string{
 	"github_repo_insert":                       githubRepoInsertQuery,
 	"github_repo_update":                       githubRepoUpdateQuery,
 	"github_repo_set_pending":                  githubRepoSetPendingQuery,
+	"github_repo_set_pending_after":            githubRepoSetPendingQuery + ` AND (pending_sha IS NULL OR pending_sha = $6)`,
 	"github_repo_claim_pending":                githubRepoClaimPendingQuery,
 	"github_repo_restore_pending":              githubRepoRestorePendingQuery,
 	"github_repo_record_deploy":                githubRepoRecordDeployQuery,

@@ -15,8 +15,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,6 +125,16 @@ func (m *memGitHubStore) SetPending(conn *ct.GitHubRepoConnection, sha string) e
 	return nil
 }
 
+func (m *memGitHubStore) SetPendingAfter(conn *ct.GitHubRepoConnection, sha, before string) error {
+	m.change(conn.ID, func(c *ct.GitHubRepoConnection) bool {
+		if c.LastDeploySHA != sha && (c.PendingSHA == "" || c.PendingSHA == before) {
+			c.PendingSHA = sha
+		}
+		return true
+	})
+	return nil
+}
+
 func (m *memGitHubStore) ClaimPending(conn *ct.GitHubRepoConnection, sha string) (bool, error) {
 	return m.change(conn.ID, func(c *ct.GitHubRepoConnection) bool {
 		if c.PendingSHA != sha {
@@ -161,8 +173,11 @@ func (m *memGitHubStore) DeleteConnection(appID string) error {
 	return nil
 }
 
+func init() { headRetry = 0 }
+
 type fakeGitHubAPI struct {
 	repoCalls int
+	headCalls atomic.Int32
 	insts     []githubapp.Installation
 	repos     map[int64][]githubapp.Repo
 	sha       string // of every ref
@@ -198,6 +213,7 @@ func (f *fakeGitHubAPI) FindRepo(owner, repo string) (*githubapp.Installation, *
 	return nil, nil, fmtError("not found")
 }
 func (f *fakeGitHubAPI) CommitSHA(int64, string, string, string) (string, error) {
+	f.headCalls.Add(1)
 	return f.sha, f.headErr
 }
 func (f *fakeGitHubAPI) ChecksForSHA(int64, string, string, string) (githubapp.CheckState, error) {
@@ -437,10 +453,12 @@ func TestGitHubCheckEventsNameTheCommit(t *testing.T) {
 		event, body string
 		deployed    bool
 	}{
-		"suite":      {githubapp.EventCheckSuite, `{"action":"completed","check_suite":{"head_sha":"abc","status":"completed"},` + repo, true},
-		"open suite": {githubapp.EventCheckSuite, `{"action":"requested","check_suite":{"head_sha":"abc","status":"queued"},` + repo, false},
-		"run":        {githubapp.EventCheckRun, `{"action":"completed","check_run":{"head_sha":"abc","status":"completed","conclusion":"success"},` + repo, true},
-		"status":     {githubapp.EventStatus, `{"sha":"abc","state":"success",` + repo, true},
+		"suite":       {githubapp.EventCheckSuite, `{"action":"completed","check_suite":{"head_sha":"abc","status":"completed"},` + repo, true},
+		"open suite":  {githubapp.EventCheckSuite, `{"action":"requested","check_suite":{"head_sha":"abc","status":"queued"},` + repo, false},
+		"run":         {githubapp.EventCheckRun, `{"action":"completed","check_run":{"head_sha":"abc","status":"completed","conclusion":"success"},` + repo, true},
+		"open run":    {githubapp.EventCheckRun, `{"action":"created","check_run":{"head_sha":"abc","status":"queued"},` + repo, false},
+		"status":      {githubapp.EventStatus, `{"sha":"abc","state":"success",` + repo, true},
+		"open status": {githubapp.EventStatus, `{"sha":"abc","state":"pending",` + repo, false},
 	} {
 		store, taffy, api := waitingApps(t, "abc", "app-1")
 		if err := api.handleGitHubChecks(tc.event, []byte(tc.body)); err != nil {
@@ -531,7 +549,6 @@ func TestGitHubWebhookFailureOfOneApp(t *testing.T) {
 // GitHub may deliver an event late, twice or after a newer one, and the event
 // then has a commit that is no longer the head of the branch.
 func TestGitHubPushDeploysTheHeadOfTheBranch(t *testing.T) {
-	headRetry = 0
 	at := time.Now()
 	for _, tc := range []struct {
 		name          string
@@ -546,6 +563,9 @@ func TestGitHubPushDeploysTheHeadOfTheBranch(t *testing.T) {
 		{name: "older", push: "b", heads: []string{"c"}},
 		{name: "the head is not there yet", push: "c", before: "b", heads: []string{"b", "c"}, deployed: "c"},
 		{name: "taken back", push: "c", before: "b", heads: []string{"b"}},
+		{name: "two behind", push: "c", before: "b", heads: []string{"a", "a", "c"}, last: "a", deployed: "c"},
+		{name: "one error", push: "c", heads: []string{"502", "c"}, deployed: "c"},
+		{name: "new branch that is not there yet", push: "c", heads: []string{"422", "c"}, deployed: "c"},
 		{name: "waiting, newest", wait: true, push: "c", heads: []string{"c"}, deployed: "c"},
 		{name: "waiting, older before newest", wait: true, push: "b", heads: []string{"c"}, deployed: "c"},
 		{name: "waiting, older after newest was deployed", wait: true, push: "b", heads: []string{"c"}, last: "c"},
@@ -553,6 +573,10 @@ func TestGitHubPushDeploysTheHeadOfTheBranch(t *testing.T) {
 		{name: "waiting, newest was deployed", wait: true, push: "c", heads: []string{"c"}, last: "c"},
 		{name: "newest again", push: "c", heads: []string{"c"}, last: "c", deployed: "c"},
 		{name: "waiting, pushed again during the checks", wait: true, push: "c", heads: []string{"c", "d"}, left: "c"},
+		{name: "waiting, two behind", wait: true, push: "c", before: "b", heads: []string{"a", "a", "c"}, last: "a", deployed: "c"},
+		{name: "waiting, one error", wait: true, push: "c", heads: []string{"502", "c"}, deployed: "c"},
+		{name: "waiting, old answer after the checks", wait: true, push: "c", heads: []string{"c", "b", "c"}, deployed: "c"},
+		{name: "waiting, error after the checks", wait: true, push: "c", heads: []string{"c", "502", "c"}, deployed: "c"},
 	} {
 		store, taffy, api := waitingApps(t, tc.pending, "app-1")
 		conn := store.conns["app-1"]
@@ -578,15 +602,22 @@ func TestGitHubPushDeploysTheHeadOfTheBranch(t *testing.T) {
 type headAPI struct {
 	*fakeGitHubAPI
 	heads []string
+	tag   string
 }
 
 func (h *headAPI) CommitSHA(_ int64, _, _, ref string) (string, error) {
-	if ref != "heads/main" { // a tag may have the same name
+	if !strings.HasPrefix(ref, "heads/") { // a tag may have the same name
+		if h.tag != "" {
+			return h.tag, nil
+		}
 		return "", &githubapp.StatusError{Code: http.StatusUnprocessableEntity}
 	}
 	head := h.heads[0]
 	if len(h.heads) > 1 {
 		h.heads = h.heads[1:]
+	}
+	if code, err := strconv.Atoi(head); err == nil {
+		return "", &githubapp.StatusError{Code: code}
 	}
 	return head, nil
 }
@@ -601,6 +632,92 @@ func TestGitHubPushIsKeptWhenTheHeadCannotBeRead(t *testing.T) {
 	}
 	if got := pendingOf(t, store, "app-1"); got != "abc" || len(taffy.done) != 0 {
 		t.Errorf("pending %q, deployed %v", got, taffy.done)
+	}
+}
+
+// Nobody knows then whether the event is late.
+func TestGitHubPushWithoutTheHeadDoesNotReplaceANewerCommit(t *testing.T) {
+	for _, tc := range []struct{ name, pending, sha, before, want string }{
+		{"follows the waiting one", "b", "c", "b", "c"},
+		{"late", "c", "b", "a", "c"},
+	} {
+		store, taffy, api := waitingApps(t, tc.pending, "app-1")
+		gh := api.githubAPI.(*fakeGitHubAPI)
+		gh.headErr = &githubapp.StatusError{Code: http.StatusBadGateway}
+		if err := api.handleGitHubPush(ghPush(tc.sha, `"before":"`+tc.before+`",`)); err == nil {
+			t.Error("no error")
+		}
+		if got := pendingOf(t, store, "app-1"); got != tc.want || len(taffy.done) != 0 {
+			t.Errorf("%s: pending %q, deployed %v", tc.name, got, taffy.done)
+		}
+		gh.sha, gh.headErr = "c", nil
+		for _, sha := range []string{"b", "c", "c"} {
+			if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite(sha)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := strings.Join(taffy.done, ","); got != "app-1 c" {
+			t.Errorf("%s: deployed %s", tc.name, got)
+		}
+	}
+	// The branch was deleted before GitHub sent the push.
+	store, _, api := waitingApps(t, "", "app-1")
+	api.githubAPI.(*fakeGitHubAPI).headErr = &githubapp.StatusError{Code: http.StatusUnprocessableEntity}
+	if err := api.handleGitHubPush(ghPush("abc", "")); err == nil || pendingOf(t, store, "app-1") != "" {
+		t.Errorf("%v, pending %q", err, pendingOf(t, store, "app-1"))
+	}
+}
+
+// An older commit waits because the event of the newest one came to nothing.
+func TestGitHubChecksOfTheHeadReplaceAnOlderPendingCommit(t *testing.T) {
+	store, taffy, api := waitingApps(t, "b", "app-1", "app-2")
+	store.conns["app-2"].PendingSHA = ""
+	gh := api.githubAPI.(*fakeGitHubAPI)
+	gh.sha = "c"
+	run := []byte(`{"action":"completed","check_run":{"head_sha":"c","status":"completed"},"repository":{"name":"app","owner":{"login":"acme"}}}`)
+	if err := api.handleGitHubChecks(githubapp.EventCheckRun, run); err != nil || gh.headCalls.Load() != 0 {
+		t.Fatalf("GitHub was asked for every check run: %v", err)
+	}
+	gh.headErr = fmtError("GitHub is down")
+	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("c")); err == nil || pendingOf(t, store, "app-1") != "b" {
+		t.Errorf("%v, pending %q", err, pendingOf(t, store, "app-1"))
+	}
+	gh.headErr = nil
+	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("topic")); err != nil || pendingOf(t, store, "app-1") != "b" {
+		t.Errorf("%v, pending %q", err, pendingOf(t, store, "app-1"))
+	}
+	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("c")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(taffy.done, ","); got != "app-1 c" {
+		t.Errorf("deployed %s", got)
+	}
+}
+
+// GitHub gives up after ten seconds.
+func TestGitHubPushReadsTheHeadOnceForAllApps(t *testing.T) {
+	store, taffy, api := waitingApps(t, "", "app-1", "app-2", "app-3")
+	for _, c := range store.conns {
+		c.WaitForChecks = false
+	}
+	store.conns["app-3"].InstallationID = 8
+	gh := api.githubAPI.(*fakeGitHubAPI)
+	gh.sha = "abc"
+	if err := api.handleGitHubPush(ghPush("abc", "")); err != nil || len(taffy.done) != 3 || gh.headCalls.Load() != 2 {
+		t.Errorf("%v, deployed %v, %d requests", err, taffy.done, gh.headCalls.Load())
+	}
+}
+
+func TestGitHubManualDeployTakesTheBranchBeforeTheTag(t *testing.T) {
+	_, taffy, api := waitingApps(t, "", "app-1")
+	gh := &headAPI{fakeGitHubAPI: &fakeGitHubAPI{}, heads: []string{"c"}, tag: "t"}
+	api.githubAPI = gh
+	for _, tc := range []struct{ branch, head, want string }{{"", "c", "c"}, {"v1", "422", "t"}, {"v1", "502", ""}} {
+		taffy.done, gh.heads = nil, []string{tc.head}
+		_, err := api.deployGitHub(&ct.App{ID: "app-1", Name: "app-1"}, tc.branch, "", false)
+		if got := strings.Join(taffy.done, ","); (err == nil) != (tc.want != "") || strings.TrimPrefix(got, "app-1 ") != tc.want {
+			t.Errorf("%+v: %v, deployed %s", tc, err, got)
+		}
 	}
 }
 
@@ -624,8 +741,9 @@ func TestGitHubPushOfADeletedBranchDropsThePendingCommit(t *testing.T) {
 		t.Errorf("GitHub is down: %v, pending %q", err, pendingOf(t, store, "app-1"))
 	}
 	gh.headErr = &githubapp.StatusError{Code: http.StatusUnprocessableEntity}
-	if err := api.handleGitHubPush(ghPush("0000", `"deleted":true,`)); err != nil {
-		t.Fatal(err)
+	before := gh.headCalls.Load()
+	if err := api.handleGitHubPush(ghPush("0000", `"deleted":true,`)); err != nil || gh.headCalls.Load() != before+1 {
+		t.Fatal(err, gh.headCalls.Load()-before)
 	}
 	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("abc")); err != nil {
 		t.Fatal(err)

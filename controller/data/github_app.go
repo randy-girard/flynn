@@ -162,6 +162,12 @@ func (r *GitHubAppRepo) SetPending(conn *ct.GitHubRepoConnection, sha string) er
 	return r.db.Exec("github_repo_set_pending", conn.ID, nullIfEmpty(sha), conn.Owner, conn.Repo, conn.Branch)
 }
 
+// SetPendingAfter is SetPending for a push whose place among the others is not
+// known: it only follows before, the commit it was pushed on, or nothing.
+func (r *GitHubAppRepo) SetPendingAfter(conn *ct.GitHubRepoConnection, sha, before string) error {
+	return r.db.Exec("github_repo_set_pending_after", conn.ID, sha, conn.Owner, conn.Repo, conn.Branch, before)
+}
+
 // ClaimPending reports whether sha was the waiting commit, and then nothing
 // waits any more. Of several callers only one gets true. conn gets the time of
 // the last deploy, for RestorePending.
