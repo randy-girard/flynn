@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -544,12 +545,14 @@ func leftoverNotCovered(leftover, current *ct.Formation, currentRelease *ct.Rele
 	return ""
 }
 
+// hasVolumes tells whether r keeps data. A volume that is deleted with its job
+// is scratch space.
 func hasVolumes(r *ct.Release) bool {
 	if r == nil {
 		return false
 	}
 	for _, p := range r.Processes {
-		if len(p.Volumes) > 0 || p.DeprecatedData {
+		if p.DeprecatedData || slices.ContainsFunc(p.Volumes, func(v ct.VolumeReq) bool { return !v.DeleteOnStop }) {
 			return true
 		}
 	}

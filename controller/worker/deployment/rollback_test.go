@@ -627,23 +627,23 @@ func TestZeroFailedFormationsKeepsALeftoverWhileTheNewJobsAreNotUp(t *testing.T)
 }
 
 // Sirenia (system Postgres, plugin datastores) and any release with volumes
-// hold data: the repair never scales them, whatever the counts.
+// hold data: the repair never scales them, whatever the counts. A volume that
+// goes with its job (a plugin API's /tmp) holds none.
 func TestZeroFailedFormationsSkipsSireniaAndVolumeApps(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		strategy string
-		volumes  bool
+		volumes  []ct.VolumeReq
+		want     int
 	}{
-		{"sirenia", "sirenia", false},
-		{"volumes", "all-at-once", true},
+		{"sirenia", "sirenia", nil, 3},
+		{"volumes", "all-at-once", []ct.VolumeReq{{Path: "/tmp", DeleteOnStop: true}, {Path: "/data"}}, 3},
+		{"scratch volume", "all-at-once", []ct.VolumeReq{{Path: "/tmp", DeleteOnStop: true}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeFormationCluster("devnode1")
 			for _, id := range []string{"left", "cur"} {
-				pt := ct.ProcessType{}
-				if tc.volumes {
-					pt.Volumes = []ct.VolumeReq{{Path: "/data"}}
-				}
+				pt := ct.ProcessType{Volumes: tc.volumes}
 				f.releases[id] = &ct.Release{ID: id, Processes: map[string]ct.ProcessType{"postgres": pt}}
 			}
 			f.formations["left"] = &ct.Formation{AppID: "pg", ReleaseID: "left", Processes: map[string]int{"postgres": 3}}
@@ -652,8 +652,8 @@ func TestZeroFailedFormationsSkipsSireniaAndVolumeApps(t *testing.T) {
 			f.deployments = []*ct.Deployment{dep, {ID: "d-failed", AppID: "pg", OldReleaseID: "x", NewReleaseID: "left", Status: "failed"}}
 			c := &context{client: f, logger: log15.New()}
 			c.zeroFailedDeploymentFormations(log15.New(), dep)
-			if n := f.formations["left"].Processes["postgres"]; n != 3 {
-				t.Fatalf("datastore leftover postgres=%d, want 3: the repair must not touch data formations", n)
+			if n := f.formations["left"].Processes["postgres"]; n != tc.want {
+				t.Fatalf("leftover postgres=%d, want %d", n, tc.want)
 			}
 		})
 	}
