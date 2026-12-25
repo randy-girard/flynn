@@ -482,6 +482,7 @@ POST /tenant-backups/x-resource-id/begin: allow=cluster-key,cluster-admin-jwt
 POST /tenant-backups/x-resource-id/fail: allow=cluster-key,cluster-admin-jwt
 POST /tenant-backups/x-resource-id/finish: allow=cluster-key,cluster-admin-jwt
 POST /tenant-backups/x-resource-id/heartbeat: allow=cluster-key,cluster-admin-jwt
+POST /tenant-backups/x-resource-id/restore/x-step: allow=cluster-key,cluster-admin-jwt
 POST /tokens: allow=cluster-key,cluster-admin-jwt,user,user-app-admin
 POST /users/x-users-id/bootstrap-token: allow=cluster-key,cluster-admin-jwt
 POST /users: allow=cluster-key,cluster-admin-jwt
