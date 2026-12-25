@@ -81,17 +81,14 @@ func (p PolicyFuncs) IgnoreName(name string) bool {
 	return p.Ignore != nil && p.Ignore(name)
 }
 
-// catalogPolicy is the widest name rule of any engine: each engine's Policy
-// may allow less, never more.
-var catalogPolicy = IdentPolicy{Hyphen: true, Reserved: []string{"postgres", "template0", "template1"}}
-
 // ValidCatalogName is the controller's rule for the name of a database in the
-// backup catalog. The name is also a segment of the backup's object key.
+// backup catalog. The name is also a segment of the backup's object key. A
+// name an engine reserves is for that engine's Policy to refuse.
 func ValidCatalogName(name string) error {
 	if len(name) > 128 {
 		return fmt.Errorf("database name is longer than 128 characters")
 	}
-	return catalogPolicy.ValidName(name)
+	return IdentPolicy{Hyphen: true}.ValidName(name)
 }
 
 // IdentPolicy accepts identifiers: ASCII letters, digits and underscores
@@ -393,7 +390,7 @@ func FilterNames(p Policy, names []string) ([]string, []string) {
 		if p != nil && p.IgnoreName(n) {
 			continue
 		}
-		if p == nil || p.ValidName(n) != nil {
+		if p == nil || p.ValidName(n) != nil || ValidCatalogName(n) != nil {
 			if !seen[n] {
 				seen[n] = true
 				skipped = append(skipped, n)
