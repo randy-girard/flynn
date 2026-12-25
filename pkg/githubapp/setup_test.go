@@ -64,6 +64,11 @@ func TestGitHubClientInstallationsReposAndChecks(t *testing.T) {
 			"check_runs": []map[string]string{{"status": "completed", "conclusion": "success"}},
 		})
 	})
+	mux.HandleFunc("/repos/acme/app/commits/abc123/check-suites", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"check_suites": []map[string]interface{}{{"status": "completed", "latest_check_runs_count": 1}},
+		})
+	})
 	mux.HandleFunc("/repos/acme/app/commits/abc123/status", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"state":    "success",

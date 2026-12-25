@@ -53,6 +53,11 @@ func EvaluateChecks(runs []CheckRun, statuses []CommitStatus, combinedState stri
 			}
 		}
 	}
+	// GitHub also reports "pending" for a commit that has no statuses at all,
+	// which says nothing: a repo that uses only Actions never has one.
+	if combinedState == "pending" && len(statuses) == 0 {
+		combinedState = ""
+	}
 	if combinedState == "pending" {
 		return CheckPending
 	}

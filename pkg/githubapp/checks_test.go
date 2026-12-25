@@ -19,7 +19,11 @@ func TestEvaluateChecks(t *testing.T) {
 		{"empty suite completed", nil, nil, "", true, CheckPassed},
 		{"neutral check counts as pass", []CheckRun{{Status: "completed", Conclusion: "neutral"}}, nil, "success", false, CheckPassed},
 		{"cancelled is fail", []CheckRun{{Status: "completed", Conclusion: "cancelled"}}, nil, "", false, CheckFailed},
-		{"combined pending", []CheckRun{{Status: "completed", Conclusion: "success"}}, nil, "pending", false, CheckPending},
+		// GitHub's combined status is "pending" for a commit without any legacy
+		// status, which is every commit of a repo that uses only Actions.
+		{"actions only", []CheckRun{{Status: "completed", Conclusion: "success"}}, nil, "pending", false, CheckPassed},
+		{"combined pending", []CheckRun{{Status: "completed", Conclusion: "success"}}, []CommitStatus{{State: "success"}}, "pending", false, CheckPending},
+		{"no checks yet", nil, nil, "pending", false, CheckPending},
 	}
 	for _, tc := range cases {
 		got := EvaluateChecks(tc.runs, tc.status, tc.combined, tc.emptyOK)

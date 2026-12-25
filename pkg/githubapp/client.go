@@ -65,13 +65,58 @@ func NewClient(api string, appID int64, jwtFn func() (string, error), httpClient
 }
 
 func (c *Client) do(method, path, token, accept string, body io.Reader) ([]byte, int, error) {
+	raw, code, _, err := c.request(method, path, token, accept, body)
+	return raw, code, err
+}
+
+// maxPages bounds list: 100 pages of 100 items.
+const maxPages = 100
+
+// list GETs path and every page after it and calls add with each body.
+func (c *Client) list(path, token, what string, add func(raw []byte) error) error {
+	for n := 0; path != ""; n++ {
+		if n == maxPages {
+			return fmt.Errorf("%s: more than %d pages", what, maxPages)
+		}
+		raw, code, header, err := c.request(http.MethodGet, path, token, "", nil)
+		if err != nil {
+			return err
+		}
+		if code != http.StatusOK {
+			return fmt.Errorf("%s: HTTP %d", what, code)
+		}
+		if err := add(raw); err != nil {
+			return fmt.Errorf("decode %s: %w", what, err)
+		}
+		path = nextPage(header.Get("Link"))
+		// The token goes along, so never follow a link to another host.
+		if path != "" && !strings.HasPrefix(path, c.API+"/") {
+			return fmt.Errorf("%s: the next page is not on %s", what, c.API)
+		}
+	}
+	return nil
+}
+
+// nextPage is the rel="next" URL of a Link header, or empty on the last page.
+func nextPage(link string) string {
+	for _, part := range strings.Split(link, ",") {
+		target, params, ok := strings.Cut(part, ";")
+		if !ok || !strings.Contains(params, `rel="next"`) {
+			continue
+		}
+		return strings.Trim(strings.TrimSpace(target), "<>")
+	}
+	return ""
+}
+
+func (c *Client) request(method, path, token, accept string, body io.Reader) ([]byte, int, http.Header, error) {
 	u := path
 	if !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://") {
 		u = c.API + path
 	}
 	req, err := http.NewRequest(method, u, body)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
 	if accept != "" {
@@ -84,11 +129,14 @@ func (c *Client) do(method, path, token, accept string, body io.Reader) ([]byte,
 	}
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	defer res.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
-	return raw, res.StatusCode, nil
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	return raw, res.StatusCode, res.Header, nil
 }
 
 func (c *Client) appJWT() (string, error) {
@@ -104,22 +152,28 @@ func (c *Client) ListInstallations() ([]Installation, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, code, err := c.do(http.MethodGet, "/app/installations", token, "", nil)
+	var all []Installation
+	err = c.list("/app/installations?per_page=100", token, "list GitHub App installations", func(raw []byte) error {
+		var page []Installation
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return err
+		}
+		all = append(all, page...)
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if code != http.StatusOK {
-		return nil, fmt.Errorf("list GitHub App installations: HTTP %d", code)
-	}
-	var all []Installation
-	if err := json.Unmarshal(raw, &all); err != nil {
-		return nil, fmt.Errorf("decode GitHub installations: %w", err)
 	}
 	return all, nil
 }
 
-// InstallationToken mints a repo-scoped token for an installation.
+// InstallationToken mints a token for every repository of an installation,
+// with all permissions of the App. Keep it in this process; see RepoToken.
 func (c *Client) InstallationToken(installationID int64) (*Token, error) {
+	return c.installationToken(installationID, "{}")
+}
+
+func (c *Client) installationToken(installationID int64, body string) (*Token, error) {
 	if installationID <= 0 {
 		return nil, fmt.Errorf("GitHub installation id is required")
 	}
@@ -128,7 +182,7 @@ func (c *Client) InstallationToken(installationID int64) (*Token, error) {
 		return nil, err
 	}
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", installationID)
-	raw, code, err := c.do(http.MethodPost, path, jwt, "", strings.NewReader("{}"))
+	raw, code, err := c.do(http.MethodPost, path, jwt, "", strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -155,23 +209,18 @@ func (c *Client) ListRepos(installationID int64) ([]Repo, error) {
 		return nil, err
 	}
 	var all []Repo
-	path := "/installation/repositories?per_page=100"
-	for path != "" {
-		raw, code, err := c.do(http.MethodGet, path, tok.Token, "", nil)
-		if err != nil {
-			return nil, err
-		}
-		if code != http.StatusOK {
-			return nil, fmt.Errorf("list GitHub installation repos: HTTP %d", code)
-		}
+	err = c.list("/installation/repositories?per_page=100", tok.Token, "list GitHub installation repos", func(raw []byte) error {
 		var page struct {
 			Repositories []Repo `json:"repositories"`
 		}
 		if err := json.Unmarshal(raw, &page); err != nil {
-			return nil, fmt.Errorf("decode GitHub repos: %w", err)
+			return err
 		}
 		all = append(all, page.Repositories...)
-		break
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return all, nil
 }
@@ -239,32 +288,67 @@ func (c *Client) ChecksForSHA(installationID int64, owner, repo, sha string) (Ch
 	if err != nil {
 		return "", err
 	}
-	return EvaluateChecks(runs, statuses, combined, false), nil
+	state := EvaluateChecks(runs, statuses, combined, false)
+	if state != CheckPassed {
+		return state, nil
+	}
+	// Every run so far passed, but the next job of a workflow gets its run only
+	// when the jobs it needs are done. The workflow's suite is open until then.
+	open, err := c.hasOpenSuite(tok.Token, owner, repo, sha)
+	if err != nil {
+		return "", err
+	}
+	if open {
+		return CheckPending, nil
+	}
+	return CheckPassed, nil
+}
+
+// hasOpenSuite reports whether a check suite that has runs is not completed.
+// GitHub also creates a suite for every app that may write checks. It has no
+// runs and stays queued when the app does not use it, so it does not count.
+func (c *Client) hasOpenSuite(token, owner, repo, sha string) (bool, error) {
+	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-suites?per_page=100", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
+	open := false
+	err := c.list(path, token, fmt.Sprintf("GitHub check-suites %s/%s@%s", owner, repo, sha), func(raw []byte) error {
+		var out struct {
+			CheckSuites []struct {
+				Status string `json:"status"`
+				Runs   int    `json:"latest_check_runs_count"`
+			} `json:"check_suites"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return err
+		}
+		for _, suite := range out.CheckSuites {
+			if suite.Runs > 0 && suite.Status != "completed" {
+				open = true
+			}
+		}
+		return nil
+	})
+	return open, err
 }
 
 func (c *Client) listCheckRuns(token, owner, repo, sha string) ([]CheckRun, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?per_page=100", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
-	raw, code, err := c.do(http.MethodGet, path, token, "application/vnd.github+json", nil)
-	if err != nil {
-		return nil, err
-	}
-	if code != http.StatusOK {
-		return nil, fmt.Errorf("GitHub check-runs %s/%s@%s: HTTP %d", owner, repo, sha, code)
-	}
-	var out struct {
-		CheckRuns []struct {
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-		} `json:"check_runs"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode GitHub check-runs: %w", err)
-	}
-	runs := make([]CheckRun, 0, len(out.CheckRuns))
-	for _, r := range out.CheckRuns {
-		runs = append(runs, CheckRun{Status: r.Status, Conclusion: r.Conclusion})
-	}
-	return runs, nil
+	var runs []CheckRun
+	err := c.list(path, token, fmt.Sprintf("GitHub check-runs %s/%s@%s", owner, repo, sha), func(raw []byte) error {
+		var out struct {
+			CheckRuns []struct {
+				Status     string `json:"status"`
+				Conclusion string `json:"conclusion"`
+			} `json:"check_runs"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return err
+		}
+		for _, r := range out.CheckRuns {
+			runs = append(runs, CheckRun{Status: r.Status, Conclusion: r.Conclusion})
+		}
+		return nil
+	})
+	return runs, err
 }
 
 func (c *Client) listStatuses(token, owner, repo, sha string) (string, []CommitStatus, error) {
