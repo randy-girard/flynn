@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/ioutil"
 	"log"
+	"net/http"
 	"os"
 	"path"
 	"strconv"
@@ -813,20 +814,29 @@ WARN:
 		}
 
 		// delete docker-receive registry files if present
-		cmd := exec.JobUsingHost(state.Hosts[0], artifacts["blobstore"], nil)
-		cmd.Args = []string{"curl", "-fsSL", "-u", ":" + controllerKey, "-X", "DELETE", "http://blobstore.discoverd/docker-receive/"}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
+		blobstoreAddr := "unknown: no blobstore instance was found"
+		if err := func() error {
+			instances, err := discoverd.GetInstances("blobstore", 30*time.Second)
+			if err != nil {
+				return fmt.Errorf("error getting a blobstore instance: %s", err)
+			}
+			blobstoreAddr = instances[0].Addr
+			key := blobstoreRelease.Env["AUTH_KEY"]
+			if key == "" {
+				key = controllerKey
+			}
+			return deleteLegacyDockerReceiveFiles(&http.Client{Timeout: 5 * time.Minute}, blobstoreAddr, key)
+		}(); err != nil {
 			fmt.Fprintf(os.Stderr, `
 WARN:
 WARN: Error deleting legacy docker-receive files:
 WARN:
 WARN: %s
-WARN: %s
 WARN:
-WARN: You will need to delete them manually with 'flynn -a blobstore run curl -u :"$AUTH_KEY" -X DELETE http://blobstore.discoverd/docker-receive/'.
+WARN: You will need to delete them manually, %s
+WARN: (this restore used %s).
 WARN:
-`, out, err)
+`, err, legacyDockerReceiveManualCommand, blobstoreAddr)
 		}
 
 		ch <- &bootstrap.StepInfo{StepMeta: meta, State: "end", Timestamp: time.Now().UTC()}
