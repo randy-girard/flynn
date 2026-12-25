@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -31,6 +32,9 @@ type exportOptions struct {
 	// SkipDatabases exports without the data of attached resources that
 	// the export cannot dump, instead of failing.
 	SkipDatabases bool
+	// SkipAddons exports an app that has plugin add-ons (scheduler),
+	// which the export cannot carry, instead of failing.
+	SkipAddons bool
 }
 
 // exportResourceManifest is resources.json in an app export.
@@ -39,6 +43,11 @@ type exportResourceManifest struct {
 	// DatabasesSkipped names the resources whose data is not in the
 	// archive because the export ran with --skip-databases.
 	DatabasesSkipped []string `json:"databases-skipped,omitempty"`
+	// AddonsSkipped names the plugin add-ons the app had (flynn addons
+	// with backend plugin, such as scheduler) that are not in the archive
+	// because the export ran with --skip-addons. Import does not create
+	// them.
+	AddonsSkipped []string `json:"addons-skipped,omitempty"`
 }
 
 type exportResource struct {
@@ -108,6 +117,14 @@ func planExport(client controller.Client, appName string, release *ct.Release, o
 		if config, err := getMysqlRunConfig(client, appName, release); err == nil {
 			plan.legacyMySQL = config
 		}
+	}
+
+	// A plugin add-on (scheduler and its jobs) is not a controller
+	// resource and the export has no way to carry it, so it gets the same
+	// rule as a database: fail, or leave it out by name (EDGE-83). This
+	// comes first: it needs no catalog and downloads nothing.
+	if err := planExportAddons(client, appName, plan, opts); err != nil {
+		return nil, err
 	}
 
 	resources, err := client.AppResourceList(appName)
@@ -184,6 +201,52 @@ func planExport(client controller.Client, appName string, release *ct.Release, o
 		exportLogf("WARNING: --skip-databases: the export does not include the data of %s (provider %s): %s", r.Name, r.Provider, r.Hint)
 	}
 	return plan, nil
+}
+
+func planExportAddons(client controller.Client, appName string, plan *exportPlan, opts exportOptions) error {
+	addons, err := client.ListPluginAddons(appName)
+	if err != nil {
+		// a controller from before plugin add-ons has none
+		if errors.Is(err, controller.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("error listing the app's plugin add-ons: %s", err)
+	}
+	var names []string
+	for _, a := range addons {
+		if a == nil {
+			continue
+		}
+		name := a.Name
+		if name == "" {
+			name = a.Type
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	if !opts.SkipAddons {
+		return fmt.Errorf("the export cannot include %d plugin add-on(s) of %s: %s.\nAn add-on and what it holds (the scheduler's jobs, for example) are not in an export, and the import does not create them. Note what you need to set up again on the copy (`flynn -a %s addons`), then rerun with --skip-addons to export without them.",
+			len(names), appName, strings.Join(names, ", "), appName)
+	}
+	plan.manifest.AddonsSkipped = names
+	for _, n := range names {
+		exportLogf("WARNING: --skip-addons: the export does not include the plugin add-on %s; an app imported from it will not have it.", n)
+	}
+	return nil
+}
+
+// warnSkippedAddons tells an import which add-ons the source app had that
+// the new app does not.
+func warnSkippedAddons(manifest *exportResourceManifest, appName string) {
+	if manifest == nil {
+		return
+	}
+	for _, n := range manifest.AddonsSkipped {
+		exportLogf("WARNING: the export does not include the plugin add-on %s (left out with --skip-addons); %s does not have it. Add it with `flynn -a %s addons:create %s` and set it up again.", n, appName, appName, n)
+	}
 }
 
 func sameIdentity(resourceEnv, releaseEnv map[string]string, key string) bool {
@@ -346,7 +409,10 @@ func databaseEnvKey(k, v string) bool {
 // keys; an older archive falls back to databaseEnvKey.
 func importDropDatabaseEnv(env map[string]string, manifest *exportResourceManifest) []string {
 	drop := map[string]bool{}
-	if manifest != nil {
+	// A manifest without resources (written only to record skipped
+	// add-ons) says nothing about env keys: an app without resources had
+	// no manifest before, and is treated the same.
+	if manifest != nil && len(manifest.Resources) > 0 {
 		for _, r := range manifest.Resources {
 			for _, k := range r.EnvKeys {
 				drop[k] = true

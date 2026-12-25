@@ -1279,6 +1279,13 @@ and rerun with `--skip-databases`. The export then prints a warning for each
 resource it leaves out and lists them under `databases-skipped` in
 `resources.json`.
 
+A plugin add-on, such as `scheduler` with its jobs, is not a resource and is
+not in an export. An app that has one fails the export with the add-on's
+name. `--skip-addons` exports without it, warns, and lists it under
+`addons-skipped` in `resources.json`; the import warns that the new app does
+not have it, and you add it and set it up again
+(`flynn -a APPNAME addons:create scheduler`).
+
 Slug and image layers are copied by a one-off on the blobstore app, using the
 blobstore release. That job is a system job, so it can resolve
 `blobstore.discoverd`. It authenticates with the release `AUTH_KEY`. The

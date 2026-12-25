@@ -44,10 +44,16 @@ export fails, names each one, and prints the plugin command that backs it up.
 --skip-databases exports without them instead, prints a warning, and lists
 them as databases-skipped in the archive's resources.json.
 
+Plugin add-ons (flynn addons, such as scheduler and its jobs) cannot be put
+in the file either: the export fails and names them. --skip-addons exports
+without them, prints a warning, and lists them as addons-skipped in
+resources.json; the import warns that the new app does not have them.
+
 Options:
 	-f, --file=<file>   name of file to export to (defaults to stdout)
 	-q, --quiet         don't print progress
 	--skip-databases    export without the data of resources the export cannot dump
+	--skip-addons       export without the app's plugin add-ons (scheduler)
 `)
 
 	register("apps:import", runImport, `
@@ -87,7 +93,7 @@ func runExport(args *docopt.Args, client controller.Client) error {
 		bar = b
 	}
 
-	opts := exportOptions{SkipDatabases: args.Bool["--skip-databases"]}
+	opts := exportOptions{SkipDatabases: args.Bool["--skip-databases"], SkipAddons: args.Bool["--skip-addons"]}
 
 	// The export holds the release env and database dumps, so a file is
 	// written owner-only and only replaces path once it is complete.
@@ -150,7 +156,7 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 	if err := tw.WriteJSON("release.json", release); err != nil {
 		return fmt.Errorf("error exporting release: %s", err)
 	}
-	if len(plan.manifest.Resources) > 0 {
+	if len(plan.manifest.Resources) > 0 || len(plan.manifest.AddonsSkipped) > 0 {
 		if err := tw.WriteJSON(exportManifestEntry, &plan.manifest); err != nil {
 			return fmt.Errorf("error exporting resources: %s", err)
 		}
@@ -584,6 +590,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			exportLogf("WARNING: not copying %s's database connection env to %s: %s. The copy does not use the source app's databases; pass --keep-database-env to share them.", oldName, app.Name, strings.Join(dropped, ", "))
 		}
 	}
+	warnSkippedAddons(manifest, app.Name)
 	if manifest != nil {
 		for _, r := range manifest.Resources {
 			if r.Skipped {
