@@ -849,6 +849,10 @@ framing).
   kafka, clickhouse, redis and mysql. An engine supplies a `Policy` (which names may be an
   object key segment: `IdentPolicy` with its reserved names) and a
   `DumpClient` (list, dump and restore one segment); the rest is shared.
+  - A `Policy` may allow no more than `ValidCatalogName`, the controller's
+    rule for the catalog: letters, digits, `_` and `-`, not starting with a
+    digit or `-`, at most 128 characters. `tenantbackuptest.Status` applies
+    it too, so a plugin test finds a name that the controller would refuse.
   - `RunBackup` takes the catalog lock (`POST /tenant-backups/:id/begin`,
     heartbeat every 30s, stale after 2 minutes), runs the optional `Prepare`
     step under the lock (so its failure is a recorded failed attempt with

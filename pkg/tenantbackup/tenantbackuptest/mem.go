@@ -119,6 +119,16 @@ func (m *Status) Finish(resourceID, timestamp, state, errMsg string, databases [
 	if !ok || cur.AttemptState != "running" || cur.AttemptTimestamp != timestamp {
 		return tenantbackup.ErrLock
 	}
+	if state == "succeeded" {
+		if len(databases) == 0 {
+			return errors.New("a successful backup names at least one database")
+		}
+		for _, name := range databases {
+			if err := tenantbackup.ValidCatalogName(name); err != nil {
+				return err
+			}
+		}
+	}
 	cur.AttemptState = state
 	cur.AttemptFinishedAt = now
 	cur.AttemptError = errMsg

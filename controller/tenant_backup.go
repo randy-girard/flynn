@@ -10,6 +10,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
 	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/tenantbackup"
 	"golang.org/x/net/context"
 )
 
@@ -34,23 +35,8 @@ func validBackupTimestamp(s string) error {
 }
 
 func validBackupDatabase(name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 128 {
-		return ct.ValidationError{Field: "database", Message: "database name is required"}
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' {
-			continue
-		}
-		return ct.ValidationError{Field: "database", Message: "database name must be letters, digits, and underscores"}
-	}
-	if name[0] >= '0' && name[0] <= '9' {
-		return ct.ValidationError{Field: "database", Message: "database name cannot start with a digit"}
-	}
-	switch strings.ToLower(name) {
-	case "postgres", "template0", "template1":
-		return ct.ValidationError{Field: "database", Message: name + " is a reserved database name"}
+	if err := tenantbackup.ValidCatalogName(name); err != nil {
+		return ct.ValidationError{Field: "database", Message: err.Error()}
 	}
 	return nil
 }

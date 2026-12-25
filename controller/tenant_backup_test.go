@@ -129,3 +129,35 @@ func (s *S) backupJSON(c *C, method, path, body string) backupResponse {
 	c.Assert(err, IsNil)
 	return backupResponse{Code: res.StatusCode, Body: raw}
 }
+
+// Every clickhouse resource's own database is d_<app>, and app names contain
+// hyphens. The catalog refused it, so no clickhouse backup ever finished.
+func (s *S) TestTenantBackupCatalogDatabaseNames(c *C) {
+	providerID := "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	resourceID := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	c.Assert(s.hc.db.Exec(`INSERT INTO providers (provider_id, name, url) VALUES ($1, $2, $3)`,
+		providerID, "tenant-backup-names", "http://tenant-backup-names.example"), IsNil)
+	defer func() {
+		_ = s.hc.db.Exec(`DELETE FROM resources WHERE provider_id = $1`, providerID)
+		_ = s.hc.db.Exec(`DELETE FROM providers WHERE provider_id = $1`, providerID)
+	}()
+	c.Assert(s.hc.db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env) VALUES ($1, $2, 'ext-names', '{}')`,
+		resourceID, providerID), IsNil)
+	begin := func(ts string) {
+		res := s.backupJSON(c, http.MethodPost, "/tenant-backups/"+resourceID+"/begin", `{"timestamp":"`+ts+`"}`)
+		c.Assert(res.Code, Equals, 200)
+	}
+	finish := func(ts, name string) int {
+		return s.backupJSON(c, http.MethodPost, "/tenant-backups/"+resourceID+"/finish", `{"state":"succeeded","timestamp":"`+ts+`","databases":["`+name+`"]}`).Code
+	}
+	begin("20261225T160000Z")
+	for _, name := range []string{"", "-shop", "1shop", "a.b", "a/b", "..", "postgres", "Template1", strings.Repeat("a", 129)} {
+		c.Check(finish("20261225T160000Z", name), Equals, 400, Commentf("%q", name))
+	}
+	c.Assert(finish("20261225T160000Z", "d_clickhouse-cliff-75455"), Equals, 200)
+	listed := s.backupJSON(c, http.MethodGet, "/tenant-backups/"+resourceID+"/dumps", "")
+	var dumps []ct.TenantBackupDump
+	c.Assert(json.Unmarshal(listed.Body, &dumps), IsNil)
+	c.Assert(dumps, HasLen, 1)
+	c.Assert(dumps[0].Databases, DeepEquals, []string{"d_clickhouse-cliff-75455"})
+}
