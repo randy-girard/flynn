@@ -813,30 +813,49 @@ WARN:
 `, err)
 		}
 
-		// delete docker-receive registry files if present
-		blobstoreAddr := "unknown: no blobstore instance was found"
+		// Delete docker-receive registry files if present, unless an
+		// artifact still names them: releases that came through the
+		// docker migration pull their image from that prefix.
+		var blobstoreAddrs []string
 		if err := func() error {
+			artifactList, err := client.ArtifactList()
+			if err != nil {
+				return fmt.Errorf("not deleting them: could not check whether an artifact still uses them: %s", err)
+			}
+			if inUse := dockerReceiveArtifacts(artifactList); len(inUse) > 0 {
+				return errDockerReceiveInUse{inUse}
+			}
 			instances, err := discoverd.GetInstances("blobstore", 30*time.Second)
 			if err != nil {
 				return fmt.Errorf("error getting a blobstore instance: %s", err)
 			}
-			blobstoreAddr = instances[0].Addr
-			key := blobstoreRelease.Env["AUTH_KEY"]
-			if key == "" {
-				key = controllerKey
+			for _, inst := range instances {
+				blobstoreAddrs = append(blobstoreAddrs, inst.Addr)
 			}
-			return deleteLegacyDockerReceiveFiles(&http.Client{Timeout: 5 * time.Minute}, blobstoreAddr, key)
+			key := firstKey(blobstoreRelease.Env["AUTH_KEY"], blobstoreRelease.Env["CONTROLLER_KEY"], controllerKey)
+			return deleteLegacyDockerReceiveFiles(&http.Client{Timeout: 5 * time.Minute}, blobstoreAddrs, key)
 		}(); err != nil {
-			fmt.Fprintf(os.Stderr, `
+			if inUse, ok := err.(errDockerReceiveInUse); ok {
+				fmt.Fprintf(os.Stderr, `
+WARN:
+WARN: Not deleting the legacy docker-receive files in the blobstore:
+WARN: %s
+WARN: Releases that use those artifacts pull their image from
+WARN: /docker-receive/ in the blobstore. Leave the files in place.
+WARN:
+`, inUse)
+			} else {
+				fmt.Fprintf(os.Stderr, `
 WARN:
 WARN: Error deleting legacy docker-receive files:
 WARN:
 WARN: %s
 WARN:
-WARN: You will need to delete them manually, %s
-WARN: (this restore used %s).
+WARN: No artifact names them. You can delete them manually, %s
+WARN: (blobstore addresses seen by this restore: %s).
 WARN:
-`, err, legacyDockerReceiveManualCommand, blobstoreAddr)
+`, err, legacyDockerReceiveManualCommand, strings.Join(blobstoreAddrs, ", "))
+			}
 		}
 
 		ch <- &bootstrap.StepInfo{StepMeta: meta, State: "end", Timestamp: time.Now().UTC()}
