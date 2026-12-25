@@ -20,7 +20,9 @@ When discoverd is down, fix probes this host's flynn-host HTTP API on :1113
 (multi-host, or the daemon bound a different address).
 
 Options:
-    -n, --min-hosts=<n>  minimum expected number of hosts (default: discovered count, or 1)
+    -n, --min-hosts=<n>  minimum expected number of hosts (default: the number
+                         discoverd lists; required with --yes or without a
+                         terminal when discoverd does not list the hosts)
     --peer-ips=<iplist>  host IPs if discoverd is down and local :1113 is not enough
     -y, --yes            non-interactive; do not prompt for confirmation
 `)

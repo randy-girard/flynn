@@ -2,6 +2,7 @@ package fixer
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -93,12 +94,76 @@ func FixMinHosts(flag string, detected int) (int, error) {
 	return 1, nil
 }
 
-func (f *ClusterFixer) resolveFixOptions(args *docopt.Args, detected int) (int, string, error) {
+// Run asks discoverd for the host list up to hostListAttempts times,
+// hostListDelay apart, and stops asking once hostListBudget has passed: the
+// discoverd client already retries for about 10s inside one call, so a
+// discoverd that is down costs one call, and the extra attempts are for
+// errors that come back at once.
+var (
+	hostListAttempts = 3
+	hostListDelay    = time.Second
+	hostListBudget   = 5 * time.Second
+)
+
+var errNoHostsListed = errors.New("discoverd listed no hosts")
+
+// listHosts calls list until it answers with at least one host. An empty
+// list is a failed list (fix runs on a host, so discoverd has not settled),
+// as in updaterdeploy.ListHostsWithRetry. When no attempt answers, the last
+// error is returned; the caller must not read that as "no hosts".
+func listHosts(list func() ([]*cluster.Host, error), l log15.Logger) ([]*cluster.Host, error) {
+	start := time.Now()
+	var err error
+	for attempt := 1; attempt <= hostListAttempts; attempt++ {
+		var hosts []*cluster.Host
+		hosts, err = list()
+		if err == nil && len(hosts) > 0 {
+			return hosts, nil
+		}
+		if err == nil {
+			err = errNoHostsListed
+		}
+		if attempt == hostListAttempts || time.Since(start) >= hostListBudget {
+			break
+		}
+		if l != nil {
+			l.Warn("error listing hosts from discoverd, retrying", "attempt", attempt, "err", shortCause(err))
+		}
+		time.Sleep(hostListDelay)
+	}
+	return nil, err
+}
+
+// shortCause is the end of an error's text. The discoverd client joins the
+// error of every retry into one string of several kilobytes; the last one
+// is enough to say what is wrong.
+func shortCause(err error) string {
+	const max = 200
+	msg := strings.TrimSpace(err.Error())
+	if len(msg) <= max {
+		return msg
+	}
+	msg = msg[len(msg)-max:]
+	if i := strings.IndexAny(msg, " ,;"); i >= 0 && i < max/2 {
+		msg = msg[i+1:]
+	}
+	return "... " + strings.TrimSpace(msg)
+}
+
+// resolveFixOptions returns the expected host count and the peer IPs.
+// detected is the number of hosts discoverd listed. listErr is set when the
+// list failed: there is then no count to take a default from, so the count
+// must come from --min-hosts or from the operator at the prompt.
+func (f *ClusterFixer) resolveFixOptions(args *docopt.Args, detected int, listErr error) (int, string, error) {
 	yes := args.Bool["--yes"]
 	peer := args.String["--peer-ips"]
 	minStr := args.String["--min-hosts"]
 	if minStr == "" {
 		minStr = args.String["-n"]
+	}
+	needCount := listErr != nil && strings.TrimSpace(minStr) == ""
+	if needCount && (yes || !f.isInteractive()) {
+		return 0, "", fmt.Errorf("pass --min-hosts N (1 on a single-node cluster), and --peer-ips if the other hosts are then not found: discoverd did not list the hosts, so there is no host count to default to (%s)", shortCause(listErr))
 	}
 	minHosts, err := FixMinHosts(minStr, detected)
 	if err != nil {
@@ -106,6 +171,10 @@ func (f *ClusterFixer) resolveFixOptions(args *docopt.Args, detected int) (int, 
 	}
 	if yes || !f.isInteractive() {
 		return minHosts, peer, nil
+	}
+	if needCount {
+		fmt.Fprintf(f.stdout(), "Could not list hosts from discoverd: %s\n", shortCause(listErr))
+		minHosts = 0
 	}
 	minHosts, peer, err = f.promptFixOptions(minHosts, peer, detected)
 	if err != nil {
@@ -126,18 +195,35 @@ func (f *ClusterFixer) promptFixOptions(minHosts int, peer string, detected int)
 	if detected > 0 {
 		hint = fmt.Sprintf("%d (discovered %d)", minHosts, detected)
 	}
-	line, err := f.readLine(fmt.Sprintf("Minimum expected hosts [%s]", hint))
-	if err != nil {
-		return 0, "", err
-	}
-	if strings.TrimSpace(line) != "" {
-		n, err := FixMinHosts(line, detected)
+	if minHosts < 1 {
+		// No default: the host list failed and no flag gave a count. Ask
+		// until a count is typed; only the end of the input gives up.
+		for {
+			fmt.Fprint(f.stdout(), "Minimum expected hosts [no default]: ")
+			line, rerr := f.reader().ReadString('\n')
+			if n, perr := strconv.Atoi(strings.TrimSpace(line)); perr == nil && n >= 1 {
+				minHosts = n
+				break
+			}
+			if rerr != nil {
+				return 0, "", fmt.Errorf("a host count is required (discoverd did not list the hosts): type one at the prompt or pass --min-hosts N")
+			}
+			fmt.Fprintln(f.stdout(), "Please type the number of hosts in the cluster (1 or more).")
+		}
+	} else {
+		line, err := f.readLine(fmt.Sprintf("Minimum expected hosts [%s]", hint))
 		if err != nil {
 			return 0, "", err
 		}
-		minHosts = n
+		if strings.TrimSpace(line) != "" {
+			n, err := FixMinHosts(line, detected)
+			if err != nil {
+				return 0, "", err
+			}
+			minHosts = n
+		}
 	}
-	line, err = f.readLine(fmt.Sprintf("Peer IPs if discoverd is down [%s]", emptyDefault(peer, "probe this host")))
+	line, err := f.readLine(fmt.Sprintf("Peer IPs if discoverd is down [%s]", emptyDefault(peer, "probe this host")))
 	if err != nil {
 		return 0, "", err
 	}
@@ -188,27 +274,43 @@ func (f *ClusterFixer) confirm(msg string) bool {
 	}
 }
 
+// resolveHosts sets f.hosts and returns the expected host count. list asks
+// discoverd. A list that failed is not a count of 0 (CORE-47-F1): the count
+// then comes from --min-hosts or the prompt, and the hosts from their HTTP
+// API.
+func (f *ClusterFixer) resolveHosts(args *docopt.Args, list func() ([]*cluster.Host, error)) (int, error) {
+	hosts, listErr := listHosts(list, f.l)
+	minHosts, peerIPs, err := f.resolveFixOptions(args, len(hosts), listErr)
+	if err != nil {
+		return 0, err
+	}
+	if listErr != nil && !args.Bool["--yes"] && f.isInteractive() {
+		// The operator has been at the prompt since the list failed;
+		// discoverd may be back.
+		if again, err := list(); err == nil && len(again) > 0 {
+			hosts, listErr = again, nil
+		}
+	}
+	f.hosts = hosts
+	if listErr != nil {
+		if f.l != nil {
+			f.l.Error("unable to list hosts from discoverd, falling back to host HTTP API", "error", shortCause(listErr))
+		}
+		if f.hosts, err = f.hostsWhenDiscoverdDown(minHosts, peerIPs); err != nil {
+			return 0, err
+		}
+	}
+	return minHosts, nil
+}
+
 func (f *ClusterFixer) Run(args *docopt.Args, c *cluster.Client) error {
 	f.c = c
 	f.l = log15.New()
 	var err error
 
-	detected := 0
-	if hosts, herr := c.Hosts(); herr == nil {
-		detected = len(hosts)
-	}
-	minHosts, peerIPs, err := f.resolveFixOptions(args, detected)
+	minHosts, err := f.resolveHosts(args, c.Hosts)
 	if err != nil {
 		return err
-	}
-
-	f.hosts, err = c.Hosts()
-	if err != nil {
-		f.l.Error("unable to list hosts from discoverd, falling back to host HTTP API", "error", err)
-		f.hosts, err = f.hostsWhenDiscoverdDown(minHosts, peerIPs)
-		if err != nil {
-			return err
-		}
 	}
 	// check expected number of hosts
 	if len(f.hosts) < minHosts {
