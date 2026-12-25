@@ -161,3 +161,49 @@ func (s *S) TestTenantBackupCatalogDatabaseNames(c *C) {
 	c.Assert(dumps, HasLen, 1)
 	c.Assert(dumps[0].Databases, DeepEquals, []string{"d_clickhouse-cliff-75455"})
 }
+
+// NEW-108: a restore holds a lock that excludes backups and other restores.
+// It never touches the record of the last attempt.
+func (s *S) TestTenantBackupRestoreLock(c *C) {
+	providerID := "ffffffff-ffff-4fff-8fff-ffffffffffff"
+	resourceID := "abababab-abab-4bab-8bab-abababababab"
+	c.Assert(s.hc.db.Exec(`INSERT INTO providers (provider_id, name, url) VALUES ($1, $2, $3)`,
+		providerID, "tenant-backup-restore", "http://tenant-backup-restore.example"), IsNil)
+	defer func() {
+		_ = s.hc.db.Exec(`DELETE FROM resources WHERE provider_id = $1`, providerID)
+		_ = s.hc.db.Exec(`DELETE FROM providers WHERE provider_id = $1`, providerID)
+	}()
+	c.Assert(s.hc.db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env) VALUES ($1, $2, 'ext-restore', '{}')`,
+		resourceID, providerID), IsNil)
+	base := "/tenant-backups/" + resourceID
+	post := func(path, body string) int { return s.backupJSON(c, http.MethodPost, base+path, body).Code }
+	status := func() ct.TenantBackup {
+		var st ct.TenantBackup
+		c.Assert(json.Unmarshal(s.backupJSON(c, http.MethodGet, base, "").Body, &st), IsNil)
+		return st
+	}
+
+	c.Assert(post("/restore/begin", `{"token":"t1"}`), Equals, 404) // nothing was ever backed up
+	c.Assert(post("/begin", `{"timestamp":"20261225T160000Z"}`), Equals, 200)
+	c.Assert(post("/restore/begin", `{"token":"t1"}`), Equals, http.StatusConflict)
+	c.Assert(post("/finish", `{"state":"failed","error":"dump failed","timestamp":"20261225T160000Z"}`), Equals, 200)
+	before := status()
+
+	c.Assert(post("/restore/begin", `{"token":""}`), Equals, 400)
+	c.Assert(post("/restore/begin", `{"token":"t1"}`), Equals, 200)
+	c.Assert(post("/restore/begin", `{"token":"t2"}`), Equals, http.StatusConflict)
+	c.Assert(post("/begin", `{"timestamp":"20261225T170000Z"}`), Equals, http.StatusConflict)
+	c.Assert(post("/restore/heartbeat", `{"token":"t2"}`), Equals, http.StatusConflict)
+	c.Assert(post("/restore/heartbeat", `{"token":"t1"}`), Equals, 200)
+	c.Assert(status().RestoreHeartbeatAt, NotNil)
+	c.Assert(post("/restore/end", `{"token":"t2"}`), Equals, 200) // not the holder: no effect
+	c.Assert(status().RestoreHeartbeatAt, NotNil)
+	c.Assert(post("/restore/end", `{"token":"t1"}`), Equals, 200)
+	c.Assert(status(), DeepEquals, before)
+
+	// A restore whose plugin died loses the lock after two minutes.
+	c.Assert(post("/restore/begin", `{"token":"t3"}`), Equals, 200)
+	c.Assert(s.hc.db.Exec(`UPDATE tenant_backup_status SET restore_heartbeat_at = now() - interval '3 minutes' WHERE resource_id = $1`, resourceID), IsNil)
+	c.Assert(post("/begin", `{"timestamp":"20261225T180000Z"}`), Equals, 200)
+	c.Assert(post("/restore/heartbeat", `{"token":"t3"}`), Equals, http.StatusConflict)
+}

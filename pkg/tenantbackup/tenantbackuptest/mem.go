@@ -74,22 +74,25 @@ func (b *Blobs) Keys() []string {
 
 // Status is an in-memory StatusStore with the controller's lock rules.
 type Status struct {
-	mu    sync.Mutex
-	rows  map[string]tenantbackup.Status
-	dumps map[string][]tenantbackup.Dump
+	mu       sync.Mutex
+	rows     map[string]tenantbackup.Status
+	dumps    map[string][]tenantbackup.Dump
+	restores map[string]string // resource -> token of the restore lock
 }
 
 func NewStatus() *Status {
-	return &Status{rows: map[string]tenantbackup.Status{}, dumps: map[string][]tenantbackup.Dump{}}
+	return &Status{rows: map[string]tenantbackup.Status{}, dumps: map[string][]tenantbackup.Dump{}, restores: map[string]string{}}
 }
 
 func (m *Status) Begin(resourceID, timestamp string, now time.Time) (tenantbackup.Status, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur := m.rows[resourceID]
-	if tenantbackup.RunningFresh(cur, now) {
+	if tenantbackup.RunningFresh(cur, now) || tenantbackup.RestoringFresh(cur, now) {
 		return cur, false, nil
 	}
+	delete(m.restores, resourceID)
+	cur.RestoreHeartbeatAt = time.Time{}
 	cur.ResourceID = resourceID
 	cur.AttemptState = "running"
 	cur.AttemptTimestamp = timestamp
@@ -98,6 +101,45 @@ func (m *Status) Begin(resourceID, timestamp string, now time.Time) (tenantbacku
 	cur.AttemptError = ""
 	m.rows[resourceID] = cur
 	return cur, true, nil
+}
+
+func (m *Status) BeginRestore(resourceID, token string, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.rows[resourceID]
+	if tenantbackup.RunningFresh(cur, now) || tenantbackup.RestoringFresh(cur, now) {
+		return false, nil
+	}
+	if _, ok := m.rows[resourceID]; ok {
+		cur.RestoreHeartbeatAt = now
+		m.rows[resourceID] = cur
+		m.restores[resourceID] = token
+	}
+	return true, nil
+}
+
+func (m *Status) HeartbeatRestore(resourceID, token string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.restores[resourceID] != token {
+		return tenantbackup.ErrLock
+	}
+	cur := m.rows[resourceID]
+	cur.RestoreHeartbeatAt = now
+	m.rows[resourceID] = cur
+	return nil
+}
+
+func (m *Status) EndRestore(resourceID, token string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.restores[resourceID] == token {
+		delete(m.restores, resourceID)
+		cur := m.rows[resourceID]
+		cur.RestoreHeartbeatAt = time.Time{}
+		m.rows[resourceID] = cur
+	}
+	return nil
 }
 
 func (m *Status) Heartbeat(resourceID, timestamp string, now time.Time) error {

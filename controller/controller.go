@@ -744,6 +744,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.POST("/tenant-backups/:resource_id/heartbeat", authz.ClusterOnly(), httphelper.WrapHandler(api.HeartbeatTenantBackup))
 	rt.POST("/tenant-backups/:resource_id/finish", authz.ClusterOnly(), httphelper.WrapHandler(api.FinishTenantBackup))
 	rt.POST("/tenant-backups/:resource_id/fail", authz.ClusterOnly(), httphelper.WrapHandler(api.FailTenantBackup))
+	rt.POST("/tenant-backups/:resource_id/restore/:step", authz.ClusterOnly(), httphelper.WrapHandler(api.TenantRestoreLock))
 	rt.GET("/tenant-backups/:resource_id/dumps", authz.ClusterOnly(), httphelper.WrapHandler(api.ListTenantBackupDumps))
 	rt.DELETE("/tenant-backups/:resource_id/dumps/:timestamp", authz.ClusterOnly(), httphelper.WrapHandler(api.DeleteTenantBackupDump))
 	// A user session could squat an address and receive the grants made

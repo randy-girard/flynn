@@ -1,9 +1,9 @@
 // Package tenantbackup is the scheduled tenant backup core the datastore
 // plugins (postgres, mongodb, kafka, clickhouse) used to copy into their own
-// repos (REF-BACKUP), and redis and mysql use too (NEW-106): the daily schedule with its per-resource phase and
-// failure backoff, the per-host admission cap, the blobstore object keys,
-// RunBackup/RunRestore over the controller catalog (/tenant-backups) and
-// retention. What differs between engines is the Policy (which names are
+// repos (REF-BACKUP), and redis and mysql use too (NEW-106): the daily
+// schedule with its per-resource phase and failure backoff, the per-host
+// admission cap, the blobstore object keys, RunBackup/RunRestore over the
+// controller catalog (/tenant-backups) and retention. What differs between engines is the Policy (which names are
 // backup segments) and the DumpClient (how one segment is dumped and
 // restored). Plugins pin Flynn and import it; pkg/plugincheck fails a
 // plugin's unit tests when a copy comes back.
@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/randy-girard/flynn/pkg/random"
 )
 
 const (
@@ -44,7 +46,7 @@ const (
 )
 
 var (
-	ErrBusy      = errors.New("a backup is already running for this database")
+	ErrBusy      = errors.New("a backup or restore is already running for this database")
 	ErrBackend   = errors.New("backups are unavailable while the cluster blobstore is not object storage; an administrator has to configure object storage")
 	ErrNotListed = errors.New("that timestamp is not a backup of this database")
 	ErrFollower  = errors.New("backups run on the primary")
@@ -177,6 +179,8 @@ type Status struct {
 	HeartbeatAt          time.Time `json:"heartbeat_at,omitempty"`
 	LastSuccessAt        time.Time `json:"last_success_at,omitempty"`
 	LastSuccessTimestamp string    `json:"last_success_timestamp,omitempty"`
+	// RestoreHeartbeatAt is set while a restore holds the lock.
+	RestoreHeartbeatAt time.Time `json:"restore_heartbeat_at,omitempty"`
 }
 
 // Dump is one catalogued timestamp, with the segments (databases) in it.
@@ -210,6 +214,12 @@ type StatusStore interface {
 	Get(resourceID string) (Status, error)
 	ListDumps(resourceID string) ([]Dump, error)
 	DeleteDump(resourceID, timestamp string) error
+	// BeginRestore takes the restore lock for token, unless a running
+	// backup or another restore holds the resource. It leaves the record
+	// of the last attempt alone.
+	BeginRestore(resourceID, token string, now time.Time) (bool, error)
+	HeartbeatRestore(resourceID, token string, now time.Time) error
+	EndRestore(resourceID, token string) error
 }
 
 // DumpClient dumps and restores one segment. Implementations must not put a
@@ -620,6 +630,11 @@ func RunningFresh(st Status, now time.Time) bool {
 	return now.UTC().Sub(st.HeartbeatAt.UTC()) <= RunningStale
 }
 
+// RestoringFresh reports whether a restore still holds the lock.
+func RestoringFresh(st Status, now time.Time) bool {
+	return !st.RestoreHeartbeatAt.IsZero() && now.UTC().Sub(st.RestoreHeartbeatAt.UTC()) <= RunningStale
+}
+
 func (in Input) now() time.Time {
 	now := in.Now.UTC()
 	if now.IsZero() {
@@ -720,6 +735,21 @@ func beatUntil(ctx context.Context, status StatusStore, resourceID, timestamp st
 				}
 				return
 			}
+		}
+	}
+}
+
+// beatRestore keeps the restore lock until ctx ends. A failed heartbeat does
+// not stop the restore: a half-restored database is worse than a lost lock.
+func beatRestore(ctx context.Context, status StatusStore, resourceID, token string) {
+	t := time.NewTicker(HeartbeatEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			_ = status.HeartbeatRestore(resourceID, token, now.UTC())
 		}
 	}
 }
@@ -864,6 +894,25 @@ func RunRestore(ctx context.Context, in Input, timestamp string) error {
 	if _, err := ParseTimestamp(timestamp); err != nil {
 		return ErrNotListed
 	}
+	// A backup during a restore would catalogue a half-restored database and
+	// could prune the dump being read. The dumps are listed under the lock.
+	token := random.Hex(8)
+	if ok, err := in.Status.BeginRestore(in.Target.ResourceID, token, time.Now()); err != nil {
+		return err
+	} else if !ok {
+		return ErrBusy
+	}
+	beat, stop := context.WithCancel(ctx)
+	beaten := make(chan struct{})
+	go func() {
+		defer close(beaten)
+		beatRestore(beat, in.Status, in.Target.ResourceID, token)
+	}()
+	defer func() {
+		stop()
+		<-beaten
+		_ = in.Status.EndRestore(in.Target.ResourceID, token)
+	}()
 	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
 	if err != nil {
 		return err

@@ -22,14 +22,14 @@ func NewTenantBackupRepo(db *postgres.DB) *TenantBackupRepo {
 	return &TenantBackupRepo{db: db}
 }
 
-const tenantBackupCols = `resource_id::text, attempt_state, attempt_started_at, attempt_finished_at, attempt_error, attempt_timestamp, heartbeat_at, last_success_at, last_success_timestamp, updated_at`
+const tenantBackupCols = `resource_id::text, attempt_state, attempt_started_at, attempt_finished_at, attempt_error, attempt_timestamp, heartbeat_at, last_success_at, last_success_timestamp, updated_at, restore_heartbeat_at`
 
 func scanTenantBackup(s postgres.Scanner) (*ct.TenantBackup, error) {
 	b := &ct.TenantBackup{}
 	err := s.Scan(
 		&b.ResourceID, &b.AttemptState, &b.AttemptStartedAt, &b.AttemptFinishedAt,
 		&b.AttemptError, &b.AttemptTimestamp, &b.HeartbeatAt, &b.LastSuccessAt,
-		&b.LastSuccessTimestamp, &b.UpdatedAt,
+		&b.LastSuccessTimestamp, &b.UpdatedAt, &b.RestoreHeartbeatAt,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
@@ -51,7 +51,7 @@ func mapBackupWriteErr(err error) error {
 }
 
 // Begin takes the running lock unless a heartbeat newer than 2 minutes
-// already holds it. The 2 minutes are server now(), not the caller's clock.
+// or a restore already holds it. The 2 minutes are server now(), not the caller's clock.
 func (r *TenantBackupRepo) Begin(resourceID, timestamp string) (*ct.TenantBackup, bool, error) {
 	row := r.db.QueryRow(`
 		INSERT INTO tenant_backup_status (
@@ -65,10 +65,10 @@ func (r *TenantBackupRepo) Begin(resourceID, timestamp string) (*ct.TenantBackup
 			attempt_error = '',
 			attempt_timestamp = EXCLUDED.attempt_timestamp,
 			heartbeat_at = now(),
+			restore_token = '',
+			restore_heartbeat_at = NULL,
 			updated_at = now()
-		WHERE tenant_backup_status.attempt_state IS DISTINCT FROM 'running'
-			OR tenant_backup_status.heartbeat_at IS NULL
-			OR tenant_backup_status.heartbeat_at < now() - interval '2 minutes'
+		WHERE `+tenantBackupIdle+`
 		RETURNING `+tenantBackupCols,
 		resourceID, timestamp,
 	)
@@ -84,6 +84,49 @@ func (r *TenantBackupRepo) Begin(resourceID, timestamp string) (*ct.TenantBackup
 		return nil, false, mapBackupWriteErr(err)
 	}
 	return st, true, nil
+}
+
+// tenantBackupIdle is a status row that no fresh backup or restore holds.
+const tenantBackupIdle = `(tenant_backup_status.attempt_state IS DISTINCT FROM 'running'
+			OR tenant_backup_status.heartbeat_at IS NULL
+			OR tenant_backup_status.heartbeat_at < now() - interval '2 minutes')
+			AND (tenant_backup_status.restore_heartbeat_at IS NULL
+			OR tenant_backup_status.restore_heartbeat_at < now() - interval '2 minutes')`
+
+// BeginRestore takes the restore lock for token unless a backup or another
+// restore holds the resource. The record of the last attempt stays as it is.
+// ErrNotFound means the resource has no status row: it was never backed up.
+func (r *TenantBackupRepo) BeginRestore(resourceID, token string) (bool, error) {
+	var id string
+	err := r.db.QueryRow(`
+		UPDATE tenant_backup_status SET restore_token = $2, restore_heartbeat_at = now()
+		WHERE resource_id = $1 AND `+tenantBackupIdle+`
+		RETURNING resource_id::text`, resourceID, token).Scan(&id)
+	if err == pgx.ErrNoRows {
+		_, err = r.Get(resourceID)
+		return false, err
+	}
+	return err == nil, err
+}
+
+// HeartbeatRestore refreshes the restore lock token holds.
+func (r *TenantBackupRepo) HeartbeatRestore(resourceID, token string) error {
+	var id string
+	err := r.db.QueryRow(`
+		UPDATE tenant_backup_status SET restore_heartbeat_at = now()
+		WHERE resource_id = $1 AND restore_token = $2
+		RETURNING resource_id::text`, resourceID, token).Scan(&id)
+	if err == pgx.ErrNoRows {
+		return ErrTenantBackupLock
+	}
+	return err
+}
+
+// EndRestore releases the restore lock if token still holds it.
+func (r *TenantBackupRepo) EndRestore(resourceID, token string) error {
+	return r.db.Exec(`
+		UPDATE tenant_backup_status SET restore_token = '', restore_heartbeat_at = NULL
+		WHERE resource_id = $1 AND restore_token = $2`, resourceID, token)
 }
 
 // Heartbeat refreshes the lock for the running timestamp.

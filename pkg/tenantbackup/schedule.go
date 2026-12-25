@@ -198,7 +198,7 @@ func (s *Scheduler) Pass(now time.Time) {
 
 // Plan returns the resource ids a pass starts now: due (with backoff after
 // a failure), not already running (in this process or by a fresh catalog
-// heartbeat), and at most HostCap per host. host false skips a resource.
+// heartbeat) or being restored, and at most HostCap per host. host false skips a resource.
 func Plan(now time.Time, resources []*ct.Resource, statuses map[string]Status, running map[string]bool, host func(*ct.Resource) (string, bool)) []string {
 	var cands []Candidate
 	for _, res := range resources {
@@ -217,7 +217,7 @@ func Plan(now time.Time, resources []*ct.Resource, statuses map[string]Status, r
 			ResourceID: res.ID,
 			HostID:     h,
 			Due:        DueFor(st, now, res.ID, ResourceCreated(res)),
-			Running:    running[res.ID] || RunningFresh(st, now),
+			Running:    running[res.ID] || RunningFresh(st, now) || RestoringFresh(st, now),
 		})
 	}
 	return Admit(cands, HostCap)

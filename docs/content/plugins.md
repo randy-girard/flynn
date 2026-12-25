@@ -862,7 +862,12 @@ framing).
     object delete fails keeps its catalog row and is retried by the next
     prune. A blobstore that is not object storage records a failure and
     stores nothing.
-  - `RunRestore` restores only a catalogued timestamp. `DeleteAll` deletes
+  - `RunRestore` restores only a catalogued timestamp. It holds a restore lock
+    (`POST /tenant-backups/:id/restore/begin`, `heartbeat`, `end`) that
+    excludes backups and other restores of the resource. It goes stale like
+    the backup lock, and never changes the record of the last attempt. A
+    controller without that route serves the restore without a lock.
+    `DeleteAll` deletes
     every object and catalog row of a resource; deprovision calls it before
     the controller removes the resource.
   - `Scheduler`: every plugin API process registers in the discoverd service

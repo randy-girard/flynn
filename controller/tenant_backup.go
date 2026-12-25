@@ -183,6 +183,50 @@ func (c *controllerAPI) FinishTenantBackup(ctx context.Context, w http.ResponseW
 	httphelper.JSON(w, 200, st)
 }
 
+// TenantRestoreLock takes, refreshes or releases the lock of a restore:
+// POST /tenant-backups/:resource_id/restore/{begin,heartbeat,end}.
+func (c *controllerAPI) TenantRestoreLock(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	id, err := c.tenantBackupID(ctx)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := httphelper.DecodeJSON(req, &body); err != nil {
+		respondWithError(w, err)
+		return
+	}
+	if body.Token == "" || len(body.Token) > 64 {
+		respondWithError(w, ct.ValidationError{Field: "token", Message: "token must be 1 to 64 characters"})
+		return
+	}
+	params, _ := ctxhelper.ParamsFromContext(ctx)
+	switch params.ByName("step") {
+	case "begin":
+		var ok bool
+		if ok, err = c.tenantBackupRepo.BeginRestore(id, body.Token); err == nil && !ok {
+			err = data.ErrTenantBackupLock
+		}
+	case "heartbeat":
+		err = c.tenantBackupRepo.HeartbeatRestore(id, body.Token)
+	case "end":
+		err = c.tenantBackupRepo.EndRestore(id, body.Token)
+	default:
+		err = data.ErrNotFound
+	}
+	if err == data.ErrTenantBackupLock {
+		httphelper.JSON(w, http.StatusConflict, map[string]string{"error": "a backup or another restore holds this resource"})
+		return
+	}
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	httphelper.JSON(w, 200, struct{}{})
+}
+
 func (c *controllerAPI) FailTenantBackup(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	id, err := c.tenantBackupID(ctx)
 	if err != nil {

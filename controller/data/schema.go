@@ -1727,6 +1727,13 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		WHERE meta->>'clone_url' ~* '^https?://[^/?#]*@'`,
 		`ALTER TABLE releases ENABLE TRIGGER check_release_delete`,
 	)
+
+	// The lock of a tenant restore (NEW-108). It has its own columns so that a
+	// restore, or one that dies, never changes the record of the last backup
+	// attempt. Like the backup lock it is stale after 2 minutes.
+	migrations.Add(107,
+		`ALTER TABLE tenant_backup_status ADD COLUMN restore_token text NOT NULL DEFAULT '', ADD COLUMN restore_heartbeat_at timestamptz`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

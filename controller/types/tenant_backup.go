@@ -15,6 +15,8 @@ type TenantBackup struct {
 	LastSuccessAt        *time.Time `json:"last_success_at,omitempty"`
 	LastSuccessTimestamp string     `json:"last_success_timestamp,omitempty"`
 	UpdatedAt            *time.Time `json:"updated_at,omitempty"`
+	// RestoreHeartbeatAt is set while a restore holds the lock.
+	RestoreHeartbeatAt *time.Time `json:"restore_heartbeat_at,omitempty"`
 }
 
 // TenantBackupDump is one timestamp this job stored, with the databases in it.

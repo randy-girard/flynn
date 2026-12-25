@@ -41,6 +41,7 @@ type statusJSON struct {
 	HeartbeatAt          *time.Time `json:"heartbeat_at"`
 	LastSuccessAt        *time.Time `json:"last_success_at"`
 	LastSuccessTimestamp string     `json:"last_success_timestamp"`
+	RestoreHeartbeatAt   *time.Time `json:"restore_heartbeat_at"`
 }
 
 func (s statusJSON) status() Status {
@@ -62,6 +63,9 @@ func (s statusJSON) status() Status {
 	}
 	if s.LastSuccessAt != nil {
 		out.LastSuccessAt = *s.LastSuccessAt
+	}
+	if s.RestoreHeartbeatAt != nil {
+		out.RestoreHeartbeatAt = *s.RestoreHeartbeatAt
 	}
 	return out
 }
@@ -182,6 +186,30 @@ func (s *HTTPStatus) Fail(resourceID, errMsg string, _ time.Time) error {
 		return fmt.Errorf("record backup failure: status %d", code)
 	}
 	return nil
+}
+
+// BeginRestore takes the restore lock. A controller from before the lock
+// answers 404; the restore then runs without one, as it did before.
+func (s *HTTPStatus) BeginRestore(resourceID, token string, _ time.Time) (bool, error) {
+	code, err := s.restoreLock(resourceID, "begin", token)
+	return err == nil && code != http.StatusConflict, err
+}
+
+func (s *HTTPStatus) HeartbeatRestore(resourceID, token string, _ time.Time) error {
+	code, err := s.restoreLock(resourceID, "heartbeat", token)
+	if err == nil && code == http.StatusConflict {
+		return ErrLock
+	}
+	return err
+}
+
+func (s *HTTPStatus) EndRestore(resourceID, token string) error {
+	_, err := s.restoreLock(resourceID, "end", token)
+	return err
+}
+
+func (s *HTTPStatus) restoreLock(resourceID, step, token string) (int, error) {
+	return s.do(http.MethodPost, "/tenant-backups/"+url.PathEscape(resourceID)+"/restore/"+step, map[string]string{"token": token}, nil)
 }
 
 func (s *HTTPStatus) Get(resourceID string) (Status, error) {

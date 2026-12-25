@@ -569,3 +569,7 @@ func TestBackupDueHoldsPhaseAfterLateFinish(t *testing.T) {
 // pgPolicy is the postgres plugin's policy: the suite below is the postgres
 // backup_test.go, moved unchanged apart from names (REF-BACKUP step 2).
 var pgPolicy = IdentPolicy{Reserved: []string{"postgres", "template0", "template1"}}
+
+func (m *memStatus) BeginRestore(string, string, time.Time) (bool, error) { return true, nil }
+func (m *memStatus) HeartbeatRestore(string, string, time.Time) error     { return nil }
+func (m *memStatus) EndRestore(string, string) error                      { return nil }

@@ -91,3 +91,7 @@ func TestRunBackupReturnsWhenPutFailsEarly(t *testing.T) {
 		t.Fatal("backup was not marked finished, so the lock stays held")
 	}
 }
+
+func (putFailStatus) BeginRestore(string, string, time.Time) (bool, error) { return true, nil }
+func (putFailStatus) HeartbeatRestore(string, string, time.Time) error     { return nil }
+func (putFailStatus) EndRestore(string, string) error                      { return nil }
