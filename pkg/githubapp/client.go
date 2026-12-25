@@ -395,8 +395,9 @@ func (c *Client) suitesState(token, owner, repo, sha string) (state CheckState, 
 	return state, workflows, nil
 }
 
-// listCheckRuns returns the runs of all apps but GitHub Actions, whose suites
-// say more.
+// listCheckRuns returns all check runs but the jobs of GitHub Actions, whose
+// suites say more. A run that a job reports itself is also one of GitHub
+// Actions, but does not change the suite.
 func (c *Client) listCheckRuns(token, owner, repo, sha string) ([]CheckRun, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?per_page=100", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
 	var runs []CheckRun
@@ -405,6 +406,7 @@ func (c *Client) listCheckRuns(token, owner, repo, sha string) ([]CheckRun, erro
 			CheckRuns []struct {
 				Status     string `json:"status"`
 				Conclusion string `json:"conclusion"`
+				DetailsURL string `json:"details_url"`
 				App        struct {
 					Slug string `json:"slug"`
 				} `json:"app"`
@@ -414,7 +416,8 @@ func (c *Client) listCheckRuns(token, owner, repo, sha string) ([]CheckRun, erro
 			return err
 		}
 		for _, r := range out.CheckRuns {
-			if r.App.Slug != actionsApp {
+			// The page of a job is .../actions/runs/<n>/job/<n>.
+			if r.App.Slug != actionsApp || !strings.Contains(r.DetailsURL, "/job/") {
 				runs = append(runs, CheckRun{Status: r.Status, Conclusion: r.Conclusion})
 			}
 		}

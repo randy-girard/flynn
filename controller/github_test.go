@@ -694,6 +694,66 @@ func TestGitHubChecksOfTheHeadReplaceAnOlderPendingCommit(t *testing.T) {
 	}
 }
 
+// The same in a repository whose CI sends only commit statuses.
+func TestGitHubStatusOfTheHeadReplacesAnOlderPendingCommit(t *testing.T) {
+	store, taffy, api := waitingApps(t, "b", "app-1")
+	api.githubAPI.(*fakeGitHubAPI).sha = "c"
+	status := []byte(`{"sha":"c","state":"success","repository":{"name":"app","owner":{"login":"acme"}}}`)
+	if err := api.handleGitHubChecks(githubapp.EventStatus, status); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(taffy.done, ","); got != "app-1 c" || pendingOf(t, store, "app-1") != "" {
+		t.Errorf("deployed %q, pending %q", got, pendingOf(t, store, "app-1"))
+	}
+}
+
+// The checks of the commit before end right after a push, while GitHub can still
+// answer with that commit. It must not take the place of the newest one.
+func TestGitHubChecksOfTheCommitBeforeThePush(t *testing.T) {
+	defer func(d time.Duration) { headRetry = d }(headRetry)
+	headRetry = time.Millisecond
+	for _, heads := range [][]string{{"d"}, {"c", "d"}, {"c", "c", "d"}} {
+		store, taffy, api := waitingApps(t, "d", "app-1")
+		gh := &headAPI{fakeGitHubAPI: &fakeGitHubAPI{checks: githubapp.CheckPassed}, heads: heads}
+		api.githubAPI = gh
+		if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("c")); err != nil {
+			t.Fatal(err)
+		}
+		if got := pendingOf(t, store, "app-1"); got != "d" || len(taffy.done) != 0 {
+			t.Errorf("%v: deployed %q, pending %q", heads, taffy.done, got)
+		}
+		if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("d")); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(taffy.done, ","); got != "app-1 d" {
+			t.Errorf("%v: deployed %q", heads, got)
+		}
+	}
+	// The push comes while GitHub is asked.
+	store, taffy, api := waitingApps(t, "b", "app-1")
+	gh := &pushDuringHead{fakeGitHubAPI: &fakeGitHubAPI{checks: githubapp.CheckPassed}, push: func() { store.conns["app-1"].PendingSHA = "d" }}
+	api.githubAPI = gh
+	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("c")); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingOf(t, store, "app-1"); got != "d" || len(taffy.done) != 0 {
+		t.Errorf("deployed %q, pending %q", taffy.done, got)
+	}
+}
+
+type pushDuringHead struct {
+	*fakeGitHubAPI
+	push func()
+}
+
+func (h *pushDuringHead) CommitSHA(int64, string, string, string) (string, error) {
+	if h.push != nil {
+		h.push()
+	}
+	h.push = nil
+	return "c", nil
+}
+
 // GitHub gives up after ten seconds.
 func TestGitHubPushReadsTheHeadOnceForAllApps(t *testing.T) {
 	store, taffy, api := waitingApps(t, "", "app-1", "app-2", "app-3")

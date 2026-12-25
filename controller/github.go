@@ -564,12 +564,14 @@ func (c *controllerAPI) handleGitHubChecks(event string, body []byte) error {
 		if conn.PendingSHA != sha {
 			// Another branch, or the event of the newest push came to nothing
 			// because GitHub did not tell the head.
-			if event != githubapp.EventCheckSuite {
+			// There are many check runs, and a suite after them.
+			if event == githubapp.EventCheckRun {
 				continue
 			}
-			head, err := c.branchHead(conn, conn.Branch)
+			// The checks of the commit before can end right after a push.
+			head, err := c.pollHead(conn, conn.Branch, func(head string, _ error) bool { return head != sha })
 			if err == nil && head == sha {
-				err = c.githubStore.SetPending(conn, sha)
+				err = c.githubStore.SetPendingAfter(conn, sha, conn.PendingSHA)
 			}
 			if err != nil {
 				errs = append(errs, err)

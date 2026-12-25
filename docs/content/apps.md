@@ -462,7 +462,8 @@ the deploy branch can be deployed this way: running CI again on an older commit
 does not roll the app back, and re-running a failed check of the last commit
 deploys it once everything passes. A GitHub Actions workflow counts as a whole:
 a job that may fail (`continue-on-error`) does not hold the deploy back, and a
-cancelled workflow does, unless no job of it had started. A commit that gets no check and no status at
+cancelled workflow does, unless no job of it had started. A check that a job
+reports itself, such as the result of a test reporter, counts on its own. A commit that gets no check and no status at
 all waits for ever, so repos without CI should leave wait-for-checks off. When the enforced [cluster policy](#cluster-policy) sets
 `require_github_checks`, every GitHub deploy waits for checks regardless of
 this setting.
