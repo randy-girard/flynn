@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,6 +143,7 @@ func TestPeersOfANewHost(t *testing.T) {
 		"wrong token":   {http.StatusUnauthorized, true},
 		"wrong address": {http.StatusBadRequest, true},
 		"no cluster":    {http.StatusNotFound, true},
+		"slow":          {http.StatusRequestTimeout, false},
 		"overloaded":    {http.StatusTooManyRequests, false},
 		"starting":      {http.StatusServiceUnavailable, false},
 	} {
@@ -156,6 +158,63 @@ func TestPeersOfANewHost(t *testing.T) {
 		if !tc.refused {
 			wantIPs(t, p, "10.0.0.9")
 		}
+	}
+}
+
+// A host from before the file, or one that lost it, has jobs of the cluster.
+func TestPeersOfAHostWithJobs(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "peers.json")
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNotFound, http.StatusUnauthorized} {
+		s := newService(t)
+		s.set(status)
+		p := newPeers(s.URL, file)
+		p.Joined, p.Seed = true, []string{"10.0.0.9"}
+		if err := p.Start(); err != nil {
+			t.Fatalf("%d: %v", status, err)
+		}
+		wantIPs(t, p, "10.0.0.9")
+	}
+	// It joined when it was the only host. Another one is known by --peer-ips.
+	s := newService(t, "10.0.0.1")
+	if err := newPeers(s.URL, file).Start(); err != nil {
+		t.Fatal(err)
+	}
+	s.set(http.StatusServiceUnavailable)
+	p := newPeers(s.URL, file)
+	p.Seed = []string{"10.0.0.9"}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wantIPs(t, p, "10.0.0.9")
+}
+
+// A disk that was full for a moment must not lose the hosts that joined then.
+func TestPeersAreStoredAfterAFailedWrite(t *testing.T) {
+	s := newService(t, "10.0.0.2")
+	dir := filepath.Join(t.TempDir(), "state")
+	file := filepath.Join(dir, "peers.json")
+	p := newPeers(s.URL, file)
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p.Learn([]string{"10.0.0.3"})
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p.Learn([]string{"10.0.0.3"})
+	s.set(http.StatusServiceUnavailable)
+	p = newPeers(s.URL, file)
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wantIPs(t, p, "10.0.0.2", "10.0.0.3")
+	// Nothing new, nothing to write.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	p.Learn([]string{"10.0.0.3"})
+	if _, err := os.Stat(file); err == nil {
+		t.Error("written again")
 	}
 }
 
@@ -198,11 +257,25 @@ func TestServiceThatDoesNotAnswer(t *testing.T) {
 	defer func(d time.Duration) { client.Timeout = d }(client.Timeout)
 	client.Timeout = 50 * time.Millisecond
 	stop := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
+	var registers atomic.Bool // the request that hangs is the first or the second
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if registers.Load() && r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"data":{"id":"me"}}`))
+			return
+		}
+		<-stop
+	}))
 	defer srv.Close()
 	defer close(stop)
-	p := newPeers(srv.URL, filepath.Join(t.TempDir(), "peers.json"))
-	if err := p.Start(); err != nil || p.hasAnswer() {
-		t.Errorf("%v", err)
+	for _, ok := range []bool{false, true} {
+		registers.Store(ok)
+		p := newPeers(srv.URL, filepath.Join(t.TempDir(), "peers.json"))
+		if err := p.Start(); err != nil || p.hasAnswer() {
+			t.Errorf("%v", err)
+		}
+		if err := p.fetch(); err == nil || strings.Contains(err.Error(), "secret-token") {
+			t.Errorf("%v", err)
+		}
 	}
 }

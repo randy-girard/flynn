@@ -563,6 +563,7 @@ func runDaemon(args *docopt.Args) {
 			SelfIP: externalIP,
 			File:   filepath.Join(filepath.Dir(stateFile), "cluster-peers.json"),
 			Seed:   peerIPs,
+			Joined: len(state.Get()) > 0,
 			Log:    log,
 		}
 		if err := peers.Start(); err != nil {
@@ -570,7 +571,7 @@ func runDaemon(args *docopt.Args) {
 			shutdown.Fatal(err)
 		}
 		peerIPs = peers.IPs()
-		log.Info("got cluster peer IPs", "peers", peerIPs)
+		log.Info("using cluster peer IPs", "peers", peerIPs)
 	} else if discoveryService != "" {
 		log.Info("registering with service discovery", "service", discoveryService)
 		hb, err := discoverd.Register(discoveryService, net.JoinHostPort(listenIP, httpPort))

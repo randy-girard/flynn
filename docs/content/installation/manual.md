@@ -149,8 +149,9 @@ A host needs the discovery service only to join. It keeps the addresses of the
 other hosts in `/var/lib/flynn/cluster-peers.json`. When the service does not
 answer at a later start, for example because it is an app of this cluster and
 all hosts start after a power loss, the host starts with those addresses and
-asks again in the background. A new host that the service refuses, for example
-because of a wrong token, does not start.
+asks again in the background. So does a host that has containers of the cluster
+but not this file. A new host that the service refuses, for example because of a
+wrong token, does not start.
 
 ### Peer IPs (no discovery service)
 

@@ -25,11 +25,13 @@ type Peers struct {
 	Info   Info     // what this host registers
 	SelfIP string   // left out of the peers
 	File   string   // keeps the peers between starts
-	Seed   []string // the peers of a host that has none yet
+	Seed   []string // the peers of a host that knows none
+	Joined bool     // this host has run in the cluster, even if File does not say so
 	Log    log15.Logger
 
 	mtx      sync.Mutex
 	ips      []string
+	unsaved  bool
 	answered bool
 }
 
@@ -55,10 +57,10 @@ func (p *Peers) Start() error {
 	if err == nil {
 		return nil
 	}
-	if !joined && isRefusal(err) {
+	if !joined && !p.Joined && isRefusal(err) {
 		return err
 	}
-	if !joined {
+	if len(stored) == 0 || !joined {
 		stored = p.Seed
 	}
 	p.Log.Error("error reaching the cluster discovery service, starting with the known peers", "peers", stored, "err", err)
@@ -99,7 +101,7 @@ func (p *Peers) Learn(ips []string) {
 			p.ips = append(p.ips, ip)
 		}
 	}
-	if len(p.ips) > n {
+	if len(p.ips) > n || p.unsaved {
 		p.write()
 	}
 }
@@ -167,7 +169,7 @@ func (p *Peers) write() {
 	if err == nil {
 		err = writeFile(p.File, raw)
 	}
-	if err != nil {
+	if p.unsaved = err != nil; p.unsaved {
 		p.Log.Error("error storing the cluster peers", "file", p.File, "err", err)
 	}
 }
