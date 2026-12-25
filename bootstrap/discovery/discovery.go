@@ -16,6 +16,10 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// client gives up on a service that does not answer: a daemon that starts waits
+// for it.
+var client = &http.Client{Timeout: 15 * time.Second}
+
 type Info struct {
 	ClusterURL  string
 	InstanceURL string
@@ -65,7 +69,6 @@ func RegisterInstance(info Info) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// TODO(titanous): retry
 	uri := info.ClusterURL + "/instances"
 	req, err := http.NewRequest(http.MethodPost, uri, bytes.NewReader(jsonData))
 	if err != nil {
@@ -73,7 +76,7 @@ func RegisterInstance(info Info) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	setClusterAuth(req, info.ClusterURL)
-	res, err := http.DefaultClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -95,7 +98,7 @@ func GetCluster(uri string) ([]*Instance, error) {
 		return nil, err
 	}
 	setClusterAuth(req, clusterURL)
-	res, err := http.DefaultClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +156,7 @@ func NewToken() (string, error) {
 	}
 	req.Header.Set("User-Agent", fmt.Sprintf("flynn-host/%s %s-%s", version.String(), runtime.GOOS, runtime.GOARCH))
 	req.Header.Set("Authorization", "Bearer "+key)
-	res, err := http.DefaultClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -177,7 +180,11 @@ func urlError(method, uri string, status int) error {
 	return &url.Error{
 		Op:  method,
 		URL: uri,
-		Err: fmt.Errorf("unexpected status %d", status),
+		Err: statusError(status),
 	}
-
 }
+
+// statusError is an HTTP status that is not the expected one.
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("unexpected status %d", int(e)) }

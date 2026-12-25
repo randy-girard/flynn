@@ -145,6 +145,13 @@ $ sudo flynn-host init --discovery https://discovery.example.com/clusters/<id>
 Point `discovery.${CLUSTER_DOMAIN}` at the first node (wildcard DNS is enough)
 before other hosts try to join.
 
+A host needs the discovery service only to join. It keeps the addresses of the
+other hosts in `/var/lib/flynn/cluster-peers.json`. When the service does not
+answer at a later start, for example because it is an app of this cluster and
+all hosts start after a power loss, the host starts with those addresses and
+asks again in the background. A new host that the service refuses, for example
+because of a wrong token, does not start.
+
 ### Peer IPs (no discovery service)
 
 If you already know the node addresses, skip discovery:

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/inconshreveable/log15"
+	"github.com/randy-girard/flynn/bootstrap/discovery"
 	discoverd "github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/host/cli"
 	host "github.com/randy-girard/flynn/host/types"
@@ -12,7 +13,10 @@ import (
 	"github.com/randy-girard/flynn/pkg/iptables"
 )
 
-func startHostFirewall(hostID, selfIP string, seedPeers []string, log log15.Logger, jobs func() []instanceport.Job) {
+// startHostFirewall keeps the firewall open for the other hosts. Until discoverd
+// says who they are, these are seedPeers, or the known peers of a host that
+// joined with a discovery token.
+func startHostFirewall(hostID, selfIP string, seedPeers []string, known *discovery.Peers, log log15.Logger, jobs func() []instanceport.Job) {
 	if log == nil {
 		log = log15.New("component", "hostfw")
 	}
@@ -21,13 +25,20 @@ func startHostFirewall(hostID, selfIP string, seedPeers []string, log log15.Logg
 	}
 	go func() {
 		for {
-			syncHostFirewall(hostID, selfIP, seedPeers, log, jobs)
+			if known != nil {
+				seedPeers = known.IPs()
+			}
+			live := syncHostFirewall(hostID, selfIP, seedPeers, log, jobs)
+			if known != nil {
+				known.Learn(live)
+			}
 			time.Sleep(15 * time.Second)
 		}
 	}()
 }
 
-func syncHostFirewall(hostID, selfIP string, seedPeers []string, log log15.Logger, jobs func() []instanceport.Job) {
+// syncHostFirewall returns the hosts that it opened the firewall for.
+func syncHostFirewall(hostID, selfIP string, seedPeers []string, log log15.Logger, jobs func() []instanceport.Job) []string {
 	extra := hostfw.LoadExtra(hostfw.StatePath())
 	livePeers := liveFirewallPeers(selfIP)
 	if len(livePeers) == 0 {
@@ -58,6 +69,7 @@ func syncHostFirewall(hostID, selfIP string, seedPeers []string, log log15.Logge
 	if err := iptables.ReplaceSetIPs(iptables.NodeSet, iptables.NodeIPs(selfIP, livePeers)); err != nil {
 		log.Warn("node ipset", "err", err)
 	}
+	return livePeers
 }
 
 // instanceJobsFromActive reads instance id and port from jobs running on this host.

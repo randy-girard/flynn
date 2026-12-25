@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -282,20 +281,6 @@ func runDaemon(args *docopt.Args) {
 	}
 
 	publishAddr := net.JoinHostPort(externalIP, httpPort)
-	if discoveryToken != "" {
-		// TODO: retry
-		log.Info("registering with cluster discovery service", "token", discoveryToken, "addr", publishAddr, "name", hostID)
-		discoveryID, err := discovery.RegisterInstance(discovery.Info{
-			ClusterURL:  discoveryToken,
-			InstanceURL: "http://" + publishAddr,
-			Name:        hostID,
-		})
-		if err != nil {
-			log.Error("error registering with cluster discovery service", "err", err)
-			shutdown.Fatal(err)
-		}
-		log.Info("registered with cluster discovery service", "id", discoveryID)
-	}
 
 	state := NewState(hostID, stateFile)
 	shutdown.BeforeExit(func() { state.CloseDB() })
@@ -570,26 +555,21 @@ func runDaemon(args *docopt.Args) {
 		}
 	}
 
+	var peers *discovery.Peers
 	if discoveryToken != "" {
-		log.Info("getting cluster peer IPs")
-		instances, err := discovery.GetCluster(discoveryToken)
-		if err != nil {
-			// TODO(titanous): retry?
-			log.Error("error getting discovery cluster", "err", err)
+		log.Info("registering with cluster discovery service", "addr", publishAddr, "name", hostID)
+		peers = &discovery.Peers{
+			Info:   discovery.Info{ClusterURL: discoveryToken, InstanceURL: publishURL, Name: hostID},
+			SelfIP: externalIP,
+			File:   filepath.Join(filepath.Dir(stateFile), "cluster-peers.json"),
+			Seed:   peerIPs,
+			Log:    log,
+		}
+		if err := peers.Start(); err != nil {
+			log.Error("the cluster discovery service refused this host", "err", err)
 			shutdown.Fatal(err)
 		}
-		peerIPs = make([]string, 0, len(instances))
-		for _, inst := range instances {
-			u, err := url.Parse(inst.URL)
-			if err != nil {
-				continue
-			}
-			ip, _, err := net.SplitHostPort(u.Host)
-			if err != nil || ip == externalIP {
-				continue
-			}
-			peerIPs = append(peerIPs, ip)
-		}
+		peerIPs = peers.IPs()
 		log.Info("got cluster peer IPs", "peers", peerIPs)
 	} else if discoveryService != "" {
 		log.Info("registering with service discovery", "service", discoveryService)
@@ -630,7 +610,7 @@ func runDaemon(args *docopt.Args) {
 		}
 	}
 	log.Info("connecting to cluster peers", "ips", peerIPs)
-	startHostFirewall(hostID, externalIP, peerIPs, log, func() []instanceport.Job {
+	startHostFirewall(hostID, externalIP, peerIPs, peers, log, func() []instanceport.Job {
 		return instanceJobsFromActive(hostID, state.GetActive())
 	})
 
@@ -642,9 +622,23 @@ func runDaemon(args *docopt.Args) {
 		resurrect()
 	}
 
-	if err := discoverdManager.ConnectPeer(peerIPs); err != nil {
+	connected := make(chan error, 1)
+	if peers != nil {
+		go peers.Retry(func(ips []string) {
+			log.Info("got cluster peer IPs", "peers", ips)
+			if <-connected == nil {
+				return
+			}
+			if err := discoverdManager.ConnectPeer(ips); err != nil {
+				log.Info("no cluster peers available")
+			}
+		})
+	}
+	err = discoverdManager.ConnectPeer(peerIPs)
+	if err != nil {
 		log.Info("no cluster peers available")
 	}
+	connected <- err
 
 	monitor := NewMonitor(host.discMan, externalIP, logger)
 	shutdown.BeforeExit(func() { monitor.Shutdown() })
