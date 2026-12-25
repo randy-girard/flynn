@@ -132,7 +132,7 @@ func nextPage(link string) string {
 
 func (c *Client) request(method, path, token, accept string, body io.Reader) ([]byte, int, http.Header, error) {
 	u := path
-	if !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://") {
+	if strings.HasPrefix(path, "/") {
 		u = c.API + path
 	}
 	req, err := http.NewRequest(method, u, body)
@@ -285,7 +285,7 @@ func (e *StatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Code) }
 // there, and not that GitHub gave no answer.
 func NoSuchCommit(err error) bool {
 	var status *StatusError
-	return errors.As(err, &status) && (status.Code == http.StatusNotFound || status.Code == http.StatusUnprocessableEntity)
+	return errors.As(err, &status) && status.Code == http.StatusUnprocessableEntity
 }
 
 // CommitSHA resolves a branch or tag to a commit SHA. heads/<branch> is the
@@ -329,30 +329,35 @@ func (c *Client) ChecksForSHA(installationID int64, owner, repo, sha string) (Ch
 	if err != nil {
 		return "", err
 	}
-	state := EvaluateChecks(runs, statuses, combined, false)
-	if state != CheckPassed {
-		return state, nil
+	if EvaluateChecks(runs, statuses, combined, true) == CheckFailed {
+		return CheckFailed, nil
 	}
-	// Every run so far passed, but the next job of a workflow gets its run only
-	// when the jobs it needs are done. The workflow's suite is open until then.
-	return c.suitesState(tok.Token, owner, repo, sha)
+	suites, workflows, err := c.suitesState(tok.Token, owner, repo, sha)
+	if err != nil || suites != CheckPassed {
+		return suites, err
+	}
+	return EvaluateChecks(runs, statuses, combined, workflows), nil
 }
 
 // actionsApp is the app of the check suites of GitHub Actions.
 const actionsApp = "github-actions"
 
-// suitesState judges the check suites of a commit whose runs have all passed.
+// suitesState judges the check suites of a commit. workflows says whether a
+// workflow of GitHub Actions has checked it.
 //
-// GitHub creates a suite for every app that may write checks. It has no runs
-// and stays queued when the app does not use it, so such a suite says nothing.
-// Actions is different: it has a suite only for a workflow that was started. Its
-// failure counts even without a failed run: a workflow that is not valid has no
-// run at all. One that waits for an approval, or that was cancelled before it
-// began, has checked nothing and does not count.
-func (c *Client) suitesState(token, owner, repo, sha string) (CheckState, error) {
+// The suite has the result of the workflow. The runs of its jobs do not: a job
+// with continue-on-error may fail, and a job gets its run only when the jobs it
+// needs are done. A workflow that is not valid has no run at all. A cancelled
+// one has not passed. But one that was cancelled before it began, or that waits
+// for an approval, has checked nothing and does not count.
+//
+// GitHub also creates a suite for every other app that may write checks. It
+// stays queued without a run when the app does not use it. Those apps are judged
+// by their runs, and the suite only says whether more runs will come.
+func (c *Client) suitesState(token, owner, repo, sha string) (state CheckState, workflows bool, err error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-suites?per_page=100", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
-	state := CheckPassed
-	err := c.list(path, token, fmt.Sprintf("GitHub check-suites %s/%s@%s", owner, repo, sha), func(raw []byte) error {
+	state = CheckPassed
+	err = c.list(path, token, fmt.Sprintf("GitHub check-suites %s/%s@%s", owner, repo, sha), func(raw []byte) error {
 		var out struct {
 			CheckSuites []struct {
 				Status     string `json:"status"`
@@ -367,27 +372,31 @@ func (c *Client) suitesState(token, owner, repo, sha string) (CheckState, error)
 			return err
 		}
 		for _, suite := range out.CheckSuites {
+			workflow := suite.App.Slug == actionsApp
 			switch {
-			case suite.Runs == 0 && suite.App.Slug != actionsApp:
+			case suite.Runs == 0 && !workflow:
 			case suite.Status != "completed":
 				if state == CheckPassed {
 					state = CheckPending
 				}
-			case suite.App.Slug == actionsApp:
-				switch suite.Conclusion {
-				case "failure", "startup_failure", "timed_out":
-					state = CheckFailed
-				}
+			case !workflow:
+			case suite.Runs == 0 && (suite.Conclusion == "cancelled" || suite.Conclusion == "action_required"):
+			case failedConclusion(suite.Conclusion):
+				state = CheckFailed
+			default:
+				workflows = true
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return state, nil
+	return state, workflows, nil
 }
 
+// listCheckRuns returns the runs of all apps but GitHub Actions, whose suites
+// say more.
 func (c *Client) listCheckRuns(token, owner, repo, sha string) ([]CheckRun, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?per_page=100", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
 	var runs []CheckRun
@@ -396,13 +405,18 @@ func (c *Client) listCheckRuns(token, owner, repo, sha string) ([]CheckRun, erro
 			CheckRuns []struct {
 				Status     string `json:"status"`
 				Conclusion string `json:"conclusion"`
+				App        struct {
+					Slug string `json:"slug"`
+				} `json:"app"`
 			} `json:"check_runs"`
 		}
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return err
 		}
 		for _, r := range out.CheckRuns {
-			runs = append(runs, CheckRun{Status: r.Status, Conclusion: r.Conclusion})
+			if r.App.Slug != actionsApp {
+				runs = append(runs, CheckRun{Status: r.Status, Conclusion: r.Conclusion})
+			}
 		}
 		return nil
 	})

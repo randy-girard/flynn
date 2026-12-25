@@ -23,9 +23,14 @@ func (s fakeSuite) MarshalJSON() ([]byte, error) {
 	})
 }
 
+type fakeRun struct {
+	CheckRun
+	App string
+}
+
 // checksAPI is GitHub for one commit without legacy statuses. It pages lists
 // at 100, like GitHub.
-func checksAPI(t *testing.T, runs []CheckRun, suites []fakeSuite) *Client {
+func checksAPI(t *testing.T, runs []fakeRun, suites []fakeSuite) *Client {
 	t.Helper()
 	var srv *httptest.Server
 	page := func(w http.ResponseWriter, r *http.Request, key string, n int, item func(int) interface{}) {
@@ -57,7 +62,7 @@ func checksAPI(t *testing.T, runs []CheckRun, suites []fakeSuite) *Client {
 	})
 	mux.HandleFunc("/repos/acme/app/commits/abc/check-runs", func(w http.ResponseWriter, r *http.Request) {
 		page(w, r, "check_runs", len(runs), func(i int) interface{} {
-			return map[string]string{"status": runs[i].Status, "conclusion": runs[i].Conclusion}
+			return map[string]interface{}{"status": runs[i].Status, "conclusion": runs[i].Conclusion, "app": map[string]string{"slug": runs[i].App}}
 		})
 	})
 	mux.HandleFunc("/repos/acme/app/commits/abc/check-suites", func(w http.ResponseWriter, r *http.Request) {
@@ -80,10 +85,13 @@ func checksAPI(t *testing.T, runs []CheckRun, suites []fakeSuite) *Client {
 }
 
 func TestChecksForSHAActionsOnlyRepoPasses(t *testing.T) {
-	passed := CheckRun{Status: "completed", Conclusion: "success"}
-	failed := CheckRun{Status: "completed", Conclusion: "failure"}
-	many := func(last CheckRun) []CheckRun {
-		runs := make([]CheckRun, 0, 101)
+	run := func(conclusion, app string) fakeRun {
+		return fakeRun{CheckRun{Status: "completed", Conclusion: conclusion}, app}
+	}
+	passed, failed := run("success", "ci"), run("failure", "ci")
+	const actions = "github-actions"
+	many := func(last fakeRun) []fakeRun {
+		runs := make([]fakeRun, 0, 101)
 		for i := 0; i < 100; i++ {
 			runs = append(runs, passed)
 		}
@@ -91,36 +99,44 @@ func TestChecksForSHAActionsOnlyRepoPasses(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
-		runs   []CheckRun
+		runs   []fakeRun
 		suites []fakeSuite
 		want   CheckState
 	}{
-		{"done", []CheckRun{passed, passed}, []fakeSuite{{Status: "completed", Runs: 2}}, CheckPassed},
+		{"done", []fakeRun{passed, passed}, []fakeSuite{{Status: "completed", Runs: 2}}, CheckPassed},
 		// A job with needs: has no check run until the jobs before it finish.
 		// The suite of its workflow is still in progress then.
-		{"between two jobs", []CheckRun{passed}, []fakeSuite{{Status: "in_progress", Runs: 1}}, CheckPending},
-		{"second workflow", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1}, {Status: "queued", Runs: 1}}, CheckPending},
+		{"between two jobs", []fakeRun{passed}, []fakeSuite{{Status: "in_progress", Runs: 1}}, CheckPending},
+		{"second workflow", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1}, {Status: "queued", Runs: 1}}, CheckPending},
 		// GitHub opens an empty suite for every app that can write checks.
 		// An app that never reports leaves it queued.
-		{"empty suite of another app", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1}, {Status: "queued", Runs: 0}}, CheckPassed},
+		{"empty suite of another app", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1}, {Status: "queued", Runs: 0}}, CheckPassed},
 		// Actions opens a suite only for a workflow that runs, so its empty suite
 		// is one whose first job has not started.
-		{"workflow without a job yet", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "github-actions"}, {Status: "queued", App: "github-actions"}}, CheckPending},
+		{"workflow without a job yet", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "github-actions"}, {Status: "queued", App: "github-actions"}}, CheckPending},
 		// A workflow file that is not valid never gets a run.
-		{"workflow that cannot start", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci"}, {Status: "completed", App: "github-actions", Conclusion: "startup_failure"}}, CheckFailed},
+		{"workflow that cannot start", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci"}, {Status: "completed", App: "github-actions", Conclusion: "startup_failure"}}, CheckFailed},
 		// The failed job may have no run, and a workflow that waits for an
 		// approval, or was cancelled before it began, checked nothing.
-		{"workflow that failed without a failed run", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "github-actions", Conclusion: "failure"}}, CheckFailed},
-		{"workflow that timed out", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "github-actions", Conclusion: "timed_out"}}, CheckFailed},
-		{"workflow that needs an approval", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci"}, {Status: "completed", App: "github-actions", Conclusion: "action_required"}}, CheckPassed},
-		{"workflow cancelled before it began", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci"}, {Status: "completed", App: "github-actions", Conclusion: "cancelled"}}, CheckPassed},
-		{"suite of another app", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci", Conclusion: "failure"}}, CheckPassed},
-		{"run in a state that is new", []CheckRun{passed, {Status: "requested"}}, nil, CheckPending},
-		{"workflow that cannot start, old name", []CheckRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "failure"}}, CheckFailed},
-		{"failed before an open one", []CheckRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "failure"}, {Status: "queued", App: "github-actions"}}, CheckFailed},
-		{"workflow that had nothing to do", []CheckRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "skipped"}}, CheckPassed},
-		{"empty failed suite of another app", []CheckRun{passed}, []fakeSuite{{Status: "completed", App: "ci", Conclusion: "failure"}}, CheckPassed},
-		{"failed in an open suite", []CheckRun{failed}, []fakeSuite{{Status: "in_progress", Runs: 1}}, CheckFailed},
+		{"workflow that failed without a failed run", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "github-actions", Conclusion: "failure"}}, CheckFailed},
+		{"workflow that timed out", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "github-actions", Conclusion: "timed_out"}}, CheckFailed},
+		{"workflow that needs an approval", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci"}, {Status: "completed", App: "github-actions", Conclusion: "action_required"}}, CheckPassed},
+		{"workflow cancelled before it began", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci"}, {Status: "completed", App: "github-actions", Conclusion: "cancelled"}}, CheckPassed},
+		{"suite of another app", []fakeRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci", Conclusion: "failure"}}, CheckPassed},
+		{"run in a state that is new", []fakeRun{passed, {CheckRun{Status: "requested"}, "ci"}}, nil, CheckPending},
+		{"workflow that cannot start, old name", []fakeRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "failure"}}, CheckFailed},
+		{"failed before an open one", []fakeRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "failure"}, {Status: "queued", App: "github-actions"}}, CheckFailed},
+		{"workflow that had nothing to do", []fakeRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "skipped"}}, CheckPassed},
+		{"empty failed suite of another app", []fakeRun{passed}, []fakeSuite{{Status: "completed", App: "ci", Conclusion: "failure"}}, CheckPassed},
+		{"failed in an open suite", []fakeRun{failed}, []fakeSuite{{Status: "in_progress", Runs: 1}}, CheckFailed},
+		// A job with continue-on-error fails and its workflow does not.
+		{"job that may fail", []fakeRun{run("success", actions), run("failure", actions)}, []fakeSuite{{Status: "completed", Runs: 2, App: actions, Conclusion: "success"}}, CheckPassed},
+		{"job that may fail, and another app that failed", []fakeRun{run("failure", actions), failed}, []fakeSuite{{Status: "completed", Runs: 1, App: actions, Conclusion: "success"}, {Status: "completed", Runs: 1, App: "ci"}}, CheckFailed},
+		{"failed job of a workflow that goes on", []fakeRun{run("failure", actions)}, []fakeSuite{{Status: "in_progress", Runs: 1, App: actions}}, CheckPending},
+		{"cancelled workflow", []fakeRun{run("success", actions), run("cancelled", actions)}, []fakeSuite{{Status: "completed", Runs: 1, App: actions, Conclusion: "success"}, {Status: "completed", Runs: 1, App: actions, Conclusion: "cancelled"}}, CheckFailed},
+		{"rejected workflow", []fakeRun{run("action_required", actions)}, []fakeSuite{{Status: "completed", Runs: 1, App: actions, Conclusion: "action_required"}}, CheckFailed},
+		{"only a workflow cancelled before it began", nil, []fakeSuite{{Status: "completed", App: actions, Conclusion: "cancelled"}}, CheckPending},
+		{"only a workflow that had nothing to do", []fakeRun{run("skipped", actions)}, []fakeSuite{{Status: "completed", Runs: 1, App: actions, Conclusion: "skipped"}}, CheckPassed},
 		{"nothing yet", nil, []fakeSuite{{Status: "queued", Runs: 0}}, CheckPending},
 		{"failure on page two", many(failed), []fakeSuite{{Status: "completed", Runs: 101}}, CheckFailed},
 		{"101 passed", many(passed), []fakeSuite{{Status: "completed", Runs: 101}}, CheckPassed},
@@ -161,12 +177,12 @@ func TestPaginationEnds(t *testing.T) {
 	}
 }
 
-// The host of a URL has no case, and api_url is typed by hand.
+// Scheme and host of a URL have no case, and api_url is typed by hand.
 func TestPaginationIgnoresTheCaseOfTheHost(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") != "2" {
-			w.Header().Set("Link", "<"+strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)+`/app/installations?page=2>; rel="next"`)
+			w.Header().Set("Link", "<"+strings.Replace(srv.URL, "http://127.0.0.1", "HTTP://localhost", 1)+`/app/installations?page=2>; rel="next"`)
 		}
 		_, _ = w.Write([]byte(`[{"id":1}]`))
 	}))
@@ -219,7 +235,7 @@ func TestNoSuchCommit(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewClient(srv.URL, 1, func() (string, error) { return "jwt", nil }, srv.Client())
-	for status, want := range map[int]bool{404: true, 422: true, 401: false, 403: false, 429: false, 500: false, 502: false} {
+	for status, want := range map[int]bool{404: false, 422: true, 401: false, 403: false, 429: false, 500: false, 502: false} {
 		code = status
 		if _, err := c.CommitSHA(7, "acme", "app", "heads/main"); err == nil || NoSuchCommit(err) != want {
 			t.Errorf("%d: %v", status, err)
