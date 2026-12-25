@@ -592,3 +592,31 @@ func (s *S) TestPurgeExpiredOAuthRows(c *C) {
 	_, err = s.api.tenancy.GetOAuthSession("core31-sess-new", now)
 	c.Assert(err, IsNil)
 }
+
+// The refresh token a sign-in returns is a 30-day bearer secret. The
+// database keeps its hash only, and the token still refreshes (CORE-31-F2).
+func (s *S) TestRefreshTokenIsNotStoredInClear(c *C) {
+	u := s.createLoginUser(c, "core31f2@example.com", "core31f2", "core31f2-pw", false)
+	code, _, tok := passwordGrantStatus(c, s.srv.URL, "", "core31f2@example.com", "core31f2-pw")
+	c.Assert(code, Equals, http.StatusOK)
+	refresh := tok["refresh_token"].(string)
+	c.Assert(refresh, Not(Equals), "")
+
+	var clear, hashed int
+	c.Assert(s.hc.db.QueryRow(`SELECT COUNT(*) FROM oauth_refresh_tokens t WHERE t::text LIKE '%' || $1 || '%'`, strings.TrimPrefix(refresh, "flynn_rt_")).Scan(&clear), IsNil)
+	c.Assert(clear, Equals, 0, Commentf("the refresh token is in the database in clear text"))
+	c.Assert(s.hc.db.QueryRow(`SELECT COUNT(*) FROM oauth_refresh_tokens WHERE token_hash = $1 AND user_id = $2`, data.OAuthSecretHash(refresh), u.ID).Scan(&hashed), IsNil)
+	c.Assert(hashed, Equals, 1)
+
+	// the stored hash is not a refresh token
+	res, err := http.PostForm(s.srv.URL+"/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {data.OAuthSecretHash(refresh)}, "client_id": {"flynn-cli"}})
+	c.Assert(err, IsNil)
+	res.Body.Close()
+	c.Assert(res.StatusCode, Equals, http.StatusBadRequest)
+
+	// the token itself is
+	res, err = http.PostForm(s.srv.URL+"/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {"flynn-cli"}})
+	c.Assert(err, IsNil)
+	res.Body.Close()
+	c.Assert(res.StatusCode, Equals, http.StatusOK)
+}

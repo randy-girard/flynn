@@ -351,6 +351,25 @@ the same moment, the one that loses picks up the tokens the other wrote to
 `~/.flynn`. Expired codes, refresh tokens and sessions are deleted every
 hour.
 
+The controller database holds only the SHA-256 of each refresh token,
+authorization code and `/oauth/authorize` session token, the same way it
+holds personal access tokens, so none of those three can be read out of the
+database or a cluster backup and used. Before controller migration 104 the
+tables held the values themselves. Migration 104 deletes those rows, so a
+value copied out of an older dump or backup no longer works on this cluster.
+A CLI that signed in with `flynn login` is asked to sign in again once its
+current login token runs out (within the hour), and a browser that was signed
+in to `auth.<domain>` signs in again. Personal access tokens, the cluster key
+and CLI logins issued by the dashboard are not affected. Login tokens (JWT
+access tokens) are not stored at all.
+
+This does not make a database dump or a cluster backup safe to share. It
+still holds the cluster key, the login token signing key and every app's
+environment in release rows, and the dashboard keeps its own sessions and
+refresh tokens in the same Postgres cluster. Guard a backup like the cluster
+key. A backup taken before migration 104 also holds the old refresh tokens,
+which work again if it is restored onto a release older than the migration.
+
 ## App catalog
 
 `GET /apps` is scoped to the caller:

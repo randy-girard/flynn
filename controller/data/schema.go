@@ -1652,6 +1652,33 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(103,
 		`ALTER TABLE volumes ADD COLUMN size bigint NOT NULL DEFAULT 0`,
 	)
+
+	// Refresh tokens, authorization codes and /oauth/authorize session
+	// tokens are stored as the hex SHA-256 of the secret (CORE-31-F2), as
+	// personal access tokens already are. Before 104 the columns held the
+	// secrets, so a database dump or cluster backup gave working 30-day
+	// refresh tokens and 12-hour browser sessions for every user.
+	//
+	// The old rows are deleted, not hashed in place, so a token that was
+	// already copied into an earlier dump or backup stops working here:
+	// every user signs in once more.
+	//
+	// The columns are renamed first. A controller process of the old release
+	// that is still running then fails on the missing column instead of
+	// writing a new clear-text row, and the deletes that follow run with
+	// each table locked, in the order UpdateUserRevokingCredentials takes
+	// them, so no such row can slip in behind them. The cost is that the
+	// previous release cannot sign users in against this schema: a rollback
+	// past this migration needs the cluster key or a personal access token
+	// until the cluster is upgraded again.
+	migrations.Add(104,
+		`ALTER TABLE oauth_codes RENAME COLUMN code TO code_hash`,
+		`ALTER TABLE oauth_refresh_tokens RENAME COLUMN token TO token_hash`,
+		`ALTER TABLE oauth_sessions RENAME COLUMN token TO token_hash`,
+		`DELETE FROM oauth_codes`,
+		`DELETE FROM oauth_refresh_tokens`,
+		`DELETE FROM oauth_sessions`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

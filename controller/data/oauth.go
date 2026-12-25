@@ -1,12 +1,15 @@
 package data
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/jackc/pgx"
 )
 
-// OAuthCode is a short-lived authorization code (PKCE).
+// OAuthCode is a short-lived authorization code (PKCE). Code is the secret
+// the client holds; the row stores only its hash.
 type OAuthCode struct {
 	Code          string
 	ClientID      string
@@ -36,19 +39,23 @@ type OAuthSession struct {
 	ExpiresAt time.Time
 }
 
+// The three tables below are keyed by OAuthSecretHash of the secret, never
+// by the secret (CORE-31-F2). Every function takes the secret, and returns it
+// in the struct it was looked up with.
+
 func (r *TenancyRepo) SaveOAuthCode(c *OAuthCode) error {
 	return r.db.Exec(`
-		INSERT INTO oauth_codes (code, client_id, redirect_uri, code_challenge, user_id, expires_at, created_at, nonce, scopes)
+		INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, user_id, expires_at, created_at, nonce, scopes)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		c.Code, c.ClientID, c.RedirectURI, c.CodeChallenge, c.UserID, c.ExpiresAt, c.CreatedAt, c.Nonce, c.Scopes)
+		OAuthSecretHash(c.Code), c.ClientID, c.RedirectURI, c.CodeChallenge, c.UserID, c.ExpiresAt, c.CreatedAt, c.Nonce, c.Scopes)
 }
 
 func (r *TenancyRepo) GetOAuthCode(code string) (*OAuthCode, error) {
-	c := &OAuthCode{}
+	c := &OAuthCode{Code: code}
 	err := r.db.QueryRow(`
-		SELECT code, client_id, redirect_uri, code_challenge, user_id, expires_at, created_at, COALESCE(nonce, ''), COALESCE(scopes, '')
-		FROM oauth_codes WHERE code=$1`, code).Scan(
-		&c.Code, &c.ClientID, &c.RedirectURI, &c.CodeChallenge, &c.UserID, &c.ExpiresAt, &c.CreatedAt, &c.Nonce, &c.Scopes)
+		SELECT client_id, redirect_uri, code_challenge, user_id, expires_at, created_at, COALESCE(nonce, ''), COALESCE(scopes, '')
+		FROM oauth_codes WHERE code_hash=$1`, OAuthSecretHash(code)).Scan(
+		&c.ClientID, &c.RedirectURI, &c.CodeChallenge, &c.UserID, &c.ExpiresAt, &c.CreatedAt, &c.Nonce, &c.Scopes)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -56,24 +63,24 @@ func (r *TenancyRepo) GetOAuthCode(code string) (*OAuthCode, error) {
 }
 
 func (r *TenancyRepo) DeleteOAuthCode(code string) error {
-	return r.db.Exec(`DELETE FROM oauth_codes WHERE code=$1`, code)
+	return r.db.Exec(`DELETE FROM oauth_codes WHERE code_hash=$1`, OAuthSecretHash(code))
 }
 
 func (r *TenancyRepo) CreateRefreshToken(userID, token, clientID string, expires time.Time) (*OAuthRefreshToken, error) {
 	rt := &OAuthRefreshToken{Token: token, UserID: userID, ClientID: clientID, ExpiresAt: expires}
 	err := r.db.QueryRow(`
-		INSERT INTO oauth_refresh_tokens (token, user_id, client_id, expires_at)
+		INSERT INTO oauth_refresh_tokens (token_hash, user_id, client_id, expires_at)
 		VALUES ($1, $2, $3, $4) RETURNING created_at`,
-		token, userID, clientID, expires).Scan(&rt.CreatedAt)
+		OAuthSecretHash(token), userID, clientID, expires).Scan(&rt.CreatedAt)
 	return rt, err
 }
 
 func (r *TenancyRepo) GetRefreshToken(token string) (*OAuthRefreshToken, error) {
-	rt := &OAuthRefreshToken{}
+	rt := &OAuthRefreshToken{Token: token}
 	err := r.db.QueryRow(`
-		SELECT token, user_id, client_id, created_at, expires_at
-		FROM oauth_refresh_tokens WHERE token=$1`, token).Scan(
-		&rt.Token, &rt.UserID, &rt.ClientID, &rt.CreatedAt, &rt.ExpiresAt)
+		SELECT user_id, client_id, created_at, expires_at
+		FROM oauth_refresh_tokens WHERE token_hash=$1`, OAuthSecretHash(token)).Scan(
+		&rt.UserID, &rt.ClientID, &rt.CreatedAt, &rt.ExpiresAt)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -81,21 +88,21 @@ func (r *TenancyRepo) GetRefreshToken(token string) (*OAuthRefreshToken, error) 
 }
 
 func (r *TenancyRepo) DeleteRefreshToken(token string) error {
-	return r.db.Exec(`DELETE FROM oauth_refresh_tokens WHERE token=$1`, token)
+	return r.db.Exec(`DELETE FROM oauth_refresh_tokens WHERE token_hash=$1`, OAuthSecretHash(token))
 }
 
 func (r *TenancyRepo) CreateOAuthSession(userID, token string, expires time.Time) error {
 	return r.db.Exec(`
-		INSERT INTO oauth_sessions (token, user_id, expires_at) VALUES ($1, $2, $3)`,
-		token, userID, expires)
+		INSERT INTO oauth_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`,
+		OAuthSecretHash(token), userID, expires)
 }
 
 func (r *TenancyRepo) GetOAuthSession(token string, now time.Time) (*OAuthSession, error) {
-	s := &OAuthSession{}
+	s := &OAuthSession{Token: token}
 	err := r.db.QueryRow(`
-		SELECT token, user_id, created_at, expires_at
-		FROM oauth_sessions WHERE token=$1 AND expires_at > $2`, token, now).Scan(
-		&s.Token, &s.UserID, &s.CreatedAt, &s.ExpiresAt)
+		SELECT user_id, created_at, expires_at
+		FROM oauth_sessions WHERE token_hash=$1 AND expires_at > $2`, OAuthSecretHash(token), now).Scan(
+		&s.UserID, &s.CreatedAt, &s.ExpiresAt)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -105,11 +112,11 @@ func (r *TenancyRepo) GetOAuthSession(token string, now time.Time) (*OAuthSessio
 // ConsumeOAuthCode deletes the code and returns it, in one statement, so
 // two concurrent token requests cannot both redeem it.
 func (r *TenancyRepo) ConsumeOAuthCode(code string) (*OAuthCode, error) {
-	c := &OAuthCode{}
+	c := &OAuthCode{Code: code}
 	err := r.db.QueryRow(`
-		DELETE FROM oauth_codes WHERE code=$1
-		RETURNING code, client_id, redirect_uri, code_challenge, user_id, expires_at, created_at, COALESCE(nonce, ''), COALESCE(scopes, '')`, code).Scan(
-		&c.Code, &c.ClientID, &c.RedirectURI, &c.CodeChallenge, &c.UserID, &c.ExpiresAt, &c.CreatedAt, &c.Nonce, &c.Scopes)
+		DELETE FROM oauth_codes WHERE code_hash=$1
+		RETURNING client_id, redirect_uri, code_challenge, user_id, expires_at, created_at, COALESCE(nonce, ''), COALESCE(scopes, '')`, OAuthSecretHash(code)).Scan(
+		&c.ClientID, &c.RedirectURI, &c.CodeChallenge, &c.UserID, &c.ExpiresAt, &c.CreatedAt, &c.Nonce, &c.Scopes)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -119,11 +126,11 @@ func (r *TenancyRepo) ConsumeOAuthCode(code string) (*OAuthCode, error) {
 // ConsumeRefreshToken deletes the refresh token and returns it, in one
 // statement, so a refresh token is redeemed at most once.
 func (r *TenancyRepo) ConsumeRefreshToken(token string) (*OAuthRefreshToken, error) {
-	rt := &OAuthRefreshToken{}
+	rt := &OAuthRefreshToken{Token: token}
 	err := r.db.QueryRow(`
-		DELETE FROM oauth_refresh_tokens WHERE token=$1
-		RETURNING token, user_id, client_id, created_at, expires_at`, token).Scan(
-		&rt.Token, &rt.UserID, &rt.ClientID, &rt.CreatedAt, &rt.ExpiresAt)
+		DELETE FROM oauth_refresh_tokens WHERE token_hash=$1
+		RETURNING user_id, client_id, created_at, expires_at`, OAuthSecretHash(token)).Scan(
+		&rt.UserID, &rt.ClientID, &rt.CreatedAt, &rt.ExpiresAt)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -146,4 +153,14 @@ func (r *TenancyRepo) PurgeExpiredOAuth(now time.Time) (int64, error) {
 		total += tag.RowsAffected()
 	}
 	return total, nil
+}
+
+// OAuthSecretHash is what the database stores in place of a refresh token,
+// an authorization code or an /oauth/authorize session token: the hex
+// SHA-256 of the secret. The secrets are 32 random bytes, so a plain hash is
+// enough; it only has to stop someone who can read the table (or a backup)
+// from presenting what they read.
+func OAuthSecretHash(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])
 }

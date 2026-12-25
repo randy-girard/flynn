@@ -1596,6 +1596,14 @@ postgres/volume data, blobstore objects, dashboard users, or plugin
 databases. User apps stay on the artifacts they already run until the next
 deploy or restart (same as a forward cluster update).
 
+Database migrations are not undone either. Controller migration 104 renamed
+the columns that hold refresh tokens, authorization codes and browser login
+sessions (they now hold hashes, see [Security](security.md)). A controller
+from a release older than that migration cannot write them, so after a
+rollback past it `flynn login`, the `auth.<domain>` sign-in page and the
+dashboard's controller sign-in fail with a server error. The cluster key and
+personal access tokens keep working. Upgrade again to restore sign-in.
+
 Do not roll back past `v20161108.0` in-place; that still needs
 backup/restore. Mixed host versions after a partial rollback are repaired by
 running rollback again with `--all-nodes`.
