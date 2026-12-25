@@ -78,6 +78,10 @@ func markAppBuilding(store appBuildingStore, app *ct.App) error {
 	if store == nil || app == nil {
 		return nil
 	}
+	// The update replaces all meta, and app can be from before a long wait.
+	if current, err := store.GetApp(app.ID); err == nil && current != nil {
+		app.Meta = current.Meta
+	}
 	app.Meta = ct.MarkAppBuildingMeta(app.Meta)
 	delete(app.Meta, metaAppBuildFailed)
 	return store.UpdateAppMeta(app)
@@ -91,14 +95,22 @@ type buildStore interface {
 
 // beginBuild takes the app's build lease, unless gitreceive holds it for
 // this push (buildlock.HolderEnv), then marks the app building (EDGE-09). A
-// GitHub deploy or a preview push while another build runs is refused before
-// it touches the app, so it cannot clear that build's marker or race its
-// release. finish clears the marker and then drops the lease; it runs once.
+// preview push while another build runs is refused before it touches the app, so
+// it cannot clear that build's marker or race its release. A GitHub deploy waits
+// for that build, because nobody would start it again. finish clears the marker
+// and then drops the lease; it runs once.
 func beginBuild(store buildStore, app *ct.App, meta map[string]string) (finish func(failed bool), err error) {
 	var lease *buildlock.Lease
+	var waitMsg sync.Once
 	if strings.TrimSpace(os.Getenv(buildlock.HolderEnv)) == "" {
-		lease, err = buildlock.Acquire(store, app.ID, buildDescription(meta), buildlock.DefaultTTL)
 		var held *ct.BuildLockHeldError
+		for end := time.Now().Add(buildLockWait); ; time.Sleep(buildLockPoll) {
+			lease, err = buildlock.Acquire(store, app.ID, buildDescription(meta), buildlock.DefaultTTL)
+			if !errors.As(err, &held) || !isGitHubDeploy(meta) || time.Now().After(end) {
+				break
+			}
+			waitMsg.Do(func() { fmt.Printf("-----> Waiting: %s\n", held) })
+		}
 		var jsonErr httphelper.JSONError
 		switch {
 		case err == nil:
@@ -127,9 +139,21 @@ func beginBuild(store buildStore, app *ct.App, meta map[string]string) (finish f
 }
 
 // buildDescription names a build in the message a refused push prints.
+// buildLockWait is how long a GitHub deploy waits for another build of the app:
+// a build can wait for a slot and then run, each for maxBuildTimeout at most.
+var (
+	buildLockWait = 2 * maxBuildTimeout
+	buildLockPoll = 5 * time.Second
+)
+
+// isGitHubDeploy says whether taffy started this build for a GitHub repository.
+func isGitHubDeploy(meta map[string]string) bool {
+	return meta["github"] == "true" || meta["taffy_job"] != ""
+}
+
 func buildDescription(meta map[string]string) string {
 	switch {
-	case meta["github"] == "true":
+	case isGitHubDeploy(meta):
 		return "a GitHub deploy"
 	case meta["flynn-preview"] == "true":
 		return "a preview deploy"

@@ -21,6 +21,7 @@ type lockingStore struct {
 	acquires   int
 	metaWrites int
 	events     []string
+	refusals   int // the build that holds the lease ends after this many
 }
 
 func (s *lockingStore) UpdateAppMeta(app *ct.App) error {
@@ -37,6 +38,9 @@ func (s *lockingStore) AcquireBuildLock(appID string, req *ct.BuildLock) (*ct.Bu
 	s.acquires++
 	if s.acquireErr != nil {
 		return nil, s.acquireErr
+	}
+	if s.held != nil && s.refusals > 0 && s.acquires > s.refusals {
+		s.held = nil
 	}
 	if s.held != nil && s.held.Holder != req.Holder {
 		return nil, &ct.BuildLockHeldError{Lock: s.held}
@@ -56,7 +60,7 @@ func (s *lockingStore) ReleaseBuildLock(appID, holder string) error {
 	return nil
 }
 
-// TestBeginBuildRefusesWhileAnotherBuildRuns (EDGE-09): a GitHub deploy or a
+// TestBeginBuildRefusesWhileAnotherBuildRuns (EDGE-09): a
 // preview push (flynn-receiver with no lease from gitreceive) is refused
 // while another build of the app holds the lease, and leaves that build's
 // "building" marker alone.
@@ -68,7 +72,7 @@ func TestBeginBuildRefusesWhileAnotherBuildRuns(t *testing.T) {
 		fakeBuildingStore: fakeBuildingStore{app: app},
 		held:              &ct.BuildLock{Holder: "gitreceive-push", Description: "a git push", AcquiredAt: &started},
 	}
-	_, err := beginBuild(store, app, map[string]string{"github": "true"})
+	_, err := beginBuild(store, app, map[string]string{"flynn-preview": "true"})
 	if err == nil {
 		t.Fatal("beginBuild succeeded while another build holds the lease")
 	}
@@ -80,6 +84,43 @@ func TestBeginBuildRefusesWhileAnotherBuildRuns(t *testing.T) {
 	}
 	if store.fakeBuildingStore.app.Meta[ct.MetaAppBuilding] == "" {
 		t.Fatal("refused build cleared the running build's marker")
+	}
+}
+
+// TestGitHubDeployWaitsForTheRunningBuild: a push to GitHub is not repeated, so
+// its deploy must not be refused because a git push is building (PLAT-08).
+func TestGitHubDeployWaitsForTheRunningBuild(t *testing.T) {
+	t.Setenv(buildlock.HolderEnv, "")
+	defer func(wait, poll time.Duration) { buildLockWait, buildLockPoll = wait, poll }(buildLockWait, buildLockPoll)
+	buildLockPoll = time.Millisecond
+	app := &ct.App{ID: "app-1", Name: "myapp"}
+	meta := map[string]string{"git": "true", "taffy_job": "host-1"} // what taffy sends
+	newStore := func(refusals int) *lockingStore {
+		return &lockingStore{fakeBuildingStore: fakeBuildingStore{app: app}, held: &ct.BuildLock{Holder: "gitreceive-push", Description: "a git push"}, refusals: refusals}
+	}
+	store := newStore(3)
+	// Somebody changes the app while its deploy waits.
+	store.app = &ct.App{ID: "app-1", Name: "myapp", Meta: map[string]string{"team": "payments"}}
+	finish, err := beginBuild(store, app, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.app.Meta["team"] != "payments" || store.app.Meta[ct.MetaAppBuilding] == "" {
+		t.Errorf("meta %v", store.app.Meta)
+	}
+	if store.held.Description != "a GitHub deploy" || store.acquires != 4 {
+		t.Errorf("lease %+v after %d tries", store.held, store.acquires)
+	}
+	finish(false)
+
+	buildLockWait = 20 * time.Millisecond
+	store = newStore(-1)
+	if _, err := beginBuild(store, app, meta); err == nil || !strings.Contains(err.Error(), "a git push to this app is in progress") || store.metaWrites != 0 {
+		t.Errorf("a build that does not end: %v, wrote meta %d times", err, store.metaWrites)
+	}
+	store = newStore(-1)
+	if _, err := beginBuild(store, app, map[string]string{"git": "true"}); err == nil || store.acquires != 1 {
+		t.Errorf("a person is there to push again: %v after %d tries", err, store.acquires)
 	}
 }
 

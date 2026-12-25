@@ -284,7 +284,7 @@ starts when the process starts and is also at most 30 minutes.
 
 An app builds one push at a time. While a `git push`, a GitHub deploy
 (`flynn github:deploy`, the dashboard, or a webhook) or a preview deploy of
-the app is building, a second one is refused before it builds anything:
+the app is building, a second push is refused before it builds anything:
 
 ```
 remote: -----> Push refused: a git push to this app is in progress (started 14:02:11 UTC). Wait for it to finish, then pull and push again.
@@ -294,6 +294,9 @@ remote: -----> Push refused: a git push to this app is in progress (started 14:0
 A push whose branch moved after git read it (another push landed between
 the two requests of one push) is refused the same way, with `another push
 landed first`. Pull, then push again. Other apps are not affected.
+
+A GitHub deploy is not refused. Its job waits up to an hour for the running
+build to end, and then builds.
 
 A pipeline's preview remote (`git push preview <branch>`, see the pipeline
 plugin) builds one push at a time for the whole pipeline, because every
