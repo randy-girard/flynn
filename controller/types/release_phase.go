@@ -3,6 +3,7 @@ package types
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // IsReleaseProcessType reports a Procfile `release` process: run once after
@@ -70,9 +71,13 @@ func ReleasePhaseNewJob(release *Release) *NewJob {
 
 // ReleasePhaseCompleted reports a successful `release` job for this release
 // (gitreceive already ran it before DeployAppRelease). Only a job that
-// exited 0 counts. A job that is down with no exit status never reported
-// one: its host was lost, or it did not start (EDGE-80); that is not a
-// migration that ran.
+// exited 0 counts. A job that is down with no exit status has not reported
+// one: its host is not followed at the moment or was lost, or the job did
+// not start (EDGE-80). Its outcome is unknown; see ReleasePhaseUnsettled.
+//
+// A job that was stopped (flynn kill, a host shutdown) is recorded by the
+// host as exit 0 and counts here; that is older than EDGE-80 and tracked
+// separately.
 func ReleasePhaseCompleted(jobs []*Job, releaseID string) bool {
 	if releaseID == "" {
 		return false
@@ -86,6 +91,34 @@ func ReleasePhaseCompleted(jobs []*Job, releaseID string) bool {
 		}
 	}
 	return false
+}
+
+// ReleasePhaseUnsettled returns a `release` job of this release that went
+// down without an exit status less than within ago, nil when there is none.
+// The scheduler writes such a row when it stops following the job's host;
+// the command may still be running there, and the row gets its exit status
+// when the host is back. A deploy does not start the command beside it. An
+// older one is taken as lost: the command is run again.
+func ReleasePhaseUnsettled(jobs []*Job, releaseID string, within time.Duration, now time.Time) *Job {
+	if releaseID == "" {
+		return nil
+	}
+	for _, j := range jobs {
+		if j == nil || j.ReleaseID != releaseID || !IsReleaseProcessType(j.Type) {
+			continue
+		}
+		if j.State != JobStateDown || j.ExitStatus != nil {
+			continue
+		}
+		// a job that failed to start has a host error and did not run
+		if j.HostError != nil && *j.HostError != "" {
+			continue
+		}
+		if j.UpdatedAt != nil && now.Sub(*j.UpdatedAt) < within {
+			return j
+		}
+	}
+	return nil
 }
 
 // ReleasePhaseRunning returns a `release` job of this release that has not
@@ -115,7 +148,7 @@ func ReleasePhaseNoExitError(job *Job) error {
 	if job != nil && job.HostError != nil && *job.HostError != "" {
 		why = *job.HostError
 	}
-	return fmt.Errorf("release command ended without an exit status (%s); it is not known to have run", why)
+	return fmt.Errorf("release command ended without an exit status (%s); its outcome is unknown", why)
 }
 
 // ReleasePhaseExitError is a non-zero exit from the release command.

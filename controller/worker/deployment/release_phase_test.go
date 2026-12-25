@@ -32,8 +32,12 @@ type releaseRunController struct {
 	rejectFirst int
 	// appGone makes GetApp answer 404.
 	appGone bool
-	// noExit ends every job without an exit status.
-	noExit bool
+	// noExit ends every job without an exit status; noExitPolls does so
+	// for that many polls, then the job shows exit 0 (its host is followed
+	// again). releaseGone makes GetRelease answer 404.
+	noExit      bool
+	noExitPolls int
+	releaseGone bool
 	// listed is what the job list shows besides the cluster's own jobs.
 	listed []*ct.Job
 	// neverDone keeps every job running.
@@ -86,7 +90,10 @@ func (r *releaseRunController) GetJob(appID, jobID string) (*ct.Job, error) {
 	if r.neverDone {
 		return &ct.Job{ID: jobID, State: ct.JobStateUp}, nil
 	}
-	if r.noExit {
+	if r.noExit || r.noExitPolls > 0 {
+		if r.noExitPolls > 0 {
+			r.noExitPolls--
+		}
 		return &ct.Job{ID: jobID, State: ct.JobStateDown}, nil
 	}
 	zero := int32(0)
@@ -100,6 +107,16 @@ func (r *releaseRunController) GetApp(appID string) (*ct.App, error) {
 		return nil, controller.ErrNotFound
 	}
 	return &ct.App{ID: appID}, nil
+}
+
+func (r *releaseRunController) GetRelease(id string) (*ct.Release, error) {
+	r.rmu.Lock()
+	gone := r.releaseGone
+	r.rmu.Unlock()
+	if gone {
+		return nil, controller.ErrNotFound
+	}
+	return &ct.Release{ID: id}, nil
 }
 
 // JobList is the fake cluster's jobs plus listed.
@@ -235,6 +252,62 @@ func TestReleasePhaseFailsFastWhenTheAppIsGone(t *testing.T) {
 	}
 }
 
+// A 404 because the release was deleted is an answer too.
+func TestReleasePhaseFailsFastWhenTheReleaseIsGone(t *testing.T) {
+	shortTransientBudgets(t)
+	releaseRunRetryBudget = time.Minute
+	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), rejectKey: true, releaseGone: true}
+	start := time.Now()
+	err := releasePhaseJob(c).runReleasePhase(log15.New())
+	if err == nil || !errors.Is(err, controller.ErrNotFound) {
+		t.Fatalf("err = %v, want not found", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %s", d)
+	}
+}
+
+// The scheduler marks a job down without an exit status when it stops
+// following the job's host, and corrects the row when the host is back. A
+// deploy that waits for the job gives the row time and takes the exit
+// status that then shows.
+func TestReleasePhaseWaitsForAnExitStatusToShow(t *testing.T) {
+	shortTransientBudgets(t)
+	releaseNoExitGrace = 30 * time.Second
+	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), noExitPolls: 2}
+	if err := releasePhaseJob(c).runReleasePhase(log15.New()); err != nil {
+		t.Fatalf("a job whose exit status showed after two polls failed the deploy: %v", err)
+	}
+	if len(c.started) != 1 {
+		t.Fatalf("started %d", len(c.started))
+	}
+}
+
+// A release job of an earlier attempt that went down without an exit
+// status a moment ago may still be running on a host that is not followed:
+// the deploy fails and does not start the command beside it. Once that is
+// long ago the job is taken as lost and the command runs.
+func TestReleasePhaseDoesNotRunBesideAnUnsettledJob(t *testing.T) {
+	shortTransientBudgets(t)
+	recent, old := time.Now().Add(-time.Minute), time.Now().Add(-time.Hour)
+	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1")}
+	c.listed = []*ct.Job{{ID: "h1-flap", ReleaseID: "new", Type: ct.ProcessTypeRelease, State: ct.JobStateDown, UpdatedAt: &recent}}
+	err := releasePhaseJob(c).runReleasePhase(log15.New())
+	if err == nil || !strings.Contains(err.Error(), "h1-flap") {
+		t.Fatalf("err = %v, want a refusal that names the job", err)
+	}
+	if len(c.started) != 0 {
+		t.Fatalf("the command was started %d times beside a job whose outcome is unknown", len(c.started))
+	}
+	c.listed[0].UpdatedAt = &old
+	if err := releasePhaseJob(c).runReleasePhase(log15.New()); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.started) != 1 {
+		t.Fatalf("started %d, want the command to run once the lost job is old", len(c.started))
+	}
+}
+
 // A release job that ends without an exit status (its host was lost, or it
 // never started) did not run the command to its end: the deploy fails, it
 // does not move traffic to the new release.
@@ -325,7 +398,7 @@ func TestReleasePhaseSecondWorkerWaitsForTheFirstWorkersJob(t *testing.T) {
 }
 
 // A running release job that never ends fails the deploy at its timeout,
-// and the error says which job and how to clear it.
+// and the error says which job it waited for.
 func TestReleasePhaseStuckEarlierJobErrorNamesTheJob(t *testing.T) {
 	shortTransientBudgets(t)
 	c := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), neverDone: true}
@@ -333,8 +406,8 @@ func TestReleasePhaseStuckEarlierJobErrorNamesTheJob(t *testing.T) {
 	d := releasePhaseJob(c)
 	d.timeout = 300 * time.Millisecond
 	err := d.runReleasePhase(log15.New())
-	if err == nil || !strings.Contains(err.Error(), "h1-stuck") || !strings.Contains(err.Error(), "kill h1-stuck") {
-		t.Fatalf("err = %v, want the stuck job and how to stop it", err)
+	if err == nil || !strings.Contains(err.Error(), "h1-stuck") {
+		t.Fatalf("err = %v, want the stuck job named", err)
 	}
 }
 

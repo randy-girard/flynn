@@ -712,3 +712,32 @@ func TestReleasePhaseCompletedNeedsAnExitStatus(t *testing.T) {
 		t.Fatal("a release job with no exit status counted as completed")
 	}
 }
+
+// A release job that went down without an exit status a moment ago may
+// still be running on a host the scheduler does not follow.
+func TestReleasePhaseUnsettled(t *testing.T) {
+	now := time.Now()
+	at := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
+	hostErr := "failed to start"
+	zero := int32(0)
+	job := func(j Job) []*Job {
+		j.ReleaseID, j.Type = "rel-1", ProcessTypeRelease
+		return []*Job{&j}
+	}
+	for name, tc := range map[string]struct {
+		jobs []*Job
+		want bool
+	}{
+		"down without exit, recent": {job(Job{State: JobStateDown, UpdatedAt: at(time.Minute)}), true},
+		"down without exit, old":    {job(Job{State: JobStateDown, UpdatedAt: at(time.Hour)}), false},
+		"down with exit":            {job(Job{State: JobStateDown, ExitStatus: &zero, UpdatedAt: at(time.Minute)}), false},
+		"failed to start":           {job(Job{State: JobStateDown, HostError: &hostErr, UpdatedAt: at(time.Minute)}), false},
+		"running":                   {job(Job{State: JobStateUp, UpdatedAt: at(time.Minute)}), false},
+		"another release":           {[]*Job{{ReleaseID: "rel-2", Type: ProcessTypeRelease, State: JobStateDown, UpdatedAt: at(time.Minute)}}, false},
+		"another process type":      {[]*Job{{ReleaseID: "rel-1", Type: "web", State: JobStateDown, UpdatedAt: at(time.Minute)}}, false},
+	} {
+		if got := ReleasePhaseUnsettled(tc.jobs, "rel-1", 10*time.Minute, now) != nil; got != tc.want {
+			t.Errorf("%s: unsettled = %v, want %v", name, got, tc.want)
+		}
+	}
+}

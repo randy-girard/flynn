@@ -68,14 +68,14 @@ func shortTransientBudgets(t *testing.T) {
 	t.Helper()
 	oldLimit, oldPoll, oldForce, oldSettle := omniStopWaitLimit, omniStopPoll, omniForceStopAfter, omniPortReleaseSettle
 	oldBudget, oldBackoff, oldMax := apiRetryBudget, apiRetryBackoff, apiRetryMaxBackoff
-	oldRunBudget := releaseRunRetryBudget
-	releaseRunRetryBudget = time.Second
+	oldRunBudget, oldNoExit := releaseRunRetryBudget, releaseNoExitGrace
+	releaseRunRetryBudget, releaseNoExitGrace = time.Second, 300*time.Millisecond
 	omniStopWaitLimit, omniStopPoll, omniPortReleaseSettle = 2*time.Second, 10*time.Millisecond, 10*time.Millisecond
 	apiRetryBudget, apiRetryBackoff, apiRetryMaxBackoff = time.Second, 5*time.Millisecond, 50*time.Millisecond
 	t.Cleanup(func() {
 		omniStopWaitLimit, omniStopPoll, omniForceStopAfter, omniPortReleaseSettle = oldLimit, oldPoll, oldForce, oldSettle
 		apiRetryBudget, apiRetryBackoff, apiRetryMaxBackoff = oldBudget, oldBackoff, oldMax
-		releaseRunRetryBudget = oldRunBudget
+		releaseRunRetryBudget, releaseNoExitGrace = oldRunBudget, oldNoExit
 	})
 }
 

@@ -218,9 +218,16 @@ command that is already running. A later deployment of the same release runs
 the command again only if no earlier run for that release exited 0; while
 the job list shows one still running, it waits for that one. A release job
 that is stuck therefore holds up later deploys of that release until their
-timeout; the error names the job, and `flynn -a APP kill JOB` clears it. A
-release job whose host was lost before it finished has no exit status and
-counts as not run.
+timeout; the error names the job. Stopping it with `flynn -a APP kill JOB`
+ends the wait, but a stopped job is recorded as exit 0, so later deploys of
+that release take the command as done: after killing a release job, deploy
+a new release (for example with `flynn env:set`) to have the command run
+again. A release job whose host became unreachable shows as down with no
+exit status. Its outcome is unknown, since the command may still be running
+there: a deploy that waits for it gives it 2 minutes to show an exit status
+and then fails, and for 10 minutes a new deploy of that release fails
+instead of starting the command beside it. After that the job is taken as
+lost and the command runs again.
 
 The dashboard Resources tab shows the Procfile command (or, for Docker
 deploys, the container command) for each process type. `release` is listed as

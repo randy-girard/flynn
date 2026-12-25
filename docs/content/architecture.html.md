@@ -350,14 +350,17 @@ While the first request is still handing its job to a host, a repeat gets a
 503 and is sent again. A controller instance from before idempotency keys
 has no such path and answers 404; during a controller deploy the request is
 sent again until a current instance answers, and the deploy fails if none
-does within the 3 minutes. It never sends the run without a key. A release
+does within the 3 minutes (a 404 because the app or the release was deleted
+fails at once). It never sends the run without a key. A release
 command of the new release that the job list shows as still running (started
 by a worker that was replaced, or by a deploy that gave up on its run
 request) is waited for, not started again; if it never ends, the deploy
-fails at its timeout with an error that names the job and how to stop it. A
-release job that ended without an exit status (its host was lost, or it
-never started) does not count as a run: the deploy that waited for it fails,
-and a later deploy runs the command. A worker that is told to stop while it
+fails at its timeout with an error that names the job. A release job that
+is down without an exit status (the scheduler stopped following its host)
+has an unknown outcome: the deploy that waits for it gives it 2 minutes to
+show one and then fails, a deploy started within 10 minutes fails without
+starting the command beside it, and later ones run the command again. A
+job row keeps an exit status once it has one. A worker that is told to stop while it
 starts or waits for the release command leaves the deployment running for
 the next worker instead of rolling it back. When `flynn-host
 update` replaces a host-infra job, a failed job list from the host while the

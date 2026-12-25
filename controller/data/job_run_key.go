@@ -28,9 +28,9 @@ type JobRunKey struct {
 	// Age is how long ago the claim was made, renewed or taken over, by the
 	// database's clock.
 	Age time.Duration
-	// stamp is the claim's created_at as read. TakeOver replaces the claim
-	// only if it is unchanged.
-	stamp string
+	// stamp is the claim's created_at as read, in microseconds. TakeOver
+	// replaces the claim only if it is unchanged.
+	stamp int64
 }
 
 // JobRunKeyRepo stores run-request idempotency keys.

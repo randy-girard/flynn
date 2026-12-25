@@ -19,6 +19,16 @@ import (
 // be as short as that grace. A var so tests can shorten it.
 var releaseRunRetryBudget = 3 * time.Minute
 
+// releaseNoExitGrace is how long a waited-for release job that is down
+// without an exit status is given to show one (its host being followed
+// again). releaseUnsettledFor is how long such a job of an earlier attempt
+// keeps a deploy from starting the command again. Vars so tests can shorten
+// them.
+var (
+	releaseNoExitGrace  = 2 * time.Minute
+	releaseUnsettledFor = 10 * time.Minute
+)
+
 func (d *DeployJob) listJobsForRelease(what string, log log15.Logger) ([]*ct.Job, error) {
 	var jobs []*ct.Job
 	err := d.retryAPI(what, log, func() (err error) {
@@ -52,10 +62,17 @@ func (d *DeployJob) runReleasePhase(log log15.Logger) error {
 			if errors.Is(err, worker.ErrStopped) {
 				return err
 			}
-			return fmt.Errorf("%w (waited for release job %s, which was already running when this deploy started; if it is stuck, stop it with `flynn -a %s kill %s` and deploy again)", err, running.ID, d.AppID, running.ID)
+			return fmt.Errorf("%w (waited for release job %s, which was already running when this deploy started; while it runs, deploys of this release wait for it)", err, running.ID)
 		}
 		log.Info("release command complete")
 		return nil
+	}
+	if unsettled := ct.ReleasePhaseUnsettled(jobs, d.NewReleaseID, releaseUnsettledFor, time.Now()); unsettled != nil {
+		// Its host is not followed right now; the command may still be
+		// running there. Starting it again beside that run is the one
+		// thing a migration must not do.
+		log.Error("an earlier release command ended without an exit status, not starting another yet", "job.id", unsettled.ID)
+		return fmt.Errorf("release job %s of this release went down without an exit status less than %s ago (its host may be unreachable with the command still running); deploy again once the job shows an exit status, or after that time to run the command again", unsettled.ID, releaseUnsettledFor)
 	}
 
 	cmd := ct.ProcessDisplayCommand(d.newRelease.Processes[ct.ProcessTypeRelease])
@@ -117,8 +134,12 @@ func (d *DeployJob) startReleaseJob(req *ct.NewJob, log log15.Logger) (*ct.Job, 
 		if !keyedRunUnknown(err) {
 			return err
 		}
-		// 404: the app is gone, or an older controller answered
+		// 404: the app or the release is gone, or an older controller
+		// answered
 		if _, appErr := d.client.GetApp(d.AppID); errors.Is(appErr, controller.ErrNotFound) {
+			return err
+		}
+		if _, relErr := d.client.GetRelease(d.NewReleaseID); errors.Is(relErr, controller.ErrNotFound) {
 			return err
 		}
 		return errKeyedRunUnknown
@@ -143,6 +164,7 @@ func (d *DeployJob) waitReleaseJob(jobID string, log log15.Logger) error {
 	}
 	deadline := time.Now().Add(timeout)
 	polls := newMissedPolls("waiting for the release command", "GetJob")
+	var noExitSince time.Time
 	for {
 		if d.stop != nil {
 			select {
@@ -168,7 +190,18 @@ func (d *DeployJob) waitReleaseJob(jobID string, log log15.Logger) error {
 		}
 		if err == nil && job != nil && job.State == ct.JobStateDown {
 			if job.ExitStatus == nil {
-				return ct.ReleasePhaseNoExitError(job)
+				// The scheduler writes this when it stops following the
+				// job's host, and the row comes back up or gets its exit
+				// status when the host is followed again: give it time.
+				if (job.HostError == nil || *job.HostError == "") && noExitSince.IsZero() {
+					noExitSince = time.Now()
+					log.Warn("release job is down without an exit status, waiting for one", "job.id", jobID, "grace", releaseNoExitGrace)
+				}
+				if job.HostError != nil && *job.HostError != "" || time.Since(noExitSince) >= releaseNoExitGrace || time.Now().After(deadline) {
+					return ct.ReleasePhaseNoExitError(job)
+				}
+				time.Sleep(polls.wait(time.Second))
+				continue
 			}
 			if *job.ExitStatus != 0 {
 				return ct.ReleasePhaseExitError(int(*job.ExitStatus))

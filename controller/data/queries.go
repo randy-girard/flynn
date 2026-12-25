@@ -254,7 +254,7 @@ VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (app_id, run_key) DO NOTHING
 RETURNING job_id`
 	jobRunKeySelectQuery = `
-SELECT request_hash, job, started_at IS NOT NULL, extract(epoch FROM now() - created_at)::float8, created_at::text
+SELECT request_hash, job, started_at IS NOT NULL, extract(epoch FROM now() - created_at)::float8, (extract(epoch FROM created_at) * 1000000)::bigint
 FROM job_run_keys WHERE app_id = $1 AND run_key = $2`
 	jobRunKeyMarkStartedQuery = `
 UPDATE job_run_keys SET started_at = COALESCE(started_at, now())
@@ -273,7 +273,7 @@ WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL`
 	// means its request is alive and about to send its job
 	jobRunKeyTakeOverQuery = `
 UPDATE job_run_keys SET job_id = $4, host_id = $5, job = $6, created_at = now()
-WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL AND created_at = $7::timestamptz
+WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL AND (extract(epoch FROM created_at) * 1000000)::bigint = $7
 RETURNING job_id`
 	// keyed build locks (EDGE-40): the same lease for a name that is not an
 	// app, such as a pipeline's preview repo cache
@@ -882,10 +882,13 @@ SELECT
     ORDER BY job_volumes.index
   )
 FROM job_cache WHERE job_id = $1`
+	// A job's exit status is final. A later write without one (the scheduler
+	// marking a job it no longer knows as stopped, from a job list read
+	// before the job exited) does not erase it (EDGE-80).
 	jobInsertQuery = `
 INSERT INTO job_cache (cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta, exit_status, host_error, run_at, restarts, args)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (job_id) DO UPDATE
-SET cluster_id = $1, host_id = $3, state = $7, exit_status = $9, host_error = $10, run_at = $11, restarts = $12, args = $13, updated_at = now()
+SET cluster_id = $1, host_id = $3, state = $7, exit_status = COALESCE($9, job_cache.exit_status), host_error = $10, run_at = $11, restarts = $12, args = $13, updated_at = now()
 WHERE job_cache.app_id = EXCLUDED.app_id
 RETURNING created_at, updated_at`
 	jobVolumeInsertQuery = `

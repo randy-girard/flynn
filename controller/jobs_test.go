@@ -309,6 +309,26 @@ func (s *S) TestPutJobFillsEmptyAppID(c *C) {
 	c.Assert(got.UUID, Equals, uuid)
 }
 
+// A job's exit status is final: a later write of the row without one (the
+// scheduler marking a job it no longer knows as stopped) does not erase it.
+func (s *S) TestPutJobKeepsExitStatus(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "putjob-exit-status"})
+	release := s.createTestRelease(c, app.ID, &ct.Release{})
+	uuid := random.UUID()
+	zero := int32(0)
+	for _, exit := range []*int32{&zero, nil} {
+		res := s.putJobRaw(c, app.ID, &ct.Job{
+			UUID: uuid, ReleaseID: release.ID, Type: "release", State: ct.JobStateDown, ExitStatus: exit,
+		})
+		res.Body.Close()
+		c.Assert(res.StatusCode, Equals, 200)
+	}
+	got, err := s.c.GetJob(app.ID, uuid)
+	c.Assert(err, IsNil)
+	c.Assert(got.ExitStatus, NotNil)
+	c.Assert(*got.ExitStatus, Equals, int32(0))
+}
+
 func (s *S) TestPutJobCannotOverwriteOtherAppsJob(c *C) {
 	victim := s.createTestApp(c, &ct.App{Name: "putjob-victim"})
 	attacker := s.createTestApp(c, &ct.App{Name: "putjob-attacker"})
