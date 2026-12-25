@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -115,6 +116,7 @@ type fakeGitHubAPI struct {
 	sha       string
 	checks    githubapp.CheckState
 	token     string
+	tokenRepo string
 	findErr   error
 }
 
@@ -148,6 +150,10 @@ func (f *fakeGitHubAPI) ChecksForSHA(int64, string, string, string) (githubapp.C
 	}
 	return f.checks, nil
 }
+func (f *fakeGitHubAPI) RepoToken(_ int64, repo string) (*githubapp.Token, error) {
+	f.tokenRepo = repo
+	return f.InstallationToken(0)
+}
 func (f *fakeGitHubAPI) InstallationToken(int64) (*githubapp.Token, error) {
 	tok := f.token
 	if tok == "" {
@@ -163,12 +169,15 @@ func (e fmtError) Error() string { return string(e) }
 type fakeTaffy struct {
 	mu    sync.Mutex
 	calls []map[string]string
+	env   map[string]string
+	meta  map[string]string
 	jobID string
 }
 
-func (f *fakeTaffy) Launch(app *ct.App, cloneURL, branch, sha string, meta map[string]string) (string, error) {
+func (f *fakeTaffy) Launch(app *ct.App, cloneURL, branch, sha string, meta, env map[string]string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.env, f.meta = env, meta
 	f.calls = append(f.calls, map[string]string{"app": app.Name, "clone": cloneURL, "branch": branch, "sha": sha})
 	if f.jobID == "" {
 		return "job-1", nil
@@ -265,8 +274,13 @@ func TestGitHubConnectAndManualDeploy(t *testing.T) {
 	if len(taffy.calls) != 1 || taffy.calls[0]["sha"] != "deadbeef" {
 		t.Fatalf("taffy %+v", taffy.calls)
 	}
-	if !strings.Contains(taffy.calls[0]["clone"], "x-access-token:") {
-		t.Fatalf("clone %s", taffy.calls[0]["clone"])
+	// The token goes in the job's env, not in its args or meta, and covers
+	// only this repo.
+	if taffy.calls[0]["clone"] != "https://github.com/acme/app.git" || taffy.meta["clone_url"] != taffy.calls[0]["clone"] {
+		t.Fatalf("clone %s meta %v", taffy.calls[0]["clone"], taffy.meta)
+	}
+	if want := githubapp.GitAuthEnv("https://github.com/acme/app.git", "ghs_test"); !reflect.DeepEqual(taffy.env, want) || gh.tokenRepo != "app" {
+		t.Fatalf("env %v repo %q", taffy.env, gh.tokenRepo)
 	}
 }
 

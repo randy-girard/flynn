@@ -36,11 +36,11 @@ type githubAPI interface {
 	FindRepo(owner, repo string) (*githubapp.Installation, *githubapp.Repo, error)
 	CommitSHA(installationID int64, owner, repo, ref string) (string, error)
 	ChecksForSHA(installationID int64, owner, repo, sha string) (githubapp.CheckState, error)
-	InstallationToken(installationID int64) (*githubapp.Token, error)
+	RepoToken(installationID int64, repo string) (*githubapp.Token, error)
 }
 
 type taffyLauncher interface {
-	Launch(app *ct.App, cloneURL, branch, sha string, meta map[string]string) (string, error)
+	Launch(app *ct.App, cloneURL, branch, sha string, meta, env map[string]string) (string, error)
 }
 
 func (c *controllerAPI) clusterDomain() string {

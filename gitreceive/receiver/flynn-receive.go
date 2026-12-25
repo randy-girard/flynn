@@ -30,6 +30,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/buildlock"
 	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/dockerimage"
+	"github.com/randy-girard/flynn/pkg/githubapp"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/random"
 	"github.com/randy-girard/flynn/pkg/shutdown"
@@ -678,6 +679,15 @@ func deployBuildpack(client controller.Client, app *ct.App, prevRelease *ct.Rele
 	return finishDeploy(client, app, prevRelease, release, release.Processes, placeholderID)
 }
 
+// stripCloneURL takes credentials out of the clone_url of a release. It covers
+// what an older taffy or GitHub plugin passes in, and what an older release
+// still carries (PLAT-01).
+func stripCloneURL(meta map[string]string) {
+	if u, ok := meta["clone_url"]; ok {
+		meta["clone_url"] = githubapp.StripCredentials(u)
+	}
+}
+
 // slugRelease is the release of a buildpack build: the slugrunner and slug
 // artifacts, the previous release's meta (copied, never written into) with
 // the push meta and the stack on top, and the processes the slug declares.
@@ -689,6 +699,7 @@ func slugRelease(appName string, prev *ct.Release, slugRunnerID, slugImageID str
 	for k, v := range meta {
 		releaseMeta[k] = v
 	}
+	stripCloneURL(releaseMeta)
 	releaseMeta["slugrunner.stack"] = stackName
 	return &ct.Release{
 		ArtifactIDs: []string{slugRunnerID, slugImageID},

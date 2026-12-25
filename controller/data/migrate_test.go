@@ -1181,3 +1181,45 @@ func (MigrateSuite) TestMigrateCapsPATLifetime(c *C) {
 	c.Assert(get(keep).Equal(soon), Equals, true)
 	c.Assert(get(revoked), IsNil)
 }
+
+// TestMigrateStripsCloneURLCredentials checks that migration 106 removes the
+// GitHub token (PLAT-01) from the clone_url of stored releases and of their
+// events, and changes nothing else.
+func (MigrateSuite) TestMigrateStripsCloneURLCredentials(c *C) {
+	db := setupTestDB(c, "controllertest_clone_url")
+	var before, rest postgres.Migrations
+	for _, m := range *migrations {
+		if m.ID < 106 {
+			before = append(before, m)
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	c.Assert(before.Migrate(db), IsNil)
+	appID := random.UUID()
+	c.Assert(db.Exec(`INSERT INTO apps (app_id, name) VALUES ($1, 'clone-url')`, appID), IsNil)
+	rows := map[string]string{
+		`{"clone_url":"https://x-access-token:ghs_1@github.com/a/b.git","rev":"abc"}`: `{"clone_url":"https://github.com/a/b.git","rev":"abc"}`,
+		`{"clone_url":"HTTPS://ghp_1@github.com/a/b.git"}`:                            `{"clone_url":"HTTPS://github.com/a/b.git"}`,
+		`{"clone_url":"https://github.com/a/b.git"}`:                                  `{"clone_url":"https://github.com/a/b.git"}`,
+		`{"clone_url":"https://github.com/a/b.git?by=u@example.com"}`:                 `{"clone_url":"https://github.com/a/b.git?by=u@example.com"}`,
+		`{"clone_url":"git@github.com:a/b.git"}`:                                      `{"clone_url":"git@github.com:a/b.git"}`,
+		`{"note":"https://u:p@example.com/"}`:                                         `{"note":"https://u:p@example.com/"}`,
+		`null`:                                                                        `null`,
+	}
+	ids := map[string]string{}
+	for in := range rows {
+		id := random.UUID()
+		ids[in] = id
+		c.Assert(db.Exec(`INSERT INTO releases (release_id, app_id, meta) VALUES ($1, $2, $3::text::jsonb)`, id, appID, in), IsNil)
+		c.Assert(db.Exec(`INSERT INTO events (app_id, object_type, object_id, data) VALUES ($1, 'release', $2::text, jsonb_build_object('id', $2::text, 'meta', $3::text::jsonb))`, appID, id, in), IsNil)
+	}
+	c.Assert(rest.Migrate(db), IsNil)
+	for in, want := range rows {
+		var release, event bool
+		c.Assert(db.QueryRow(`SELECT meta = $2::text::jsonb FROM releases WHERE release_id = $1`, ids[in], want).Scan(&release), IsNil)
+		c.Assert(release, Equals, true, Commentf("release %s", in))
+		c.Assert(db.QueryRow(`SELECT data = jsonb_build_object('id', $1::text, 'meta', $2::text::jsonb) FROM events WHERE object_id = $1::text`, ids[in], want).Scan(&event), IsNil)
+		c.Assert(event, Equals, true, Commentf("event %s", in))
+	}
+}

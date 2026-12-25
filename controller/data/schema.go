@@ -1699,6 +1699,17 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		)`,
 		`CREATE INDEX job_run_keys_created_at_idx ON job_run_keys (created_at)`,
 	)
+
+	// GitHub deploys used to store the clone URL with its access token in the
+	// release meta, where every reader of the app sees it (PLAT-01). A GitHub
+	// App token is dead after an hour, but taffy could also be run with a
+	// personal access token in the URL.
+	migrations.Add(106,
+		`UPDATE releases SET meta = jsonb_set(meta, '{clone_url}', to_jsonb(regexp_replace(meta->>'clone_url', '^(https?://)[^/?#]*@', '\1', 'i')))
+		WHERE meta->>'clone_url' ~* '^https?://[^/?#]*@'`,
+		`UPDATE events SET data = jsonb_set(data, '{meta,clone_url}', to_jsonb(regexp_replace(data#>>'{meta,clone_url}', '^(https?://)[^/?#]*@', '\1', 'i')))
+		WHERE object_type = 'release' AND data#>>'{meta,clone_url}' ~* '^https?://[^/?#]*@'`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

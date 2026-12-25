@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/flynn/go-docopt"
+	"github.com/randy-girard/flynn/pkg/githubapp"
 	"github.com/randy-girard/flynn/pkg/version"
 )
 
@@ -58,14 +59,6 @@ Options:
 	clientHosts := os.Getenv("SSH_CLIENT_HOSTS")
 	homeFolder := os.Getenv("HOME")
 
-	meta := map[string]string{
-		"git":       "true",
-		"clone_url": repo,
-		"branch":    branch,
-		"rev":       rev,
-		"taffy_job": os.Getenv("FLYNN_JOB_ID"),
-	}
-
 	if homeFolder == "" || homeFolder == "/" {
 		homeFolder = "/root"
 	}
@@ -92,15 +85,42 @@ Options:
 	if err != nil {
 		log.Fatal(err)
 	}
-	for k, v := range m {
-		meta[k] = v
-	}
+	meta := releaseMeta(repo, branch, rev, os.Getenv("FLYNN_JOB_ID"), m)
 
 	if err := cloneRepo(repo, branch); err != nil {
 		log.Fatal(err)
 	}
+	dropGitAuthEnv()
 	if err := runReceiver(app, rev, env, meta); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// releaseMeta is the meta flynn-receiver stores on the release. Everyone who
+// can read the app sees it, so clone_url never has credentials.
+func releaseMeta(repo, branch, rev, jobID string, extra map[string]string) map[string]string {
+	meta := map[string]string{
+		"git":       "true",
+		"clone_url": repo,
+		"branch":    branch,
+		"rev":       rev,
+		"taffy_job": jobID,
+	}
+	for k, v := range extra {
+		meta[k] = v
+	}
+	meta["clone_url"] = githubapp.StripCredentials(meta["clone_url"])
+	return meta
+}
+
+// dropGitAuthEnv removes the git configuration a GitHub deploy authenticates
+// the clone with (githubapp.GitAuthEnv). The receiver inherits the environment
+// and has no use for the token.
+func dropGitAuthEnv() {
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "GIT_CONFIG_") {
+			os.Unsetenv(name)
+		}
 	}
 }
 

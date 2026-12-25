@@ -32,7 +32,7 @@ func (c *controllerAPI) deployGitHub(app *ct.App, branch, sha string, fromWebhoo
 			return nil, err
 		}
 	}
-	tok, err := api.InstallationToken(conn.InstallationID)
+	tok, err := api.RepoToken(conn.InstallationID, conn.Repo)
 	if err != nil {
 		return nil, err
 	}
@@ -40,14 +40,14 @@ func (c *controllerAPI) deployGitHub(app *ct.App, branch, sha string, fromWebhoo
 	if cfg, err := c.githubStore.GetConfig(); err == nil {
 		host = githubapp.APIHostFromURL(cfg.APIURL)
 	}
-	cloneURL := githubapp.CloneURL(host, conn.Owner, conn.Repo, tok.Token)
+	cloneURL := githubapp.CloneURL(host, conn.Owner, conn.Repo, "")
 	meta := map[string]string{
 		"github":      "true",
 		"github_user": conn.Owner,
 		"github_repo": conn.Repo,
 		"branch":      branch,
 		"rev":         sha,
-		"clone_url":   githubapp.CloneURL(host, conn.Owner, conn.Repo, ""),
+		"clone_url":   cloneURL,
 		"app":         app.ID,
 	}
 	if fromWebhook {
@@ -57,7 +57,7 @@ func (c *controllerAPI) deployGitHub(app *ct.App, branch, sha string, fromWebhoo
 	if launcher == nil {
 		launcher = &liveTaffyLauncher{api: c}
 	}
-	jobID, err := launcher.Launch(app, cloneURL, branch, sha, meta)
+	jobID, err := launcher.Launch(app, cloneURL, branch, sha, meta, githubapp.GitAuthEnv(cloneURL, tok.Token))
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +73,7 @@ func (c *controllerAPI) deployGitHub(app *ct.App, branch, sha string, fromWebhoo
 		Repo:     conn.Repo,
 		Branch:   branch,
 		SHA:      sha,
-		CloneURL: meta["clone_url"],
+		CloneURL: cloneURL,
 	}, nil
 }
 
@@ -81,7 +81,7 @@ type liveTaffyLauncher struct {
 	api *controllerAPI
 }
 
-func (l *liveTaffyLauncher) Launch(app *ct.App, cloneURL, branch, sha string, meta map[string]string) (string, error) {
+func (l *liveTaffyLauncher) Launch(app *ct.App, cloneURL, branch, sha string, meta, env map[string]string) (string, error) {
 	if l.api == nil || l.api.appRepo == nil || l.api.releaseRepo == nil {
 		return "", fmt.Errorf("taffy launcher is not configured")
 	}
@@ -103,6 +103,7 @@ func (l *liveTaffyLauncher) Launch(app *ct.App, cloneURL, branch, sha string, me
 			branch,
 			sha,
 		},
+		Env:  env,
 		Meta: meta,
 	})
 	if err != nil {

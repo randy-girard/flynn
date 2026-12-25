@@ -228,6 +228,7 @@ func containerReleaseMeta(prev *ct.Release, meta map[string]string) map[string]s
 	for k, v := range meta {
 		out[k] = v
 	}
+	stripCloneURL(out)
 	out["git"] = "true"
 	out["slugrunner.stack"] = stackContainer
 	return out
