@@ -181,6 +181,11 @@ the dump are replaced. Database names may contain `-` (each resource's own
 `d_<app>` database does). Dumps written before this format could not be
 restored and are refused before anything is dropped.
 
+A dump may take as long as it needs; it fails only when the server sends
+nothing for 5 minutes. A dump that ClickHouse stops part way (a memory limit,
+a killed query) is recorded as failed with the server's error and is not
+listed, so it never replaces an older good backup.
+
 Views and materialized views are restored without firing them twice. The
 dump writes the tables first, each with its rows. Then come the views,
 materialized views and dictionaries, each after the views it reads, as DDL
