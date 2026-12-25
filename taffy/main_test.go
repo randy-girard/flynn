@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/randy-girard/flynn/pkg/githubapp"
 )
@@ -32,6 +33,55 @@ func TestMetaCloneURLHasNoCredentials(t *testing.T) {
 	}
 	if got := releaseMeta("git@github.com:acme/app.git", "main", "abc", "", nil)["clone_url"]; got != "git@github.com:acme/app.git" {
 		t.Errorf("ssh clone_url %q", got)
+	}
+}
+
+// A receiver that refuses the build ends without reading the commit. The job of
+// a large repository then never ended.
+func TestReceiverThatDoesNotReadTheCommit(t *testing.T) {
+	defer func(p string) { receiverPath = p }(receiverPath)
+	bin := t.TempDir()
+	script := func(name, body string) string {
+		path := filepath.Join(bin, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	got := filepath.Join(bin, "got")
+	const large = "head -c 5000000 /dev/zero"
+	for name, tc := range map[string]struct {
+		git, receiver string
+		fails         bool
+		size          int64
+	}{
+		"refused":         {large, "exit 1", true, -1},
+		"nothing to do":   {large, "exit 0", false, -1},
+		"deployed":        {large, "cat >" + got, false, 5000000},
+		"build failed":    {large, "cat >" + got + "; exit 1", true, 5000000},
+		"unknown commit":  {"exit 128", "cat >" + got + "; echo deployed >>" + got, true, 0},
+		"half the commit": {large + "; exit 128", "cat >" + got + "; echo deployed >>" + got, true, 5000000},
+	} {
+		os.Remove(got)
+		script("git", tc.git)
+		receiverPath = script("receiver", tc.receiver)
+		done := make(chan error, 1)
+		go func() { done <- runReceiver("app-1", "abc", nil, nil) }()
+		select {
+		case err := <-done:
+			if (err != nil) != tc.fails {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: does not end", name)
+		}
+		if st, err := os.Stat(got); tc.size > 0 && !tc.fails && (err != nil || st.Size() != tc.size) {
+			t.Errorf("%s: the receiver got %v %v", name, st, err)
+		}
+		if raw, _ := os.ReadFile(got); strings.HasSuffix(string(raw), "deployed\n") {
+			t.Errorf("%s: deployed", name)
+		}
 	}
 }
 

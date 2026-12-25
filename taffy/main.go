@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/flynn/go-docopt"
 	"github.com/randy-girard/flynn/pkg/githubapp"
@@ -20,6 +22,8 @@ func init() {
 }
 
 const DestPath = "/tmp/app"
+
+var receiverPath = "/bin/flynn-receiver"
 
 func parsePairs(args *docopt.Args, str string) (map[string]string, error) {
 	pairs := args.All[str].([]string)
@@ -149,22 +153,38 @@ func runReceiver(app, rev string, env, meta map[string]string) error {
 			args = append(args, fmt.Sprintf("%s=%s", k, v))
 		}
 	}
-	r, w := io.Pipe()
-
-	cmd := exec.Command("/bin/flynn-receiver", args...)
-	cmd.Stdin = r
+	cmd := exec.Command(receiverPath, args...)
+	in, commit, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer commit.Close()
+	cmd.Stdin = in
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	errChan := make(chan error)
-	go func() {
-		defer w.Close()
-		errChan <- gitArchive(rev, w)
-	}()
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	in.Close()
+	if err != nil {
 		return err
 	}
-	if err := <-errChan; err != nil {
-		return err
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	archiveErr := gitArchive(rev, commit)
+	if archiveErr == nil {
+		commit.Close()
+		return <-done
 	}
-	return cmd.Wait()
+	select {
+	case err := <-done:
+		// It did not want the commit, so git could not write the rest.
+		return err
+	case <-time.After(time.Second):
+	}
+	// The input stays open: its end would look like the end of the commit.
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
+	return archiveErr
 }
