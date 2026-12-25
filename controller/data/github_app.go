@@ -135,7 +135,8 @@ func (r *GitHubAppRepo) PutConnection(c *ct.GitHubRepoConnection) error {
 		return err
 	}
 	c.ID = existing.ID
-	if c.PendingSHA == "" {
+	// A commit that waits for its checks was pushed to this repo and branch.
+	if c.PendingSHA == "" && c.Branch == existing.Branch && strings.EqualFold(c.Owner, existing.Owner) && strings.EqualFold(c.Repo, existing.Repo) {
 		c.PendingSHA = existing.PendingSHA
 	}
 	if c.LastDeploySHA == "" {

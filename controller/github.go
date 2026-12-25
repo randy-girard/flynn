@@ -427,7 +427,7 @@ func (c *controllerAPI) handleGitHubPush(body []byte) error {
 }
 
 func (c *controllerAPI) handleGitHubChecks(event string, body []byte) error {
-	var owner, repo, sha, branch string
+	var owner, repo, sha string
 	switch event {
 	case githubapp.EventCheckSuite:
 		ev, err := githubapp.ParseCheckSuiteEvent(body)
@@ -438,14 +438,14 @@ func (c *controllerAPI) handleGitHubChecks(event string, body []byte) error {
 			return nil
 		}
 		owner, repo = ev.Repository.OwnerLogin(), ev.Repository.RepoName()
-		sha, branch = ev.CheckSuite.HeadSHA, ev.CheckSuite.HeadBranch
+		sha = ev.CheckSuite.HeadSHA
 	case githubapp.EventCheckRun:
 		ev, err := githubapp.ParseCheckRunEvent(body)
 		if err != nil {
 			return err
 		}
 		owner, repo = ev.Repository.OwnerLogin(), ev.Repository.RepoName()
-		sha, branch = ev.CheckRun.HeadSHA, ev.CheckRun.CheckSuite.HeadBranch
+		sha = ev.CheckRun.HeadSHA
 	case githubapp.EventStatus:
 		ev, err := githubapp.ParseStatusEvent(body)
 		if err != nil {
@@ -453,9 +453,6 @@ func (c *controllerAPI) handleGitHubChecks(event string, body []byte) error {
 		}
 		owner, repo = ev.Repository.OwnerLogin(), ev.Repository.RepoName()
 		sha = ev.SHA
-		if len(ev.Branches) > 0 {
-			branch = ev.Branches[0].Name
-		}
 	}
 	if sha == "" {
 		return nil
@@ -468,26 +465,18 @@ func (c *controllerAPI) handleGitHubChecks(event string, body []byte) error {
 		if !conn.AutoDeploy || !conn.WaitForChecks {
 			continue
 		}
-		if conn.PendingSHA != "" && conn.PendingSHA != sha {
-			continue
-		}
-		if branch != "" && !githubapp.MatchesDeployBranch(conn.Branch, branch) {
+		// Only a push to the deploy branch makes a commit pending, so this is
+		// also the branch check. The event may name another branch that has
+		// the same commit, or none.
+		if conn.PendingSHA != sha {
 			continue
 		}
 		state, err := c.checksOrPending(conn, sha)
 		if err != nil {
 			return err
 		}
-		if state == githubapp.CheckPending {
-			if conn.PendingSHA == "" {
-				conn.PendingSHA = sha
-				_ = c.githubStore.UpdateDeployState(conn)
-			}
-			continue
-		}
 		if state != githubapp.CheckPassed {
-			conn.PendingSHA = ""
-			_ = c.githubStore.UpdateDeployState(conn)
+			// It stays pending after a failure too: a re-run may pass.
 			continue
 		}
 		app, err := c.lookupApp(conn.AppID)

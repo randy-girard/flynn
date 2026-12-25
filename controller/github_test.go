@@ -270,6 +270,44 @@ func TestGitHubConnectAndManualDeploy(t *testing.T) {
 	}
 }
 
+// PLAT-08: only the commit a push is waiting on may be deployed by a check
+// event. Re-running CI on an older commit must not roll the app back.
+func TestGitHubChecksDeployOnlyThePendingSHA(t *testing.T) {
+	suite := func(sha, branch string) []byte {
+		return []byte(`{"action":"completed","check_suite":{"head_sha":"` + sha + `","head_branch":"` + branch + `","status":"completed","conclusion":"success"},"repository":{"name":"app","owner":{"login":"acme"}}}`)
+	}
+	for _, tc := range []struct {
+		name, pending, sha, branch string
+		state                      githubapp.CheckState
+		deployed                   bool
+		left                       string
+	}{
+		{"pending", "abc", "abc", "main", githubapp.CheckPassed, true, ""},
+		// The same commit was first pushed to another branch, whose suite it is.
+		{"pending, suite of another branch", "abc", "abc", "topic", githubapp.CheckPassed, true, ""},
+		{"nothing pending", "", "old", "main", githubapp.CheckPassed, false, ""},
+		{"nothing pending, running", "", "old", "main", githubapp.CheckPending, false, ""},
+		{"nothing pending, no branch", "", "old", "", githubapp.CheckPassed, false, ""},
+		{"another commit pending", "abc", "old", "main", githubapp.CheckPassed, false, "abc"},
+		// A failed run can be run again.
+		{"failed", "abc", "abc", "main", githubapp.CheckFailed, false, "abc"},
+	} {
+		store := newMemGitHubStore()
+		_ = store.PutConnection(&ct.GitHubRepoConnection{
+			AppID: "app-1", InstallationID: 7, Owner: "acme", Repo: "app", Branch: "main", AutoDeploy: true, WaitForChecks: true, PendingSHA: tc.pending,
+		})
+		taffy := &fakeTaffy{}
+		api := &controllerAPI{githubStore: store, githubAPI: &fakeGitHubAPI{checks: tc.state}, taffy: taffy}
+		if err := api.handleGitHubChecks(githubapp.EventCheckSuite, suite(tc.sha, tc.branch)); err != nil {
+			t.Fatal(err)
+		}
+		conn, _ := store.GetConnection("app-1")
+		if (len(taffy.calls) == 1) != tc.deployed || conn.PendingSHA != tc.left {
+			t.Errorf("%s: deploys %v, pending %q", tc.name, taffy.calls, conn.PendingSHA)
+		}
+	}
+}
+
 func TestGitHubWebhookPushAndChecks(t *testing.T) {
 	store := newMemGitHubStore()
 	_ = store.UpdateConfig(&ct.GitHubAppConfig{AppID: 1, WebhookSecret: "whsec", PrivateKey: "x"})

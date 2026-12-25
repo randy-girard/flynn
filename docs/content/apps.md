@@ -454,7 +454,10 @@ config without them. To remove them, send `"clear_credentials": true` (with
 does that.
 
 `--wait-checks` is Heroku-style: Flynn records the pushed SHA and deploys only
-after GitHub Checks and commit statuses succeed. Repos without CI should leave
+after GitHub Checks and commit statuses succeed. Only the last commit pushed to
+the deploy branch can be deployed this way: running CI again on an older commit
+does not roll the app back, and re-running a failed check of the last commit
+deploys it once everything passes. Repos without CI should leave
 wait-for-checks off. When the enforced [cluster policy](#cluster-policy) sets
 `require_github_checks`, every GitHub deploy waits for checks regardless of
 this setting.
