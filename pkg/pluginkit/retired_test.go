@@ -1,0 +1,184 @@
+package pluginkit
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	ct "github.com/randy-girard/flynn/controller/types"
+)
+
+type fakeRetired struct {
+	apps      []*ct.App
+	resources []*ct.Resource
+	releases  map[string]*ct.Release
+	jobs      map[string][]*ct.Job
+	jobErr    map[string]error
+	metaErr   error
+	stamped   map[string]string
+	deleted   []string
+}
+
+func (f *fakeRetired) AppList() ([]*ct.App, error)              { return f.apps, nil }
+func (f *fakeRetired) ResourceListAll() ([]*ct.Resource, error) { return f.resources, nil }
+func (f *fakeRetired) GetAppRelease(id string) (*ct.Release, error) {
+	if r := f.releases[id]; r != nil {
+		return r, nil
+	}
+	return nil, errors.New("not found")
+}
+func (f *fakeRetired) JobList(id string) ([]*ct.Job, error) { return f.jobs[id], f.jobErr[id] }
+func (f *fakeRetired) UpdateAppMeta(app *ct.App) error {
+	if f.metaErr != nil {
+		return f.metaErr
+	}
+	if f.stamped == nil {
+		f.stamped = map[string]string{}
+	}
+	f.stamped[app.Name] = app.Meta[MetaRetiredAt]
+	return nil
+}
+func (f *fakeRetired) DeleteApp(id string) (*ct.AppDeletion, error) {
+	f.deleted = append(f.deleted, id)
+	return nil, nil
+}
+
+var retiredNow = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+func retiredApp(name string, age time.Duration) *ct.App {
+	app := &ct.App{ID: "id-" + name, Name: name, Meta: map[string]string{"flynn-system-app": "true", "keep": "me"}}
+	if age > 0 {
+		app.Meta[MetaRetiredAt] = retiredNow.Add(-age).Format(time.RFC3339)
+	}
+	return app
+}
+
+func testReaper() RetiredReaper {
+	return RetiredReaper{
+		Isolated: func(n string) bool { return strings.HasPrefix(n, "db-") && strings.Count(n, "-") == 2 },
+		Now:      func() time.Time { return retiredNow },
+	}
+}
+
+func TestReaperDeletesRetiredAppAfterGrace(t *testing.T) {
+	old := RetiredGrace + time.Hour
+	tenant := retiredApp("db-tenant-11111-retired1", old)
+	delete(tenant.Meta, "flynn-system-app")
+	badStamp := retiredApp("db-bad-11111-retired1", old)
+	badStamp.Meta[MetaRetiredAt] = "last week"
+	f := &fakeRetired{
+		apps: []*ct.App{
+			retiredApp("db-gone-11111-retired1", old),
+			retiredApp("db-gone-11111-retired1-52345", old),
+			retiredApp("db-gone-11111", old), // the live instance after a rollback
+			retiredApp("db-young-11111-retired1", RetiredGrace-time.Hour),
+			retiredApp("db-runs-11111-retired1", old),
+			retiredApp("db-unknown-11111-retired1", old),
+			retiredApp("db-used-11111-retired1", old),
+			retiredApp("db-older-11111-retired1", 0),
+			badStamp,
+			retiredApp("web-retired1", old),
+			retiredApp("db-other-11111-retired1-copy", old),
+			tenant,
+			{ID: "shop", Name: "shop"},
+		},
+		jobs:      map[string][]*ct.Job{"id-db-runs-11111-retired1": {{State: ct.JobStateDown}, {State: ct.JobStateUp}}, "id-db-gone-11111-retired1": {{State: ct.JobStateDown}}},
+		jobErr:    map[string]error{"id-db-unknown-11111-retired1": errors.New("controller down")},
+		resources: []*ct.Resource{{ID: "r", Apps: []string{"shop"}, Env: map[string]string{"DATABASE_URL": "postgres://leader.db-used-11111-retired1.discoverd/x"}}},
+		releases:  map[string]*ct.Release{"shop": {Env: map[string]string{"DATABASE_URL": "postgres://leader.db-used-11111-retired1.discoverd/x"}}},
+	}
+	deleted, err := testReaper().Reap(f)
+	if err == nil || !strings.Contains(err.Error(), "controller down") {
+		t.Fatalf("err %v", err)
+	}
+	if got := strings.Join(deleted, " "); got != "db-gone-11111-retired1 db-gone-11111-retired1-52345" {
+		t.Fatalf("deleted %s", got)
+	}
+	if got := strings.Join(f.deleted, " "); got != "id-db-gone-11111-retired1 id-db-gone-11111-retired1-52345" {
+		t.Fatalf("deleted %s", got)
+	}
+	want := retiredNow.Format(time.RFC3339)
+	if len(f.stamped) != 2 || f.stamped["db-older-11111-retired1"] != want || f.stamped["db-bad-11111-retired1"] != want {
+		t.Fatalf("stamped %v", f.stamped)
+	}
+	if f.apps[7].Meta["keep"] != "me" {
+		t.Fatalf("meta %v", f.apps[7].Meta)
+	}
+}
+
+func TestRetiredAppsOfOneInstance(t *testing.T) {
+	f := &fakeRetired{apps: []*ct.App{
+		retiredApp("db-one-11111", 0), retiredApp("db-one-11111-retired1", 0), retiredApp("db-one-11111-retired1-7", 0), retiredApp("db-two-11111-retired1", 0),
+	}}
+	apps, err := testReaper().Of(f, "db-one-11111")
+	if err != nil || len(apps) != 2 || apps[0].Name != "db-one-11111-retired1" || apps[1].Name != "db-one-11111-retired1-7" {
+		t.Fatalf("%v %v", apps, err)
+	}
+}
+
+func TestAdoptStampsTheRetiredApp(t *testing.T) {
+	f := newFakeApps(nil)
+	f.app("old").Meta = map[string]string{"flynn-system-app": "true"}
+	if _, _, err := testAdoption().Adopt(f, prevID, nextID); err != nil {
+		t.Fatal(err)
+	}
+	meta := f.app("old").Meta
+	if at, err := time.Parse(time.RFC3339, meta[MetaRetiredAt]); err != nil || time.Since(at) > time.Minute || meta["flynn-system-app"] != "true" {
+		t.Fatalf("meta %v", meta)
+	}
+
+	f = newFakeApps(nil)
+	f.app("old").Meta = map[string]string{"flynn-system-app": "true"}
+	f.failSet = true
+	if _, _, err := testAdoption().Adopt(f, prevID, nextID); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, ok := f.app("old").Meta[MetaRetiredAt]; ok || f.app("old").Name != "orig-1" {
+		t.Fatalf("a failed switch leaves the stamp: %+v", f.app("old"))
+	}
+}
+
+// DATA-21: the original is stopped, the replacement has its last writes, and
+// one restart makes it the new primary.
+func TestAdoptSwitchoverHooks(t *testing.T) {
+	f := newFakeApps(map[string]string{"ROLE": "follower", "HOST": "leader.temp-2.discoverd"})
+	ad := testAdoption()
+	ad.Stopped = func() error {
+		if f.lastScale("old", "rel-old")["db"] != 0 || len(f.scaled) != 1 || f.app("old").Name != "orig-1" {
+			t.Fatalf("scaled %+v", f.scaled)
+		}
+		return nil
+	}
+	ad.Prepare = func(rel *ct.Release, to Identity) error {
+		if to.App != "orig-1" || to.ServiceHost != "leader.orig-1.discoverd" || rel.Env["HOST"] != to.ServiceHost {
+			t.Fatalf("to %+v env %v", to, rel.Env)
+		}
+		rel.Env["ROLE"] = "primary"
+		return nil
+	}
+	if _, _, err := ad.Adopt(f, prevID, nextID); err != nil {
+		t.Fatal(err)
+	}
+	if f.created.Env["ROLE"] != "primary" || f.releases["rel-new"].Env["ROLE"] != "follower" {
+		t.Fatalf("created %v running %v", f.created.Env, f.releases["rel-new"].Env)
+	}
+
+	for name, fail := range map[string]func(*Adoption){
+		"stopped": func(a *Adoption) { a.Stopped = func() error { return errors.New("not caught up") } },
+		"prepare": func(a *Adoption) {
+			a.Prepare = func(*ct.Release, Identity) error { return errors.New("no") }
+		},
+	} {
+		f := newFakeApps(nil)
+		ad := testAdoption()
+		fail(&ad)
+		retired, adopted, err := ad.Adopt(f, prevID, nextID)
+		if err == nil || retired != "" || adopted != nextID {
+			t.Fatalf("%s: %q %+v %v", name, retired, adopted, err)
+		}
+		if f.lastScale("old", "rel-old")["db"] != 1 || f.app("old").Name != "orig-1" || f.app("new").Name != "temp-2" || f.current["new"] != "rel-new" {
+			t.Fatalf("%s: the original must serve again: %+v", name, f.scaled)
+		}
+	}
+}

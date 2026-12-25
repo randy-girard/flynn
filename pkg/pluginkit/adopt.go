@@ -43,6 +43,13 @@ type Adoption struct {
 	DefaultScale ct.ScaleOptions
 	// TLS, when set, reissues the server certificate for the original name.
 	TLS *AdoptTLS
+	// Stopped runs when the original is stopped and the replacement, still
+	// under its own name, is not: has the replacement every write of the
+	// original? An error undoes the switch.
+	Stopped func() error
+	// Prepare changes the release that the replacement restarts on, for
+	// example from follower to primary. to is the original name.
+	Prepare func(rel *ct.Release, to Identity) error
 	// Verify is a last check on the replacement under the original name
 	// (redis and mysql switchover: is it writable?). An error undoes every
 	// step.
@@ -59,7 +66,8 @@ const stopTimeout = 60 * time.Second
 // step is undone: the names go back, the rewritten release is stopped, and
 // both apps are scaled back to what they ran. It returns the retired name and
 // next's adopted identity; on error or when there is nothing to do (no
-// client, an empty or equal name) retired is "" and adopted is next.
+// client, an empty or equal name) retired is "" and adopted is next. The
+// retired app is stamped for RetiredReaper.
 func (a Adoption) Adopt(c AppController, previous, next Identity) (retired string, adopted Identity, err error) {
 	adopted = next
 	original := strings.TrimSpace(previous.App)
@@ -79,9 +87,9 @@ func (a Adoption) Adopt(c AppController, previous, next Identity) (retired strin
 	if err != nil || running == nil {
 		return "", next, notFound(err, "app %s has no release", temp)
 	}
-	retired = original + "-retired1"
+	retired = original + retiredSuffix
 	if existing, lookupErr := c.GetApp(retired); lookupErr == nil && existing != nil {
-		retired = fmt.Sprintf("%s-retired1-%d", original, time.Now().Unix()%100000)
+		retired = fmt.Sprintf("%s%s-%d", original, retiredSuffix, time.Now().Unix()%100000)
 	}
 	stop := stopTimeout
 	zeros := func(procs map[string]int) ct.ScaleOptions {
@@ -120,23 +128,35 @@ func (a Adoption) Adopt(c AppController, previous, next Identity) (retired strin
 		}
 		restore = append(restore, func() { _ = c.ScaleAppRelease(oldApp.ID, oldRel.ID, up) })
 	}
+	if a.Stopped != nil {
+		if err = a.Stopped(); err != nil {
+			return
+		}
+	}
 	tempUp := a.originalScale(c, tempApp.ID, running.ID)
 	if err = c.ScaleAppRelease(tempApp.ID, running.ID, zeros(releaseProcs(running))); err != nil {
 		return
 	}
 	restore = append(restore, func() { _ = c.ScaleAppRelease(tempApp.ID, running.ID, tempUp) })
-	oldApp.Name = retired
+	meta := oldApp.Meta
+	oldApp.Name, oldApp.Meta = retired, retiredMeta(meta, time.Now())
 	if err = c.UpdateApp(oldApp); err != nil {
-		oldApp.Name = original
+		oldApp.Name, oldApp.Meta = original, meta
 		return
 	}
 	restore = append(restore, func() {
-		oldApp.Name = original
+		oldApp.Name, oldApp.Meta = original, meta
 		_ = c.UpdateApp(oldApp)
 	})
 	rewritten, err := a.RewriteRelease(running, temp, original)
 	if err != nil {
 		return
+	}
+	adopted = a.adopted(next, rewritten, temp, original)
+	if a.Prepare != nil {
+		if err = a.Prepare(rewritten, adopted); err != nil {
+			return
+		}
 	}
 	if err = c.CreateRelease(tempApp.ID, rewritten); err != nil {
 		return
@@ -161,23 +181,29 @@ func (a Adoption) Adopt(c AppController, previous, next Identity) (retired strin
 	if err = c.ScaleAppRelease(tempApp.ID, rewritten.ID, tempUp); err != nil {
 		return
 	}
-	adopted.App = original
-	if strings.TrimSpace(adopted.ServiceHost) == "" {
-		adopted.ServiceHost = "leader." + original + ".discoverd"
-	} else {
-		adopted.ServiceHost = strings.ReplaceAll(adopted.ServiceHost, temp, original)
-	}
-	if a.TLS != nil {
-		if ca := strings.TrimSpace(rewritten.Env[a.TLS.CAEnv]); ca != "" {
-			adopted.TLSCA = ca
-		}
-	}
 	if a.Verify != nil {
 		if err = a.Verify(adopted); err != nil {
 			return
 		}
 	}
 	return retired, adopted, nil
+}
+
+// adopted is next's identity once it runs on rel under the original name.
+func (a Adoption) adopted(next Identity, rel *ct.Release, temp, original string) Identity {
+	id := next
+	id.App = original
+	if strings.TrimSpace(id.ServiceHost) == "" {
+		id.ServiceHost = "leader." + original + ".discoverd"
+	} else {
+		id.ServiceHost = strings.ReplaceAll(id.ServiceHost, temp, original)
+	}
+	if a.TLS != nil {
+		if ca := strings.TrimSpace(rel.Env[a.TLS.CAEnv]); ca != "" {
+			id.TLSCA = ca
+		}
+	}
+	return id
 }
 
 func notFound(err error, format string, args ...any) error {
