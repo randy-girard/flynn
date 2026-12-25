@@ -79,19 +79,27 @@ func markAppBuilding(store appBuildingStore, app *ct.App) error {
 		return nil
 	}
 	// The update replaces all meta, and app can be from before a long wait.
-	if current, err := store.GetApp(app.ID); err == nil && current != nil {
-		app.Meta = current.Meta
+	current, err := store.GetApp(app.ID)
+	if err != nil {
+		return err
 	}
+	app.Meta = current.Meta
 	app.Meta = ct.MarkAppBuildingMeta(app.Meta)
 	delete(app.Meta, metaAppBuildFailed)
 	return store.UpdateAppMeta(app)
 }
 
-// buildStore is the controller for one build: app meta and the build lease.
+// buildStore is the controller for one build: app meta and the build lease, and
+// what a build that waited for the lease has to know.
 type buildStore interface {
 	appBuildingStore
 	buildlock.Store
+	GetAppRelease(appID string) (*ct.Release, error)
+	GetJob(appID, jobID string) (*ct.Job, error)
 }
+
+// errOvertaken ends a GitHub deploy that waited while a newer one was deployed.
+var errOvertaken = errors.New("a newer commit is deployed already")
 
 // beginBuild takes the app's build lease, unless gitreceive holds it for
 // this push (buildlock.HolderEnv), then marks the app building (EDGE-09). A
@@ -101,24 +109,22 @@ type buildStore interface {
 // and then drops the lease; it runs once.
 func beginBuild(store buildStore, app *ct.App, meta map[string]string) (finish func(failed bool), err error) {
 	var lease *buildlock.Lease
-	var waitMsg sync.Once
 	if strings.TrimSpace(os.Getenv(buildlock.HolderEnv)) == "" {
 		var held *ct.BuildLockHeldError
-		for end := time.Now().Add(buildLockWait); ; time.Sleep(buildLockPoll) {
-			lease, err = buildlock.Acquire(store, app.ID, buildDescription(meta), buildlock.DefaultTTL)
-			if !errors.As(err, &held) || !isGitHubDeploy(meta) || time.Now().After(end) {
-				break
+		lease, err = buildlock.Acquire(store, app.ID, buildDescription(meta), buildlock.DefaultTTL)
+		if errors.As(err, &held) && isGitHubDeploy(meta) {
+			fmt.Printf("-----> Waiting: %s\n", held)
+			lease, err = waitForLease(store, app, meta)
+			if err == nil && overtaken(store, app, meta) {
+				lease.Release()
+				return nil, errOvertaken
 			}
-			waitMsg.Do(func() { fmt.Printf("-----> Waiting: %s\n", held) })
 		}
-		var jsonErr httphelper.JSONError
 		switch {
 		case err == nil:
 		case errors.As(err, &held):
 			return nil, fmt.Errorf("%s. Wait for it to finish, then deploy again", held)
-		case errors.Is(err, buildlock.ErrUnsupported),
-			errors.As(err, &jsonErr) && jsonErr.Code == httphelper.ForbiddenErrorCode:
-			// an older controller, or a credential without the lease
+		case noLeaseHere(err):
 			fmt.Printf("-----> WARN: building without the app's build lock: %s\n", err)
 		default:
 			return nil, fmt.Errorf("could not take the build lock for %s: %s", app.Name, err)
@@ -138,7 +144,40 @@ func beginBuild(store buildStore, app *ct.App, meta map[string]string) (finish f
 	}, nil
 }
 
-// buildDescription names a build in the message a refused push prints.
+// noLeaseHere says that err comes from an older controller, or from a credential
+// that may not take the lease.
+func noLeaseHere(err error) bool {
+	var jsonErr httphelper.JSONError
+	return errors.Is(err, buildlock.ErrUnsupported) || errors.As(err, &jsonErr) && jsonErr.Code == httphelper.ForbiddenErrorCode
+}
+
+// waitForLease asks for the build lease until it is free. The controller can be
+// away for a part of the wait.
+func waitForLease(store buildStore, app *ct.App, meta map[string]string) (*buildlock.Lease, error) {
+	for end := time.Now().Add(buildLockWait); ; {
+		time.Sleep(buildLockPoll)
+		lease, err := buildlock.Acquire(store, app.ID, buildDescription(meta), buildlock.DefaultTTL)
+		if err == nil || noLeaseHere(err) || time.Now().After(end) {
+			return lease, err
+		}
+	}
+}
+
+// overtaken says whether the app runs a deploy of the same branch that was
+// started after this one. Builds do not get the lease in the order they came.
+func overtaken(store buildStore, app *ct.App, meta map[string]string) bool {
+	release, err := store.GetAppRelease(app.ID)
+	if err != nil || release.Meta["taffy_job"] == "" || release.Meta["branch"] != meta["branch"] {
+		return false
+	}
+	live, err := store.GetJob("taffy", release.Meta["taffy_job"])
+	if err != nil || live.CreatedAt == nil {
+		return false
+	}
+	mine, err := store.GetJob("taffy", meta["taffy_job"])
+	return err == nil && mine.CreatedAt != nil && mine.CreatedAt.Before(*live.CreatedAt)
+}
+
 // buildLockWait is how long a GitHub deploy waits for another build of the app:
 // a build can wait for a slot and then run, each for maxBuildTimeout at most.
 var (
@@ -151,6 +190,7 @@ func isGitHubDeploy(meta map[string]string) bool {
 	return meta["github"] == "true" || meta["taffy_job"] != ""
 }
 
+// buildDescription names a build in the message a refused push prints.
 func buildDescription(meta map[string]string) string {
 	switch {
 	case isGitHubDeploy(meta):
@@ -405,6 +445,10 @@ Options:
 	// A push that does not deploy leaves a failed timestamp for the card.
 	buildOK := false
 	finish, err := beginBuild(client, app, meta)
+	if errors.Is(err, errOvertaken) {
+		fmt.Printf("-----> Not deployed: %s\n", err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

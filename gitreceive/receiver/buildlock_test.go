@@ -21,7 +21,25 @@ type lockingStore struct {
 	acquires   int
 	metaWrites int
 	events     []string
-	refusals   int // the build that holds the lease ends after this many
+	refusals   int           // the build that holds the lease ends after this many
+	blips      map[int]error // of the controller, by try
+	release    *ct.Release   // what runs at the end of the wait
+	jobs       map[string]time.Time
+}
+
+func (s *lockingStore) GetAppRelease(string) (*ct.Release, error) {
+	if s.release == nil {
+		return nil, ct.ErrNotFound
+	}
+	return s.release, nil
+}
+
+func (s *lockingStore) GetJob(app, id string) (*ct.Job, error) {
+	at, ok := s.jobs[id]
+	if app != "taffy" || !ok {
+		return nil, ct.ErrNotFound
+	}
+	return &ct.Job{ID: id, CreatedAt: &at}, nil
 }
 
 func (s *lockingStore) UpdateAppMeta(app *ct.App) error {
@@ -38,6 +56,9 @@ func (s *lockingStore) AcquireBuildLock(appID string, req *ct.BuildLock) (*ct.Bu
 	s.acquires++
 	if s.acquireErr != nil {
 		return nil, s.acquireErr
+	}
+	if err := s.blips[s.acquires]; err != nil {
+		return nil, err
 	}
 	if s.held != nil && s.refusals > 0 && s.acquires > s.refusals {
 		s.held = nil
@@ -123,6 +144,103 @@ func TestGitHubDeployWaitsForTheRunningBuild(t *testing.T) {
 		t.Errorf("a person is there to push again: %v after %d tries", err, store.acquires)
 	}
 }
+
+// TestGitHubDeployOutlivesTheControllerDuringItsWait: the wait can take an hour,
+// and the controller can be updated in that time.
+func TestGitHubDeployOutlivesTheControllerDuringItsWait(t *testing.T) {
+	t.Setenv(buildlock.HolderEnv, "")
+	defer func(wait, poll time.Duration) { buildLockWait, buildLockPoll = wait, poll }(buildLockWait, buildLockPoll)
+	buildLockPoll = time.Millisecond
+	app := &ct.App{ID: "app-1", Name: "myapp"}
+	gone := errors.New("connection refused")
+	newStore := func(blips map[int]error) *lockingStore {
+		return &lockingStore{fakeBuildingStore: fakeBuildingStore{app: app}, held: &ct.BuildLock{Holder: "gitreceive-push", Description: "a git push"}, refusals: 5, blips: blips}
+	}
+	meta := map[string]string{"taffy_job": "host-1"}
+	store := newStore(map[int]error{2: gone, 3: gone})
+	finish, err := beginBuild(store, app, meta)
+	if err != nil || store.acquires != 6 {
+		t.Fatalf("%v after %d tries", err, store.acquires)
+	}
+	finish(false)
+
+	// Not on the first try: then nobody has waited, and the error is the answer.
+	store = newStore(map[int]error{1: gone})
+	if _, err := beginBuild(store, app, meta); err == nil || store.acquires != 1 {
+		t.Errorf("%v after %d tries", err, store.acquires)
+	}
+	// Asking again does not give the credential more rights.
+	store = newStore(map[int]error{2: errForbiddenForTest})
+	if finish, err = beginBuild(store, app, meta); err != nil || store.acquires != 2 {
+		t.Fatalf("%v after %d tries", err, store.acquires)
+	}
+	finish(false)
+	buildLockWait = 20 * time.Millisecond
+	store = newStore(nil)
+	store.blips = map[int]error{}
+	for i := 2; i < 1000; i++ {
+		store.blips[i] = gone
+	}
+	if _, err := beginBuild(store, app, meta); !errors.Is(err, gone) && (err == nil || !strings.Contains(err.Error(), gone.Error())) {
+		t.Errorf("a controller that stays away: %v", err)
+	}
+}
+
+// TestGitHubDeployEndsAfterANewerOne: the builds that wait take the lease in any
+// order, and an older commit must not replace a newer one.
+func TestGitHubDeployEndsAfterANewerOne(t *testing.T) {
+	t.Setenv(buildlock.HolderEnv, "")
+	defer func(d time.Duration) { buildLockPoll = d }(buildLockPoll)
+	buildLockPoll = time.Millisecond
+	at := func(m int) time.Time { return time.Date(2026, 12, 25, 12, m, 0, 0, time.UTC) }
+	jobs := map[string]time.Time{"before": at(1), "mine": at(2), "after": at(3)}
+	meta := map[string]string{"taffy_job": "mine", "branch": "main"}
+	for name, tc := range map[string]struct {
+		live     map[string]string
+		noWait   bool
+		overtake bool
+	}{
+		"newer deploy":        {live: map[string]string{"taffy_job": "after", "branch": "main"}, overtake: true},
+		"older deploy":        {live: map[string]string{"taffy_job": "before", "branch": "main"}},
+		"another branch":      {live: map[string]string{"taffy_job": "after", "branch": "next"}},
+		"its job is gone":     {live: map[string]string{"taffy_job": "unknown", "branch": "main"}},
+		"git push":            {live: map[string]string{"git": "true"}},
+		"no release":          {},
+		"nothing to wait for": {live: map[string]string{"taffy_job": "after", "branch": "main"}, noWait: true},
+	} {
+		app := &ct.App{ID: "app-1", Name: "myapp"}
+		store := &lockingStore{fakeBuildingStore: fakeBuildingStore{app: app}, refusals: 2, jobs: jobs}
+		if !tc.noWait {
+			store.held = &ct.BuildLock{Holder: "other", Description: "a GitHub deploy"}
+		}
+		if tc.live != nil {
+			store.release = &ct.Release{Meta: tc.live}
+		}
+		finish, err := beginBuild(store, app, meta)
+		if errors.Is(err, errOvertaken) != tc.overtake || (err != nil && !tc.overtake) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if tc.overtake && (store.held != nil || store.metaWrites != 0) {
+			t.Errorf("%s: lease %+v, wrote meta %d times", name, store.held, store.metaWrites)
+		}
+		if err == nil {
+			finish(false)
+		}
+	}
+}
+
+// TestMarkAppBuildingKeepsTheMeta: the meta from before a wait must not replace
+// what somebody changed in that time.
+func TestMarkAppBuildingKeepsTheMeta(t *testing.T) {
+	store := &metaUnreadable{lockingStore: &lockingStore{fakeBuildingStore: fakeBuildingStore{app: &ct.App{ID: "app-1"}}}}
+	if err := markAppBuilding(store, &ct.App{ID: "app-1"}); err == nil || store.metaWrites != 0 {
+		t.Errorf("%v, wrote meta %d times", err, store.metaWrites)
+	}
+}
+
+type metaUnreadable struct{ *lockingStore }
+
+func (metaUnreadable) GetApp(string) (*ct.App, error) { return nil, errors.New("503") }
 
 // TestBeginBuildHoldsLeaseUntilFinished: the lease is taken before the app is
 // marked building and released after the marker is cleared.
