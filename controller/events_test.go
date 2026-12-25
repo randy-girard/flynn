@@ -662,6 +662,11 @@ func (s *S) TestStreamEventsStartIDLetsAClientResume(c *C) {
 	// soon as the client has the response arrives on the stream
 	live := s.createTestRoute(c, app.ID, (&router.HTTPRoute{Domain: "start-id-live.example.com", Service: "foo"}).ToRoute())
 	e := next(dec)
+	if e.ObjectID == route.ID {
+		// The listener was behind when the stream subscribed.
+		c.Assert(e.ID <= maxID, Equals, true)
+		e = next(dec)
+	}
 	c.Assert(e.ObjectType, Equals, ct.EventTypeRoute)
 	c.Assert(e.ObjectID, Equals, live.ID)
 	res.Body.Close()

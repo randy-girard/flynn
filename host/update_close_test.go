@@ -557,17 +557,20 @@ func TestCloseListenerAfterShellClearsNonblock(t *testing.T) {
 		c.Close()
 	}()
 	child.(*net.TCPListener).SetDeadline(time.Now().Add(2 * time.Second))
-	c, err := child.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	buf := make([]byte, len(payload))
-	if _, err := io.ReadFull(c, buf); err != nil {
-		t.Fatal(err)
-	}
-	if string(buf) != payload {
-		t.Fatalf("child listener got %q", buf)
+	for {
+		c, err := child.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(c)
+		c.Close()
+		if err == nil && len(got) == 0 {
+			continue // a connection that closeListener made to wake Accept
+		}
+		if err != nil || string(got) != payload {
+			t.Fatalf("child listener got %q %v", got, err)
+		}
+		return
 	}
 }
 
