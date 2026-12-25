@@ -26,7 +26,7 @@ func (putFailStatus) Begin(string, string, time.Time) (Status, bool, error) {
 	return Status{}, true, nil
 }
 func (putFailStatus) Heartbeat(string, string, time.Time) error { return nil }
-func (s putFailStatus) Finish(_, _, state, _ string, _ []string, _ time.Time) error {
+func (s putFailStatus) Finish(_, _, state, _ string, _ []string, _ string, _ time.Time) error {
 	s.finished <- state
 	return nil
 }

@@ -21,14 +21,14 @@ func TestMemoryCatalogAppliesTheControllersNameRule(t *testing.T) {
 		t.Fatalf("begin %v %v", ok, err)
 	}
 	for _, name := range []string{"bad.name", "a/b", "-shop", "1shop", strings.Repeat("a", 129)} {
-		if err := st.Finish("res-1", ts, "succeeded", "", []string{name}, now); err == nil {
+		if err := st.Finish("res-1", ts, "succeeded", "", []string{name}, "", now); err == nil {
 			t.Errorf("%q was catalogued", name)
 		}
 	}
-	if err := st.Finish("res-1", ts, "succeeded", "", nil, now); err == nil {
+	if err := st.Finish("res-1", ts, "succeeded", "", nil, "", now); err == nil {
 		t.Error("a backup of no database was catalogued")
 	}
-	if err := st.Finish("res-1", ts, "succeeded", "", []string{"d_clickhouse-cliff-75455", "postgres"}, now); err != nil {
+	if err := st.Finish("res-1", ts, "succeeded", "", []string{"d_clickhouse-cliff-75455", "postgres"}, "", now); err != nil {
 		t.Fatal(err)
 	}
 }

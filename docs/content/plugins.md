@@ -858,16 +858,20 @@ framing).
     step under the lock (so its failure is a recorded failed attempt with
     backoff), streams each segment to
     `backups/<owner>/<resource>/<timestamp>/<segment>` in the blobstore,
-    where `<owner>` is the account that owned the resource then (the catalog
-    keeps it, because a transfer does not move objects), deletes a partial timestamp, and keeps the newest 7. A timestamp whose
-    object delete fails keeps its catalog row and is retried by the next
-    prune. Before it records the success it deletes objects of the resource
+    where `<owner>` is the account that owned the resource when the backup
+    started (the catalog keeps it, because a transfer does not move objects),
+    and deletes a partial timestamp. It keeps the newest 7. Before it records
+    the success, still under the lock, it deletes older ones and the objects
     that no catalog row names, which an attempt that never finished left. A
-    blobstore that is not object storage records a failure and stores nothing.
+    timestamp whose object delete fails keeps its catalog row and is retried
+    by the next backup. A blobstore that is not object storage records a
+    failure and stores nothing.
   - `RunRestore` restores only a catalogued timestamp. It holds a restore lock
     (`POST /tenant-backups/:id/restore/begin`, `heartbeat`, `end`) that
     excludes backups and other restores of the resource. It goes stale like
-    the backup lock, and never changes the record of the last attempt. A
+    the backup lock. It leaves the record of the last attempt alone, except
+    that a backup whose heartbeat stopped, and whose lock it takes, has
+    failed. A
     controller without that route serves the restore without a lock.
   - A provider's `DELETE` calls `DeleteResourceBackups` (or
     `DeleteForDeprovision` with the resource it found). It deletes every

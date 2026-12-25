@@ -29,8 +29,9 @@ type TenantBackupDump struct {
 	Timestamp string   `json:"timestamp"`
 	Databases []string `json:"databases"`
 	// OwnerAccount owned the resource when the dump was stored. It is part of
-	// the object keys, and a transfer does not move the objects.
-	OwnerAccount string `json:"owner_account"`
+	// the object keys, and a transfer does not move the objects. Nil is not
+	// recorded.
+	OwnerAccount *string `json:"owner_account,omitempty"`
 }
 
 // TenantBackupBegin is the result of taking the running lock.

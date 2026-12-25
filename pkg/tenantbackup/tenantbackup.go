@@ -181,10 +181,10 @@ type Status struct {
 	RestoreHeartbeatAt time.Time `json:"restore_heartbeat_at,omitempty"`
 	// Provider, OwnerAccount and ResourceDeletedAt describe the resource.
 	// Only the status list has them, and only from a controller that sends
-	// them.
-	Provider          string    `json:"provider,omitempty"`
-	OwnerAccount      string    `json:"owner_account,omitempty"`
-	ResourceDeletedAt time.Time `json:"resource_deleted_at,omitempty"`
+	// them. They are for the Scheduler, not for the app's users.
+	Provider          string    `json:"-"`
+	OwnerAccount      string    `json:"-"`
+	ResourceDeletedAt time.Time `json:"-"`
 }
 
 // Dump is one catalogued timestamp, with the segments (databases) in it.
@@ -193,8 +193,8 @@ type Dump struct {
 	Databases []string `json:"databases"`
 	// Owner is the account the objects were stored under. A transfer moves
 	// the resource, not its objects. Nil from a controller that does not
-	// record it.
-	Owner *string `json:"owner_account,omitempty"`
+	// record it. It is not for the app's users, who get this as JSON.
+	Owner *string `json:"-"`
 }
 
 // Result is a finished successful dump.
@@ -220,7 +220,9 @@ type BlobStore interface {
 type StatusStore interface {
 	Begin(resourceID, timestamp string, now time.Time) (Status, bool, error)
 	Heartbeat(resourceID, timestamp string, now time.Time) error
-	Finish(resourceID, timestamp, state, errMsg string, databases []string, now time.Time) error
+	// Finish ends the running attempt. owner is the account in the keys of
+	// the objects.
+	Finish(resourceID, timestamp, state, errMsg string, databases []string, owner string, now time.Time) error
 	Fail(resourceID, errMsg string, now time.Time) error
 	Get(resourceID string) (Status, error)
 	ListDumps(resourceID string) ([]Dump, error)
@@ -230,7 +232,8 @@ type StatusStore interface {
 	Forget(resourceID string) error
 	// BeginRestore takes the restore lock for token, unless a running
 	// backup or another restore holds the resource. It leaves the record
-	// of the last attempt alone.
+	// of the last attempt alone, but a backup that stopped answering has
+	// failed.
 	BeginRestore(resourceID, token string, now time.Time) (bool, error)
 	HeartbeatRestore(resourceID, token string, now time.Time) error
 	EndRestore(resourceID, token string) error
@@ -686,10 +689,9 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 	if !started {
 		return Result{}, ErrBusy
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	beatErr := make(chan error, 1)
-	go beatUntil(ctx, in.Status, in.Target.ResourceID, ts, beatErr)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go beatUntil(ctx, heartbeatEvery, cancel, in.Status, in.Target.ResourceID, ts)
 	if in.Prepare != nil {
 		if err := in.Prepare(ctx); err != nil {
 			return failBackup(in, ts, nil, err)
@@ -705,18 +707,17 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 	}
 	var written []string
 	for _, db := range names {
-		select {
-		case <-ctx.Done():
-			return failBackup(in, ts, written, ctx.Err())
-		case err := <-beatErr:
-			return failBackup(in, ts, written, err)
-		default:
+		if ctx.Err() != nil {
+			return failBackup(in, ts, written, context.Cause(ctx))
 		}
 		key, err := ObjectKey(in.Policy, in.Target.OwnerAccount, in.Target.ResourceID, ts, db)
 		if err != nil {
 			return failBackup(in, ts, written, err)
 		}
 		if err := putDatabase(ctx, in, key, db); err != nil {
+			if ctx.Err() != nil {
+				err = context.Cause(ctx)
+			}
 			return failBackup(in, ts, append(written, key), err)
 		}
 		size, err := in.Blobs.Head(ctx, key)
@@ -728,30 +729,39 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 		}
 		written = append(written, key)
 	}
-	// Under the lock, so what the catalog does not name is of no running
-	// attempt.
-	strayErr := deleteUncatalogued(ctx, in, ts, last.LastSuccessTimestamp)
-	if err := in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, now); err != nil {
+	// Old backups are deleted before Finish gives the lock up: a restore must
+	// not start on one, and what the catalog does not name is of no running
+	// attempt. Only the holder of the lock may do it. Its failure does not
+	// fail the backup.
+	retentionErr := in.Status.Heartbeat(in.Target.ResourceID, ts, time.Now().UTC())
+	if errors.Is(retentionErr, ErrLock) {
+		return failBackup(in, ts, written, ErrLock)
+	}
+	if retentionErr == nil {
+		retentionErr = deleteOld(ctx, in, ts, last.LastSuccessTimestamp)
+	}
+	if err := in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, in.Target.OwnerAccount, now); err != nil {
 		return failBackup(in, ts, written, err)
 	}
-	result := Result{Timestamp: ts, Databases: names, Skipped: skipped}
-	result.RetentionError = errors.Join(prune(ctx, in, ts), strayErr)
-	return result, nil
+	return Result{Timestamp: ts, Databases: names, Skipped: skipped, RetentionError: retentionErr}, nil
 }
 
-func beatUntil(ctx context.Context, status StatusStore, resourceID, timestamp string, errCh chan error) {
-	t := time.NewTicker(HeartbeatEvery)
+// heartbeatEvery is HeartbeatEvery, shorter in tests.
+var heartbeatEvery = HeartbeatEvery
+
+// beatUntil keeps the backup lock until ctx ends. When another one has the
+// lock it cancels the backup. Any other error (a controller that restarts)
+// is tried again at the next tick.
+func beatUntil(ctx context.Context, every time.Duration, cancel context.CancelCauseFunc, status StatusStore, resourceID, timestamp string) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			if err := status.Heartbeat(resourceID, timestamp, now.UTC()); err != nil {
-				select {
-				case errCh <- err:
-				default:
-				}
+			if err := status.Heartbeat(resourceID, timestamp, now.UTC()); errors.Is(err, ErrLock) {
+				cancel(ErrLock)
 				return
 			}
 		}
@@ -761,7 +771,7 @@ func beatUntil(ctx context.Context, status StatusStore, resourceID, timestamp st
 // beatRestore keeps the restore lock until ctx ends. A failed heartbeat does
 // not stop the restore: a half-restored database is worse than a lost lock.
 func beatRestore(ctx context.Context, status StatusStore, resourceID, token string) {
-	t := time.NewTicker(HeartbeatEvery)
+	t := time.NewTicker(heartbeatEvery)
 	defer t.Stop()
 	for {
 		select {
@@ -802,7 +812,7 @@ func failBackup(in Input, ts string, keys []string, cause error) (Result, error)
 	for _, key := range keys {
 		_ = in.Blobs.Delete(context.Background(), key)
 	}
-	_ = in.Status.Finish(in.Target.ResourceID, ts, "failed", cause.Error(), nil, in.now())
+	_ = in.Status.Finish(in.Target.ResourceID, ts, "failed", cause.Error(), nil, in.Target.OwnerAccount, in.now())
 	return Result{}, cause
 }
 
@@ -838,22 +848,24 @@ func (d Dump) owner(t Target) string {
 	return t.OwnerAccount
 }
 
-// deleteUncatalogued deletes the objects of in.Target that no catalog row
-// names, except those of keepTimestamp: an attempt that never finished. A
-// catalog without lastSuccess is not believed: retention keeps the newest.
-func deleteUncatalogued(ctx context.Context, in Input, keepTimestamp, lastSuccess string) error {
+// deleteOld makes room for the backup of timestamp, which is not catalogued
+// yet: it keeps the Keep-1 newest others. It also deletes the objects of
+// in.Target that no catalog row names, which an attempt that never finished
+// left. A catalog without lastSuccess is not believed, because the newest is
+// always kept.
+func deleteOld(ctx context.Context, in Input, timestamp, lastSuccess string) error {
 	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
 	if err != nil {
 		return err
 	}
-	keep := map[string]bool{keepTimestamp: true}
+	keep := map[string]bool{timestamp: true}
 	for _, d := range dumps {
 		keep[d.Timestamp] = true
 	}
 	if lastSuccess != "" && !keep[lastSuccess] {
 		return fmt.Errorf("the catalog does not list the last backup, %s", lastSuccess)
 	}
-	return deleteObjects(ctx, in, dumps, keep)
+	return errors.Join(prune(ctx, in, dumps, timestamp), deleteObjects(ctx, in, dumps, keep))
 }
 
 // deleteObjects deletes every object of in.Target except those of the
@@ -918,17 +930,11 @@ func groupDumps(dumps []Dump) ([]string, map[string]Dump) {
 	return stamps, byStamp
 }
 
-func prune(ctx context.Context, in Input, keepTimestamp string) error {
-	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
-	if err != nil {
-		return err
-	}
+func prune(ctx context.Context, in Input, dumps []Dump, keepTimestamp string) error {
 	stamps, byStamp := groupDumps(dumps)
+	stamps = slices.DeleteFunc(stamps, func(ts string) bool { return ts == keepTimestamp })
 	var errs []string
-	for _, ts := range TimestampsToDelete(stamps, Keep) {
-		if ts == keepTimestamp {
-			continue
-		}
+	for _, ts := range TimestampsToDelete(stamps, Keep-1) {
 		if err := deleteTimestamp(ctx, in, byStamp[ts]); err != nil {
 			errs = append(errs, err.Error())
 		}
@@ -995,7 +1001,8 @@ func RunRestore(ctx context.Context, in Input, timestamp string) error {
 	} else if !ok {
 		return ErrBusy
 	}
-	beat, stop := context.WithCancel(ctx)
+	// The lock is held until the engine's restore returns, also when ctx ends.
+	beat, stop := context.WithCancel(context.WithoutCancel(ctx))
 	beaten := make(chan struct{})
 	go func() {
 		defer close(beaten)

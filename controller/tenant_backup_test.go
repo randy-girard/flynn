@@ -231,9 +231,10 @@ func (s *S) TestTenantBackupDumpKeepsItsOwner(c *C) {
 	backup("20261226T160000Z")
 	var dumps []ct.TenantBackupDump
 	c.Assert(json.Unmarshal(s.backupJSON(c, http.MethodGet, base+"/dumps", "").Body, &dumps), IsNil)
+	before, after := "user:old", "org:new"
 	c.Assert(dumps, DeepEquals, []ct.TenantBackupDump{
-		{Timestamp: "20261226T160000Z", Databases: []string{"db_a", "db_b"}, OwnerAccount: "org:new"},
-		{Timestamp: "20261225T160000Z", Databases: []string{"db_a", "db_b"}, OwnerAccount: "user:old"},
+		{Timestamp: "20261226T160000Z", Databases: []string{"db_a", "db_b"}, OwnerAccount: &after},
+		{Timestamp: "20261225T160000Z", Databases: []string{"db_a", "db_b"}, OwnerAccount: &before},
 	})
 }
 

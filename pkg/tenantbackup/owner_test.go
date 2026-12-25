@@ -12,27 +12,10 @@ import (
 	"github.com/randy-girard/flynn/pkg/tenantbackup/tenantbackuptest"
 )
 
-// ownedStatus is a catalog that says which account each backup was stored
-// under, as the controller does.
-type ownedStatus struct {
-	*tenantbackuptest.Status
-	owners map[string]string
-}
-
-func (s ownedStatus) ListDumps(id string) ([]Dump, error) {
-	dumps, err := s.Status.ListDumps(id)
-	for i := range dumps {
-		if o, ok := s.owners[dumps[i].Timestamp]; ok {
-			dumps[i].Owner = &o
-		}
-	}
-	return dumps, err
-}
-
 // A transfer moves an app's resources to another account. Backups made before
 // it are still under the old account's key.
 func TestBackupsAreFoundAfterATransfer(t *testing.T) {
-	st := ownedStatus{tenantbackuptest.NewStatus(), map[string]string{}}
+	st := tenantbackuptest.NewStatus()
 	dump := &lockDump{}
 	in := lockInput(st, dump)
 	in.Target.OwnerAccount = "user:old"
@@ -42,13 +25,11 @@ func TestBackupsAreFoundAfterATransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.owners[first.Timestamp] = "user:old"
 	in.Target.OwnerAccount, in.Now = "org:new", time.Now()
 	second, err := RunBackup(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.owners[second.Timestamp] = "org:new"
 
 	restored := 0
 	dump.during = func() { restored++ }

@@ -461,7 +461,7 @@ func (m *memStatus) Heartbeat(resourceID, timestamp string, now time.Time) error
 	return nil
 }
 
-func (m *memStatus) Finish(resourceID, timestamp, state, errMsg string, databases []string, now time.Time) error {
+func (m *memStatus) Finish(resourceID, timestamp, state, errMsg string, databases []string, _ string, now time.Time) error {
 	cur, ok := m.rows[resourceID]
 	if !ok || cur.AttemptState != "running" || cur.AttemptTimestamp != timestamp {
 		return ErrLock

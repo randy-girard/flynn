@@ -99,12 +99,17 @@ const tenantBackupIdle = `(tenant_backup_status.attempt_state IS DISTINCT FROM '
 			OR tenant_backup_status.restore_heartbeat_at < now() - interval '2 minutes')`
 
 // BeginRestore takes the restore lock for token unless a backup or another
-// restore holds the resource. The record of the last attempt stays as it is.
+// restore holds the resource. The record of the last attempt stays as it is,
+// except that a backup whose heartbeat stopped has failed: it must not finish
+// with what it read during the restore.
 // ErrNotFound means the resource has no status row: it was never backed up.
 func (r *TenantBackupRepo) BeginRestore(resourceID, token string) (bool, error) {
 	var id string
 	err := r.db.QueryRow(`
-		UPDATE tenant_backup_status SET restore_token = $2, restore_heartbeat_at = now()
+		UPDATE tenant_backup_status SET restore_token = $2, restore_heartbeat_at = now(),
+			attempt_error = CASE WHEN attempt_state = 'running' THEN 'the backup stopped answering and a restore took its place' ELSE attempt_error END,
+			attempt_finished_at = CASE WHEN attempt_state = 'running' THEN now() ELSE attempt_finished_at END,
+			attempt_state = CASE WHEN attempt_state = 'running' THEN 'failed' ELSE attempt_state END
 		WHERE resource_id = $1 AND `+tenantBackupIdle+`
 		RETURNING resource_id::text`, resourceID, token).Scan(&id)
 	if err == pgx.ErrNoRows {
@@ -152,7 +157,9 @@ func (r *TenantBackupRepo) Heartbeat(resourceID, timestamp string) (*ct.TenantBa
 
 // Finish closes the running attempt. Success inserts the catalog rows in the
 // same transaction and sets last_success. Failure leaves last_success as it was.
-func (r *TenantBackupRepo) Finish(resourceID, timestamp, state, errMsg string, databases []string) (*ct.TenantBackup, error) {
+// owner is the account in the keys of the objects; nil (an older plugin) is
+// the one the resource has now.
+func (r *TenantBackupRepo) Finish(resourceID, timestamp, state, errMsg string, databases []string, owner *string) (*ct.TenantBackup, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, err
@@ -200,7 +207,7 @@ func (r *TenantBackupRepo) Finish(resourceID, timestamp, state, errMsg string, d
 		for _, db := range databases {
 			if err := tx.Exec(`
 				INSERT INTO tenant_backup_dumps (resource_id, dump_timestamp, database_name, owner_account)
-				SELECT resource_id, $2::text, $3::text, COALESCE(owner_account, '') FROM resources WHERE resource_id = $1`, resourceID, timestamp, db); err != nil {
+				SELECT resource_id, $2::text, $3::text, COALESCE($4::text, owner_account, '') FROM resources WHERE resource_id = $1`, resourceID, timestamp, db, owner); err != nil {
 				return nil, err
 			}
 		}
@@ -302,7 +309,8 @@ func (r *TenantBackupRepo) ListDumps(resourceID string) ([]ct.TenantBackupDump, 
 	defer rows.Close()
 	var out []ct.TenantBackupDump
 	for rows.Next() {
-		var ts, db, owner string
+		var ts, db string
+		var owner *string
 		if err := rows.Scan(&ts, &db, &owner); err != nil {
 			return nil, err
 		}

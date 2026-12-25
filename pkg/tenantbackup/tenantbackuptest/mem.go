@@ -131,6 +131,11 @@ func (m *Status) BeginRestore(resourceID, token string, now time.Time) (bool, er
 		return false, nil
 	}
 	if _, ok := m.rows[resourceID]; ok {
+		if cur.AttemptState == "running" {
+			cur.AttemptState = "failed"
+			cur.AttemptFinishedAt = now
+			cur.AttemptError = "the backup stopped answering and a restore took its place"
+		}
 		cur.RestoreHeartbeatAt = now
 		m.rows[resourceID] = cur
 		m.restores[resourceID] = token
@@ -174,7 +179,7 @@ func (m *Status) Heartbeat(resourceID, timestamp string, now time.Time) error {
 	return nil
 }
 
-func (m *Status) Finish(resourceID, timestamp, state, errMsg string, databases []string, now time.Time) error {
+func (m *Status) Finish(resourceID, timestamp, state, errMsg string, databases []string, owner string, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur, ok := m.rows[resourceID]
@@ -198,7 +203,7 @@ func (m *Status) Finish(resourceID, timestamp, state, errMsg string, databases [
 	if state == "succeeded" {
 		cur.LastSuccessAt = now
 		cur.LastSuccessTimestamp = timestamp
-		m.dumps[resourceID] = append(m.dumps[resourceID], tenantbackup.Dump{Timestamp: timestamp, Databases: append([]string(nil), databases...)})
+		m.dumps[resourceID] = append(m.dumps[resourceID], tenantbackup.Dump{Timestamp: timestamp, Databases: append([]string(nil), databases...), Owner: &owner})
 	}
 	m.rows[resourceID] = cur
 	return nil

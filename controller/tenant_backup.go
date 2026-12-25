@@ -136,6 +136,8 @@ func (c *controllerAPI) FinishTenantBackup(ctx context.Context, w http.ResponseW
 		Error     string   `json:"error"`
 		Timestamp string   `json:"timestamp"`
 		Databases []string `json:"databases"`
+		// Owner is the account in the object keys.
+		Owner *string `json:"owner_account"`
 	}
 	if err := httphelper.DecodeJSON(req, &body); err != nil {
 		respondWithError(w, err)
@@ -171,7 +173,13 @@ func (c *controllerAPI) FinishTenantBackup(ctx context.Context, w http.ResponseW
 			return
 		}
 	}
-	st, err := c.tenantBackupRepo.Finish(id, body.Timestamp, body.State, body.Error, databases)
+	if body.Owner != nil {
+		if _, err := tenantbackup.OwnerSegment(*body.Owner); err != nil {
+			respondWithError(w, ct.ValidationError{Field: "owner_account", Message: err.Error()})
+			return
+		}
+	}
+	st, err := c.tenantBackupRepo.Finish(id, body.Timestamp, body.State, body.Error, databases, body.Owner)
 	if err == data.ErrTenantBackupLock {
 		httphelper.JSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return

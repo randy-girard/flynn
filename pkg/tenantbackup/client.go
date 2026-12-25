@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/dialer"
 )
 
@@ -171,9 +172,9 @@ func (s *HTTPStatus) Heartbeat(resourceID, timestamp string, _ time.Time) error 
 	return nil
 }
 
-func (s *HTTPStatus) Finish(resourceID, timestamp, state, errMsg string, databases []string, _ time.Time) error {
+func (s *HTTPStatus) Finish(resourceID, timestamp, state, errMsg string, databases []string, owner string, _ time.Time) error {
 	code, err := s.do(http.MethodPost, "/tenant-backups/"+url.PathEscape(resourceID)+"/finish", map[string]any{
-		"state": state, "error": errMsg, "timestamp": timestamp, "databases": databases,
+		"state": state, "error": errMsg, "timestamp": timestamp, "databases": databases, "owner_account": owner,
 	}, nil)
 	if err != nil {
 		return err
@@ -267,8 +268,8 @@ func (s *HTTPStatus) StatusMap() (map[string]Status, error) {
 }
 
 func (s *HTTPStatus) ListDumps(resourceID string) ([]Dump, error) {
-	var out []Dump
-	code, err := s.do(http.MethodGet, "/tenant-backups/"+url.PathEscape(resourceID)+"/dumps", nil, &out)
+	var raw []ct.TenantBackupDump
+	code, err := s.do(http.MethodGet, "/tenant-backups/"+url.PathEscape(resourceID)+"/dumps", nil, &raw)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +278,10 @@ func (s *HTTPStatus) ListDumps(resourceID string) ([]Dump, error) {
 	}
 	if code != http.StatusOK {
 		return nil, fmt.Errorf("list dumps: status %d", code)
+	}
+	var out []Dump
+	for _, d := range raw {
+		out = append(out, Dump{Timestamp: d.Timestamp, Databases: d.Databases, Owner: d.OwnerAccount})
 	}
 	return out, nil
 }
