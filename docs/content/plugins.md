@@ -873,8 +873,12 @@ framing).
     that a backup whose heartbeat stopped, and whose lock it takes, has
     failed. A
     controller without that route serves the restore without a lock.
-  - A provider's `DELETE` calls `DeleteResourceBackups` (or
-    `DeleteForDeprovision` with the resource it found). It deletes every
+  - An engine with automatic failover backs up and restores the instance that
+    `ServingInstance` finds. After a failover to a platform replica the
+    resource still names the old primary.
+  - A provider's `DELETE` calls `DeleteResourceBackups` with the resource's
+    id, or `DeleteNamedResourceBackups` if it also takes an instance name (a
+    name that several resources share deletes nothing). It deletes every
     object and catalog row of the resource, and answers after at most 5
     seconds: `ErrStillDeleting` means that the rest is deleted in the
     background. Log its error, and do not refuse the delete because of it.

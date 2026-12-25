@@ -251,18 +251,75 @@ func ResourceCreated(res *ct.Resource) time.Time {
 // (or ID) is ref: the id a provider's DELETE receives. A ref no resource
 // has is not an error (nothing was ever backed up under it).
 func DeleteResourceBackups(ctx context.Context, resources []*ct.Resource, ref string, in Input) error {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return nil
-	}
+	return DeleteNamedResourceBackups(ctx, resources, ref, "", "", in)
+}
+
+// ErrSharedName is a delete by the name of an instance that several resources
+// name, as after a switchover. It does not say whose backups go, so all stay.
+var ErrSharedName = errors.New("tenant backups kept: several resources name this instance")
+
+// DeleteNamedResourceBackups is DeleteResourceBackups for a provider that also
+// takes the name of an instance: without a resource that has the id ref, it is
+// the only one whose env nameEnv is app.
+func DeleteNamedResourceBackups(ctx context.Context, resources []*ct.Resource, ref, nameEnv, app string, in Input) error {
+	ref, app = strings.TrimSpace(ref), strings.TrimSpace(app)
+	var found *ct.Resource
+	named := 0
 	for _, res := range resources {
-		if res == nil || (res.ExternalID != ref && res.ID != ref) {
+		if res == nil {
 			continue
 		}
-		in.Target = Target{ResourceID: res.ID, OwnerAccount: res.OwnerAccount}
+		if ref != "" && (res.ExternalID == ref || res.ID == ref) {
+			found, named = res, 1
+			break
+		}
+		if app != "" && strings.TrimSpace(res.Env[nameEnv]) == app {
+			found = res
+			named++
+		}
+	}
+	switch named {
+	case 0:
+		return nil
+	case 1:
+		in.Target = Target{ResourceID: found.ID, OwnerAccount: found.OwnerAccount}
 		return DeleteForDeprovision(ctx, in)
 	}
-	return nil
+	return ErrSharedName
+}
+
+// Served is what an instance's release says about its place in a failover.
+type Served struct {
+	App    string // the instance's own app
+	Name   string // the service name it serves: App, or one it took over
+	Role   string
+	Leader string // of a follower or a retired primary: an app or a ref read takes
+}
+
+// ServingInstance is the primary that serves the instance name a resource
+// has, which is the one to back up and restore. That is the resource's own
+// instance, or, after a failover that kept the service name, the promoted one:
+// the resource still names the old primary, and a platform replica has no
+// resource. For any other follower or retired primary it is ErrFollower.
+func ServingInstance[T any](name string, read func(ref string) (T, error), served func(T) Served) (T, error) {
+	var none T
+	seen := map[string]bool{}
+	for next := strings.TrimSpace(name); next != "" && !seen[next]; {
+		seen[next] = true
+		inst, err := read(next)
+		if err != nil {
+			return none, err
+		}
+		at := served(inst)
+		if PrimaryRole(at.Role) {
+			if at.App == name || at.Name == name {
+				return inst, nil
+			}
+			break
+		}
+		next = strings.TrimSpace(at.Leader)
+	}
+	return none, ErrFollower
 }
 
 // ErrStillDeleting is a deprovision whose backups are still being deleted.
