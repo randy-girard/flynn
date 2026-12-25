@@ -20,6 +20,7 @@ func TestTokenListShowsState(t *testing.T) {
 		{ID: "t-expired", Name: "old", Scopes: "user", ExpiresAt: at(-time.Minute)},
 		{ID: "t-both", Name: "gone", Scopes: "user", ExpiresAt: at(-time.Minute), RevokedAt: at(-time.Hour)},
 		{ID: "t-forever", Name: "legacy", Scopes: "user"},
+		{ID: "t-plain", ExpiresAt: at(time.Hour)},
 	}
 	var out bytes.Buffer
 	if err := writeTokenList(&out, recs, now); err != nil {
@@ -38,6 +39,7 @@ func TestTokenListShowsState(t *testing.T) {
 		"t-expired": {"old", "user", "2026-12-25T11:59:00Z", "expired"},
 		"t-both":    {"gone", "user", "2026-12-25T11:59:00Z", "revoked"},
 		"t-forever": {"legacy", "user", "never", "active"},
+		"t-plain":   {"-", "-", "2026-12-25T13:00:00Z", "active"},
 	}
 	for _, line := range lines[1:] {
 		f := strings.Fields(line)

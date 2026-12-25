@@ -28,9 +28,10 @@ Print the authenticated user.
 usage: flynn token
        flynn token:list
 
-List personal access tokens with their expiry and state (active, expired or
-revoked). Secrets are not shown. token:list is the same command. token:help
-is the same as token --help.
+List personal access tokens with their expiry and state.
+
+STATE is active, expired or revoked. Secrets are not shown. token:list is the
+same command. token:help is the same as token --help.
 `)
 	register("token:create", runTokenCreate, `
 usage: flynn token:create [--scope <scope>] [--expires <time>] [<name>]
@@ -54,8 +55,9 @@ Examples:
 	register("token:list", runTokenList, `
 usage: flynn token:list
 
-List personal access tokens with their expiry and state (active, expired or
-revoked). Secrets are not shown.
+List personal access tokens with their expiry and state.
+
+STATE is active, expired or revoked. Secrets are not shown.
 `)
 	register("token:revoke", runTokenRevoke, `
 usage: flynn token:revoke <id>
@@ -253,7 +255,17 @@ func writeTokenList(out io.Writer, recs []ct.AccessTokenRecord, now time.Time) e
 		if rec.ExpiresAt != nil {
 			expires = rec.ExpiresAt.UTC().Format(time.RFC3339)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", rec.ID, rec.Name, rec.Scopes, expires, tokenState(rec, now))
+		// a token made without --scope has none; keep the column filled
+		// so that the row still splits into five fields
+		scopes := rec.Scopes
+		if strings.TrimSpace(scopes) == "" {
+			scopes = "-"
+		}
+		name := rec.Name
+		if strings.TrimSpace(name) == "" {
+			name = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", rec.ID, name, scopes, expires, tokenState(rec, now))
 	}
 	return w.Flush()
 }
