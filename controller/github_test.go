@@ -135,6 +135,16 @@ func (m *memGitHubStore) SetPendingAfter(conn *ct.GitHubRepoConnection, sha, bef
 	return nil
 }
 
+func (m *memGitHubStore) MovePending(conn *ct.GitHubRepoConnection, sha string) error {
+	m.change(conn.ID, func(c *ct.GitHubRepoConnection) bool {
+		if c.LastDeploySHA != sha && c.PendingSHA == conn.PendingSHA {
+			c.PendingSHA = sha
+		}
+		return true
+	})
+	return nil
+}
+
 func (m *memGitHubStore) ClaimPending(conn *ct.GitHubRepoConnection, sha string) (bool, error) {
 	return m.change(conn.ID, func(c *ct.GitHubRepoConnection) bool {
 		if c.PendingSHA != sha {
@@ -679,13 +689,46 @@ func TestGitHubChecksOfTheHeadReplaceAnOlderPendingCommit(t *testing.T) {
 		t.Fatalf("GitHub was asked for every check run: %v", err)
 	}
 	gh.headErr = fmtError("GitHub is down")
-	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("c")); err == nil || pendingOf(t, store, "app-1") != "b" {
-		t.Errorf("%v, pending %q", err, pendingOf(t, store, "app-1"))
+	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("c")); err == nil || pendingOf(t, store, "app-1") != "b" || gh.headCalls.Load() != 3 {
+		t.Errorf("%v, pending %q, %d requests", err, pendingOf(t, store, "app-1"), gh.headCalls.Load())
 	}
 	gh.headErr = nil
 	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("topic")); err != nil || pendingOf(t, store, "app-1") != "b" {
 		t.Errorf("%v, pending %q", err, pendingOf(t, store, "app-1"))
 	}
+	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("c")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(taffy.done, ","); got != "app-1 c" {
+		t.Errorf("deployed %s", got)
+	}
+}
+
+// GitHub gives up after ten seconds, and reading the head can take four.
+func TestGitHubChecksReadTheHeadOnceForAllApps(t *testing.T) {
+	for sha, want := range map[string]struct{ calls, deploys int }{
+		"c":     {3 + 3 + 3, 3}, // for each of two installations, and before each deploy
+		"topic": {2, 0},
+	} {
+		store, taffy, api := waitingApps(t, "b", "app-1", "app-2", "app-3")
+		store.conns["app-3"].InstallationID = 8
+		gh := api.githubAPI.(*fakeGitHubAPI)
+		gh.sha = "c"
+		if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite(sha)); err != nil || len(taffy.done) != want.deploys || int(gh.headCalls.Load()) != want.calls {
+			t.Errorf("%s: %v, deployed %v, %d requests", sha, err, taffy.done, gh.headCalls.Load())
+		}
+	}
+}
+
+// The suite and a status end within seconds of each other. While one reads the
+// head, the other launches the deploy.
+func TestGitHubChecksDeployAnOlderPendingCommitOnce(t *testing.T) {
+	store, taffy, api := waitingApps(t, "b", "app-1")
+	api.githubAPI = &pushDuringHead{fakeGitHubAPI: &fakeGitHubAPI{checks: githubapp.CheckPassed}, push: func() {
+		// The first event has claimed the commit, and its launch runs.
+		store.conns["app-1"].PendingSHA = ""
+		taffy.done = append(taffy.done, "app-1 c")
+	}}
 	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("c")); err != nil {
 		t.Fatal(err)
 	}

@@ -168,6 +168,11 @@ func (r *GitHubAppRepo) SetPendingAfter(conn *ct.GitHubRepoConnection, sha, befo
 	return r.db.Exec("github_repo_set_pending_after", conn.ID, sha, conn.Owner, conn.Repo, conn.Branch, before)
 }
 
+// MovePending replaces the waiting commit of conn by sha, if it still waits.
+func (r *GitHubAppRepo) MovePending(conn *ct.GitHubRepoConnection, sha string) error {
+	return r.db.Exec("github_repo_move_pending", conn.ID, sha, conn.Owner, conn.Repo, conn.Branch, conn.PendingSHA)
+}
+
 // ClaimPending reports whether sha was the waiting commit, and then nothing
 // waits any more. Of several callers only one gets true. conn gets the time of
 // the last deploy, for RestorePending.

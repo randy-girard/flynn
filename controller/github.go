@@ -29,6 +29,7 @@ type githubStore interface {
 	PutConnection(*ct.GitHubRepoConnection) error
 	SetPending(conn *ct.GitHubRepoConnection, sha string) error
 	SetPendingAfter(conn *ct.GitHubRepoConnection, sha, before string) error
+	MovePending(conn *ct.GitHubRepoConnection, sha string) error
 	ClaimPending(conn *ct.GitHubRepoConnection, sha string) (bool, error)
 	RestorePending(conn *ct.GitHubRepoConnection, sha string) error
 	RecordDeploy(id, sha string, at time.Time) error
@@ -400,29 +401,22 @@ func (c *controllerAPI) handleGitHubPush(body []byte) error {
 	if err != nil {
 		return err
 	}
-	type answer struct {
-		head string
-		err  error
-	}
-	// GitHub waits ten seconds for all apps of the repository together.
-	heads := map[int64]answer{}
+	heads := branchHeads{}
 	// One app that fails must not keep the others from their deploy.
 	var errs []error
 	for _, conn := range conns {
 		if !conn.AutoDeploy || !githubapp.MatchesDeployBranch(conn.Branch, branch) {
 			continue
 		}
-		a, ok := heads[conn.InstallationID]
-		if !ok {
-			a.head, a.err = c.pollHead(conn, branch, func(head string, err error) bool {
+		head, err := heads.get(conn, branch, func() (string, error) {
+			return c.pollHead(conn, branch, func(head string, err error) bool {
 				if ev.Deleted {
 					return githubapp.NoSuchCommit(err)
 				}
 				return err == nil && head == ev.After
 			})
-			heads[conn.InstallationID] = a
-		}
-		if err := c.pushToConnection(conn, branch, ev, a.head, a.err); err != nil {
+		})
+		if err := c.pushToConnection(conn, branch, ev, head, err); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -460,6 +454,30 @@ func (c *controllerAPI) pushToConnection(conn *ct.GitHubRepoConnection, branch s
 		return err
 	}
 	return c.deployPendingGitHub(conn, branch, head)
+}
+
+// branchHeads keeps the head of a branch while one event of its repository is
+// handled for several apps: GitHub waits ten seconds for all of them together.
+type branchHeads map[branchKey]branchAnswer
+
+type branchKey struct {
+	installation int64
+	branch       string
+}
+
+type branchAnswer struct {
+	head string
+	err  error
+}
+
+func (b branchHeads) get(conn *ct.GitHubRepoConnection, branch string, read func() (string, error)) (string, error) {
+	key := branchKey{conn.InstallationID, branch}
+	a, ok := b[key]
+	if !ok {
+		a.head, a.err = read()
+		b[key] = a
+	}
+	return a.head, a.err
 }
 
 // headRetry is the wait before pollHead asks again.
@@ -553,6 +571,7 @@ func (c *controllerAPI) handleGitHubChecks(event string, body []byte) error {
 	if err != nil {
 		return err
 	}
+	heads := branchHeads{}
 	var errs []error
 	for _, conn := range conns {
 		// Only a push to the deploy branch makes a commit pending, so this is
@@ -569,9 +588,12 @@ func (c *controllerAPI) handleGitHubChecks(event string, body []byte) error {
 				continue
 			}
 			// The checks of the commit before can end right after a push.
-			head, err := c.pollHead(conn, conn.Branch, func(head string, _ error) bool { return head != sha })
+			head, err := heads.get(conn, conn.Branch, func() (string, error) {
+				return c.pollHead(conn, conn.Branch, func(head string, _ error) bool { return head != sha })
+			})
 			if err == nil && head == sha {
-				err = c.githubStore.SetPendingAfter(conn, sha, conn.PendingSHA)
+				// Another event can have launched the deploy by now.
+				err = c.githubStore.MovePending(conn, sha)
 			}
 			if err != nil {
 				errs = append(errs, err)

@@ -26,13 +26,14 @@ func (s fakeSuite) MarshalJSON() ([]byte, error) {
 type fakeRun struct {
 	CheckRun
 	App string
-	// Reported: a job made the run with its token (a test reporter, a linter).
-	Reported bool
+	// Reported is the page of a run that a job made with its token (a test
+	// reporter, a linter).
+	Reported string
 }
 
 func (r fakeRun) MarshalJSON() ([]byte, error) {
-	details := "https://github.com/acme/app/runs/2"
-	if r.App == actionsApp && !r.Reported {
+	details := r.Reported
+	if details == "" {
 		details = "https://github.com/acme/app/actions/runs/1/job/2"
 	}
 	return json.Marshal(map[string]interface{}{
@@ -144,8 +145,9 @@ func TestChecksForSHAActionsOnlyRepoPasses(t *testing.T) {
 		{"job that may fail, and another app that failed", []fakeRun{run("failure", actions), failed}, []fakeSuite{{Status: "completed", Runs: 1, App: actions, Conclusion: "success"}, {Status: "completed", Runs: 1, App: "ci"}}, CheckFailed},
 		{"failed job of a workflow that goes on", []fakeRun{run("failure", actions)}, []fakeSuite{{Status: "in_progress", Runs: 1, App: actions}}, CheckPending},
 		// The workflow does not fail with a check that one of its jobs reports.
-		{"failed check from a job", []fakeRun{run("success", actions), {CheckRun{Status: "completed", Conclusion: "failure"}, actions, true}}, []fakeSuite{{Status: "completed", Runs: 2, App: actions, Conclusion: "success"}}, CheckFailed},
-		{"open check from a job", []fakeRun{run("success", actions), {CheckRun{Status: "in_progress"}, actions, true}}, []fakeSuite{{Status: "completed", Runs: 2, App: actions, Conclusion: "success"}}, CheckPending},
+		{"failed check from a job", []fakeRun{run("success", actions), {CheckRun{Status: "completed", Conclusion: "failure"}, actions, "https://github.com/acme/app/runs/2"}}, []fakeSuite{{Status: "completed", Runs: 2, App: actions, Conclusion: "success"}}, CheckFailed},
+		{"failed check from a job of a repository named job", []fakeRun{run("success", actions), {CheckRun{Status: "completed", Conclusion: "failure"}, actions, "https://github.com/acme/job/runs/2"}}, []fakeSuite{{Status: "completed", Runs: 2, App: actions, Conclusion: "success"}}, CheckFailed},
+		{"open check from a job", []fakeRun{run("success", actions), {CheckRun{Status: "in_progress"}, actions, "https://github.com/acme/app/runs/2"}}, []fakeSuite{{Status: "completed", Runs: 2, App: actions, Conclusion: "success"}}, CheckPending},
 		{"cancelled workflow", []fakeRun{run("success", actions), run("cancelled", actions)}, []fakeSuite{{Status: "completed", Runs: 1, App: actions, Conclusion: "success"}, {Status: "completed", Runs: 1, App: actions, Conclusion: "cancelled"}}, CheckFailed},
 		{"rejected workflow", []fakeRun{run("action_required", actions)}, []fakeSuite{{Status: "completed", Runs: 1, App: actions, Conclusion: "action_required"}}, CheckFailed},
 		{"only a workflow cancelled before it began", nil, []fakeSuite{{Status: "completed", App: actions, Conclusion: "cancelled"}}, CheckPending},

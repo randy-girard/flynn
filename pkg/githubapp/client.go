@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -395,6 +396,9 @@ func (c *Client) suitesState(token, owner, repo, sha string) (state CheckState, 
 	return state, workflows, nil
 }
 
+// actionsJobURL is the page of a job. A run that a job reports has another one.
+var actionsJobURL = regexp.MustCompile(`/actions/runs/\d+/job/\d+`)
+
 // listCheckRuns returns all check runs but the jobs of GitHub Actions, whose
 // suites say more. A run that a job reports itself is also one of GitHub
 // Actions, but does not change the suite.
@@ -416,8 +420,7 @@ func (c *Client) listCheckRuns(token, owner, repo, sha string) ([]CheckRun, erro
 			return err
 		}
 		for _, r := range out.CheckRuns {
-			// The page of a job is .../actions/runs/<n>/job/<n>.
-			if r.App.Slug != actionsApp || !strings.Contains(r.DetailsURL, "/job/") {
+			if r.App.Slug != actionsApp || !actionsJobURL.MatchString(r.DetailsURL) {
 				runs = append(runs, CheckRun{Status: r.Status, Conclusion: r.Conclusion})
 			}
 		}

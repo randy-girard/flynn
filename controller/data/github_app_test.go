@@ -114,6 +114,18 @@ func TestPendingDeploySteps(t *testing.T) {
 	pending("c")
 	claim("c", true)
 
+	// Only the commit that the caller saw is replaced.
+	must(repo.SetPending(conn, "a"))
+	seen := *conn
+	seen.PendingSHA = "a"
+	must(repo.MovePending(&seen, "b"))
+	pending("b")
+	must(repo.MovePending(&seen, "x"))
+	pending("b")
+	claim("b", true)
+	must(repo.MovePending(&seen, "x"))
+	pending("")
+
 	// A failed launch puts it back, unless a newer push waits by now.
 	must(repo.RestorePending(conn, "a"))
 	pending("a")
