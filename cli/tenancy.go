@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -27,8 +28,9 @@ Print the authenticated user.
 usage: flynn token
        flynn token:list
 
-List personal access tokens. Secrets are not shown. token:list is the same
-command. token:help is the same as token --help.
+List personal access tokens with their expiry and state (active, expired or
+revoked). Secrets are not shown. token:list is the same command. token:help
+is the same as token --help.
 `)
 	register("token:create", runTokenCreate, `
 usage: flynn token:create [--scope <scope>] [--expires <time>] [<name>]
@@ -52,7 +54,8 @@ Examples:
 	register("token:list", runTokenList, `
 usage: flynn token:list
 
-List personal access tokens. Secrets are not shown.
+List personal access tokens with their expiry and state (active, expired or
+revoked). Secrets are not shown.
 `)
 	register("token:revoke", runTokenRevoke, `
 usage: flynn token:revoke <id>
@@ -237,12 +240,34 @@ func runTokenList(_ *docopt.Args, c controller.Client) error {
 	if err := v.Get("/tokens", &recs); err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tSCOPES")
+	return writeTokenList(os.Stdout, recs, time.Now())
+}
+
+// writeTokenList prints the tokens with their expiry and whether each
+// still works.
+func writeTokenList(out io.Writer, recs []ct.AccessTokenRecord, now time.Time) error {
+	w := tabwriter.NewWriter(out, 0, 8, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tNAME\tSCOPES\tEXPIRES\tSTATE")
 	for _, rec := range recs {
-		fmt.Fprintf(w, "%s\t%s\t%s\n", rec.ID, rec.Name, rec.Scopes)
+		expires := "never"
+		if rec.ExpiresAt != nil {
+			expires = rec.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", rec.ID, rec.Name, rec.Scopes, expires, tokenState(rec, now))
 	}
 	return w.Flush()
+}
+
+// tokenState is "revoked", "expired" or "active", as the controller would
+// treat the token at now.
+func tokenState(rec ct.AccessTokenRecord, now time.Time) string {
+	switch {
+	case rec.RevokedAt != nil:
+		return "revoked"
+	case rec.ExpiresAt != nil && !rec.ExpiresAt.After(now):
+		return "expired"
+	}
+	return "active"
 }
 
 func runTokenRevoke(args *docopt.Args, c controller.Client) error {
