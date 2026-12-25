@@ -333,7 +333,7 @@ func (c *controllerAPI) requireAppManage(ctx context.Context, w http.ResponseWri
 	if tok != nil && (authz.HasAppPermission(grantPerms(tok, app), authz.PermAppWrite) || authz.HasAppPermission(grantPerms(tok, app), authz.PermAppAdmin)) {
 		return true
 	}
-	httphelper.Forbidden(w, "admin or manage on the app is required")
+	httphelper.ForbiddenAppGrant(w, "admin or manage on the app is required")
 	return false
 }
 

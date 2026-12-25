@@ -178,7 +178,10 @@ func (c *Client) rawReqContext(ctx context.Context, method, rawurl string, heade
 			// {}) decodes into an empty one whose Error() is ": ". Fall
 			// through to the status error so the caller sees what answered.
 			if err := json.Unmarshal(body, &jsonErr); err == nil && (jsonErr.Code != "" || jsonErr.Message != "") {
-				if res.StatusCode == http.StatusForbidden && jsonErr.Code == httphelper.ForbiddenErrorCode {
+				// Only a refusal the controller marks as an app-grant
+				// one gets the advice about dashboard app roles; any
+				// other 403 keeps its message as sent (CORE-30-F2).
+				if res.StatusCode == http.StatusForbidden && httphelper.IsAppGrantForbidden(jsonErr) {
 					if jsonErr.Message != "" {
 						jsonErr.Message += " "
 					}

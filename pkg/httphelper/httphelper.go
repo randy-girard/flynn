@@ -377,6 +377,39 @@ func Forbidden(w http.ResponseWriter, message string) {
 	JSON(w, errorResponseCodes[ForbiddenErrorCode], JSONError{Code: ForbiddenErrorCode, Message: message})
 }
 
+// ForbiddenHintAppGrant, as detail.hint of a 403, says the refusal is about
+// what the caller's token may do on an app. A token from a dashboard
+// sign-in is limited to the app roles granted there, and the CLI adds
+// advice about those roles to such a refusal, and to no other 403.
+const ForbiddenHintAppGrant = "app_grant"
+
+// ForbiddenAppGrantError is a 403 marked with ForbiddenHintAppGrant.
+func ForbiddenAppGrantError(message string) JSONError {
+	return JSONError{
+		Code:    ForbiddenErrorCode,
+		Message: message,
+		Detail:  json.RawMessage(`{"hint":"` + ForbiddenHintAppGrant + `"}`),
+	}
+}
+
+// ForbiddenAppGrant writes a 403 marked with ForbiddenHintAppGrant.
+func ForbiddenAppGrant(w http.ResponseWriter, message string) {
+	JSON(w, errorResponseCodes[ForbiddenErrorCode], ForbiddenAppGrantError(message))
+}
+
+// IsAppGrantForbidden reports whether err is a 403 marked with
+// ForbiddenHintAppGrant.
+func IsAppGrantForbidden(err error) bool {
+	var e JSONError
+	if !errors.As(err, &e) || e.Code != ForbiddenErrorCode || len(e.Detail) == 0 {
+		return false
+	}
+	var detail struct {
+		Hint string `json:"hint"`
+	}
+	return json.Unmarshal(e.Detail, &detail) == nil && detail.Hint == ForbiddenHintAppGrant
+}
+
 func JSON(w http.ResponseWriter, status int, v interface{}) {
 	// Encode nil slices as `[]` instead of `null`
 	if rv := reflect.ValueOf(v); rv.Type().Kind() == reflect.Slice && rv.IsNil() {

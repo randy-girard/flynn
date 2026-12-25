@@ -344,7 +344,14 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 				authz.NoteScopedReject(auth, r.Method, r.URL.Path, "route")
 				logger.Info("scoped token rejected", "scope", strings.Join(auth.Scopes, ","), "caller", auth.UserID, "method", r.Method, "path", r.URL.Path, "reason", "route")
 			}
-			httphelper.Forbidden(w, "this credential is not allowed to perform this operation on the controller")
+			const msg = "this credential is not allowed to perform this operation on the controller"
+			if auth != nil && !auth.ClusterKey && !auth.HasClusterAdmin() && len(auth.Scopes) > 0 {
+				// a token limited to app grants: the CLI adds advice
+				// about dashboard app roles
+				httphelper.ForbiddenAppGrant(w, msg)
+			} else {
+				httphelper.Forbidden(w, msg)
+			}
 			return
 		}
 		rw, isRW := w.(*httphelper.ResponseWriter)

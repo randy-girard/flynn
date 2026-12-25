@@ -3,6 +3,7 @@ package httphelper
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -265,5 +266,35 @@ func TestRetryClientTimeoutWouldBreakStreams(t *testing.T) {
 	}
 	if RetryResponseHeaderTimeout != 10*time.Second {
 		t.Fatalf("ResponseHeaderTimeout=%s want 10s (REL-001)", RetryResponseHeaderTimeout)
+	}
+}
+
+func TestForbiddenAppGrant(t *testing.T) {
+	rr := httptest.NewRecorder()
+	ForbiddenAppGrant(rr, "admin on the app is required")
+	if rr.Code != 403 {
+		t.Fatalf("status %d", rr.Code)
+	}
+	var got JSONError
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Code != ForbiddenErrorCode || got.Message != "admin on the app is required" || !IsAppGrantForbidden(got) {
+		t.Fatalf("%+v (%s)", got, rr.Body.String())
+	}
+	if !IsAppGrantForbidden(fmt.Errorf("wrapped: %w", got)) {
+		t.Fatal("a wrapped marked 403 is not recognised")
+	}
+	for _, e := range []error{
+		nil,
+		errors.New("x"),
+		JSONError{Code: ForbiddenErrorCode, Message: "m"},
+		JSONError{Code: ForbiddenErrorCode, Message: "m", Detail: json.RawMessage(`{"hint":"other"}`)},
+		JSONError{Code: ForbiddenErrorCode, Message: "m", Detail: json.RawMessage(`"app_grant"`)},
+		JSONError{Code: UnauthorizedErrorCode, Message: "m", Detail: json.RawMessage(`{"hint":"app_grant"}`)},
+	} {
+		if IsAppGrantForbidden(e) {
+			t.Errorf("%#v counts as an app-grant 403", e)
+		}
 	}
 }

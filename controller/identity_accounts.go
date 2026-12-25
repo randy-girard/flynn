@@ -569,7 +569,7 @@ func (c *controllerAPI) AddAppCollaborator(ctx context.Context, w http.ResponseW
 	app := c.getApp(ctx)
 	res := c.accessFor(ctx, app)
 	if !access.Has(res.Permissions, access.PermAppAdmin) {
-		httphelper.Forbidden(w, "admin on the app is required")
+		httphelper.ForbiddenAppGrant(w, "admin on the app is required")
 		return
 	}
 	body, user, ok := c.readCollaborator(w, req)
@@ -592,7 +592,7 @@ func (c *controllerAPI) DeleteAppCollaborator(ctx context.Context, w http.Respon
 	app := c.getApp(ctx)
 	res := c.accessFor(ctx, app)
 	if !access.Has(res.Permissions, access.PermAppAdmin) {
-		httphelper.Forbidden(w, "admin on the app is required")
+		httphelper.ForbiddenAppGrant(w, "admin on the app is required")
 		return
 	}
 	params, _ := ctxhelper.ParamsFromContext(ctx)
@@ -614,7 +614,7 @@ func (c *controllerAPI) canReadApp(ctx context.Context, w http.ResponseWriter, a
 	if len(res.Permissions) > 0 {
 		return true
 	}
-	httphelper.Forbidden(w, "you cannot access this app")
+	httphelper.ForbiddenAppGrant(w, "you cannot access this app")
 	return false
 }
 

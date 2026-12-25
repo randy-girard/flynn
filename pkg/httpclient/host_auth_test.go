@@ -88,9 +88,40 @@ func TestPostWithHostAuth(t *testing.T) {
 	}
 }
 
+// A 403 keeps the controller's message as sent. The advice about dashboard
+// app roles is added only to a refusal the controller marks as an app-grant
+// one (CORE-30-F2): it does not apply to an account-level refusal such as
+// "you can create apps only in your own account".
+func TestRawReqKeepsUnmarkedForbiddenMessage(t *testing.T) {
+	for _, write := range []func(w http.ResponseWriter){
+		func(w http.ResponseWriter) {
+			httphelper.Forbidden(w, "you can create apps only in your own account or an account you administer")
+		},
+		func(w http.ResponseWriter) {
+			httphelper.Error(w, httphelper.JSONError{Code: httphelper.ForbiddenErrorCode, Message: "you can create apps only in your own account or an account you administer", Detail: json.RawMessage(`{"hint":"something else","other":1}`)})
+		},
+		func(w http.ResponseWriter) {
+			httphelper.Error(w, httphelper.JSONError{Code: httphelper.ForbiddenErrorCode, Message: "you can create apps only in your own account or an account you administer", Detail: json.RawMessage(`"app_grant"`)})
+		},
+	} {
+		write := write
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { write(w) }))
+		c := &Client{URL: srv.URL, HTTP: srv.Client(), Token: "jwt"}
+		_, err := c.RawReq("GET", "/", nil, nil, nil)
+		srv.Close()
+		je, ok := err.(httphelper.JSONError)
+		if !ok || je.Code != httphelper.ForbiddenErrorCode {
+			t.Fatalf("err=%v", err)
+		}
+		if je.Message != "you can create apps only in your own account or an account you administer" {
+			t.Fatalf("message changed: %q", je.Message)
+		}
+	}
+}
+
 func TestRawReqMapsForbiddenJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		httphelper.Forbidden(w, "app-scoped token")
+		httphelper.ForbiddenAppGrant(w, "app-scoped token")
 	}))
 	defer srv.Close()
 
@@ -102,6 +133,9 @@ func TestRawReqMapsForbiddenJSON(t *testing.T) {
 	}
 	if je.Code != httphelper.ForbiddenErrorCode {
 		t.Fatalf("%+v", je)
+	}
+	if !strings.HasPrefix(je.Message, "app-scoped token If you signed in via the Flynn dashboard") {
+		t.Fatalf("the hint is not after the message and a space: %s", je.Message)
 	}
 	if !strings.Contains(je.Message, "flynn help login") {
 		t.Fatalf("help text missing: %s", je.Message)
