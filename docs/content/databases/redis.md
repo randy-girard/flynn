@@ -105,7 +105,8 @@ the paused primary's replication offset (refused, and nothing changes,
 otherwise), restarts the follower as a primary and checks it takes a write,
 then stops the old primary and marks it deposed (it never takes writes
 again). For a plain follower the old primary's apps are rewritten to the
-promoted host and password and deployed; the result's `Rewritten` lists
+promoted host and password and deployed (their URLs to any other redis are left
+alone); the result's `Rewritten` lists
 them, and if a deploy fails running the promote again finishes it. An
 auto-failover follower keeps the old primary's name instead.
 `flynn redis:unfollow` restarts the follower standalone and checks a write.
