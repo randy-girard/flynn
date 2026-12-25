@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,7 +27,10 @@ type githubStore interface {
 	ListByRepo(owner, repo string) ([]*ct.GitHubRepoConnection, error)
 	ListAll() ([]*ct.GitHubRepoConnection, error)
 	PutConnection(*ct.GitHubRepoConnection) error
-	UpdateDeployState(*ct.GitHubRepoConnection) error
+	SetPending(id, sha string) error
+	ClaimPending(id, sha string) (bool, error)
+	RestorePending(id, sha string) error
+	RecordDeploy(id, sha string, at time.Time) error
 	DeleteConnection(appID string) error
 }
 
@@ -386,9 +390,6 @@ func (c *controllerAPI) handleGitHubPush(body []byte) error {
 	if err != nil {
 		return err
 	}
-	if ev.Deleted {
-		return nil
-	}
 	branch := githubapp.BranchFromRef(ev.Ref)
 	if branch == "" {
 		return nil
@@ -398,30 +399,55 @@ func (c *controllerAPI) handleGitHubPush(body []byte) error {
 	if err != nil {
 		return err
 	}
+	// One app that fails must not keep the others from their deploy.
+	var errs []error
 	for _, conn := range conns {
 		if !conn.AutoDeploy || !githubapp.MatchesDeployBranch(conn.Branch, branch) {
 			continue
 		}
+		if err := c.pushToConnection(conn, branch, ev); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (c *controllerAPI) pushToConnection(conn *ct.GitHubRepoConnection, branch string, ev *githubapp.PushEvent) error {
+	if ev.Deleted {
+		return c.githubStore.SetPending(conn.ID, "")
+	}
+	if !conn.WaitForChecks {
 		app, err := c.lookupApp(conn.AppID)
 		if err != nil {
 			return err
 		}
-		if conn.WaitForChecks {
-			conn.PendingSHA = ev.After
-			if err := c.githubStore.UpdateDeployState(conn); err != nil {
-				return err
-			}
-			state, err := c.checksOrPending(conn, ev.After)
-			if err != nil {
-				return err
-			}
-			if state != githubapp.CheckPassed {
-				continue
-			}
-		}
-		if _, err := c.deployGitHub(app, branch, ev.After, true); err != nil {
-			return err
-		}
+		_, err = c.deployGitHub(app, branch, ev.After, true)
+		return err
+	}
+	if err := c.githubStore.SetPending(conn.ID, ev.After); err != nil {
+		return err
+	}
+	return c.deployPendingGitHub(conn, branch, ev.After)
+}
+
+// deployPendingGitHub deploys sha if its checks have passed and it is still the
+// commit that waits. GitHub sends several events at the end of the checks, so
+// the first one takes it.
+func (c *controllerAPI) deployPendingGitHub(conn *ct.GitHubRepoConnection, branch, sha string) error {
+	state, err := c.checksOrPending(conn, sha)
+	if err != nil || state != githubapp.CheckPassed {
+		// It stays pending after a failure too: a re-run may pass.
+		return err
+	}
+	if ok, err := c.githubStore.ClaimPending(conn.ID, sha); err != nil || !ok {
+		return err
+	}
+	app, err := c.lookupApp(conn.AppID)
+	if err == nil {
+		_, err = c.deployGitHub(app, branch, sha, true)
+	}
+	if err != nil {
+		return errors.Join(err, c.githubStore.RestorePending(conn.ID, sha))
 	}
 	return nil
 }
@@ -461,33 +487,19 @@ func (c *controllerAPI) handleGitHubChecks(event string, body []byte) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, conn := range conns {
-		if !conn.AutoDeploy || !conn.WaitForChecks {
-			continue
-		}
 		// Only a push to the deploy branch makes a commit pending, so this is
 		// also the branch check. The event may name another branch that has
 		// the same commit, or none.
-		if conn.PendingSHA != sha {
+		if !conn.AutoDeploy || !conn.WaitForChecks || conn.PendingSHA != sha {
 			continue
 		}
-		state, err := c.checksOrPending(conn, sha)
-		if err != nil {
-			return err
-		}
-		if state != githubapp.CheckPassed {
-			// It stays pending after a failure too: a re-run may pass.
-			continue
-		}
-		app, err := c.lookupApp(conn.AppID)
-		if err != nil {
-			return err
-		}
-		if _, err := c.deployGitHub(app, conn.Branch, sha, true); err != nil {
-			return err
+		if err := c.deployPendingGitHub(conn, conn.Branch, sha); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (c *controllerAPI) checksOrPending(conn *ct.GitHubRepoConnection, sha string) (githubapp.CheckState, error) {

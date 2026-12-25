@@ -61,11 +61,8 @@ func (c *controllerAPI) deployGitHub(app *ct.App, branch, sha string, fromWebhoo
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
-	conn.PendingSHA = ""
-	conn.LastDeploySHA = sha
-	conn.LastDeployAt = &now
-	_ = c.githubStore.UpdateDeployState(conn)
+	// The job runs already, so a failure here is not a failure of the deploy.
+	_ = c.githubStore.RecordDeploy(conn.ID, sha, time.Now().UTC())
 	return &ct.GitHubDeploy{
 		AppID:    app.ID,
 		JobID:    jobID,
@@ -93,21 +90,21 @@ func (l *liveTaffyLauncher) Launch(app *ct.App, cloneURL, branch, sha string, me
 	if taffyApp.ReleaseID == "" {
 		return "", fmt.Errorf("taffy has no release")
 	}
-	job, err := l.api.startDetachedJob(taffyApp, &ct.NewJob{
-		ReleaseID:  taffyApp.ReleaseID,
-		ReleaseEnv: true,
-		Args: []string{
-			"/bin/taffy",
-			app.Name,
-			cloneURL,
-			branch,
-			sha,
-		},
-		Env:  env,
-		Meta: meta,
-	})
+	job, err := l.api.startDetachedJob(taffyApp, taffyJob(taffyApp.ReleaseID, app, cloneURL, branch, sha, meta, env))
 	if err != nil {
 		return "", err
 	}
 	return job.ID, nil
+}
+
+// taffyJob is the job that clones and deploys app. Readers of the taffy app see
+// its arguments and meta, so credentials belong in env.
+func taffyJob(releaseID string, app *ct.App, cloneURL, branch, sha string, meta, env map[string]string) *ct.NewJob {
+	return &ct.NewJob{
+		ReleaseID:  releaseID,
+		ReleaseEnv: true,
+		Args:       []string{"/bin/taffy", app.Name, cloneURL, branch, sha},
+		Env:        env,
+		Meta:       meta,
+	}
 }

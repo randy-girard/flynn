@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -17,10 +18,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/julienschmidt/httprouter"
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/redact"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
 	"github.com/randy-girard/flynn/pkg/githubapp"
@@ -98,8 +101,52 @@ func (m *memGitHubStore) PutConnection(c *ct.GitHubRepoConnection) error {
 	return nil
 }
 
-func (m *memGitHubStore) UpdateDeployState(c *ct.GitHubRepoConnection) error {
-	return m.PutConnection(c)
+// change applies f to the connection with this id and reports what f did.
+func (m *memGitHubStore) change(id string, f func(*ct.GitHubRepoConnection) bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.conns {
+		if c.ID == id {
+			return f(c)
+		}
+	}
+	return false
+}
+
+func (m *memGitHubStore) SetPending(id, sha string) error {
+	m.change(id, func(c *ct.GitHubRepoConnection) bool { c.PendingSHA = sha; return true })
+	return nil
+}
+
+func (m *memGitHubStore) ClaimPending(id, sha string) (bool, error) {
+	return m.change(id, func(c *ct.GitHubRepoConnection) bool {
+		if c.PendingSHA != sha {
+			return false
+		}
+		c.PendingSHA = ""
+		return true
+	}), nil
+}
+
+func (m *memGitHubStore) RestorePending(id, sha string) error {
+	m.change(id, func(c *ct.GitHubRepoConnection) bool {
+		if c.PendingSHA == "" {
+			c.PendingSHA = sha
+		}
+		return true
+	})
+	return nil
+}
+
+func (m *memGitHubStore) RecordDeploy(id, sha string, at time.Time) error {
+	m.change(id, func(c *ct.GitHubRepoConnection) bool {
+		c.LastDeploySHA, c.LastDeployAt = sha, &at
+		if c.PendingSHA == sha {
+			c.PendingSHA = ""
+		}
+		return true
+	})
+	return nil
 }
 
 func (m *memGitHubStore) DeleteConnection(appID string) error {
@@ -318,6 +365,177 @@ func TestGitHubChecksDeployOnlyThePendingSHA(t *testing.T) {
 		conn, _ := store.GetConnection("app-1")
 		if (len(taffy.calls) == 1) != tc.deployed || conn.PendingSHA != tc.left {
 			t.Errorf("%s: deploys %v, pending %q", tc.name, taffy.calls, conn.PendingSHA)
+		}
+	}
+}
+
+func ghSuite(sha string) []byte {
+	return []byte(`{"action":"completed","check_suite":{"head_sha":"` + sha + `","head_branch":"main","status":"completed","conclusion":"success"},"repository":{"name":"app","owner":{"login":"acme"}}}`)
+}
+
+func ghPush(sha, extra string) []byte {
+	return []byte(`{"ref":"refs/heads/main",` + extra + `"after":"` + sha + `","repository":{"name":"app","owner":{"login":"acme"}}}`)
+}
+
+// hookTaffy calls hook in the middle of a launch.
+type hookTaffy struct {
+	mu   sync.Mutex
+	hook func(app, sha string) error
+	done []string
+}
+
+func (h *hookTaffy) Launch(app *ct.App, _, _, sha string, _, _ map[string]string) (string, error) {
+	if h.hook != nil {
+		if err := h.hook(app.ID, sha); err != nil {
+			return "", err
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.done = append(h.done, app.ID+" "+sha)
+	return "job-1", nil
+}
+
+func waitingApps(t *testing.T, pending string, apps ...string) (*memGitHubStore, *hookTaffy, *controllerAPI) {
+	t.Helper()
+	store, taffy := newMemGitHubStore(), &hookTaffy{}
+	for _, id := range apps {
+		if err := store.PutConnection(&ct.GitHubRepoConnection{
+			AppID: id, InstallationID: 7, Owner: "acme", Repo: "app", Branch: "main", AutoDeploy: true, WaitForChecks: true, PendingSHA: pending,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return store, taffy, &controllerAPI{githubStore: store, githubAPI: &fakeGitHubAPI{checks: githubapp.CheckPassed}, taffy: taffy}
+}
+
+func pendingOf(t *testing.T, store *memGitHubStore, app string) string {
+	t.Helper()
+	conn, err := store.GetConnection(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn.PendingSHA
+}
+
+// GitHub sends the last check_run and its check_suite together.
+func TestGitHubChecksDeployOnceForEventsAtTheSameTime(t *testing.T) {
+	_, taffy, api := waitingApps(t, "abc", "app-1")
+	taffy.hook = func(string, string) error { time.Sleep(50 * time.Millisecond); return nil }
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("abc")); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if len(taffy.done) != 1 {
+		t.Errorf("one commit was deployed %d times", len(taffy.done))
+	}
+}
+
+// Finishing the deploy of one commit must not forget a commit that was pushed
+// while it was launched, or that waits while somebody deploys another by hand.
+func TestGitHubDeployKeepsANewerPendingCommit(t *testing.T) {
+	store, taffy, api := waitingApps(t, "a", "app-1")
+	taffy.hook = func(_, sha string) error { return store.SetPending("conn-app-1", "b") }
+	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("a")); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingOf(t, store, "app-1"); len(taffy.done) != 1 || got != "b" {
+		t.Errorf("deployed %v, pending %q, want b", taffy.done, got)
+	}
+	taffy.hook = nil
+	if _, err := api.deployGitHub(&ct.App{ID: "app-1", Name: "app-1"}, "main", "old", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingOf(t, store, "app-1"); got != "b" {
+		t.Errorf("after a deploy by hand: pending %q, want b", got)
+	}
+}
+
+// Many apps can deploy one repository. A failure of one is reported, does not
+// stop the others, and leaves its commit pending.
+func TestGitHubWebhookFailureOfOneApp(t *testing.T) {
+	for name, handle := range map[string]func(*controllerAPI) error{
+		"checks": func(api *controllerAPI) error {
+			return api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("abc"))
+		},
+		"push": func(api *controllerAPI) error { return api.handleGitHubPush(ghPush("abc", "")) },
+	} {
+		store, taffy, api := waitingApps(t, "abc", "app-1", "app-2", "app-3")
+		taffy.hook = func(app, _ string) error {
+			if app != "app-3" {
+				return fmtError("no host for " + app)
+			}
+			return nil
+		}
+		err := handle(api)
+		if err == nil || !strings.Contains(err.Error(), "app-1") || !strings.Contains(err.Error(), "app-2") {
+			t.Errorf("%s: error %v", name, err)
+		}
+		if len(taffy.done) != 1 || taffy.done[0] != "app-3 abc" {
+			t.Errorf("%s: deployed %v", name, taffy.done)
+		}
+		for app, want := range map[string]string{"app-1": "abc", "app-2": "abc", "app-3": ""} {
+			if got := pendingOf(t, store, app); got != want {
+				t.Errorf("%s: %s pending %q, want %q", name, app, got, want)
+			}
+		}
+	}
+}
+
+// Nothing is left to deploy from a branch that is gone.
+func TestGitHubPushOfADeletedBranchDropsThePendingCommit(t *testing.T) {
+	store, taffy, api := waitingApps(t, "abc", "app-1")
+	topic := bytes.Replace(ghPush("0000", `"deleted":true,`), []byte("heads/main"), []byte("heads/topic"), 1)
+	if err := api.handleGitHubPush(topic); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingOf(t, store, "app-1"); got != "abc" {
+		t.Errorf("another branch: pending %q", got)
+	}
+	if err := api.handleGitHubPush(ghPush("0000", `"deleted":true,`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.handleGitHubChecks(githubapp.EventCheckSuite, ghSuite("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingOf(t, store, "app-1"); got != "" || len(taffy.done) != 0 {
+		t.Errorf("pending %q, deployed %v", got, taffy.done)
+	}
+}
+
+// Everybody who may see the taffy app sees the arguments of its jobs.
+func TestTaffyJobHasTheTokenInItsEnvironmentOnly(t *testing.T) {
+	const url = "https://github.com/acme/app.git"
+	env := githubapp.GitAuthEnv(url, "ghs_secret")
+	job := taffyJob("release-1", &ct.App{ID: "app-1", Name: "web"}, url, "main", "abc", map[string]string{"clone_url": url}, env)
+	if want := []string{"/bin/taffy", "web", url, "main", "abc"}; !reflect.DeepEqual(job.Args, want) {
+		t.Errorf("args %q, want %q", job.Args, want)
+	}
+	if job.ReleaseID != "release-1" || !job.ReleaseEnv || !reflect.DeepEqual(job.Env, env) || job.Meta["clone_url"] != url {
+		t.Errorf("job %+v", job)
+	}
+	// The controller writes requests to its audit log.
+	raw, err := json.Marshal(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte("ghs_secret")) {
+		t.Fatal("the job has no token")
+	}
+	clean, err := redact.JSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"ghs_secret", base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs_secret"))} {
+		if bytes.Contains(clean, []byte(secret)) {
+			t.Errorf("the audit log would have %s", clean)
 		}
 	}
 }

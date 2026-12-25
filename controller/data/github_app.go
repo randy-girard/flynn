@@ -2,6 +2,7 @@ package data
 
 import (
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -121,7 +122,10 @@ func scanGitHubRepos(rows *pgx.Rows) ([]*ct.GitHubRepoConnection, error) {
 	return out, rows.Err()
 }
 
+// PutConnection stores the settings of c. The deploy state is not a setting: c
+// gets the stored one.
 func (r *GitHubAppRepo) PutConnection(c *ct.GitHubRepoConnection) error {
+	c.PendingSHA, c.LastDeploySHA, c.LastDeployAt = "", "", nil
 	existing, err := r.GetConnection(c.AppID)
 	if err == ErrNotFound {
 		if c.ID == "" {
@@ -135,25 +139,47 @@ func (r *GitHubAppRepo) PutConnection(c *ct.GitHubRepoConnection) error {
 		return err
 	}
 	c.ID = existing.ID
-	// A commit that waits for its checks was pushed to this repo and branch.
-	if c.PendingSHA == "" && c.Branch == existing.Branch && strings.EqualFold(c.Owner, existing.Owner) && strings.EqualFold(c.Repo, existing.Repo) {
-		c.PendingSHA = existing.PendingSHA
-	}
-	if c.LastDeploySHA == "" {
-		c.LastDeploySHA = existing.LastDeploySHA
-		c.LastDeployAt = existing.LastDeployAt
-	}
-	return r.db.QueryRow("github_repo_update",
+	var pending, last *string
+	if err := r.db.QueryRow("github_repo_update",
 		c.ID, c.InstallationID, c.AccountLogin, c.Owner, c.Repo, c.Branch, c.AutoDeploy, c.WaitForChecks,
-		nullIfEmpty(c.PendingSHA), nullIfEmpty(c.LastDeploySHA), c.LastDeployAt,
-	).Scan(&c.CreatedAt, &c.UpdatedAt)
+	).Scan(&pending, &last, &c.LastDeployAt, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		return err
+	}
+	if pending != nil {
+		c.PendingSHA = *pending
+	}
+	if last != nil {
+		c.LastDeploySHA = *last
+	}
+	return nil
 }
 
-func (r *GitHubAppRepo) UpdateDeployState(c *ct.GitHubRepoConnection) error {
-	return r.db.QueryRow("github_repo_update",
-		c.ID, c.InstallationID, c.AccountLogin, c.Owner, c.Repo, c.Branch, c.AutoDeploy, c.WaitForChecks,
-		nullIfEmpty(c.PendingSHA), nullIfEmpty(c.LastDeploySHA), c.LastDeployAt,
-	).Scan(&c.CreatedAt, &c.UpdatedAt)
+// SetPending makes sha the commit that is deployed when its checks pass, in
+// place of an older one. No sha means that nothing waits.
+func (r *GitHubAppRepo) SetPending(id, sha string) error {
+	return r.db.Exec("github_repo_set_pending", id, nullIfEmpty(sha))
+}
+
+// ClaimPending reports whether sha was the waiting commit, and then nothing
+// waits any more. Of several callers only one gets true.
+func (r *GitHubAppRepo) ClaimPending(id, sha string) (bool, error) {
+	var got string
+	err := r.db.QueryRow("github_repo_claim_pending", id, sha).Scan(&got)
+	if err == pgx.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// RestorePending undoes ClaimPending after a deploy that did not start, unless
+// another commit waits by now.
+func (r *GitHubAppRepo) RestorePending(id, sha string) error {
+	return r.db.Exec("github_repo_restore_pending", id, sha)
+}
+
+// RecordDeploy stores that sha was deployed. Another waiting commit stays.
+func (r *GitHubAppRepo) RecordDeploy(id, sha string, at time.Time) error {
+	return r.db.Exec("github_repo_record_deploy", id, sha, at)
 }
 
 func (r *GitHubAppRepo) DeleteConnection(appID string) error {

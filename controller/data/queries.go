@@ -192,6 +192,10 @@ var preparedStatements = map[string]string{
 	"github_repo_list_all":                     githubRepoListAllQuery,
 	"github_repo_insert":                       githubRepoInsertQuery,
 	"github_repo_update":                       githubRepoUpdateQuery,
+	"github_repo_set_pending":                  githubRepoSetPendingQuery,
+	"github_repo_claim_pending":                githubRepoClaimPendingQuery,
+	"github_repo_restore_pending":              githubRepoRestorePendingQuery,
+	"github_repo_record_deploy":                githubRepoRecordDeployQuery,
 	"github_repo_delete":                       githubRepoDeleteQuery,
 	"app_build_lock_acquire":                   appBuildLockAcquireQuery,
 	"app_build_lock_select":                    appBuildLockSelectQuery,
@@ -1421,6 +1425,8 @@ FROM github_repo_connections WHERE deleted_at IS NULL ORDER BY created_at`
 INSERT INTO github_repo_connections (connection_id, app_id, installation_id, account_login, owner, repo, branch, auto_deploy, wait_for_checks)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING created_at, updated_at`
+	// A commit that waits for its checks was pushed to this repo and branch, and
+	// nothing waits when the app does not deploy on its own after the checks.
 	githubRepoUpdateQuery = `
 UPDATE github_repo_connections SET
 	installation_id = $2,
@@ -1430,11 +1436,22 @@ UPDATE github_repo_connections SET
 	branch = $6,
 	auto_deploy = $7,
 	wait_for_checks = $8,
-	pending_sha = $9,
-	last_deploy_sha = $10,
-	last_deploy_at = $11
+	pending_sha = CASE WHEN $7 AND $8 AND branch = $6 AND lower(owner) = lower($4) AND lower(repo) = lower($5) THEN pending_sha END
 WHERE connection_id = $1 AND deleted_at IS NULL
-RETURNING created_at, updated_at`
+RETURNING pending_sha, last_deploy_sha, last_deploy_at, created_at, updated_at`
+	githubRepoSetPendingQuery = `
+UPDATE github_repo_connections SET pending_sha = $2
+WHERE connection_id = $1 AND deleted_at IS NULL AND auto_deploy AND wait_for_checks`
+	githubRepoClaimPendingQuery = `
+UPDATE github_repo_connections SET pending_sha = NULL
+WHERE connection_id = $1 AND pending_sha = $2 AND deleted_at IS NULL
+RETURNING connection_id`
+	githubRepoRestorePendingQuery = `
+UPDATE github_repo_connections SET pending_sha = $2
+WHERE connection_id = $1 AND pending_sha IS NULL AND deleted_at IS NULL AND auto_deploy AND wait_for_checks`
+	githubRepoRecordDeployQuery = `
+UPDATE github_repo_connections SET last_deploy_sha = $2, last_deploy_at = $3, pending_sha = NULLIF(pending_sha, $2)
+WHERE connection_id = $1 AND deleted_at IS NULL`
 	githubRepoDeleteQuery = `
 UPDATE github_repo_connections SET deleted_at = now()
 WHERE app_id = $1 AND deleted_at IS NULL`
