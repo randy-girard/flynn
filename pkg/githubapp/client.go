@@ -1,7 +1,9 @@
 package githubapp
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -80,8 +82,15 @@ func (c *Client) onAPI(link string) bool {
 		return false
 	}
 	u, err := url.Parse(link)
-	return err == nil && strings.EqualFold(u.Scheme, api.Scheme) && strings.EqualFold(u.Host, api.Host) &&
+	return err == nil && strings.EqualFold(u.Scheme, api.Scheme) && strings.EqualFold(u.Hostname(), api.Hostname()) && port(u) == port(api) &&
 		strings.HasPrefix(u.Path, strings.TrimSuffix(api.Path, "/")+"/")
+}
+
+func port(u *url.URL) string {
+	if u.Port() == "" && strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return cmp.Or(u.Port(), "80")
 }
 
 // list GETs path and every page after it and calls add with each body.
@@ -267,7 +276,20 @@ func (c *Client) FindRepo(owner, repo string) (*Installation, *Repo, error) {
 	return nil, nil, fmt.Errorf("GitHub App cannot access %s/%s; install the app on that account and grant the repository", owner, repo)
 }
 
-// CommitSHA resolves a branch or tag to a commit SHA.
+// StatusError is an answer of GitHub other than the wanted one.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Code) }
+
+// NoSuchCommit reports whether err says that the branch, tag or commit is not
+// there, and not that GitHub gave no answer.
+func NoSuchCommit(err error) bool {
+	var status *StatusError
+	return errors.As(err, &status) && (status.Code == http.StatusNotFound || status.Code == http.StatusUnprocessableEntity)
+}
+
+// CommitSHA resolves a branch or tag to a commit SHA. heads/<branch> is the
+// branch even when a tag has the same name.
 func (c *Client) CommitSHA(installationID int64, owner, repo, ref string) (string, error) {
 	tok, err := c.InstallationToken(installationID)
 	if err != nil {
@@ -279,7 +301,7 @@ func (c *Client) CommitSHA(installationID int64, owner, repo, ref string) (strin
 		return "", err
 	}
 	if code != http.StatusOK {
-		return "", fmt.Errorf("GitHub commit %s/%s@%s: HTTP %d", owner, repo, ref, code)
+		return "", fmt.Errorf("GitHub commit %s/%s@%s: %w", owner, repo, ref, &StatusError{Code: code})
 	}
 	var out struct {
 		SHA string `json:"sha"`
@@ -323,8 +345,10 @@ const actionsApp = "github-actions"
 //
 // GitHub creates a suite for every app that may write checks. It has no runs
 // and stays queued when the app does not use it, so such a suite says nothing.
-// Actions is different: it has a suite only for a workflow that was started.
-// Without a run that workflow has yet to begin, or it could not.
+// Actions is different: it has a suite only for a workflow that was started. Its
+// failure counts even without a failed run: a workflow that is not valid has no
+// run at all. One that waits for an approval, or that was cancelled before it
+// began, has checked nothing and does not count.
 func (c *Client) suitesState(token, owner, repo, sha string) (CheckState, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-suites?per_page=100", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
 	state := CheckPassed
@@ -349,8 +373,11 @@ func (c *Client) suitesState(token, owner, repo, sha string) (CheckState, error)
 				if state == CheckPassed {
 					state = CheckPending
 				}
-			case suite.Runs == 0 && failedConclusion(suite.Conclusion):
-				state = CheckFailed
+			case suite.App.Slug == actionsApp:
+				switch suite.Conclusion {
+				case "failure", "startup_failure", "timed_out":
+					state = CheckFailed
+				}
 			}
 		}
 		return nil

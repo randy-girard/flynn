@@ -26,7 +26,7 @@ func (c *Client) RepoToken(installationID int64, repo string) (*Token, error) {
 	tok, err := c.installationToken(installationID, string(body))
 	var status *tokenError
 	if errors.As(err, &status) && status.code == http.StatusUnprocessableEntity {
-		return nil, fmt.Errorf("the GitHub App installation has no repository %q; if it was renamed or moved, connect the app to it again (%w)", repo, err)
+		return nil, fmt.Errorf("GitHub gives the App no token for repository %q: the installation does not have it, or the App lacks the Contents permission; if it was renamed or moved, connect the app to it again (%w)", repo, err)
 	}
 	return tok, err
 }

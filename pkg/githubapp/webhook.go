@@ -45,6 +45,7 @@ func VerifySignature(secret string, body []byte, header string) error {
 // PushEvent is the subset of a GitHub push webhook used for auto-deploys.
 type PushEvent struct {
 	Ref          string     `json:"ref"`
+	Before       string     `json:"before"`
 	After        string     `json:"after"`
 	Deleted      bool       `json:"deleted"`
 	Repository   Repository `json:"repository"`

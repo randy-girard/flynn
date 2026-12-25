@@ -37,10 +37,10 @@ func TestRepoTokenIsLimitedToTheRepo(t *testing.T) {
 	if string(raw) != `{"permissions":{"contents":"read"},"repositories":["app"]}` {
 		t.Errorf("asked for %s", raw)
 	}
-	// GitHub refuses a name it does not know in the installation. That is a
-	// repository that was renamed, moved or taken out of the installation.
+	// GitHub refuses a name it does not know in the installation, and a
+	// permission that the App does not have.
 	status = http.StatusUnprocessableEntity
-	if _, err := c.RepoToken(7, "app"); err == nil || !strings.Contains(err.Error(), "app") || !strings.Contains(err.Error(), "renamed") {
+	if _, err := c.RepoToken(7, "app"); err == nil || !strings.Contains(err.Error(), "app") || !strings.Contains(err.Error(), "renamed") || !strings.Contains(err.Error(), "Contents") {
 		t.Errorf("unknown repo: %v", err)
 	}
 	if _, err := c.RepoToken(7, " "); err == nil {

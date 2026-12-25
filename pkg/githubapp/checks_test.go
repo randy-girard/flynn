@@ -19,6 +19,9 @@ func TestEvaluateChecks(t *testing.T) {
 		{"empty suite completed", nil, nil, "", true, CheckPassed},
 		{"neutral check counts as pass", []CheckRun{{Status: "completed", Conclusion: "neutral"}}, nil, "success", false, CheckPassed},
 		{"cancelled is fail", []CheckRun{{Status: "completed", Conclusion: "cancelled"}}, nil, "", false, CheckFailed},
+		{"timed_out is fail", []CheckRun{{Status: "completed", Conclusion: "timed_out"}}, nil, "", false, CheckFailed},
+		{"action_required is fail", []CheckRun{{Status: "completed", Conclusion: "action_required"}}, nil, "", false, CheckFailed},
+		{"stale is fail", []CheckRun{{Status: "completed", Conclusion: "stale"}}, nil, "", false, CheckFailed},
 		// GitHub's combined status is "pending" for a commit without any legacy
 		// status, which is every commit of a repo that uses only Actions.
 		{"actions only", []CheckRun{{Status: "completed", Conclusion: "success"}}, nil, "pending", false, CheckPassed},

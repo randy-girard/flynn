@@ -51,11 +51,10 @@ func EvaluateChecks(runs []CheckRun, statuses []CommitStatus, combinedState stri
 	}
 	for _, r := range runs {
 		st := strings.ToLower(r.Status)
-		conc := strings.ToLower(r.Conclusion)
-		if st == "queued" || st == "in_progress" || st == "waiting" || st == "pending" {
+		if st != "completed" {
 			return CheckPending
 		}
-		if st == "completed" && failedConclusion(conc) {
+		if failedConclusion(r.Conclusion) {
 			return CheckFailed
 		}
 	}
