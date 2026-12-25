@@ -846,7 +846,7 @@ framing).
     ID) on every logaggregator. Outside a Flynn job (no `DISCOVERD`) nothing
     is looked up.
 - `pkg/tenantbackup`: the scheduled tenant backups of postgres, mongodb,
-  kafka and clickhouse. An engine supplies a `Policy` (which names may be an
+  kafka, clickhouse, redis and mysql. An engine supplies a `Policy` (which names may be an
   object key segment: `IdentPolicy` with its reserved names) and a
   `DumpClient` (list, dump and restore one segment); the rest is shared.
   - `RunBackup` takes the catalog lock (`POST /tenant-backups/:id/begin`,
@@ -1016,8 +1016,8 @@ Restore waits for each plugin’s ping URL, then continues. A missing formation
 on the current postgres release does not abort the backup (process counts
 are taken from another scaled formation on that app).
 
-Plugin **volume** data is not in the cluster backup. Redis and MySQL tenant
-data come back empty. Postgres, MongoDB, Kafka, and ClickHouse tenant
+Plugin **volume** data is not in the cluster backup, so instances come back
+empty. Postgres, MongoDB, Kafka, ClickHouse, Redis, and MySQL tenant
 dumps are blobstore objects under `backups/` and are not applied by cluster
 restore. `MYSQL_PWD` and `MONGO_PWD` do not add an appliance dump.
 `pg_dumpall` in the tarball is the **platform** appliance only

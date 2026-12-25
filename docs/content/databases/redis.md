@@ -25,8 +25,10 @@ separate resource (`flynn redis:follow` or `flynn addons:create redis --follow`)
 `flynn addons:create redis --follow <primary> --auto-failover` places that
 replica on another host and promotes it if the primary job is lost, then
 creates a replacement replica. Failover is asynchronous (RPO is replication
-lag). A single-node cluster cannot use auto-failover. The volume is **not** part of `flynn-host backup`. Treat the data
-as ephemeral: caching, development, and test use.
+lag). A single-node cluster cannot use auto-failover. The volume is **not** part of `flynn-host backup`.
+With object storage configured, each primary is backed up there once a day
+([Backups](#backups)). Without it there is no backup: treat the data as
+ephemeral, for caching, development, and test use.
 
 Each resource is its own Redis instance and must have a password (`requirepass`).
 Provision fails if that password would be empty. The provider sets `tenant_safe`.
@@ -204,12 +206,36 @@ put back if the restored instance fails to start. `redis:dump` exits non-zero
 non-RDB file.
 
 `redis:dump`, `redis:cli`, `redis:info`, `redis:wait`, `redis:follow`,
-`redis:promote`, `redis:unfollow`, `redis:upgrade`, `redis:maintenance` and
-`redis:restore` work with the app owner's own login. `redis:restore` streams the
+`redis:promote`, `redis:unfollow`, `redis:upgrade`, `redis:maintenance`,
+`redis:backups` and `redis:restore` work with the app owner's own login. `redis:restore` streams the
 dump to the redis plugin API through the controller with a token for that one
 job and needs `app:resources:write` on the app (NEW-90); the plugin forwards it
 to the instance's admin API with the instance's appliance key, which the job
 never holds. Another app's instance is refused.
+
+### Backups
+
+With object storage as the default blobstore backend, Flynn backs up every
+Redis primary once a day and keeps the newest 7 backups:
+
+```text
+flynn redis:backups
+flynn redis:backups:create
+flynn redis:backups:restore 20261225T020000Z
+```
+
+`redis:backups` lists the timestamps, newest first, and the last failed attempt.
+`redis:backups:create` takes one now. Creating and restoring need
+`app:resources:write` on the app. On a cluster whose default blobstore is
+Postgres, every attempt fails and says so; a cluster admin configures object
+storage with `flynn-host blobstore:set`.
+
+A backup is one RDB file. A restore replaces all data in the instance, with
+the same checks as `redis:restore`.
+
+A follower is refused; back up its primary. After an auto-failover the backups
+continue from the promoted replica under the same resource. Destroying the
+resource deletes its backups.
 
 ### External access
 

@@ -1,6 +1,6 @@
 // Package tenantbackup is the scheduled tenant backup core the datastore
 // plugins (postgres, mongodb, kafka, clickhouse) used to copy into their own
-// repos (REF-BACKUP): the daily schedule with its per-resource phase and
+// repos (REF-BACKUP), and redis and mysql use too (NEW-106): the daily schedule with its per-resource phase and
 // failure backoff, the per-host admission cap, the blobstore object keys,
 // RunBackup/RunRestore over the controller catalog (/tenant-backups) and
 // retention. What differs between engines is the Policy (which names are

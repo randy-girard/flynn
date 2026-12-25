@@ -235,6 +235,36 @@ MySQL database, use `mysqldump` to create a dump file:
 $ mysqldump mydb > mydb.dump
 ```
 
+### Backups
+
+With object storage as the default blobstore backend, Flynn backs up every
+MySQL primary once a day and keeps the newest 7 backups:
+
+```text
+flynn mysql:backups
+flynn mysql:backups:create
+flynn mysql:backups:restore 20261225T020000Z
+```
+
+`mysql:backups` lists the timestamps, newest first, and the last failed attempt.
+`mysql:backups:create` takes one now. Creating and restoring need
+`app:resources:write` on the app. On a cluster whose default blobstore is
+Postgres, every attempt fails and says so; a cluster admin configures object
+storage with `flynn-host blobstore:set`.
+
+Each database is dumped on its own. Users and grants are not in a backup. A
+database is backed up only when its name uses letters, digits and `_` and does
+not start with a digit; `mysql:backups:create` names the ones it skips. A
+restore drops and recreates every table in the backup. A table made after the
+backup stays.
+
+A follower is refused; back up its primary. After an auto-failover the backups
+continue from the promoted replica under the same resource. Destroying the
+resource deletes its backups.
+
+A database that cannot be dumped, for example because a view names a dropped
+table, fails the whole backup, and `mysql:backups` shows the error.
+
 ### External access
 
 Export the database on a TCP route with a stable hostname. The host firewall
