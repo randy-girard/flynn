@@ -106,7 +106,7 @@ func (s *stubProductionAPI) Get(path string, out interface{}) error {
 		}
 		*dst = s.resources
 		return nil
-	case "/providers/mongodb/resources", "/providers/kafka/resources", "/providers/clickhouse/resources":
+	case "/providers/mongodb/resources", "/providers/kafka/resources", "/providers/clickhouse/resources", "/providers/redis/resources", "/providers/mysql/resources":
 		engine := strings.TrimSuffix(strings.TrimPrefix(path, "/providers/"), "/resources")
 		if err := s.engineErr[engine]; err != nil {
 			return err
@@ -727,7 +727,7 @@ func TestProductionCheckSelfHostedPostgresWarnsAndExitsZero(t *testing.T) {
 	if f.api.profileReads != 1 || f.hostCalls != 1 || f.metaCalls != 1 || f.zpoolCalls != 1 {
 		t.Fatalf("calls profiles=%d hosts=%d meta=%d zpool=%d", f.api.profileReads, f.hostCalls, f.metaCalls, f.zpoolCalls)
 	}
-	if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/sinks" || strings.Join(f.api.releases, ",") != "blobstore,billing-plugin,letsencrypt-plugin" {
+	if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/sinks" || strings.Join(f.api.releases, ",") != "blobstore,billing-plugin,letsencrypt-plugin" {
 		t.Fatalf("gets %v releases %v", f.api.gets, f.api.releases)
 	}
 	if strings.Join(f.zpoolPools, ",") != "flynn-default" {
@@ -1403,7 +1403,7 @@ func TestProductionCheckBackupLine(t *testing.T) {
 			got, err := f.run(t)
 			assertFailed(t, err)
 			mustCheck(t, got, "fail", "backup", "postgres primaries missing a current dump: 1")
-			if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/tenant-backups,/sinks" {
+			if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/tenant-backups,/sinks" {
 				t.Fatalf("gets %v", f.api.gets)
 			}
 		})
@@ -1500,6 +1500,57 @@ func TestProductionCheckBackupLine(t *testing.T) {
 				t.Fatalf("action %q", row.action)
 			}
 		})
+	}
+
+	// NEW-106: redis and mysql have scheduled backups. redis:dump and
+	// mysql:dump only write a file, so the action names backups:create.
+	for _, engine := range []string{"redis", "mysql"} {
+		key := "FLYNN_" + strings.ToUpper(engine)
+		created := now.Add(-72 * time.Hour)
+		later := created.Add(time.Hour)
+		row := func(id, name, role, leader string, at time.Time) *ct.Resource {
+			env := map[string]string{key: name}
+			if role != "" {
+				env[key+"_ROLE"] = role
+			}
+			if leader != "" {
+				env[key+"_LEADER"] = leader
+			}
+			return &ct.Resource{ID: id, ExternalID: "ext-" + id, Env: env, CreatedAt: &at}
+		}
+		for _, tc := range []struct {
+			name string
+			rows []*ct.Resource
+			// backed is the resource the plugin's schedule backs up.
+			backed string
+		}{
+			{"primary", []*ct.Resource{row("r1", "db-a", "primary", "", created)}, "r1"},
+			{"no role", []*ct.Resource{row("r1", "db-a", "", "", created)}, "r1"},
+			{"with a follower", []*ct.Resource{row("r2", "db-b", "follower", "db-a", later), row("r1", "db-a", "primary", "", created)}, "r1"},
+			{"follower names its leader by id", []*ct.Resource{row("r1", "db-a", "primary", "", created), row("r2", "db-b", "follower", "ext-r1", later)}, "r1"},
+			// A platform replica that took over has no resource. The old
+			// primary's resource is still the one backed up, whatever its role.
+			{"platform replica took over", []*ct.Resource{row("r1", "db-a", "deposed", "db-x", created)}, "r1"},
+			{"old primary rejoined it", []*ct.Resource{row("r1", "db-a", "follower", "db-x", created)}, "r1"},
+			{"and then a follower was added", []*ct.Resource{row("r3", "db-c", "follower", "db-x", later), row("r1", "db-a", "follower", "db-x", created)}, "r1"},
+		} {
+			t.Run(engine+"/"+tc.name, func(t *testing.T) {
+				f := &productionFixture{env: s3, engineResources: map[string][]*ct.Resource{engine: tc.rows}, now: now}
+				got, err := f.run(t)
+				assertFailed(t, err)
+				miss := mustCheck(t, got, "fail", "backup", engine+" primaries missing a current dump: 1; tenant volumes are outside flynn-host backup")
+				if !strings.Contains(miss.action, "Run flynn "+engine+":backups:create, or wait for the scheduled dump") {
+					t.Fatalf("action %q", miss.action)
+				}
+				f = &productionFixture{
+					env: s3, engineResources: map[string][]*ct.Resource{engine: tc.rows},
+					backups: []*ct.TenantBackup{{ResourceID: tc.backed, LastSuccessAt: &fresh}}, now: now,
+				}
+				got, err = f.run(t)
+				assertPassed(t, err)
+				mustCheck(t, got, "ok", "backup", engine+" dumps current (1); tenant volumes are outside flynn-host backup")
+			})
+		}
 	}
 
 	t.Run("other engine list error fails", func(t *testing.T) {

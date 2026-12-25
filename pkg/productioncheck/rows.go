@@ -231,6 +231,8 @@ func addBackupLine(add func(Row), api API, now time.Time) {
 		{"mongodb", "/providers/mongodb/resources", "resources", idBackupResources},
 		{"kafka", "/providers/kafka/resources", "resources", idBackupResources},
 		{"clickhouse", "/providers/clickhouse/resources", "resources", idBackupResources},
+		{"redis", "/providers/redis/resources", "primaries", servedBackupResources("FLYNN_REDIS")},
+		{"mysql", "/providers/mysql/resources", "primaries", servedBackupResources("FLYNN_MYSQL")},
 	}
 	counted := map[string][]*ct.Resource{}
 	total := 0
@@ -323,6 +325,9 @@ func backupMissAction(names []string) string {
 		switch name {
 		case "postgres":
 			cmds = append(cmds, "flynn pg dump")
+		case "redis", "mysql":
+			// Their dump command writes a file, not a backup.
+			cmds = append(cmds, "flynn "+name+":backups:create")
 		default:
 			cmds = append(cmds, "flynn "+name+" dump")
 		}
@@ -356,6 +361,53 @@ func idBackupResources(resources []*ct.Resource) []*ct.Resource {
 		out = append(out, res)
 	}
 	return out
+}
+
+// servedBackupResources is the redis or mysql resources the plugin's schedule
+// backs up. nameEnv is the resource env key that names the instance; the role
+// and the leader are nameEnv_ROLE and nameEnv_LEADER. A replica of a listed
+// resource is covered by that resource's backup. A platform replica has no
+// resource, so when one has taken over, the old primary's resource is the one
+// backed up although it now reads as deposed or as a follower: of the
+// replicas of an unlisted leader the oldest counts.
+func servedBackupResources(nameEnv string) func([]*ct.Resource) []*ct.Resource {
+	return func(resources []*ct.Resource) []*ct.Resource {
+		resources = idBackupResources(resources)
+		listed := map[string]bool{}
+		for _, res := range resources {
+			for _, ref := range []string{res.Env[nameEnv], res.ExternalID, res.ID} {
+				listed[strings.TrimSpace(ref)] = true
+			}
+		}
+		created := func(res *ct.Resource) time.Time {
+			if res.CreatedAt == nil {
+				return time.Time{}
+			}
+			return *res.CreatedAt
+		}
+		var out []*ct.Resource
+		oldest := map[string]int{} // unlisted leader -> index in out
+		for _, res := range resources {
+			switch strings.ToLower(strings.TrimSpace(res.Env[nameEnv+"_ROLE"])) {
+			case "follower", "deposed":
+			default:
+				out = append(out, res)
+				continue
+			}
+			leader := strings.TrimSpace(res.Env[nameEnv+"_LEADER"])
+			if leader == "" || listed[leader] {
+				continue
+			}
+			i, ok := oldest[leader]
+			if !ok {
+				oldest[leader] = len(out)
+				out = append(out, res)
+			} else if created(res).Before(created(out[i])) {
+				out[i] = res
+			}
+		}
+		return out
+	}
 }
 
 func NotFound(err error) bool {

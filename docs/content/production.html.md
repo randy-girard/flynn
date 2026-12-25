@@ -51,7 +51,7 @@ not migrate the blobstore, set `flynn-max-processes` or
 | `mongodb-availability` | `GET /cluster/mongodb-availability`. `manual` is `ok` in either tenancy mode. `system` with fewer than three registered hosts is `warn` in either tenancy mode and does not exit 1. `system` with three or more hosts is `ok`. The line does not query replica-set health. A controller error is `fail` and is not treated as `manual`. Tenancy does not change the stored value. Set it with `flynn-host mongodb:availability` or Cluster → Settings. |
 | `kafka-availability` | Same rule as `mongodb-availability`, from `GET /cluster/kafka-availability`. Set it with `flynn-host kafka:availability` or Cluster → Settings. |
 | `clickhouse-availability` | Same rule as `mongodb-availability`, from `GET /cluster/clickhouse-availability`. Set it with `flynn-host clickhouse:availability` or Cluster → Settings. |
-| `backup` | No Postgres primary and no MongoDB, Kafka, or ClickHouse resource: `warn`, and the detail stays `tenant volumes are outside flynn-host backup`. A Postgres primary or a MongoDB, Kafka, or ClickHouse resource whose last dump is missing or strictly older than 24h plus 1h is `fail` in both hosted and self-hosted mode. A current dump is `ok`, and the detail still says volumes are outside the tarball. The check reads `GET /providers/postgres/resources`, `GET /providers/mongodb/resources`, `GET /providers/kafka/resources`, and `GET /providers/clickhouse/resources`. A 404 on a provider means that engine has no resources. Any other list error fails the line. It reads `GET /tenant-backups` only when at least one counted resource exists. It does not dump. |
+| `backup` | No Postgres, Redis, or MySQL primary and no MongoDB, Kafka, or ClickHouse resource: `warn`, and the detail stays `tenant volumes are outside flynn-host backup`. A Postgres, Redis, or MySQL primary or a MongoDB, Kafka, or ClickHouse resource whose last dump is missing or strictly older than 24h plus 1h is `fail` in both hosted and self-hosted mode. A current dump is `ok`, and the detail still says volumes are outside the tarball. The check reads `GET /providers/postgres/resources`, `GET /providers/mongodb/resources`, `GET /providers/kafka/resources`, `GET /providers/clickhouse/resources`, `GET /providers/redis/resources`, and `GET /providers/mysql/resources`. A Redis or MySQL follower is covered by its primary's backup. When a platform replica has taken over, the old primary's resource still counts, because that resource keeps the backups. Redis and MySQL plugins from before their scheduled backups fail this line until `flynn-host plugin:update`. A 404 on a provider means that engine has no resources. Any other list error fails the line. It reads `GET /tenant-backups` only when at least one counted resource exists. It does not dump. |
 | `sirenia-formation` | For the system Postgres and every sirenia plugin app, compares the release the sirenia primary runs from (its `FLYNN_RELEASE_ID` in discoverd) with the app's current release. `fail` when the current release's formation runs no engines and the primary's release runs them. Older releases of Flynn copied that zero on every deploy and left the engines where they were. Run `flynn-host update` (or deploy the app), which moves them to a new release. Do not scale the current release up by hand, because that doubles the engines. `warn` when the primary is on another release and the current release also runs engines, and when the primary is on the current release but another release's formation still asks for engines (`also=<release> <type>=<n>`, left by a sirenia rollback that kept a failed release's peers); `flynn-host update` or a deploy of the app scales those down. `ok` prints the number of sirenia apps. Both shapes also appear while a deploy of that app is running. Release ids are shortened to 8 characters. A controller or discoverd error is `fail`. |
 | `log-sink` | `GET /sinks` once. It does not call `log-sink:list` on a host and it does not dial. Hosted is `fail` and self-hosted is `warn` unless the list covers system and app logs. A qualifying sink is `kind=syslog`, empty app, `syslog+tls` with a host, `insecure` false, format empty or `rfc6587`, and an empty prefix. Scope `all` (an empty scope is `all`) is enough. So is one `system` sink and one `apps` sink. `syslog://`, `insecure`, `newline`, `prefixed_newline`, a prefix, a per-app sink, and `kind=logaggregator` do not count. A list error, an unknown tenancy mode, or a failed tenancy read is `fail` in either mode. That is not a self-hosted warning. The same mux, disk files, and drop counter run in both modes. `tenancy_mode` only changes this line's severity. |
 | `overlay` | Informational. Prints the live flannel network and subnet length. Change it with `flynn-host overlay:set`. |
@@ -1176,13 +1176,13 @@ blobstore files including plugin image layers, and plugin metadata databases
 attached to `platform-postgres`). An installed plugin record that still has
 a `cluster_backup` block is dumped into the tarball. `MYSQL_PWD` and
 `MONGO_PWD` do not create that block. Those appliance archives are not tenant
-data. Tenant volumes are not in the tarball. Tenant Postgres, MongoDB, Kafka, and
-ClickHouse dumps are objects under
+data. Tenant volumes are not in the tarball. Tenant Postgres, MongoDB, Kafka,
+ClickHouse, Redis, and MySQL dumps are objects under
 `backups/<owner>/<resource>/<timestamp>/<segment>` and are not applied by
 cluster restore. Kafka and ClickHouse volumes are not in the tarball either.
 `flynn-host backup` prints that tenant dumps under `backups/` are not applied
 by cluster restore. [`production:check`](#production-check) warns when there
-is no Postgres primary and no MongoDB, Kafka, or ClickHouse resource, and fails in both hosted and
+is no Postgres, Redis, or MySQL primary and no MongoDB, Kafka, or ClickHouse resource, and fails in both hosted and
 self-hosted mode when a counted resource's last success is missing or
 strictly older than 24 hours plus one hour. A postgres blobstore (`DEFAULT_BACKEND` empty or type `postgres`) is
 refused for those dumps in both tenancy modes; run
@@ -1191,9 +1191,8 @@ change the blobstore line above (hosted `fail`, self-hosted `warn`). If the curr
 yet (seen after an updater deploy), backup copies process counts from
 another scaled formation on that app instead of failing. Restore does
 **not** re-run `flynn-host plugin:install`; plugin apps come back with
-postgres. Redis and MySQL tenant data, and every database volume, stay
-out of the tarball, so those volumes come back empty. Kafka and ClickHouse
-volumes come back empty too. Restore a tenant Postgres, MongoDB, Kafka, or ClickHouse resource
+postgres. Every database volume stays out of the tarball, so those volumes
+come back empty. Restore a tenant Postgres, MongoDB, Kafka, ClickHouse, Redis, or MySQL resource
 from its blobstore timestamp after the cluster is up. Those objects are not
 applied by cluster restore. App slugs and container images stored in the blobstore Postgres
 backend are restored from that dump. If blobstore was switched to S3,
