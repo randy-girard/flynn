@@ -200,8 +200,11 @@ so no other one is created. When availability is `system`, add follower still
 works and those followers stay read-only. The watch does not promote them.
 The add-follower form does not offer automatic failover while `system` is on.
 
-Followers always stream on the same engine version. `flynn pg:upgrade` uses
-logical replication, promotes a new primary, then recreates followers. A
+Followers always stream on the same engine version. `flynn pg:upgrade` copies
+the primary, stops it, promotes the copy under the same name when it has every
+write, then recreates followers. If the switch fails, the old primary serves
+again. Otherwise the old primary stays stopped as `<name>-retired1` for 7 days
+and is then deleted; destroying the resource deletes it too. A
 replacement follower takes the old follower's name and is scaled back up to its
 original process count; a failed switch restores both apps. A
 follower may use a different `--runtime` name.
@@ -305,6 +308,14 @@ Backup page is the same operation: it shows where backups are stored, a
 warning when the last success is missing or older than 25 hours, **Back up
 now**, a table of timestamps, and **Restore selected**. That page does not
 show cluster-host commands.
+
+Each database is restored in one transaction. If the restore of a database
+fails, that database stays as it was. Queries on its tables wait until the
+restore commits. The data volume needs room for the old and the new data at
+once; a restore stops before the volume is full. Run `flynn pg:maintenance`
+once after the plugin update that adds this: an instance on an older image is
+restored statement by statement, and an error leaves its database half
+restored.
 
 The schedule runs on the `postgres-backup` discoverd leader, once a day per
 primary, with the first dump due immediately. A postgres blobstore is refused
