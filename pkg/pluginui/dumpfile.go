@@ -24,6 +24,9 @@ var errNoDumpFile = errors.New("missing dump file")
 // that is kept of it in memory.
 const uploadFormRoom = 1 << 20
 
+// uploadFieldCost is what a field takes in r.Form next to its name and value.
+const uploadFieldCost = 256
+
 // ServeDump sends what dump writes as a file download while it is written: a
 // plugin API serves every tenant, so it never holds a whole dump in memory.
 // dump gets a context that ends when the browser leaves. An error before the
@@ -40,10 +43,18 @@ func ServeDump(w http.ResponseWriter, r *http.Request, filename string, dump fun
 	if d.started {
 		// net/http does not log this panic.
 		logger, ok := ctxhelper.LoggerFromContext(r.Context())
+		// httphelper keeps the logger of a request on its ResponseWriter.
+		if c, isCtx := w.(interface{ Context() context.Context }); isCtx && !ok {
+			logger, ok = ctxhelper.LoggerFromContext(c.Context())
+		}
 		if !ok {
 			logger = log15.New()
 		}
-		logger.Error("the dump failed after its download started", "file", filename, "err", err)
+		if r.Context().Err() != nil {
+			logger.Info("the browser left a dump download", "file", filename, "err", err)
+		} else {
+			logger.Error("the dump failed after its download started", "file", filename, "err", err)
+		}
 		panic(http.ErrAbortHandler)
 	}
 	http.Error(w, err.Error(), http.StatusBadGateway)
@@ -198,7 +209,7 @@ func ReadDumpUpload(r *http.Request, max int64) (*DumpUpload, error) {
 		if err != nil {
 			return fail(fmt.Errorf("read the upload: %w", err))
 		}
-		if room -= int64(len(v)); room < 0 {
+		if room -= int64(len(v) + len(name) + uploadFieldCost); room < 0 {
 			return fail(errors.New("the form around the dump file is too large"))
 		}
 		r.Form.Add(name, string(v))

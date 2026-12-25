@@ -577,7 +577,9 @@ compiled-in list.
   reads a whole upload to a file in `/tmp` before the restore starts, and
   answers a larger one with 413. `/tmp` in a job is memory and counts against
   its limit, so give the API process a volume there:
-  `"volumes": [{"path": "/tmp", "delete_on_stop": true}]`. The postgres,
+  `"volumes": [{"path": "/tmp", "delete_on_stop": true}]`. An update of a
+  plugin with a data volume stops the old jobs first; a volume that is deleted
+  with its job does not count, so the API keeps serving. The postgres,
   mongodb and clickhouse plugins use these helpers.
 - `surfaces` is one or more of `app.resources` (Resources tab card),
   `app.deploy` (Deploy tab mount), `cluster.settings`, or `cluster.nav`.

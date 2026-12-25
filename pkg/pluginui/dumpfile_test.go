@@ -17,6 +17,7 @@ import (
 
 	"github.com/inconshreveable/log15"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 func dumpServer(t *testing.T, dump func(context.Context, io.Writer) error) *httptest.Server {
@@ -94,27 +95,43 @@ func TestServeDumpBreaksTheDownloadOnALateError(t *testing.T) {
 	}
 }
 
-// The browser sees only a broken download, so the reason must be logged.
+// The browser sees only a broken download, so the reason must be logged, with
+// the request's own logger: httphelper keeps that on its ResponseWriter.
 func TestServeDumpLogsALateError(t *testing.T) {
-	var lines []string
-	logger := log15.New()
-	logger.SetHandler(log15.FuncHandler(func(r *log15.Record) error {
-		lines = append(lines, fmt.Sprint(r.Msg, r.Ctx))
+	late := func(t *testing.T, gone bool) (lines []string) {
+		logger := log15.New("req_id", "r1")
+		logger.SetHandler(log15.FuncHandler(func(r *log15.Record) error {
+			lines = append(lines, fmt.Sprint(r.Lvl, " ", r.Msg, r.Ctx))
+			return nil
+		}))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r := httptest.NewRequest("POST", "/dump", nil).WithContext(ctx)
+		w := httphelper.NewResponseWriter(httptest.NewRecorder(), ctxhelper.NewContextLogger(context.Background(), logger))
+		defer func() {
+			if recover() != http.ErrAbortHandler {
+				t.Error("the download was not broken")
+			}
+		}()
+		ServeDump(w, r, "x.sql", func(_ context.Context, w io.Writer) error {
+			_, _ = io.WriteString(w, "CREATE")
+			if gone {
+				cancel()
+			}
+			return errors.New("MEMORY_LIMIT_EXCEEDED")
+		})
 		return nil
-	}))
-	r := httptest.NewRequest("POST", "/dump", nil)
-	r = r.WithContext(ctxhelper.NewContextLogger(r.Context(), logger))
-	defer func() {
-		if recover() != http.ErrAbortHandler {
-			t.Error("the download was not broken")
-		}
-		if len(lines) != 1 || !strings.Contains(lines[0], "MEMORY_LIMIT_EXCEEDED") || !strings.Contains(lines[0], "x.sql") {
+	}
+	t.Run("the dump failed", func(t *testing.T) {
+		lines := late(t, false)
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], "eror") || !strings.Contains(lines[0], "MEMORY_LIMIT_EXCEEDED") || !strings.Contains(lines[0], "x.sql") || !strings.Contains(lines[0], "r1") {
 			t.Errorf("log %q", lines)
 		}
-	}()
-	ServeDump(httptest.NewRecorder(), r, "x.sql", func(_ context.Context, w io.Writer) error {
-		_, _ = io.WriteString(w, "CREATE")
-		return errors.New("MEMORY_LIMIT_EXCEEDED")
+	})
+	t.Run("the browser left", func(t *testing.T) {
+		if lines := late(t, true); len(lines) != 1 || !strings.HasPrefix(lines[0], "info") {
+			t.Errorf("log %q", lines)
+		}
 	})
 }
 
@@ -335,6 +352,40 @@ func TestReadDumpUploadBoundsTheOtherFields(t *testing.T) {
 	}
 	if body.n < 900 {
 		t.Fatalf("read %d fields of 64 KiB", 1000-body.n)
+	}
+}
+
+// Names stay in r.Form too, also those of empty fields.
+func TestReadDumpUploadBoundsTheFieldNames(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, c := range []struct{ fields, name int }{{40, 1 << 16}, {10000, 8}} {
+		fields := map[string]string{}
+		for i := range c.fields {
+			fields[fmt.Sprintf("%0*d", c.name, i)] = ""
+		}
+		if _, err := ReadDumpUpload(upload(t, "file", "PGDMP", fields), 5<<20); err == nil || !strings.Contains(err.Error(), "form") {
+			t.Errorf("%d fields with names of %d bytes: %v", c.fields, c.name, err)
+		}
+	}
+}
+
+func TestReadDumpUploadLeavesNoFileAfterABrokenForm(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	whole := upload(t, "file", "PGDMP", nil)
+	body, _ := io.ReadAll(whole.Body)
+	boundary := body[:bytes.IndexByte(body, '\r')]
+	// The file is complete, the part after it is not.
+	broken := append(bytes.TrimSuffix(body, []byte("--\r\n")), "\r\nContent-Disposition: form-data; name=\"instance\"\r\n\r\nmy"...)
+	if !bytes.HasPrefix(broken, boundary) {
+		t.Fatal("bad fixture")
+	}
+	whole.Body = io.NopCloser(bytes.NewReader(broken))
+	whole.ContentLength = -1
+	if _, err := ReadDumpUpload(whole, 1<<20); err == nil {
+		t.Fatal("accepted a form that was cut short")
+	}
+	if left, _ := os.ReadDir(os.TempDir()); len(left) != 0 {
+		t.Fatalf("temporary files left behind: %v", left)
 	}
 }
 
