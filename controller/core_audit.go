@@ -46,7 +46,7 @@ func auditHTTPAction(method, path string) (action, appRef string, ok bool) {
 			action = "formation." + map[string]string{http.MethodPut: "set", http.MethodDelete: "delete"}[method]
 		case sub == "scale" && method == http.MethodPut:
 			action = "scale.request"
-		case sub == "jobs" && n == 3 && method == http.MethodPost:
+		case (sub == "jobs" || sub == "keyed-jobs") && n == 3 && method == http.MethodPost:
 			action = "job.run"
 		case sub == "jobs" && n == 4 && method == http.MethodDelete:
 			action = "job.kill"

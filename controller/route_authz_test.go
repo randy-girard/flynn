@@ -151,6 +151,13 @@ func TestRouteAuthzCases(t *testing.T) {
 		{"scale_write_can_put_formation", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "app-1", Permissions: []string{"app:scale:write"}}}}, http.MethodPut, "/apps/app-1/formations/rel-1", true},
 		{"scale_write_cannot_deploy", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "app-1", Permissions: []string{"app:scale:write"}}}}, http.MethodPost, "/apps/app-1/deploy", false},
 		{"jobs_run_can_post_job", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "app-1", Permissions: []string{"app:jobs:run"}}}}, http.MethodPost, "/apps/app-1/jobs", true},
+		// the keyed run path (EDGE-80) has the gates of /jobs
+		{"jobs_run_can_post_keyed_job", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "app-1", Permissions: []string{"app:jobs:run"}}}}, http.MethodPost, "/apps/app-1/keyed-jobs", true},
+		{"jobs_read_cannot_post_keyed_job", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "app-1", Permissions: []string{"app:jobs:read"}}}}, http.MethodPost, "/apps/app-1/keyed-jobs", false},
+		{"jobs_run_cannot_post_keyed_job_on_other_app", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "app-1", Permissions: []string{"app:jobs:run"}}}}, http.MethodPost, "/apps/other/keyed-jobs", false},
+		{"app_write_cannot_post_keyed_job_on_controller", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "controller", Permissions: []string{"app:write"}}}}, http.MethodPost, "/apps/controller/keyed-jobs", false},
+		{"app_write_cannot_post_keyed_job_on_postgres", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "postgres", Permissions: []string{"app:write"}}}}, http.MethodPost, "/apps/postgres/keyed-jobs", false},
+		{"cluster_key_can_post_keyed_job_on_controller", clusterKey, http.MethodPost, "/apps/controller/keyed-jobs", true},
 		{"jobs_run_cannot_put_job", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "app-1", Permissions: []string{"app:jobs:run"}}}}, http.MethodPut, "/apps/app-1/jobs/job-1", false},
 		{"jobs_run_cannot_patch_job", &authorizer.Token{AppGrants: []authorizer.AppGrant{{AppID: "app-1", Permissions: []string{"app:jobs:run"}}}}, http.MethodPatch, "/apps/app-1/jobs/job-1", false},
 		{"app_write_cannot_put_job", appWrite, http.MethodPut, "/apps/app-1/jobs/job-1", false},

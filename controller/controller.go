@@ -232,6 +232,7 @@ func appHandler(c handlerConfig) (http.Handler, *grpc.Server, *controllerAPI) {
 		runtimeProfileRepo:     runtimeProfileRepo,
 		dbRuntimeRepo:          dbRuntimeRepo,
 		buildLockRepo:          data.NewBuildLockRepo(c.db),
+		jobRunKeyRepo:          data.NewJobRunKeyRepo(c.db),
 		tenancy:                data.NewTenancyRepo(c.db),
 		githubStore:            githubAppRepo,
 		githubHTTP:             c.githubHTTP,
@@ -395,6 +396,7 @@ type controllerAPI struct {
 	runtimeProfileRepo     *data.RuntimeProfileRepo
 	dbRuntimeRepo          *data.DBRuntimeRepo
 	buildLockRepo          *data.BuildLockRepo
+	jobRunKeyRepo          *data.JobRunKeyRepo
 	tenancy                *data.TenancyRepo
 	// hostedCheck is the production:check guard PUT /tenancy runs before a
 	// switch to hosted. Nil runs the real rows (hostedProductionCheck);
@@ -567,6 +569,10 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.PUT("/apps/:apps_id/scale/:releases_id", authz.App(authz.PermAppScaleWrite), httphelper.WrapHandler(api.appLookup(api.PutScaleRequest)))
 
 	rt.POST("/apps/:apps_id/jobs", authz.App(authz.PermAppJobsRun), httphelper.WrapHandler(api.appLookup(api.RunJob)))
+	// The same handler under a path a controller from before EDGE-80 does
+	// not have: a run request with an idempotency key must be refused (404)
+	// by a controller that would ignore the key and start a second job.
+	rt.POST("/apps/:apps_id/keyed-jobs", authz.App(authz.PermAppJobsRun), httphelper.WrapHandler(api.appLookup(api.RunJob)))
 	// The plugin API proxy for plugin CLI jobs (NEW-44): only the per-job
 	// plugin token the controller minted for a job on this app.
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {

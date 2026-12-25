@@ -199,6 +199,13 @@ var preparedStatements = map[string]string{
 	"build_lock_acquire":                       buildLockAcquireQuery,
 	"build_lock_select":                        buildLockSelectQuery,
 	"build_lock_release":                       buildLockReleaseQuery,
+	"job_run_key_prune":                        jobRunKeyPruneQuery,
+	"job_run_key_insert":                       jobRunKeyInsertQuery,
+	"job_run_key_select":                       jobRunKeySelectQuery,
+	"job_run_key_mark_started":                 jobRunKeyMarkStartedQuery,
+	"job_run_key_renew":                        jobRunKeyRenewQuery,
+	"job_run_key_release":                      jobRunKeyReleaseQuery,
+	"job_run_key_take_over":                    jobRunKeyTakeOverQuery,
 }
 
 // PreparedSQL is the SQL text of a prepared statement, "" if the name is
@@ -238,6 +245,34 @@ SELECT app_id, holder, description, acquired_at, expires_at FROM app_build_locks
 WHERE app_id = $1 AND expires_at > now()`
 	appBuildLockReleaseQuery = `DELETE FROM app_build_locks WHERE app_id = $1 AND holder = $2`
 
+	// idempotency keys of detached run requests (EDGE-80)
+	jobRunKeyPruneQuery = `
+DELETE FROM job_run_keys WHERE created_at < now() - $1::int * interval '1 second'`
+	jobRunKeyInsertQuery = `
+INSERT INTO job_run_keys (app_id, run_key, request_hash, job_id, host_id, job)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (app_id, run_key) DO NOTHING
+RETURNING job_id`
+	jobRunKeySelectQuery = `
+SELECT request_hash, job, started_at IS NOT NULL, extract(epoch FROM now() - created_at)::float8
+FROM job_run_keys WHERE app_id = $1 AND run_key = $2`
+	jobRunKeyMarkStartedQuery = `
+UPDATE job_run_keys SET started_at = COALESCE(started_at, now())
+WHERE app_id = $1 AND run_key = $2 AND job_id = $3
+RETURNING job_id`
+	// the claim's age restarts: the start grace is measured from the moment
+	// the job is sent to its host
+	jobRunKeyRenewQuery = `
+UPDATE job_run_keys SET created_at = now()
+WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL
+RETURNING job_id`
+	jobRunKeyReleaseQuery = `
+DELETE FROM job_run_keys
+WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL`
+	jobRunKeyTakeOverQuery = `
+UPDATE job_run_keys SET job_id = $4, host_id = $5, job = $6, created_at = now()
+WHERE app_id = $1 AND run_key = $2 AND job_id = $3 AND started_at IS NULL
+RETURNING job_id`
 	// keyed build locks (EDGE-40): the same lease for a name that is not an
 	// app, such as a pipeline's preview repo cache
 	buildLockAcquireQuery = `

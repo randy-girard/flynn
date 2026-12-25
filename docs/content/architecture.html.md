@@ -340,7 +340,22 @@ retried with backoff for 30 seconds (`controller call failed, retrying`). An
 answer that a retry would not change (a 404 for a deleted app or release,
 401, 403, a validation error, a conflict) still fails the deploy at once. A
 scale request that was written and then failed (a job did not start, the
-scale timed out) is the scale's outcome and is not retried. When `flynn-host
+scale timed out) is the scale's outcome and is not retried. The run request
+that starts the release command is retried too, for 3 minutes, and a repeat
+does not start the command a second time: the request goes to `POST
+/apps/:id/keyed-jobs` with an idempotency key (`deployment:<deployment id>`),
+and the controller answers a repeat with the job the first request started
+(see [one-off jobs](production.html.md)). While the first request is still
+handing its job to a host, a repeat gets a 503 and is sent again. A
+controller from before idempotency keys has no such path and answers 404;
+the deploy then sends the request once to `/jobs` without a key and does not
+retry it. If an earlier keyed request had already failed, the deploy fails
+instead, because that request may have started the command. A release
+command of the new release that the job list shows as still running (started
+by a worker that was replaced, or by a deploy that gave up on its run
+request) is waited for, not started again. A worker that is told to stop
+while it starts or waits for the release command leaves the deployment
+running for the next worker instead of rolling it back. When `flynn-host
 update` replaces a host-infra job, a failed job list from the host while the
 replacement starts is also a missed poll until the replacement's deadline. The new
 release's host-infra formation is written before the first job stops, with an

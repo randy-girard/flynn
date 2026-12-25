@@ -58,6 +58,7 @@ func auditBodyLoggable(method, path string) bool {
 			sub == "formations" && n == 4 && method == http.MethodPut,
 			sub == "scale" && n == 4 && method == http.MethodPut,
 			sub == "jobs" && n == 3 && method == http.MethodPost,
+			sub == "keyed-jobs" && n == 3 && method == http.MethodPost,
 			sub == "deploy" && n == 3 && method == http.MethodPost,
 			sub == "release" && n == 3 && method == http.MethodPut,
 			sub == "routes" && n == 3 && method == http.MethodPost,

@@ -682,3 +682,26 @@ func TestImageManifestRawManifestEscapesTabs(t *testing.T) {
 		t.Fatalf("TAB = %q", got)
 	}
 }
+
+func TestReleasePhaseRunning(t *testing.T) {
+	zero := int32(0)
+	jobs := []*Job{
+		{ID: "done", ReleaseID: "rel-1", Type: ProcessTypeRelease, State: JobStateDown, ExitStatus: &zero},
+		{ID: "web", ReleaseID: "rel-1", Type: "web", State: JobStateUp},
+		{ID: "other", ReleaseID: "rel-2", Type: ProcessTypeRelease, State: JobStateUp},
+	}
+	if j := ReleasePhaseRunning(jobs, "rel-1"); j != nil {
+		t.Fatalf("a finished release job counted as running: %s", j.ID)
+	}
+	if j := ReleasePhaseRunning(jobs, "rel-2"); j == nil || j.ID != "other" {
+		t.Fatalf("running release job of rel-2 not found: %v", j)
+	}
+	for _, st := range []JobState{JobStatePending, JobStateBlocked, JobStateStarting, JobStateUp, JobStateStopping} {
+		if ReleasePhaseRunning([]*Job{{ID: "r", ReleaseID: "rel-1", Type: "Release", State: st}}, "rel-1") == nil {
+			t.Fatalf("state %s not counted as running", st)
+		}
+	}
+	if ReleasePhaseRunning(jobs, "") != nil {
+		t.Fatal("empty release id matched")
+	}
+}

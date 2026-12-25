@@ -57,6 +57,8 @@ type FakeHostClient struct {
 	// OnDestroyVolume, when set, can fail a DestroyVolume.
 	OnDestroyVolume func(id string) error
 	AddJobErr       error
+	// GetJobErr, when set, fails GetJob (an unreachable host).
+	GetJobErr error
 
 	destroyed []string
 }
@@ -169,9 +171,13 @@ func (c *FakeHostClient) AddJob(job *host.Job) error {
 func (c *FakeHostClient) GetJob(id string) (*host.ActiveJob, error) {
 	c.jobsMtx.RLock()
 	defer c.jobsMtx.RUnlock()
+	if c.GetJobErr != nil {
+		return nil, c.GetJobErr
+	}
 	job, ok := c.Jobs[id]
 	if !ok {
-		return nil, fmt.Errorf("unable to find job with ID %q", id)
+		// what a real host answers (host/http.go GetJob)
+		return nil, httphelper.JSONError{Code: httphelper.ObjectNotFoundErrorCode, Message: fmt.Sprintf("unable to find job with ID %q", id)}
 	}
 	return &job, nil
 }

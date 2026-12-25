@@ -269,6 +269,42 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		}
 	}
 	attach := strings.Contains(req.Header.Get("Upgrade"), "flynn-attach/0")
+	keyedRoute := strings.HasSuffix(req.URL.Path, "/keyed-jobs")
+	switch {
+	case attach && (keyedRoute || newJob.IdempotencyKey != ""):
+		httphelper.ValidationError(w, "idempotency_key", "is not allowed on an attached job")
+		return
+	case keyedRoute && newJob.IdempotencyKey == "":
+		httphelper.ValidationError(w, "idempotency_key", "is required on /keyed-jobs")
+		return
+	case !keyedRoute && newJob.IdempotencyKey != "":
+		// An older controller would ignore the key here and start a second
+		// job on a repeat, so no client may rely on it on this path.
+		httphelper.ValidationError(w, "idempotency_key", "is only accepted on POST /apps/:id/keyed-jobs")
+		return
+	}
+	runKey := newJob.IdempotencyKey
+	var runKeyHash string
+	if runKey != "" {
+		if err := jobRunKeyAllowed(app, runKey, authz.TokenFromContext(ctx)); err != nil {
+			respondWithError(w, err)
+			return
+		}
+		var err error
+		if runKeyHash, err = jobRunRequestHash(newJob); err != nil {
+			respondWithError(w, err)
+			return
+		}
+		// A repeat is answered here, before a host is picked: the hosts
+		// that could run the job may all be gone or full by now.
+		if prior, _, err := c.priorJobRun(app, runKey, runKeyHash); err != nil {
+			respondWithError(w, err)
+			return
+		} else if prior != nil {
+			httphelper.JSON(w, 200, prior)
+			return
+		}
+	}
 	procType := ct.NewJobProcessType(newJob, attach)
 	artifactIDs := utils.JobArtifactIDs(release, procType, newJob.ArtifactIDs)
 	if len(artifactIDs) == 0 {
@@ -401,15 +437,51 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		job.Partition = "system"
 	}
 	resource.SetDefaults(&job.Resources)
+	answer := &ct.Job{
+		ID:        job.ID,
+		UUID:      uuid,
+		HostID:    hostID,
+		ReleaseID: newJob.ReleaseID,
+		Type:      procType,
+		Name:      name,
+		Args:      newJob.Args,
+		Meta:      map[string]string{ct.JobNameMetaKey: name},
+	}
+	// A keyed request claims its key before anything is reserved or
+	// started. A repeat is answered with the first request's job (EDGE-80).
+	releaseRunKey := func() {}
+	if runKey != "" {
+		prior, err := c.claimJobRunKey(app, runKey, runKeyHash, answer)
+		if err != nil {
+			respondWithError(w, err)
+			return
+		}
+		if prior != nil {
+			httphelper.JSON(w, 200, prior)
+			return
+		}
+		releaseRunKey = func() {
+			if err := c.jobRunKeyRepo.Release(app.ID, runKey, job.ID); err != nil {
+				logger.Error("error releasing a job run key", "app", app.ID, "job.id", job.ID, "err", err)
+			}
+		}
+	}
 	cancelAdmit, err := c.admitOneOff(app, job, uuid)
 	if err != nil {
+		releaseRunKey()
 		respondWithError(w, err)
 		return
 	}
 	scheduled := false
+	// addJobSent is set once the job may have reached the host: from then
+	// on a failure does not prove that nothing was started.
+	addJobSent := false
 	defer func() {
 		if !scheduled {
 			cancelAdmit()
+			if !addJobSent {
+				releaseRunKey()
+			}
 		}
 	}()
 	if len(newJob.Args) > 0 {
@@ -448,10 +520,32 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		defer attachClient.Close()
 	}
 
+	if runKey != "" {
+		// Renew the claim: the start grace runs from here, and a request
+		// that stalled until a repeat took its key over sends nothing.
+		mine, err := c.jobRunKeyRepo.Renew(app.ID, runKey, job.ID)
+		if err == nil && !mine {
+			err = httphelper.JSONError{
+				Code:    httphelper.ConflictErrorCode,
+				Message: fmt.Sprintf("idempotency key %q was taken over by a later request before this one sent its job; nothing was started", runKey),
+			}
+		}
+		if err != nil {
+			respondWithError(w, err)
+			return
+		}
+	}
+	addJobSent = true
 	err = runJobAttempts.RunWithValidator(func() error {
 		return client.AddJob(job)
 	}, httphelper.IsRetryableError)
 	if err != nil {
+		if runKey != "" && hostRefusedJob(err) {
+			// The host answered and refused: nothing was started, the key
+			// is free. After a timeout or a broken connection the claim
+			// stays, because the host may still accept the job.
+			releaseRunKey()
+		}
 		respondWithError(w, httphelper.JSONError{
 			Code:    httphelper.UnknownErrorCode,
 			Message: fmt.Sprintf("schedule failed: %s", err.Error()),
@@ -460,6 +554,27 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	}
 	scheduled = true
 	started = true
+	if runKey != "" {
+		mine, err := c.jobRunKeyRepo.MarkStarted(app.ID, runKey, job.ID)
+		if err != nil {
+			// The job runs and the claim stands (unstarted); a repeat finds
+			// the job on the host.
+			logger.Error("error marking a job run key started", "app", app.ID, "job.id", job.ID, "err", err)
+		} else if !mine {
+			// The host call outlasted jobRunKeyStartGrace and a repeat took
+			// the key over: that one's job is the answer, stop ours.
+			msg := "the job was stopped"
+			if stopErr := client.StopJob(job.ID); stopErr != nil {
+				logger.Error("error stopping the job of a run request whose key was taken over", "app", app.ID, "key", runKey, "job.id", job.ID, "err", stopErr)
+				msg = fmt.Sprintf("stopping job %s failed (%s): stop it by hand", job.ID, stopErr)
+			}
+			respondWithError(w, httphelper.JSONError{
+				Code:    httphelper.ConflictErrorCode,
+				Message: fmt.Sprintf("idempotency key %q was taken over by a later request while this one was starting its job; %s", runKey, msg),
+			})
+			return
+		}
+	}
 
 	if attach {
 		// TODO(titanous): This Wait could block indefinitely if something goes
@@ -502,16 +617,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 		_ = client.StopJob(job.ID)
 		return
 	} else {
-		httphelper.JSON(w, 200, &ct.Job{
-			ID:        job.ID,
-			UUID:      uuid,
-			HostID:    hostID,
-			ReleaseID: newJob.ReleaseID,
-			Type:      procType,
-			Name:      name,
-			Args:      newJob.Args,
-			Meta:      map[string]string{ct.JobNameMetaKey: name},
-		})
+		httphelper.JSON(w, 200, answer)
 	}
 }
 

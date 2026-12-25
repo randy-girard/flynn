@@ -1178,9 +1178,18 @@ func (c *Client) RunJobAttached(appID string, job *ct.NewJob) (httpclient.ReadWr
 
 // RunJobDetached runs a new job under the specified app, returning the job's
 // details.
+//
+// A request with an IdempotencyKey goes to /keyed-jobs, which a controller
+// from before EDGE-80 does not have: it answers ErrNotFound and starts
+// nothing, where on /jobs it would ignore the key and a repeat would start a
+// second job.
 func (c *Client) RunJobDetached(appID string, req *ct.NewJob) (*ct.Job, error) {
 	job := &ct.Job{}
-	return job, c.Post(fmt.Sprintf("/apps/%s/jobs", appID), req, job)
+	path := "/apps/%s/jobs"
+	if req != nil && req.IdempotencyKey != "" {
+		path = "/apps/%s/keyed-jobs"
+	}
+	return job, c.Post(fmt.Sprintf(path, appID), req, job)
 }
 
 // CreateBuild enqueues a compile. The scheduler places it. A full cap is a 429.

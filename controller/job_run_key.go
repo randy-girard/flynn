@@ -1,0 +1,181 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/randy-girard/flynn/controller/authorizer"
+	"github.com/randy-girard/flynn/controller/data"
+	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
+)
+
+// A run request with an idempotency key claims the key before its job goes
+// to a host (EDGE-80). The claim is "started" once the host accepted the
+// job. A repeat of the request finds the claim:
+//
+//   - started, or the job is known to the controller or to its host: the
+//     repeat is answered with that job;
+//   - not started and the host has no such job: the first request is still
+//     on its way, or died before it reached the host. Until the claim is
+//     jobRunKeyStartGrace old the repeat gets a 503 to retry; after that it
+//     takes the key over and starts the job itself;
+//   - not started and the host cannot be asked: 503 until the claim is
+//     jobRunKeyAbandonAfter old, then the repeat takes the key over.
+//
+// A request renews its claim right before it sends the job to the host, so
+// the grace covers only that call, and a request that lost its claim to a
+// takeover sends nothing. What the scheme cannot exclude is a request that
+// stalls for the whole grace inside the host call and is then accepted: its
+// job is stopped when the call returns, but may have run for a moment.
+//
+// These are vars so tests can shorten them.
+var (
+	// jobRunKeyStartGrace is longer than the host call can take
+	// (runJobAttempts, 30 s, plus the last attempt's own time).
+	jobRunKeyStartGrace = 2 * time.Minute
+	// jobRunKeyAbandonAfter is when a job on a host that does not answer is
+	// given up on.
+	jobRunKeyAbandonAfter = 10 * time.Minute
+)
+
+// jobRunKeyDeploymentPrefix is the deployer's key space
+// ("deployment:<id>" for a release command). Only a cluster admin or a
+// system app may use it, so an app token cannot claim a deployment's key
+// first and have the deploy wait on a job of its choosing.
+const jobRunKeyDeploymentPrefix = "deployment:"
+
+func jobRunKeyAllowed(app *ct.App, key string, tok *authorizer.Token) error {
+	if strings.HasPrefix(key, jobRunKeyDeploymentPrefix) && !oneOffJobTrusted(app, tok) {
+		return ct.ValidationError{Field: "idempotency_key", Message: fmt.Sprintf("the %q prefix is reserved for the deployer", jobRunKeyDeploymentPrefix)}
+	}
+	return nil
+}
+
+// jobRunRequestHash identifies what a keyed request asks for: the request
+// body without its key. A key used again for something else is refused
+// instead of being answered with the first job.
+func jobRunRequestHash(newJob ct.NewJob) (string, error) {
+	newJob.IdempotencyKey = ""
+	body, err := json.Marshal(newJob)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func jobRunKeyRetry(format string, args ...interface{}) error {
+	return httphelper.JSONError{Code: httphelper.ServiceUnavailableErrorCode, Message: fmt.Sprintf(format, args...), Retry: true}
+}
+
+// priorJobRun looks at the claim, if any, an earlier request made for key.
+// It returns the job to answer with when that request's job exists, an error
+// when the caller must not start anything now (the earlier request is still
+// starting its job, or the key belongs to another request), and otherwise
+// stale: nil when there is no claim, or the dead claim the caller may take
+// over.
+func (c *controllerAPI) priorJobRun(app *ct.App, key, requestHash string) (job *ct.Job, stale *data.JobRunKey, err error) {
+	// keys past their retention are forgotten
+	if err := c.jobRunKeyRepo.Prune(); err != nil {
+		return nil, nil, err
+	}
+	prior, err := c.jobRunKeyRepo.Get(app.ID, key)
+	if err == data.ErrNotFound {
+		return nil, nil, nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+	return c.resolveJobRun(app, key, requestHash, prior)
+}
+
+func (c *controllerAPI) resolveJobRun(app *ct.App, key, requestHash string, prior *data.JobRunKey) (*ct.Job, *data.JobRunKey, error) {
+	if prior.RequestHash != requestHash {
+		return nil, nil, httphelper.JSONError{
+			Code:    httphelper.ConflictErrorCode,
+			Message: fmt.Sprintf("idempotency key %q was already used for a different request (job %s)", key, prior.Job.ID),
+		}
+	}
+	if prior.Started {
+		return prior.Job, nil, nil
+	}
+	started := func() (*ct.Job, *data.JobRunKey, error) {
+		mine, err := c.jobRunKeyRepo.MarkStarted(app.ID, key, prior.Job.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !mine {
+			// another request took the key over in the meantime
+			return nil, nil, jobRunKeyRetry("idempotency key %q changed while it was read; retry", key)
+		}
+		return prior.Job, nil, nil
+	}
+	if _, err := c.jobRepo.Get(prior.Job.ID); err == nil {
+		return started()
+	} else if err != data.ErrNotFound {
+		return nil, nil, err
+	}
+	takeOverAfter := jobRunKeyAbandonAfter
+	h, err := c.clusterClient.Host(prior.Job.HostID)
+	if err == nil {
+		_, err = h.GetJob(prior.Job.ID)
+		if err == nil {
+			return started()
+		}
+		if httphelper.IsObjectNotFoundError(err) {
+			takeOverAfter = jobRunKeyStartGrace
+		}
+	}
+	if prior.Age < takeOverAfter {
+		return nil, nil, jobRunKeyRetry("an earlier request with idempotency key %q is still starting job %s (host: %v); retry", key, prior.Job.ID, err)
+	}
+	return nil, prior, nil
+}
+
+// claimJobRunKey claims key for answer. A nil job means the claim is the
+// caller's and it should start the job; otherwise the returned job is the
+// earlier request's and nothing must be started.
+func (c *controllerAPI) claimJobRunKey(app *ct.App, key, requestHash string, answer *ct.Job) (*ct.Job, error) {
+	prior, claimed, err := c.jobRunKeyRepo.Claim(app.ID, key, requestHash, answer)
+	if err == data.ErrJobRunKeyBusy {
+		return nil, jobRunKeyRetry("idempotency key %q is changing; retry", key)
+	} else if err != nil {
+		return nil, err
+	}
+	if claimed {
+		return nil, nil
+	}
+	job, stale, err := c.resolveJobRun(app, key, requestHash, prior)
+	if err != nil || job != nil {
+		return job, err
+	}
+	took, err := c.jobRunKeyRepo.TakeOver(app.ID, key, stale.Job.ID, answer)
+	if err != nil {
+		return nil, err
+	}
+	if !took {
+		return nil, jobRunKeyRetry("idempotency key %q changed while it was being taken over; retry", key)
+	}
+	logger.Warn("took over a job run key whose job was never started", "app", app.ID, "key", key, "old.job.id", stale.Job.ID, "new.job.id", answer.ID, "age", stale.Age)
+	return nil, nil
+}
+
+// hostRefusedJob reports whether err is the host's own answer to AddJob: it
+// received the request and refused it, so the job was not started. A
+// timeout or a broken connection proves nothing: the host may accept the job
+// after the caller gave up.
+func hostRefusedJob(err error) bool {
+	if err == nil {
+		return false
+	}
+	var je httphelper.JSONError
+	if errors.As(err, &je) {
+		return true
+	}
+	return strings.Contains(err.Error(), "unexpected status ")
+}

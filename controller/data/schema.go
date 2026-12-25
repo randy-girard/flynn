@@ -1679,6 +1679,26 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`DELETE FROM oauth_refresh_tokens`,
 		`DELETE FROM oauth_sessions`,
 	)
+
+	// Idempotency keys of detached run requests (EDGE-80). A request that
+	// carries a key claims it before the job goes to a host; a repeat is
+	// answered with the stored job and starts nothing. request_hash ties
+	// the key to the request it was first used for. started_at is set once
+	// the host accepted the job.
+	migrations.Add(105,
+		`CREATE TABLE job_run_keys (
+			app_id uuid NOT NULL,
+			run_key text NOT NULL,
+			job_id text NOT NULL,
+			host_id text NOT NULL,
+			request_hash text NOT NULL,
+			job text NOT NULL,
+			started_at timestamptz,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			PRIMARY KEY (app_id, run_key)
+		)`,
+		`CREATE INDEX job_run_keys_created_at_idx ON job_run_keys (created_at)`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

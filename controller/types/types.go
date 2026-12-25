@@ -929,6 +929,13 @@ type NewJob struct {
 	// MountsFrom is a process type to copy mounts from
 	MountsFrom string `json:"mounts_from,omitempty"`
 
+	// IdempotencyKey makes a detached run safe to send again (EDGE-80): a
+	// second request for the same app with the same key starts nothing and
+	// is answered with the first request's job. The caller picks the key
+	// (the deployer uses "deployment:<id>" for the release command). Not
+	// allowed on an attached job.
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+
 	// Plugin asks the controller to run a plugin CLI job on this app. The
 	// controller picks the release (the caller sets none), so a tenant never
 	// reads a system app's release (NEW-44).

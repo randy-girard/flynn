@@ -76,6 +76,12 @@
       "description": "process type to copy mounts from",
       "type": "string"
     },
+    "idempotency_key": {
+      "description": "makes a detached run safe to send again: a second request for the same app with the same key starts nothing and returns the first request's job. Not allowed on an attached job",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
     "profiles": {
       "description": "job profiles (zfs/kvm/loop). rejected for app-scoped callers on non-system apps",
       "type": "array",

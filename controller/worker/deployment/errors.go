@@ -43,7 +43,7 @@ func deploymentOutcomeFor(err error) deploymentOutcome {
 	switch {
 	case err == nil:
 		return outcomeComplete
-	case err == worker.ErrStopped || errors.Is(err, errSireniaDeployActive):
+	case errors.Is(err, worker.ErrStopped) || errors.Is(err, errSireniaDeployActive):
 		return outcomeLeaveRunning
 	case IsSkipRollback(err):
 		return outcomeSkipRollback

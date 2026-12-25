@@ -100,10 +100,18 @@ WHERE env->>'REDIS_IMAGE_URI' IS NOT NULL;`
 }
 
 // removeStaleRecordsSQL deletes the job and volume records of the clusters
-// the backup came from (everything created before startedAt).
+// the backup came from (everything created before startedAt). The run
+// request idempotency keys (EDGE-80) go with the jobs they name: a key that
+// outlived its job would answer a resumed deployment with a job that no
+// longer exists. A backup from before that table has none.
 func removeStaleRecordsSQL(startedAt string) string {
 	t := sqlLiteral(startedAt)
 	return `
+DO $flynn$ BEGIN
+	IF to_regclass('job_run_keys') IS NOT NULL THEN
+		EXECUTE 'DELETE FROM job_run_keys WHERE created_at < ' || quote_literal(` + t + `);
+	END IF;
+END $flynn$;
 DELETE FROM events WHERE object_type IN ('job', 'volume') AND created_at < ` + t + `;
 DELETE FROM job_volumes USING job_cache WHERE job_volumes.job_id = job_cache.job_id AND job_cache.created_at < ` + t + `;
 DELETE FROM job_volumes USING volumes WHERE job_volumes.volume_id = volumes.volume_id AND volumes.created_at < ` + t + `;

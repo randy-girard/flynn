@@ -141,6 +141,8 @@ func TestRestoreReleaseSQLQuotesNames(t *testing.T) {
 		{`INSERT INTO job_cache VALUES (1, '2000-01-01')`, nil},
 		{`INSERT INTO volumes VALUES (1, '2000-01-01')`, nil},
 		{`INSERT INTO job_volumes VALUES (1, 1)`, nil},
+		{`CREATE TABLE job_run_keys (run_key text, created_at timestamptz)`, nil},
+		{`INSERT INTO job_run_keys VALUES ('deployment:old', '2000-01-01'), ('deployment:new', '2100-01-01')`, nil},
 	} {
 		if _, err := conn.Exec(stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("%s: %s", stmt.sql, err)
@@ -186,6 +188,15 @@ func TestRestoreReleaseSQLQuotesNames(t *testing.T) {
 	if events != 1 || jobs != 0 || vols != 0 || jobVols != 0 {
 		t.Fatalf("stale records left: events=%d jobs=%d volumes=%d job_volumes=%d", events, jobs, vols, jobVols)
 	}
+	var keys string
+	if err := conn.QueryRow(`SELECT string_agg(run_key, ',') FROM job_run_keys`).Scan(&keys); err != nil || keys != "deployment:new" {
+		t.Fatalf("job run keys left = %q, %v; want only the one from after the restore started", keys, err)
+	}
+	// a backup from before the table (EDGE-80) restores without it
+	if _, err := conn.Exec(`DROP TABLE job_run_keys`); err != nil {
+		t.Fatal(err)
+	}
+	execRestoreSQL(t, conn, removeStaleRecordsSQL("2050-01-01T00:00:00Z"))
 }
 
 func TestSQLLiteral(t *testing.T) {

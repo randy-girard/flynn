@@ -498,6 +498,32 @@ also skips hosts that are at their `flynn-max-processes` (see
 `dockerbuilder` run on the user app, so a build runs on an app host.
 gitreceive stays on a core host.
 
+A detached one-off can be made safe to send twice. `POST
+/apps/:id/keyed-jobs` takes the same body as `POST /apps/:id/jobs` plus an
+`idempotency_key` (1 to 200 characters, the caller's choice, scoped to the
+app). The first request with a key starts the job; a repeat with the same key
+starts nothing and returns the first job. A repeat whose body differs from
+the first request's gets a `409`. If the first request is still handing its
+job to a host, the repeat gets a `503` with `retry: true` (the controller
+client retries those). A request that died before its job reached a host is
+taken over by a repeat 2 minutes after it last touched its claim, or after
+10 minutes when the host it chose does not answer; the request that lost
+its claim sends nothing, and if the host accepted its job in the meantime
+that job is stopped. That last case (a host that stalls for the whole 2
+minutes with the request in hand and then accepts it, or a host that was
+unreachable for 10 minutes while it ran the job) is the one in which a job
+can start twice. A key whose job the host answered and refused is free
+again; after a timeout or a broken connection to the host the claim stays,
+because the host may still accept the job. Keys are kept for 30 days, and a
+cluster restore drops the keys of the cluster the backup came from. Keys
+that start with `deployment:` are the deployer's and need cluster-admin
+credentials. The path is separate from
+`/jobs` on purpose: a controller that predates it answers `404`, where it
+would ignore the key on `/jobs` and start a second job. `/jobs` refuses a
+body with a key, and an attached job (`flynn run` with a terminal) cannot
+have one. The deployer uses this for an app's release command, with the key
+`deployment:<deployment id>`.
+
 Platform Postgres does not leave `SINGLETON` or scale to 3 because app
 hosts were added. While `split` is on, that promotion counts core hosts.
 One core host plus any number of app hosts does not promote it. Plugin

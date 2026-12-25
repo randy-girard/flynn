@@ -85,6 +85,26 @@ func ReleasePhaseCompleted(jobs []*Job, releaseID string) bool {
 	return false
 }
 
+// ReleasePhaseRunning returns a `release` job of this release that has not
+// finished (pending, starting, up or stopping), nil when there is none. A
+// deploy waits for it instead of starting the command a second time
+// (EDGE-80).
+func ReleasePhaseRunning(jobs []*Job, releaseID string) *Job {
+	if releaseID == "" {
+		return nil
+	}
+	for _, j := range jobs {
+		if j == nil || j.ReleaseID != releaseID || !IsReleaseProcessType(j.Type) {
+			continue
+		}
+		switch j.State {
+		case JobStatePending, JobStateBlocked, JobStateStarting, JobStateUp, JobStateStopping:
+			return j
+		}
+	}
+	return nil
+}
+
 // ReleasePhaseExitError is a non-zero exit from the release command.
 func ReleasePhaseExitError(exitStatus int) error {
 	return fmt.Errorf("release command failed with exit status %d", exitStatus)
