@@ -1,9 +1,10 @@
 package githubapp
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -22,13 +23,19 @@ func (c *Client) RepoToken(installationID int64, repo string) (*Token, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.installationToken(installationID, string(body))
+	tok, err := c.installationToken(installationID, string(body))
+	var status *tokenError
+	if errors.As(err, &status) && status.code == http.StatusUnprocessableEntity {
+		return nil, fmt.Errorf("the GitHub App installation has no repository %q; if it was renamed or moved, connect the app to it again (%w)", repo, err)
+	}
+	return tok, err
 }
 
 // StripCredentials removes the user and password from an http(s) clone URL and
 // the password from any other URL. A plain ssh user (git@host:path, or
 // ssh://git@host/path) stays, because the address does not work without it.
 func StripCredentials(raw string) string {
+	raw = strings.TrimSpace(raw)
 	scheme, rest, ok := strings.Cut(raw, "://")
 	if !ok {
 		return raw
@@ -54,18 +61,25 @@ func StripCredentials(raw string) string {
 	return scheme + "://" + host + path
 }
 
-// GitAuthEnv is the environment that makes git send token to repoURL and to no
-// other URL. The token is then not in the clone URL, so it does not end up in
-// job args, in .git/config, in release meta or in git's messages. Git reads
-// these variables itself (2.31 and later).
+// TokenEnv has the token of GitAuthEnv. The controller hides variables with
+// TOKEN in their name in its logs.
+const TokenEnv = "FLYNN_GIT_CLONE_TOKEN"
+
+// GitAuthEnv is the environment that makes git log in to repoURL, and to no
+// other URL, with token. The token is then not in the clone URL, so it does not
+// end up in job args, in .git/config, in release meta or in git's messages. Git
+// reads the GIT_CONFIG_* variables itself (2.31 and later).
+//
+// It is a credential helper and not an http.<url>.extraHeader, because git
+// keeps sending an extra header after a redirect to another host.
 func GitAuthEnv(repoURL, token string) map[string]string {
 	if token == "" {
 		return nil
 	}
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	return map[string]string{
+		TokenEnv:             token,
 		"GIT_CONFIG_COUNT":   "1",
-		"GIT_CONFIG_KEY_0":   "http." + repoURL + ".extraHeader",
-		"GIT_CONFIG_VALUE_0": "Authorization: Basic " + basic,
+		"GIT_CONFIG_KEY_0":   "credential." + repoURL + ".helper",
+		"GIT_CONFIG_VALUE_0": `!f() { test "$1" != get || printf 'username=x-access-token\npassword=%s\n' "$` + TokenEnv + `"; }; f`,
 	}
 }

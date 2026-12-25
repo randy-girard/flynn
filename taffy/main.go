@@ -90,7 +90,6 @@ Options:
 	if err := cloneRepo(repo, branch); err != nil {
 		log.Fatal(err)
 	}
-	dropGitAuthEnv()
 	if err := runReceiver(app, rev, env, meta); err != nil {
 		log.Fatal(err)
 	}
@@ -113,18 +112,20 @@ func releaseMeta(repo, branch, rev, jobID string, extra map[string]string) map[s
 	return meta
 }
 
-// dropGitAuthEnv removes the git configuration a GitHub deploy authenticates
-// the clone with (githubapp.GitAuthEnv). The receiver inherits the environment
-// and has no use for the token.
+// dropGitAuthEnv removes what a GitHub deploy logs in to the repo with
+// (githubapp.GitAuthEnv). The receiver inherits the environment and has no use
+// for the token.
 func dropGitAuthEnv() {
-	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "GIT_CONFIG_") {
-			os.Unsetenv(name)
-		}
+	if _, ok := os.LookupEnv(githubapp.TokenEnv); !ok {
+		return
+	}
+	for name := range githubapp.GitAuthEnv("x", "x") {
+		os.Unsetenv(name)
 	}
 }
 
 func cloneRepo(repo, branch string) error {
+	defer dropGitAuthEnv()
 	cmd := exec.Command("git", "clone", "--depth=50", fmt.Sprintf("--branch=%s", branch), repo, DestPath)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

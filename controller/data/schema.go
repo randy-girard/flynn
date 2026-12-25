@@ -1703,12 +1703,22 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	// GitHub deploys used to store the clone URL with its access token in the
 	// release meta, where every reader of the app sees it (PLAT-01). A GitHub
 	// App token is dead after an hour, but taffy could also be run with a
-	// personal access token in the URL.
+	// personal access token in the URL. The taffy job had the URL as well, in
+	// its meta and its arguments, and events have copies of both: a release is
+	// also in app_release (twice) and in app_deletion (a list).
 	migrations.Add(106,
 		`UPDATE releases SET meta = jsonb_set(meta, '{clone_url}', to_jsonb(regexp_replace(meta->>'clone_url', '^(https?://)[^/?#]*@', '\1', 'i')))
 		WHERE meta->>'clone_url' ~* '^https?://[^/?#]*@'`,
-		`UPDATE events SET data = jsonb_set(data, '{meta,clone_url}', to_jsonb(regexp_replace(data#>>'{meta,clone_url}', '^(https?://)[^/?#]*@', '\1', 'i')))
-		WHERE object_type = 'release' AND data#>>'{meta,clone_url}' ~* '^https?://[^/?#]*@'`,
+		`UPDATE job_cache SET meta = jsonb_set(meta, '{clone_url}', to_jsonb(regexp_replace(meta->>'clone_url', '^(https?://)[^/?#]*@', '\1', 'i')))
+		WHERE meta->>'clone_url' ~* '^https?://[^/?#]*@'`,
+		`UPDATE job_cache SET args = regexp_replace(args::text, '("https?://)([^/?#"\\]|\\.)*@', '\1', 'gi')::jsonb
+		WHERE app_id IN (SELECT app_id FROM apps WHERE name = 'taffy') AND args::text ~* '"https?://([^/?#"\\]|\\.)*@'`,
+		// In the text of a jsonb value a quote inside a string has a backslash,
+		// so this only matches the key.
+		`UPDATE events SET data = regexp_replace(data::text, '("clone_url": "https?://)([^/?#"\\]|\\.)*@', '\1', 'gi')::jsonb
+		WHERE object_type IN ('release', 'app_release', 'app_deletion', 'job') AND data::text ~* '"clone_url": "https?://([^/?#"\\]|\\.)*@'`,
+		`UPDATE events SET data = jsonb_set(data, '{args}', regexp_replace(data->>'args', '("https?://)([^/?#"\\]|\\.)*@', '\1', 'gi')::jsonb)
+		WHERE object_type = 'job' AND app_id IN (SELECT app_id FROM apps WHERE name = 'taffy') AND data->>'args' ~* '"https?://([^/?#"\\]|\\.)*@'`,
 	)
 }
 

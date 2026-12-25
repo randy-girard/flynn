@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/host/resource"
+	"github.com/randy-girard/flynn/pkg/githubapp"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
 	tarreceive "github.com/randy-girard/flynn/tarreceive/utils"
@@ -100,6 +101,11 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 	}
 	if release.LegacyArtifactID != "" && len(release.ArtifactIDs) == 0 {
 		release.ArtifactIDs = []string{release.LegacyArtifactID}
+	}
+
+	// Everybody who can read the app sees the meta (PLAT-01).
+	if u, ok := release.Meta["clone_url"]; ok {
+		release.Meta["clone_url"] = githubapp.StripCredentials(u)
 	}
 
 	if value, ok := release.Env[""]; ok {

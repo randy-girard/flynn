@@ -2,8 +2,11 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/randy-girard/flynn/pkg/githubapp"
 )
 
 // The meta goes into the release, which every reader of the app can see.
@@ -32,20 +35,48 @@ func TestMetaCloneURLHasNoCredentials(t *testing.T) {
 	}
 }
 
-// GitHub deploys pass the token as git configuration in the environment. The
-// receiver and the build do not need it.
-func TestDropGitAuthEnv(t *testing.T) {
-	for _, k := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} {
-		t.Setenv(k, "x")
+// GitHub deploys pass the token as git configuration in the environment. git
+// needs it for the clone; flynn-receiver and the build, which inherit the
+// environment, do not.
+func TestCloneDropsGitAuthEnv(t *testing.T) {
+	bin := t.TempDir()
+	seen := filepath.Join(bin, "seen")
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nenv >"+seen+"\nexit $GIT_EXIT\n"), 0755); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("CONTROLLER_KEY", "k")
-	dropGitAuthEnv()
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GIT_CONFIG_") {
-			t.Errorf("left %s", kv)
+	for _, exit := range []string{"0", "1"} {
+		t.Setenv("GIT_EXIT", exit)
+		auth := githubapp.GitAuthEnv("https://github.com/acme/app.git", "ghs_secret")
+		for k, v := range auth {
+			t.Setenv(k, v)
+		}
+		if err := cloneRepo("https://github.com/acme/app.git", "main"); (err != nil) != (exit == "1") {
+			t.Fatalf("exit %s: %v", exit, err)
+		}
+		raw, err := os.ReadFile(seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range auth {
+			if !strings.Contains(string(raw), k+"="+v+"\n") {
+				t.Errorf("exit %s: git did not get %s", exit, k)
+			}
+			if _, ok := os.LookupEnv(k); ok {
+				t.Errorf("exit %s: the receiver would get %s", exit, k)
+			}
+		}
+		if os.Getenv("CONTROLLER_KEY") != "k" {
+			t.Error("dropped CONTROLLER_KEY")
 		}
 	}
-	if os.Getenv("CONTROLLER_KEY") != "k" {
-		t.Error("dropped CONTROLLER_KEY")
+	// Git configuration that an operator gave taffy is not ours.
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	if err := cloneRepo("https://github.com/acme/app.git", "main"); err == nil {
+		t.Fatal("git exits 1")
+	}
+	if os.Getenv("GIT_CONFIG_COUNT") != "1" {
+		t.Error("dropped the operator's git configuration")
 	}
 }

@@ -142,6 +142,17 @@ gives every live token that had no expiry, or one more than 365 days out, an
 expiry 365 days after the upgrade. A token is still revoked at once by
 `flynn token:revoke`, a password change, or disabling the user.
 
+A GitHub deploy (`flynn github:deploy`, the dashboard, auto-deploy) gives the
+build job a GitHub App token that can only read that one repository, in the
+job's environment. The token is not in the clone URL, so it is not in the
+release meta, the job's arguments or the audit log. The controller removes a
+user and password from the `clone_url` of every new release. Versions before
+schema 104 stored the URL with its token; the upgrade removes it from releases,
+jobs and events. A GitHub App token stops working after one hour. If you ever
+started taffy with a personal access token in the URL, revoke that token on
+GitHub: readers of the app could see it, and backups made before the upgrade
+still have it.
+
 The TLS certificate used for communication is generated during installation
 (self-signed). Operators should not pass `--insecure` or skip-verify to talk
 to the controller, git, or dashboard:

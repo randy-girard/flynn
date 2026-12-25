@@ -1183,8 +1183,9 @@ func (MigrateSuite) TestMigrateCapsPATLifetime(c *C) {
 }
 
 // TestMigrateStripsCloneURLCredentials checks that migration 106 removes the
-// GitHub token (PLAT-01) from the clone_url of stored releases and of their
-// events, and changes nothing else.
+// GitHub token (PLAT-01) from the clone_url of stored releases, from the events
+// that have a copy of a release and from the jobs that cloned the repo, and
+// changes nothing else.
 func (MigrateSuite) TestMigrateStripsCloneURLCredentials(c *C) {
 	db := setupTestDB(c, "controllertest_clone_url")
 	var before, rest postgres.Migrations
@@ -1205,21 +1206,58 @@ func (MigrateSuite) TestMigrateStripsCloneURLCredentials(c *C) {
 		`{"clone_url":"https://github.com/a/b.git?by=u@example.com"}`:                 `{"clone_url":"https://github.com/a/b.git?by=u@example.com"}`,
 		`{"clone_url":"git@github.com:a/b.git"}`:                                      `{"clone_url":"git@github.com:a/b.git"}`,
 		`{"note":"https://u:p@example.com/"}`:                                         `{"note":"https://u:p@example.com/"}`,
-		`null`:                                                                        `null`,
+		`{"note":"\"clone_url\": \"https://u:p@example.com/"}`:                        `{"note":"\"clone_url\": \"https://u:p@example.com/"}`,
+		`{"clone_url":"https://u:a\\\"@b@github.com/a/b.git"}`:                        `{"clone_url":"https://github.com/a/b.git"}`,
+		`null`: `null`,
 	}
+	// Every place an event has the meta of a release in, and a job event.
+	events := []string{
+		`{"id":"x","meta":META}`,
+		`{"release":{"id":"x","meta":META},"prev_release":{"id":"y","meta":META}}`,
+		`{"app":"a","deleted_releases":[{"id":"x","meta":META},{"id":"y","meta":META}]}`,
+		`{"uuid":"x","meta":META}`,
+	}
+	eventTypes := []string{"release", "app_release", "app_deletion", "job"}
 	ids := map[string]string{}
 	for in := range rows {
 		id := random.UUID()
 		ids[in] = id
 		c.Assert(db.Exec(`INSERT INTO releases (release_id, app_id, meta) VALUES ($1, $2, $3::text::jsonb)`, id, appID, in), IsNil)
-		c.Assert(db.Exec(`INSERT INTO events (app_id, object_type, object_id, data) VALUES ($1, 'release', $2::text, jsonb_build_object('id', $2::text, 'meta', $3::text::jsonb))`, appID, id, in), IsNil)
+		c.Assert(db.Exec(`INSERT INTO job_cache (job_id, cluster_id, app_id, release_id, state, meta) VALUES ($1::uuid, $1::text, $2, $1::uuid, 'down', $3::text::jsonb)`, id, appID, in), IsNil)
+		for i, typ := range eventTypes {
+			c.Assert(db.Exec(`INSERT INTO events (app_id, object_type, object_id, data) VALUES ($1, $2, $3::text, $4::text::jsonb)`, appID, typ, id, strings.ReplaceAll(events[i], "META", in)), IsNil)
+		}
 	}
+	// The URL is also an argument of the taffy job. Another app's arguments
+	// are its own.
+	taffyID, taffyRelease, taffyJob, otherJob := random.UUID(), random.UUID(), random.UUID(), random.UUID()
+	c.Assert(db.Exec(`INSERT INTO apps (app_id, name) VALUES ($1, 'taffy')`, taffyID), IsNil)
+	c.Assert(db.Exec(`INSERT INTO releases (release_id, app_id) VALUES ($1, $2)`, taffyRelease, taffyID), IsNil)
+	const args = `["/bin/taffy","app","https://x-access-token:ghs_1@github.com/a/b.git","main","me@example.com"]`
+	const cleanArgs = `["/bin/taffy","app","https://github.com/a/b.git","main","me@example.com"]`
+	for id, app := range map[string]string{taffyJob: taffyID, otherJob: appID} {
+		c.Assert(db.Exec(`INSERT INTO job_cache (job_id, cluster_id, app_id, release_id, state, args) VALUES ($1::uuid, $1::text, $2, $3, 'down', $4::text::jsonb)`, id, app, taffyRelease, args), IsNil)
+		c.Assert(db.Exec(`INSERT INTO events (app_id, object_type, object_id, data) VALUES ($1, 'job', $2::text, jsonb_build_object('args', $3::text::jsonb))`, app, id, args), IsNil)
+	}
+
 	c.Assert(rest.Migrate(db), IsNil)
+
 	for in, want := range rows {
-		var release, event bool
-		c.Assert(db.QueryRow(`SELECT meta = $2::text::jsonb FROM releases WHERE release_id = $1`, ids[in], want).Scan(&release), IsNil)
-		c.Assert(release, Equals, true, Commentf("release %s", in))
-		c.Assert(db.QueryRow(`SELECT data = jsonb_build_object('id', $1::text, 'meta', $2::text::jsonb) FROM events WHERE object_id = $1::text`, ids[in], want).Scan(&event), IsNil)
-		c.Assert(event, Equals, true, Commentf("event %s", in))
+		var got bool
+		for _, table := range []string{"releases", "job_cache"} {
+			key := map[string]string{"releases": "release_id", "job_cache": "job_id"}[table]
+			c.Assert(db.QueryRow(`SELECT meta = $2::text::jsonb FROM `+table+` WHERE `+key+` = $1`, ids[in], want).Scan(&got), IsNil)
+			c.Assert(got, Equals, true, Commentf("%s %s", table, in))
+		}
+		for i, typ := range eventTypes {
+			c.Assert(db.QueryRow(`SELECT data = $3::text::jsonb FROM events WHERE object_id = $1::text AND object_type = $2`, ids[in], typ, strings.ReplaceAll(events[i], "META", want)).Scan(&got), IsNil)
+			c.Assert(got, Equals, true, Commentf("event %s %s", typ, in))
+		}
+	}
+	for id, want := range map[string]string{taffyJob: cleanArgs, otherJob: args} {
+		var job, event bool
+		c.Assert(db.QueryRow(`SELECT args = $2::text::jsonb FROM job_cache WHERE job_id = $1`, id, want).Scan(&job), IsNil)
+		c.Assert(db.QueryRow(`SELECT data->'args' = $2::text::jsonb FROM events WHERE object_id = $1::text`, id, want).Scan(&event), IsNil)
+		c.Assert(job && event, Equals, true, Commentf("job args %t, event %t, want %s", job, event, want))
 	}
 }
