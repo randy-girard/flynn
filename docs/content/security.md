@@ -1142,8 +1142,11 @@ and inside an `env` map names such as `DATABASE_URL` are redacted too.
 
 Before migration 94, `user.update` rows held the new password in clear
 text. Migration 94 removes it from existing rows, but cluster backups taken
-before the upgrade, and copies the enterprise plugin imported or sent to
-its audit webhook, still hold it. Rotate the passwords of users changed
+before the upgrade, and what the enterprise plugin already sent to its
+audit webhook or exported as CSV, still hold it. The enterprise plugin
+rewrites the copies in its own store on its first sync after its upgrade,
+and redacts every controller entry it stores, shows or sends; backups of
+its database from before that upgrade keep the old rows. Rotate the passwords of users changed
 through `PATCH /users/:id` (dashboard password changes and resets synced
 to the controller, and `flynn-host user:bootstrap-admin --password` on an
 existing user) on a cluster that ran an older controller, and treat older backups as holding
