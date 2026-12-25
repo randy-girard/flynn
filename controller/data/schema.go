@@ -1734,6 +1734,16 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(107,
 		`ALTER TABLE tenant_backup_status ADD COLUMN restore_token text NOT NULL DEFAULT '', ADD COLUMN restore_heartbeat_at timestamptz`,
 	)
+
+	// The account a dump was stored under, which is part of its object keys.
+	// A transfer moves the resource to another account and not the objects.
+	// For dumps from before this the current owner is the best guess. NULL is
+	// "not recorded": an older controller that still runs beside this one
+	// does not set it. An empty string is a resource without an account.
+	migrations.Add(108,
+		`ALTER TABLE tenant_backup_dumps ADD COLUMN owner_account text`,
+		`UPDATE tenant_backup_dumps d SET owner_account = COALESCE(r.owner_account, '') FROM resources r WHERE r.resource_id = d.resource_id`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

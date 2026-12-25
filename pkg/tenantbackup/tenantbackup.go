@@ -16,6 +16,7 @@ import (
 	"hash/fnv"
 	"io"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -187,6 +188,10 @@ type Status struct {
 type Dump struct {
 	Timestamp string   `json:"timestamp"`
 	Databases []string `json:"databases"`
+	// Owner is the account the objects were stored under. A transfer moves
+	// the resource, not its objects. Nil from a controller that does not
+	// record it.
+	Owner *string `json:"owner_account,omitempty"`
 }
 
 // Result is a finished successful dump.
@@ -793,7 +798,7 @@ func failBackup(in Input, ts string, keys []string, cause error) (Result, error)
 func deleteTimestamp(ctx context.Context, in Input, d Dump) error {
 	var errs []string
 	for _, db := range d.Databases {
-		key, err := ObjectKey(in.Policy, in.Target.OwnerAccount, in.Target.ResourceID, d.Timestamp, db)
+		key, err := ObjectKey(in.Policy, d.owner(in.Target), in.Target.ResourceID, d.Timestamp, db)
 		if err != nil {
 			errs = append(errs, err.Error())
 			continue
@@ -811,6 +816,14 @@ func deleteTimestamp(ctx context.Context, in Input, d Dump) error {
 	return nil
 }
 
+// owner is the account d's objects are stored under.
+func (d Dump) owner(t Target) string {
+	if d.Owner != nil {
+		return *d.Owner
+	}
+	return t.OwnerAccount
+}
+
 func groupDumps(dumps []Dump) ([]string, map[string]Dump) {
 	var stamps []string
 	byStamp := map[string]Dump{}
@@ -818,7 +831,7 @@ func groupDumps(dumps []Dump) ([]string, map[string]Dump) {
 		cur, ok := byStamp[d.Timestamp]
 		if !ok {
 			stamps = append(stamps, d.Timestamp)
-			cur.Timestamp = d.Timestamp
+			cur = Dump{Timestamp: d.Timestamp, Owner: d.Owner}
 		}
 		cur.Databases = append(cur.Databases, d.Databases...)
 		byStamp[d.Timestamp] = cur
@@ -917,18 +930,14 @@ func RunRestore(ctx context.Context, in Input, timestamp string) error {
 	if err != nil {
 		return err
 	}
-	var databases []string
-	for _, d := range dumps {
-		if d.Timestamp == timestamp {
-			databases = append(databases, d.Databases...)
-		}
-	}
-	if len(databases) == 0 {
+	_, byStamp := groupDumps(dumps)
+	dump := byStamp[timestamp]
+	if len(dump.Databases) == 0 {
 		return ErrNotListed
 	}
-	sort.Strings(databases)
+	databases := slices.Sorted(slices.Values(dump.Databases))
 	for _, db := range databases {
-		key, err := ObjectKey(in.Policy, in.Target.OwnerAccount, in.Target.ResourceID, timestamp, db)
+		key, err := ObjectKey(in.Policy, dump.owner(in.Target), in.Target.ResourceID, timestamp, db)
 		if err != nil {
 			return err
 		}

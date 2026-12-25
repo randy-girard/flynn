@@ -858,7 +858,8 @@ framing).
     step under the lock (so its failure is a recorded failed attempt with
     backoff), streams each segment to
     `backups/<owner>/<resource>/<timestamp>/<segment>` in the blobstore,
-    deletes a partial timestamp, and keeps the newest 7. A timestamp whose
+    where `<owner>` is the account that owned the resource then (the catalog
+    keeps it, because a transfer does not move objects), deletes a partial timestamp, and keeps the newest 7. A timestamp whose
     object delete fails keeps its catalog row and is retried by the next
     prune. A blobstore that is not object storage records a failure and
     stores nothing.

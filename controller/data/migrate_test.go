@@ -1281,3 +1281,29 @@ func (MigrateSuite) TestMigrateStripsCloneURLCredentials(c *C) {
 		c.Assert(job && event, Equals, true, Commentf("job args %t, event %t, want %s", job, event, want))
 	}
 }
+
+// TestMigrateSetsBackupOwner checks that migration 108 gives the dumps from
+// before it the owner their resource has.
+func (MigrateSuite) TestMigrateSetsBackupOwner(c *C) {
+	db := setupTestDB(c, "controllertest_backup_owner")
+	var before, rest postgres.Migrations
+	for _, m := range *migrations {
+		if m.ID < 108 {
+			before = append(before, m)
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	c.Assert(before.Migrate(db), IsNil)
+	provider := random.UUID()
+	c.Assert(db.Exec(`INSERT INTO providers (provider_id, name, url) VALUES ($1, 'mig', 'http://mig.example')`, provider), IsNil)
+	owned, system := random.UUID(), random.UUID()
+	c.Assert(db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env, owner_account) VALUES ($1, $3, 'a', '{}', 'org:acme'), ($2, $3, 'b', '{}', NULL)`, owned, system, provider), IsNil)
+	c.Assert(db.Exec(`INSERT INTO tenant_backup_dumps (resource_id, dump_timestamp, database_name) VALUES ($1, 't', 'x'), ($2, 't', 'x')`, owned, system), IsNil)
+	c.Assert(rest.Migrate(db), IsNil)
+	for id, want := range map[string]string{owned: "org:acme", system: ""} {
+		var got string
+		c.Assert(db.QueryRow(`SELECT owner_account FROM tenant_backup_dumps WHERE resource_id = $1`, id).Scan(&got), IsNil)
+		c.Assert(got, Equals, want)
+	}
+}

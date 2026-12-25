@@ -193,7 +193,9 @@ func (r *TenantBackupRepo) Finish(resourceID, timestamp, state, errMsg string, d
 			return nil, err
 		}
 		for _, db := range databases {
-			if err := tx.Exec(`INSERT INTO tenant_backup_dumps (resource_id, dump_timestamp, database_name) VALUES ($1, $2, $3)`, resourceID, timestamp, db); err != nil {
+			if err := tx.Exec(`
+				INSERT INTO tenant_backup_dumps (resource_id, dump_timestamp, database_name, owner_account)
+				SELECT resource_id, $2::text, $3::text, COALESCE(owner_account, '') FROM resources WHERE resource_id = $1`, resourceID, timestamp, db); err != nil {
 				return nil, err
 			}
 		}
@@ -258,7 +260,7 @@ func (r *TenantBackupRepo) List() ([]*ct.TenantBackup, error) {
 // ListDumps groups catalog rows for one resource, newest timestamp first.
 func (r *TenantBackupRepo) ListDumps(resourceID string) ([]ct.TenantBackupDump, error) {
 	rows, err := r.db.Query(`
-		SELECT dump_timestamp, database_name
+		SELECT dump_timestamp, database_name, owner_account
 		FROM tenant_backup_dumps
 		WHERE resource_id = $1
 		ORDER BY dump_timestamp DESC, database_name`, resourceID)
@@ -268,15 +270,15 @@ func (r *TenantBackupRepo) ListDumps(resourceID string) ([]ct.TenantBackupDump, 
 	defer rows.Close()
 	var out []ct.TenantBackupDump
 	for rows.Next() {
-		var ts, db string
-		if err := rows.Scan(&ts, &db); err != nil {
+		var ts, db, owner string
+		if err := rows.Scan(&ts, &db, &owner); err != nil {
 			return nil, err
 		}
 		if n := len(out); n > 0 && out[n-1].Timestamp == ts {
 			out[n-1].Databases = append(out[n-1].Databases, db)
 			continue
 		}
-		out = append(out, ct.TenantBackupDump{Timestamp: ts, Databases: []string{db}})
+		out = append(out, ct.TenantBackupDump{Timestamp: ts, Databases: []string{db}, OwnerAccount: owner})
 	}
 	return out, rows.Err()
 }

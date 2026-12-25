@@ -257,8 +257,8 @@ func (s *HTTPStatus) StatusMap() (map[string]Status, error) {
 }
 
 func (s *HTTPStatus) ListDumps(resourceID string) ([]Dump, error) {
-	var raw []Dump
-	code, err := s.do(http.MethodGet, "/tenant-backups/"+url.PathEscape(resourceID)+"/dumps", nil, &raw)
+	var out []Dump
+	code, err := s.do(http.MethodGet, "/tenant-backups/"+url.PathEscape(resourceID)+"/dumps", nil, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -267,10 +267,6 @@ func (s *HTTPStatus) ListDumps(resourceID string) ([]Dump, error) {
 	}
 	if code != http.StatusOK {
 		return nil, fmt.Errorf("list dumps: status %d", code)
-	}
-	out := make([]Dump, 0, len(raw))
-	for _, row := range raw {
-		out = append(out, Dump{Timestamp: row.Timestamp, Databases: append([]string(nil), row.Databases...)})
 	}
 	return out, nil
 }

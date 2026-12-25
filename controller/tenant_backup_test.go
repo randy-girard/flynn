@@ -207,3 +207,32 @@ func (s *S) TestTenantBackupRestoreLock(c *C) {
 	c.Assert(post("/begin", `{"timestamp":"20261225T180000Z"}`), Equals, 200)
 	c.Assert(post("/restore/heartbeat", `{"token":"t3"}`), Equals, http.StatusConflict)
 }
+
+// The owner is part of a dump's object keys, and a transfer moves only the
+// resource. The catalog says which owner each dump was stored under.
+func (s *S) TestTenantBackupDumpKeepsItsOwner(c *C) {
+	providerID := "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"
+	resourceID := "cececece-cece-4ece-8ece-cececececece"
+	c.Assert(s.hc.db.Exec(`INSERT INTO providers (provider_id, name, url) VALUES ($1, $2, $3)`,
+		providerID, "tenant-backup-owner", "http://tenant-backup-owner.example"), IsNil)
+	defer func() {
+		_ = s.hc.db.Exec(`DELETE FROM resources WHERE provider_id = $1`, providerID)
+		_ = s.hc.db.Exec(`DELETE FROM providers WHERE provider_id = $1`, providerID)
+	}()
+	c.Assert(s.hc.db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env, owner_account) VALUES ($1, $2, 'ext-owner', '{}', 'user:old')`,
+		resourceID, providerID), IsNil)
+	base := "/tenant-backups/" + resourceID
+	backup := func(ts string) {
+		c.Assert(s.backupJSON(c, http.MethodPost, base+"/begin", `{"timestamp":"`+ts+`"}`).Code, Equals, 200)
+		c.Assert(s.backupJSON(c, http.MethodPost, base+"/finish", `{"state":"succeeded","timestamp":"`+ts+`","databases":["db_a","db_b"]}`).Code, Equals, 200)
+	}
+	backup("20261225T160000Z")
+	c.Assert(s.hc.db.Exec(`UPDATE resources SET owner_account = 'org:new' WHERE resource_id = $1`, resourceID), IsNil)
+	backup("20261226T160000Z")
+	var dumps []ct.TenantBackupDump
+	c.Assert(json.Unmarshal(s.backupJSON(c, http.MethodGet, base+"/dumps", "").Body, &dumps), IsNil)
+	c.Assert(dumps, DeepEquals, []ct.TenantBackupDump{
+		{Timestamp: "20261226T160000Z", Databases: []string{"db_a", "db_b"}, OwnerAccount: "org:new"},
+		{Timestamp: "20261225T160000Z", Databases: []string{"db_a", "db_b"}, OwnerAccount: "user:old"},
+	})
+}
