@@ -27,9 +27,9 @@ type githubStore interface {
 	ListByRepo(owner, repo string) ([]*ct.GitHubRepoConnection, error)
 	ListAll() ([]*ct.GitHubRepoConnection, error)
 	PutConnection(*ct.GitHubRepoConnection) error
-	SetPending(id, sha string) error
-	ClaimPending(id, sha string) (bool, error)
-	RestorePending(id, sha string) error
+	SetPending(conn *ct.GitHubRepoConnection, sha string) error
+	ClaimPending(conn *ct.GitHubRepoConnection, sha string) (bool, error)
+	RestorePending(conn *ct.GitHubRepoConnection, sha string) error
 	RecordDeploy(id, sha string, at time.Time) error
 	DeleteConnection(appID string) error
 }
@@ -412,22 +412,58 @@ func (c *controllerAPI) handleGitHubPush(body []byte) error {
 	return errors.Join(errs...)
 }
 
+// pushToConnection deploys the head of branch, which is not always the commit of
+// ev: GitHub may deliver an event late, twice, or after a newer one.
 func (c *controllerAPI) pushToConnection(conn *ct.GitHubRepoConnection, branch string, ev *githubapp.PushEvent) error {
+	head, err := c.pushedHead(conn, branch, ev)
 	if ev.Deleted {
-		return c.githubStore.SetPending(conn.ID, "")
+		if githubapp.NoSuchCommit(err) {
+			return c.githubStore.SetPending(conn, "")
+		}
+		return err
 	}
 	if !conn.WaitForChecks {
+		if err != nil || head != ev.After {
+			return err // a newer push has its own event
+		}
 		app, err := c.lookupApp(conn.AppID)
 		if err != nil {
 			return err
 		}
-		_, err = c.deployGitHub(app, branch, ev.After, true)
+		_, err = c.deployGitHub(app, branch, head, true)
 		return err
 	}
-	if err := c.githubStore.SetPending(conn.ID, ev.After); err != nil {
+	if err != nil {
+		// The head is read again before the deploy.
+		return errors.Join(err, c.githubStore.SetPending(conn, ev.After))
+	}
+	if err := c.githubStore.SetPending(conn, head); err != nil {
 		return err
 	}
-	return c.deployPendingGitHub(conn, branch, ev.After)
+	return c.deployPendingGitHub(conn, branch, head)
+}
+
+// headRetry is the wait before pushedHead asks again.
+var headRetry = 2 * time.Second
+
+// pushedHead reads the head of branch. Right after the push GitHub can still
+// answer with the commit from before it.
+func (c *controllerAPI) pushedHead(conn *ct.GitHubRepoConnection, branch string, ev *githubapp.PushEvent) (string, error) {
+	for try := 1; ; try++ {
+		head, err := c.branchHead(conn, branch)
+		if err != nil || head != ev.Before || try == 3 {
+			return head, err
+		}
+		time.Sleep(headRetry)
+	}
+}
+
+func (c *controllerAPI) branchHead(conn *ct.GitHubRepoConnection, branch string) (string, error) {
+	api, err := c.gitHubAPI()
+	if err != nil {
+		return "", err
+	}
+	return api.CommitSHA(conn.InstallationID, conn.Owner, conn.Repo, "heads/"+branch)
 }
 
 // deployPendingGitHub deploys sha if its checks have passed and it is still the
@@ -439,7 +475,10 @@ func (c *controllerAPI) deployPendingGitHub(conn *ct.GitHubRepoConnection, branc
 		// It stays pending after a failure too: a re-run may pass.
 		return err
 	}
-	if ok, err := c.githubStore.ClaimPending(conn.ID, sha); err != nil || !ok {
+	if head, err := c.branchHead(conn, branch); err != nil || head != sha {
+		return err // the push of the new head has its own event
+	}
+	if ok, err := c.githubStore.ClaimPending(conn, sha); err != nil || !ok {
 		return err
 	}
 	app, err := c.lookupApp(conn.AppID)
@@ -447,7 +486,7 @@ func (c *controllerAPI) deployPendingGitHub(conn *ct.GitHubRepoConnection, branc
 		_, err = c.deployGitHub(app, branch, sha, true)
 	}
 	if err != nil {
-		return errors.Join(err, c.githubStore.RestorePending(conn.ID, sha))
+		return errors.Join(err, c.githubStore.RestorePending(conn, sha))
 	}
 	return nil
 }

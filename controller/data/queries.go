@@ -1441,14 +1441,18 @@ WHERE connection_id = $1 AND deleted_at IS NULL
 RETURNING pending_sha, last_deploy_sha, last_deploy_at, created_at, updated_at`
 	githubRepoSetPendingQuery = `
 UPDATE github_repo_connections SET pending_sha = $2
-WHERE connection_id = $1 AND deleted_at IS NULL AND auto_deploy AND wait_for_checks`
+WHERE connection_id = $1 AND deleted_at IS NULL AND auto_deploy AND wait_for_checks
+	AND lower(owner) = lower($3) AND lower(repo) = lower($4) AND branch = $5
+	AND ($2::text IS NULL OR last_deploy_sha IS DISTINCT FROM $2)`
 	githubRepoClaimPendingQuery = `
 UPDATE github_repo_connections SET pending_sha = NULL
 WHERE connection_id = $1 AND pending_sha = $2 AND deleted_at IS NULL
-RETURNING connection_id`
+RETURNING last_deploy_at`
 	githubRepoRestorePendingQuery = `
 UPDATE github_repo_connections SET pending_sha = $2
-WHERE connection_id = $1 AND pending_sha IS NULL AND deleted_at IS NULL AND auto_deploy AND wait_for_checks`
+WHERE connection_id = $1 AND pending_sha IS NULL AND deleted_at IS NULL AND auto_deploy AND wait_for_checks
+	AND lower(owner) = lower($3) AND lower(repo) = lower($4) AND branch = $5
+	AND last_deploy_at IS NOT DISTINCT FROM $6`
 	githubRepoRecordDeployQuery = `
 UPDATE github_repo_connections SET last_deploy_sha = $2, last_deploy_at = $3, pending_sha = NULLIF(pending_sha, $2)
 WHERE connection_id = $1 AND deleted_at IS NULL`

@@ -155,16 +155,18 @@ func (r *GitHubAppRepo) PutConnection(c *ct.GitHubRepoConnection) error {
 }
 
 // SetPending makes sha the commit that is deployed when its checks pass, in
-// place of an older one. No sha means that nothing waits.
-func (r *GitHubAppRepo) SetPending(id, sha string) error {
-	return r.db.Exec("github_repo_set_pending", id, nullIfEmpty(sha))
+// place of an older one. No sha means that nothing waits. It does nothing when
+// sha is deployed already, or when the app has another repository or branch
+// than conn by now.
+func (r *GitHubAppRepo) SetPending(conn *ct.GitHubRepoConnection, sha string) error {
+	return r.db.Exec("github_repo_set_pending", conn.ID, nullIfEmpty(sha), conn.Owner, conn.Repo, conn.Branch)
 }
 
 // ClaimPending reports whether sha was the waiting commit, and then nothing
-// waits any more. Of several callers only one gets true.
-func (r *GitHubAppRepo) ClaimPending(id, sha string) (bool, error) {
-	var got string
-	err := r.db.QueryRow("github_repo_claim_pending", id, sha).Scan(&got)
+// waits any more. Of several callers only one gets true. conn gets the time of
+// the last deploy, for RestorePending.
+func (r *GitHubAppRepo) ClaimPending(conn *ct.GitHubRepoConnection, sha string) (bool, error) {
+	err := r.db.QueryRow("github_repo_claim_pending", conn.ID, sha).Scan(&conn.LastDeployAt)
 	if err == pgx.ErrNoRows {
 		return false, nil
 	}
@@ -172,9 +174,9 @@ func (r *GitHubAppRepo) ClaimPending(id, sha string) (bool, error) {
 }
 
 // RestorePending undoes ClaimPending after a deploy that did not start, unless
-// another commit waits by now.
-func (r *GitHubAppRepo) RestorePending(id, sha string) error {
-	return r.db.Exec("github_repo_restore_pending", id, sha)
+// another commit waits or was deployed by now, or conn has changed.
+func (r *GitHubAppRepo) RestorePending(conn *ct.GitHubRepoConnection, sha string) error {
+	return r.db.Exec("github_repo_restore_pending", conn.ID, sha, conn.Owner, conn.Repo, conn.Branch, conn.LastDeployAt)
 }
 
 // RecordDeploy stores that sha was deployed. Another waiting commit stays.

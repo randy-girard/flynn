@@ -49,7 +49,7 @@ func TestPutConnectionKeepsPendingOnlyForTheSameBranch(t *testing.T) {
 		if err := repo.RecordDeploy(conn.ID, "last", time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.SetPending(conn.ID, "abc"); err != nil {
+		if err := repo.SetPending(conn, "abc"); err != nil {
 			t.Fatal(err)
 		}
 		in := ct.GitHubRepoConnection{AppID: conn.AppID, InstallationID: 7, Owner: "acme", Repo: "app", Branch: "main", AutoDeploy: true, WaitForChecks: true}
@@ -91,11 +91,14 @@ func TestPendingDeploySteps(t *testing.T) {
 	}
 	claim := func(sha string, want bool) {
 		t.Helper()
-		if ok, err := repo.ClaimPending(conn.ID, sha); err != nil || ok != want {
+		if ok, err := repo.ClaimPending(conn, sha); err != nil || ok != want {
 			t.Fatalf("claim %s: %t %v", sha, ok, err)
 		}
 	}
-	must(repo.SetPending(conn.ID, "a"))
+	must(repo.SetPending(conn, "a"))
+	must(repo.SetPending(conn, "")) // the branch is gone before the first deploy
+	pending("")
+	must(repo.SetPending(conn, "a"))
 	claim("b", false)
 	pending("a")
 	claim("a", true)
@@ -103,11 +106,48 @@ func TestPendingDeploySteps(t *testing.T) {
 	pending("")
 
 	// A failed launch puts it back, unless a newer push waits by now.
-	must(repo.RestorePending(conn.ID, "a"))
+	must(repo.RestorePending(conn, "a"))
 	pending("a")
-	must(repo.SetPending(conn.ID, "b"))
-	must(repo.RestorePending(conn.ID, "a"))
+	must(repo.SetPending(conn, "b"))
+	must(repo.RestorePending(conn, "a"))
 	pending("b")
+
+	// Somebody deploys by hand while the launch fails: that was the newer wish.
+	claim("b", true)
+	must(repo.RecordDeploy(conn.ID, "a", time.Now()))
+	must(repo.RestorePending(conn, "b"))
+	pending("")
+	// The deploy before the claim does not count.
+	must(repo.SetPending(conn, "b"))
+	claim("b", true)
+	must(repo.RestorePending(conn, "b"))
+	pending("b")
+
+	// A late event does not deploy the same commit again.
+	claim("b", true)
+	must(repo.SetPending(conn, "a"))
+	pending("")
+	must(repo.SetPending(conn, "b"))
+	pending("b")
+
+	// The settings of the caller can be old. A commit of another branch or
+	// repository never waits.
+	for _, other := range []func(*ct.GitHubRepoConnection){
+		func(c *ct.GitHubRepoConnection) { c.Branch = "topic" },
+		func(c *ct.GitHubRepoConnection) { c.Repo = "other" },
+		func(c *ct.GitHubRepoConnection) { c.Owner = "other" },
+	} {
+		old := *conn
+		other(&old)
+		must(repo.SetPending(&old, "c"))
+		must(repo.SetPending(&old, ""))
+		pending("b")
+		claim("b", true)
+		old.LastDeployAt = conn.LastDeployAt
+		must(repo.RestorePending(&old, "c"))
+		pending("")
+		must(repo.SetPending(conn, "b"))
+	}
 
 	// Deploying another commit by hand does not forget the waiting one.
 	must(repo.RecordDeploy(conn.ID, "a", time.Now()))
@@ -120,8 +160,8 @@ func TestPendingDeploySteps(t *testing.T) {
 	off.AutoDeploy = false
 	must(repo.PutConnection(&off))
 	must(repo.RecordDeploy(conn.ID, "c", time.Now()))
-	must(repo.SetPending(conn.ID, "d"))
-	must(repo.RestorePending(conn.ID, "d"))
+	must(repo.SetPending(conn, "d"))
+	must(repo.RestorePending(conn, "d"))
 	pending("")
 	if got, err := repo.GetConnection(conn.AppID); err != nil || got.AutoDeploy || got.LastDeploySHA != "c" {
 		t.Fatalf("%+v %v", got, err)
