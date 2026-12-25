@@ -275,6 +275,12 @@ func TestFormationScaleAndGeneratedEnv(t *testing.T) {
 	if !pluginMustStopPreviousFirst(vol, map[string]string{"SINGLETON": "false"}, &ct.Formation{Processes: map[string]int{"web": 2}}) {
 		t.Fatal("volume plugins must stop the old job before starting the replacement")
 	}
+	// DATA-16: the plugin APIs have a volume for dump files. Each job makes
+	// its own, so two releases can run next to each other.
+	tmp := &Manifest{App: AppSpec{Processes: map[string]ct.ProcessType{"web": {Volumes: []ct.VolumeReq{{Path: "/tmp", DeleteOnStop: true}}}}}}
+	if pluginMustStopPreviousFirst(tmp, map[string]string{"SINGLETON": "false"}, &ct.Formation{Processes: map[string]int{"web": 2}}) {
+		t.Fatal("a scratch volume must not stop the old API during plugin:update")
+	}
 
 	zeros := previousReleaseScaleDown(
 		&ct.Release{Processes: map[string]ct.ProcessType{"web": {}, "worker": {}}},
