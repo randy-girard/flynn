@@ -1707,18 +1707,24 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	// its meta and its arguments, and events have copies of both: a release is
 	// also in app_release (twice) and in app_deletion (a list).
 	migrations.Add(106,
+		// It refuses every update of a deleted release that an app still has.
+		`ALTER TABLE releases DISABLE TRIGGER check_release_delete`,
 		`UPDATE releases SET meta = jsonb_set(meta, '{clone_url}', to_jsonb(regexp_replace(meta->>'clone_url', '^(https?://)[^/?#]*@', '\1', 'i')))
 		WHERE meta->>'clone_url' ~* '^https?://[^/?#]*@'`,
+		`ALTER TABLE releases ENABLE TRIGGER check_release_delete`,
 		`UPDATE job_cache SET meta = jsonb_set(meta, '{clone_url}', to_jsonb(regexp_replace(meta->>'clone_url', '^(https?://)[^/?#]*@', '\1', 'i')))
 		WHERE meta->>'clone_url' ~* '^https?://[^/?#]*@'`,
-		`UPDATE job_cache SET args = regexp_replace(args::text, '("https?://)([^/?#"\\]|\\.)*@', '\1', 'gi')::jsonb
-		WHERE app_id IN (SELECT app_id FROM apps WHERE name = 'taffy') AND args::text ~* '"https?://([^/?#"\\]|\\.)*@'`,
+		`UPDATE job_cache SET args = regexp_replace(args::text, '("(clone_url=)?https?://)([^/?#"\\]|\\.)*@', '\1', 'gi')::jsonb
+		WHERE app_id IN (SELECT app_id FROM apps WHERE name = 'taffy') AND args::text ~* '"(clone_url=)?https?://([^/?#"\\]|\\.)*@'`,
 		// In the text of a jsonb value a quote inside a string has a backslash,
 		// so this only matches the key.
 		`UPDATE events SET data = regexp_replace(data::text, '("clone_url": "https?://)([^/?#"\\]|\\.)*@', '\1', 'gi')::jsonb
 		WHERE object_type IN ('release', 'app_release', 'app_deletion', 'job') AND data::text ~* '"clone_url": "https?://([^/?#"\\]|\\.)*@'`,
-		`UPDATE events SET data = jsonb_set(data, '{args}', regexp_replace(data->>'args', '("https?://)([^/?#"\\]|\\.)*@', '\1', 'gi')::jsonb)
-		WHERE object_type = 'job' AND app_id IN (SELECT app_id FROM apps WHERE name = 'taffy') AND data->>'args' ~* '"https?://([^/?#"\\]|\\.)*@'`,
+		`UPDATE events SET data = jsonb_set(data, '{args}', regexp_replace(data->>'args', '("(clone_url=)?https?://)([^/?#"\\]|\\.)*@', '\1', 'gi')::jsonb)
+		WHERE object_type = 'job' AND app_id IN (SELECT app_id FROM apps WHERE name = 'taffy') AND data->>'args' ~* '"(clone_url=)?https?://([^/?#"\\]|\\.)*@'`,
+		// The commit that waits for its checks used to stay after its deploy.
+		`UPDATE github_repo_connections SET pending_sha = NULL
+		WHERE pending_sha = last_deploy_sha OR NOT auto_deploy OR NOT wait_for_checks`,
 	)
 }
 

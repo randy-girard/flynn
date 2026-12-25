@@ -12,6 +12,11 @@ the clone.
 Taffy, flynn-receiver and the controller remove a user and password from it,
 whoever passes the URL.
 
+To run taffy by hand for a private repository, do not put a token in the URL:
+the arguments of a job are stored and shown. Pass the variables of
+`githubapp.GitAuthEnv` in the job's environment, or set `SSH_CLIENT_KEY` and use
+an SSH URL.
+
 flynn-receiver takes the app's build lease in the controller before it builds.
 A taffy deploy started while a `git push` or another deploy of the app is
 building fails with `a git push to this app is in progress` and builds

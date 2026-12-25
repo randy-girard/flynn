@@ -1233,15 +1233,35 @@ func (MigrateSuite) TestMigrateStripsCloneURLCredentials(c *C) {
 	taffyID, taffyRelease, taffyJob, otherJob := random.UUID(), random.UUID(), random.UUID(), random.UUID()
 	c.Assert(db.Exec(`INSERT INTO apps (app_id, name) VALUES ($1, 'taffy')`, taffyID), IsNil)
 	c.Assert(db.Exec(`INSERT INTO releases (release_id, app_id) VALUES ($1, $2)`, taffyRelease, taffyID), IsNil)
-	const args = `["/bin/taffy","app","https://x-access-token:ghs_1@github.com/a/b.git","main","me@example.com"]`
-	const cleanArgs = `["/bin/taffy","app","https://github.com/a/b.git","main","me@example.com"]`
+	const args = `["/bin/taffy","app","https://x-access-token:ghs_1@github.com/a/b.git","main","me@example.com","-m","clone_url=https://ghp_1@github.com/a/b.git","-e","DB=https://u:p@example.com/"]`
+	const cleanArgs = `["/bin/taffy","app","https://github.com/a/b.git","main","me@example.com","-m","clone_url=https://github.com/a/b.git","-e","DB=https://u:p@example.com/"]`
 	for id, app := range map[string]string{taffyJob: taffyID, otherJob: appID} {
 		c.Assert(db.Exec(`INSERT INTO job_cache (job_id, cluster_id, app_id, release_id, state, args) VALUES ($1::uuid, $1::text, $2, $3, 'down', $4::text::jsonb)`, id, app, taffyRelease, args), IsNil)
 		c.Assert(db.Exec(`INSERT INTO events (app_id, object_type, object_id, data) VALUES ($1, 'job', $2::text, jsonb_build_object('args', $3::text::jsonb))`, app, id, args), IsNil)
 	}
 
+	// No update of a deleted release that an app still points to is allowed.
+	c.Assert(db.Exec(`UPDATE releases SET deleted_at = now()`), IsNil)
+	c.Assert(db.Exec(`UPDATE apps SET release_id = $1 WHERE app_id = $2`, ids[`{"clone_url":"HTTPS://ghp_1@github.com/a/b.git"}`], appID), IsNil)
+	// Older controllers left the commit there after its deploy.
+	pending := map[string]string{"('b', 'a', true, true)": "b", "('a', 'a', true, true)": "", "('b', 'a', false, true)": "", "('b', 'a', true, false)": "", "('b', NULL, true, true)": "b"}
+	conns := map[string]string{}
+	for values := range pending {
+		app := random.UUID()
+		conns[values] = app
+		c.Assert(db.Exec(`INSERT INTO apps (app_id, name) VALUES ($1::uuid, $1::text)`, app), IsNil)
+		c.Assert(db.Exec(`INSERT INTO github_repo_connections (connection_id, app_id, installation_id, account_login, owner, repo, branch, pending_sha, last_deploy_sha, auto_deploy, wait_for_checks)
+			SELECT $1, $1, 7, 'acme', 'acme', 'app', 'main', v.* FROM (VALUES `+values+`) v`, app), IsNil)
+	}
+
 	c.Assert(rest.Migrate(db), IsNil)
 
+	for values, want := range pending {
+		var got string
+		c.Assert(db.QueryRow(`SELECT coalesce(pending_sha, '') FROM github_repo_connections WHERE app_id = $1`, conns[values]).Scan(&got), IsNil)
+		c.Assert(got, Equals, want, Commentf("pending, last, auto, wait %s", values))
+	}
+	c.Assert(db.Exec(`UPDATE releases SET deleted_at = now()`), ErrorMatches, ".*cannot delete current app release.*")
 	for in, want := range rows {
 		var got bool
 		for _, table := range []string{"releases", "job_cache"} {
