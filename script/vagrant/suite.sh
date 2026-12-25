@@ -4713,6 +4713,9 @@ probe_pipeline_promote() {
     cli_probe "${label}" "cli-pipeline-dest-ps" "web" \
       flynn1 -a "${dest}" ps || return 1
   fi
+  cli_probe "${label}" "cli-pipeline-dest-http" "ok|OK" \
+    curl -fsS --max-time 30 --retry 10 --retry-delay 3 --retry-all-errors \
+    -H "Host: ${dest}.${CLUSTER_DOMAIN}" "http://${NODE1_IP}/" || return 1
   cli_probe "${label}" "cli-pipeline-promotions" "complete|STATUS" \
     flynn1 pipeline:promotions "${pipe}" || return 1
   return 0

@@ -36,6 +36,8 @@ need "${smoke}" 'cli-pipeline-dest-release' \
   "pipeline smoke must require a release on the destination after promote"
 need "${smoke}" 'cli-pipeline-dest-ps' \
   "first promote into an empty app must scale processes, not leave a no-op deploy"
+need "${smoke}" 'cli-pipeline-dest-http' \
+  "the promoted app must answer on its own route"
 need "${smoke}" '401|unexpected status|missing user credentials' \
   "pipeline smoke must fail on controller 401 / missing user credentials"
 need "${smoke}" 'cli-help-pipeline' \
