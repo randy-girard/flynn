@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
+	"io/fs"
 	"net/http"
 	"os"
+
+	"github.com/inconshreveable/log15"
+	"github.com/randy-girard/flynn/pkg/ctxhelper"
 )
 
 // MaxDumpUpload is the largest dump file a plugin dashboard restores, the
@@ -17,14 +20,16 @@ const MaxDumpUpload = 512 << 20
 
 var errNoDumpFile = errors.New("missing dump file")
 
-// uploadFormRoom is what a form around the file may add to the body.
+// uploadFormRoom is what a form around the file may add to the body, and all
+// that is kept of it in memory.
 const uploadFormRoom = 1 << 20
 
 // ServeDump sends what dump writes as a file download while it is written: a
 // plugin API serves every tenant, so it never holds a whole dump in memory.
 // dump gets a context that ends when the browser leaves. An error before the
-// first byte is a 502 with its text; a later one breaks the connection, so
-// the browser reports a failed download instead of keeping a short file.
+// first byte is a 502 with its text; a later one is logged and breaks the
+// connection, so the browser reports a failed download instead of keeping a
+// short file.
 func ServeDump(w http.ResponseWriter, r *http.Request, filename string, dump func(ctx context.Context, w io.Writer) error) {
 	d := &downloadWriter{w: w, filename: filename}
 	err := dump(r.Context(), d)
@@ -33,6 +38,12 @@ func ServeDump(w http.ResponseWriter, r *http.Request, filename string, dump fun
 		return
 	}
 	if d.started {
+		// net/http does not log this panic.
+		logger, ok := ctxhelper.LoggerFromContext(r.Context())
+		if !ok {
+			logger = log15.New()
+		}
+		logger.Error("the dump failed after its download started", "file", filename, "err", err)
 		panic(http.ErrAbortHandler)
 	}
 	http.Error(w, err.Error(), http.StatusBadGateway)
@@ -84,51 +95,88 @@ func byteCount(n int64) string {
 	return fmt.Sprintf("%d bytes", n)
 }
 
+// storageError is an upload that this server could not store.
+type storageError struct{ err error }
+
+func (e *storageError) Error() string {
+	err := e.err
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err // without the path
+	}
+	return "the server cannot store the upload: " + err.Error()
+}
+
+func (e *storageError) Unwrap() error { return e.err }
+
 // WriteUploadError answers a ReadDumpUpload error: 413 for one that is too
-// large, else 400.
+// large, 500 for one the server could not store, else 400.
 func WriteUploadError(w http.ResponseWriter, err error) {
 	code := http.StatusBadRequest
 	var large *UploadTooLargeError
-	if errors.As(err, &large) {
+	var storage *storageError
+	switch {
+	case errors.As(err, &large):
 		code = http.StatusRequestEntityTooLarge
+	case errors.As(err, &storage):
+		code = http.StatusInternalServerError
 	}
 	http.Error(w, err.Error(), code)
 }
 
+// DumpUpload is an uploaded dump in a temporary file, at its start. Closing
+// it deletes the file.
+type DumpUpload struct {
+	*os.File
+	Size int64
+}
+
+func (f *DumpUpload) Close() error {
+	err := f.File.Close()
+	if rerr := os.Remove(f.File.Name()); err == nil {
+		err = rerr
+	}
+	return err
+}
+
 // ReadDumpUpload stores the uploaded dump in a temporary file and returns it.
-// The file is the "file" or "dump" part of a form, or the whole body. It is
-// read to its end first: a restore must not start on an upload that turns out
-// to be cut short or larger than max bytes. Closing the file deletes it. Other
-// form fields are in r.Form afterwards.
-func ReadDumpUpload(r *http.Request, max int64) (io.ReadCloser, error) {
+// The dump is the "file" or "dump" part of a multipart form, or the whole
+// body of any other request. It is read to its end first: a restore must not
+// start on an upload that turns out to be cut short or larger than max bytes.
+// Other form fields and the query are in r.Form afterwards.
+//
+// A job's /tmp is in memory, so the API process needs a volume there:
+// "volumes": [{"path": "/tmp", "delete_on_stop": true}].
+func ReadDumpUpload(r *http.Request, max int64) (*DumpUpload, error) {
 	if r == nil || r.Body == nil {
 		return nil, errNoDumpFile
 	}
-	if err := r.ParseForm(); err != nil {
-		return nil, err
+	if r.Form == nil {
+		// Not ParseForm: it would read a body that curl marked as a form.
+		r.Form = r.URL.Query()
 	}
 	mr, err := r.MultipartReader()
-	form := !errors.Is(err, http.ErrNotMultipart)
-	if err != nil && form {
-		return nil, err
-	}
-	limit := max
-	if form {
-		limit += uploadFormRoom
-	}
-	if r.ContentLength > limit {
-		return nil, &UploadTooLargeError{Max: max}
-	}
-	if !form {
+	if errors.Is(err, http.ErrNotMultipart) {
+		if r.ContentLength > max {
+			return nil, &UploadTooLargeError{Max: max}
+		}
 		return spoolUpload(r.Body, max)
 	}
-	var f io.ReadCloser
-	fail := func(err error) (io.ReadCloser, error) {
+	if err != nil {
+		return nil, err
+	}
+	// Older dashboards send the file twice, as "file" and as "dump".
+	if r.ContentLength > 2*max+uploadFormRoom {
+		return nil, &UploadTooLargeError{Max: max}
+	}
+	var f *DumpUpload
+	fail := func(err error) (*DumpUpload, error) {
 		if f != nil {
 			f.Close()
 		}
 		return nil, err
 	}
+	room := int64(uploadFormRoom) // for all other fields together
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -137,9 +185,23 @@ func ReadDumpUpload(r *http.Request, max int64) (io.ReadCloser, error) {
 		if err != nil {
 			return fail(fmt.Errorf("read the upload: %w", err))
 		}
-		if err := readPart(r, part, &f, max); err != nil {
-			return fail(err)
+		name := part.FormName()
+		if part.FileName() != "" {
+			if f == nil && (name == "file" || name == "dump") {
+				if f, err = spoolUpload(part, max); err != nil {
+					return nil, err
+				}
+			}
+			continue // NextPart skips the rest of this one.
 		}
+		v, err := io.ReadAll(io.LimitReader(part, room+1))
+		if err != nil {
+			return fail(fmt.Errorf("read the upload: %w", err))
+		}
+		if room -= int64(len(v)); room < 0 {
+			return fail(errors.New("the form around the dump file is too large"))
+		}
+		r.Form.Add(name, string(v))
 	}
 	if f == nil {
 		return nil, errNoDumpFile
@@ -147,57 +209,31 @@ func ReadDumpUpload(r *http.Request, max int64) (io.ReadCloser, error) {
 	return f, nil
 }
 
-func readPart(r *http.Request, part *multipart.Part, f *io.ReadCloser, max int64) error {
-	defer part.Close()
-	name := part.FormName()
-	if part.FileName() != "" && (name == "file" || name == "dump") && *f == nil {
-		up, err := spoolUpload(part, max)
-		if err != nil {
-			return err
-		}
-		*f = up
-		return nil
-	}
-	v, err := io.ReadAll(io.LimitReader(part, 64<<10))
-	if err != nil {
-		return fmt.Errorf("read the upload: %w", err)
-	}
-	if part.FileName() == "" {
-		r.Form.Add(name, string(v))
-	}
-	return nil
-}
-
-func spoolUpload(src io.Reader, max int64) (io.ReadCloser, error) {
+func spoolUpload(src io.Reader, max int64) (*DumpUpload, error) {
 	tmp, err := os.CreateTemp("", "flynn-dump-upload-")
 	if err != nil {
-		return nil, err
+		return nil, &storageError{err}
 	}
-	f := &uploadFile{tmp}
-	n, err := io.Copy(tmp, io.LimitReader(src, max+1))
+	f := &DumpUpload{File: tmp}
+	f.Size, err = io.Copy(tmp, io.LimitReader(src, max+1))
+	var disk *fs.PathError
 	switch {
+	case errors.As(err, &disk):
+		err = &storageError{err}
 	case err != nil:
 		err = fmt.Errorf("read the upload: %w", err)
-	case n > max:
+	case f.Size > max:
 		err = &UploadTooLargeError{Max: max}
-	case n == 0:
+	case f.Size == 0:
 		err = errNoDumpFile
 	default:
-		_, err = tmp.Seek(0, io.SeekStart)
+		if _, serr := tmp.Seek(0, io.SeekStart); serr != nil {
+			err = &storageError{serr}
+		}
 	}
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
-}
-
-type uploadFile struct{ *os.File }
-
-func (f *uploadFile) Close() error {
-	err := f.File.Close()
-	if rerr := os.Remove(f.File.Name()); err == nil {
-		err = rerr
-	}
-	return err
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inconshreveable/log15"
+	"github.com/randy-girard/flynn/pkg/ctxhelper"
 )
 
 func dumpServer(t *testing.T, dump func(context.Context, io.Writer) error) *httptest.Server {
@@ -90,6 +94,30 @@ func TestServeDumpBreaksTheDownloadOnALateError(t *testing.T) {
 	}
 }
 
+// The browser sees only a broken download, so the reason must be logged.
+func TestServeDumpLogsALateError(t *testing.T) {
+	var lines []string
+	logger := log15.New()
+	logger.SetHandler(log15.FuncHandler(func(r *log15.Record) error {
+		lines = append(lines, fmt.Sprint(r.Msg, r.Ctx))
+		return nil
+	}))
+	r := httptest.NewRequest("POST", "/dump", nil)
+	r = r.WithContext(ctxhelper.NewContextLogger(r.Context(), logger))
+	defer func() {
+		if recover() != http.ErrAbortHandler {
+			t.Error("the download was not broken")
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], "MEMORY_LIMIT_EXCEEDED") || !strings.Contains(lines[0], "x.sql") {
+			t.Errorf("log %q", lines)
+		}
+	}()
+	ServeDump(httptest.NewRecorder(), r, "x.sql", func(_ context.Context, w io.Writer) error {
+		_, _ = io.WriteString(w, "CREATE")
+		return errors.New("MEMORY_LIMIT_EXCEEDED")
+	})
+}
+
 func TestServeDumpStopsWhenTheBrowserLeaves(t *testing.T) {
 	stopped := make(chan error, 1)
 	srv := dumpServer(t, func(ctx context.Context, w io.Writer) error {
@@ -135,13 +163,43 @@ func upload(t *testing.T, field, content string, fields map[string]string) *http
 	return r
 }
 
+// uploadTwice is what the dashboard's restore page sent before it was fixed.
+func uploadTwice(t *testing.T, content string) *http.Request {
+	t.Helper()
+	var b bytes.Buffer
+	w := multipart.NewWriter(&b)
+	for _, field := range []string{"file", "dump"} {
+		f, err := w.CreateFormFile(field, "x.dump")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(f, content)
+	}
+	w.Close()
+	r := httptest.NewRequest("POST", "/restore", &b)
+	r.Header.Set("Content-Type", w.FormDataContentType())
+	return r
+}
+
 func TestReadDumpUpload(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	raw := httptest.NewRequest("POST", "/restore", strings.NewReader("PGDMP"))
+	// curl --data-binary @file sends this type.
+	curl := httptest.NewRequest("POST", "/restore?tab=backup", strings.NewReader("a;b%%"))
+	curl.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	f, err := ReadDumpUpload(curl, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(f); err != nil || string(got) != "a;b%%" || curl.FormValue("tab") != "backup" {
+		t.Fatalf("%q %v %v", got, err, curl.Form)
+	}
+	f.Close()
 	for name, r := range map[string]*http.Request{
-		"file part": upload(t, "file", "PGDMP", map[string]string{"instance": "mysql-a-1"}),
-		"dump part": upload(t, "dump", "PGDMP", nil),
-		"raw body":  raw,
+		"file part":  upload(t, "file", "PGDMP", map[string]string{"instance": "mysql-a-1"}),
+		"dump part":  upload(t, "dump", "PGDMP", nil),
+		"sent twice": uploadTwice(t, "PGDMP"),
+		"raw body":   raw,
 	} {
 		f, err := ReadDumpUpload(r, 5)
 		if err != nil {
@@ -150,6 +208,9 @@ func TestReadDumpUpload(t *testing.T) {
 		got, err := io.ReadAll(f)
 		if err != nil || string(got) != "PGDMP" {
 			t.Fatalf("%s: %q %v", name, got, err)
+		}
+		if fi, err := f.Stat(); err != nil || fi.Size() != 5 || f.Size != 5 {
+			t.Fatalf("%s: size %d", name, f.Size)
 		}
 		if name == "file part" && (r.FormValue("instance") != "mysql-a-1" || r.FormValue("tab") != "backup") {
 			t.Fatalf("form values lost: %v", r.Form)
@@ -200,12 +261,12 @@ func (b unreadBody) Read([]byte) (int, error) {
 }
 
 // The browser says how long the body is: a file over the limit is refused
-// before it is written to disk.
+// before it is written to disk. Dashboards sent it under both part names.
 func TestReadDumpUploadRefusesByContentLength(t *testing.T) {
 	for name, r := range map[string]*http.Request{
 		"raw body": {Method: "POST", Header: http.Header{}, ContentLength: 6},
 		"form": {Method: "POST", Header: http.Header{"Content-Type": {"multipart/form-data; boundary=x"}},
-			ContentLength: 6 + uploadFormRoom},
+			ContentLength: 2*5 + uploadFormRoom + 1},
 	} {
 		r.URL = &url.URL{Path: "/restore"}
 		r.Body = io.NopCloser(unreadBody{t})
@@ -238,5 +299,54 @@ func TestReadDumpUploadRefusesNoOrAnIncompleteFile(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
 		}
+	}
+}
+
+// fieldBody is a form of n fields of 64 KiB, without its end.
+type fieldBody struct {
+	n   int
+	cur io.Reader
+}
+
+func (b *fieldBody) Read(p []byte) (int, error) {
+	for {
+		if b.cur != nil {
+			if n, _ := b.cur.Read(p); n > 0 {
+				return n, nil
+			}
+		}
+		if b.n == 0 {
+			return 0, io.EOF
+		}
+		b.n--
+		b.cur = strings.NewReader("--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" + strings.Repeat("y", 64<<10) + "\r\n")
+	}
+}
+
+// DATA-16: only the file may be large; the other fields stay in memory.
+func TestReadDumpUploadBoundsTheOtherFields(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	body := &fieldBody{n: 1000}
+	r := httptest.NewRequest("POST", "/restore", body)
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	r.ContentLength = -1
+	if _, err := ReadDumpUpload(r, 1<<30); err == nil || !strings.Contains(err.Error(), "form") {
+		t.Fatalf("err %v", err)
+	}
+	if body.n < 900 {
+		t.Fatalf("read %d fields of 64 KiB", 1000-body.n)
+	}
+}
+
+// A full or read-only disk is not the browser's fault, and its path is not
+// the browser's business.
+func TestReadDumpUploadStorageError(t *testing.T) {
+	dir := t.TempDir() + "/gone"
+	t.Setenv("TMPDIR", dir)
+	_, err := ReadDumpUpload(httptest.NewRequest("POST", "/restore", strings.NewReader("PGDMP")), 5)
+	w := httptest.NewRecorder()
+	WriteUploadError(w, err)
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), dir) || !strings.Contains(w.Body.String(), "no such file") {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }

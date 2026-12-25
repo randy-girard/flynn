@@ -571,11 +571,14 @@ compiled-in list.
   these claims, so a plugin that enforces them works with any dashboard
   version and a new dashboard works with older plugins; the order of
   dashboard and plugin updates does not matter.
-  A dump download uses `pluginui.ServeDump`, which streams it and breaks the
-  connection when the dump fails halfway; a dump upload uses
-  `pluginui.ReadDumpUpload` with `pluginui.MaxDumpUpload` (512 MiB), which reads
-  the whole file to disk before the restore starts and answers a larger one
-  with 413.
+  `pluginui.ServeDump` streams a dump download. When the dump fails halfway it
+  logs the reason and breaks the connection, so the browser does not keep a
+  short file. `pluginui.ReadDumpUpload` with `pluginui.MaxDumpUpload` (512 MiB)
+  reads a whole upload to a file in `/tmp` before the restore starts, and
+  answers a larger one with 413. `/tmp` in a job is memory and counts against
+  its limit, so give the API process a volume there:
+  `"volumes": [{"path": "/tmp", "delete_on_stop": true}]`. The postgres,
+  mongodb and clickhouse plugins use these helpers.
 - `surfaces` is one or more of `app.resources` (Resources tab card),
   `app.deploy` (Deploy tab mount), `cluster.settings`, or `cluster.nav`.
   GitHub-style integrations use deploy/settings, not a Resources card.
