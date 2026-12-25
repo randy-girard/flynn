@@ -6,12 +6,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 )
 
 type fakeSuite struct {
-	Status string `json:"status"`
-	Runs   int    `json:"latest_check_runs_count"`
+	Status     string
+	Runs       int
+	App        string
+	Conclusion string
+}
+
+func (s fakeSuite) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]interface{}{
+		"status": s.Status, "conclusion": s.Conclusion, "latest_check_runs_count": s.Runs, "app": map[string]string{"slug": s.App},
+	})
 }
 
 // checksAPI is GitHub for one commit without legacy statuses. It pages lists
@@ -86,18 +95,27 @@ func TestChecksForSHAActionsOnlyRepoPasses(t *testing.T) {
 		suites []fakeSuite
 		want   CheckState
 	}{
-		{"done", []CheckRun{passed, passed}, []fakeSuite{{"completed", 2}}, CheckPassed},
+		{"done", []CheckRun{passed, passed}, []fakeSuite{{Status: "completed", Runs: 2}}, CheckPassed},
 		// A job with needs: has no check run until the jobs before it finish.
 		// The suite of its workflow is still in progress then.
-		{"between two jobs", []CheckRun{passed}, []fakeSuite{{"in_progress", 1}}, CheckPending},
-		{"second workflow", []CheckRun{passed}, []fakeSuite{{"completed", 1}, {"queued", 1}}, CheckPending},
+		{"between two jobs", []CheckRun{passed}, []fakeSuite{{Status: "in_progress", Runs: 1}}, CheckPending},
+		{"second workflow", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1}, {Status: "queued", Runs: 1}}, CheckPending},
 		// GitHub opens an empty suite for every app that can write checks.
 		// An app that never reports leaves it queued.
-		{"empty suite of another app", []CheckRun{passed}, []fakeSuite{{"completed", 1}, {"queued", 0}}, CheckPassed},
-		{"failed in an open suite", []CheckRun{failed}, []fakeSuite{{"in_progress", 1}}, CheckFailed},
-		{"nothing yet", nil, []fakeSuite{{"queued", 0}}, CheckPending},
-		{"failure on page two", many(failed), []fakeSuite{{"completed", 101}}, CheckFailed},
-		{"101 passed", many(passed), []fakeSuite{{"completed", 101}}, CheckPassed},
+		{"empty suite of another app", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1}, {Status: "queued", Runs: 0}}, CheckPassed},
+		// Actions opens a suite only for a workflow that runs, so its empty suite
+		// is one whose first job has not started.
+		{"workflow without a job yet", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "github-actions"}, {Status: "queued", App: "github-actions"}}, CheckPending},
+		// A workflow file that is not valid never gets a run.
+		{"workflow that cannot start", []CheckRun{passed}, []fakeSuite{{Status: "completed", Runs: 1, App: "ci"}, {Status: "completed", App: "github-actions", Conclusion: "startup_failure"}}, CheckFailed},
+		{"workflow that cannot start, old name", []CheckRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "failure"}}, CheckFailed},
+		{"failed before an open one", []CheckRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "failure"}, {Status: "queued", App: "github-actions"}}, CheckFailed},
+		{"workflow that had nothing to do", []CheckRun{passed}, []fakeSuite{{Status: "completed", App: "github-actions", Conclusion: "skipped"}}, CheckPassed},
+		{"empty failed suite of another app", []CheckRun{passed}, []fakeSuite{{Status: "completed", App: "ci", Conclusion: "failure"}}, CheckPassed},
+		{"failed in an open suite", []CheckRun{failed}, []fakeSuite{{Status: "in_progress", Runs: 1}}, CheckFailed},
+		{"nothing yet", nil, []fakeSuite{{Status: "queued", Runs: 0}}, CheckPending},
+		{"failure on page two", many(failed), []fakeSuite{{Status: "completed", Runs: 101}}, CheckFailed},
+		{"101 passed", many(passed), []fakeSuite{{Status: "completed", Runs: 101}}, CheckPassed},
 	} {
 		got, err := checksAPI(t, tc.runs, tc.suites).ChecksForSHA(7, "acme", "app", "abc")
 		if err != nil || got != tc.want {
@@ -114,6 +132,23 @@ func TestListReposFollowsPagination(t *testing.T) {
 	}
 	insts, err := c.ListInstallations()
 	if err != nil || len(insts) != 130 || insts[129].ID != 130 {
+		t.Errorf("%d installations, %v", len(insts), err)
+	}
+}
+
+// The host of a URL has no case, and api_url is typed by hand.
+func TestPaginationIgnoresTheCaseOfTheHost(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") != "2" {
+			w.Header().Set("Link", "<"+strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)+`/app/installations?page=2>; rel="next"`)
+		}
+		_, _ = w.Write([]byte(`[{"id":1}]`))
+	}))
+	defer srv.Close()
+	base := strings.Replace(srv.URL, "127.0.0.1", "LocalHost", 1)
+	c := NewClient(base, 1, func() (string, error) { return "jwt", nil }, srv.Client())
+	if insts, err := c.ListInstallations(); err != nil || len(insts) != 2 {
 		t.Errorf("%d installations, %v", len(insts), err)
 	}
 }

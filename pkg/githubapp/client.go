@@ -72,6 +72,18 @@ func (c *Client) do(method, path, token, accept string, body io.Reader) ([]byte,
 // maxPages bounds list: 100 pages of 100 items.
 const maxPages = 100
 
+// onAPI reports whether link is a URL below the API's. Scheme and host have no
+// case.
+func (c *Client) onAPI(link string) bool {
+	api, err := url.Parse(c.API)
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(link)
+	return err == nil && strings.EqualFold(u.Scheme, api.Scheme) && strings.EqualFold(u.Host, api.Host) &&
+		strings.HasPrefix(u.Path, strings.TrimSuffix(api.Path, "/")+"/")
+}
+
 // list GETs path and every page after it and calls add with each body.
 func (c *Client) list(path, token, what string, add func(raw []byte) error) error {
 	for n := 0; path != ""; n++ {
@@ -90,7 +102,7 @@ func (c *Client) list(path, token, what string, add func(raw []byte) error) erro
 		}
 		path = nextPage(header.Get("Link"))
 		// The token goes along, so never follow a link to another host.
-		if path != "" && !strings.HasPrefix(path, c.API+"/") {
+		if path != "" && !c.onAPI(path) {
 			return fmt.Errorf("%s: the next page is not on %s", what, c.API)
 		}
 	}
@@ -173,6 +185,13 @@ func (c *Client) InstallationToken(installationID int64) (*Token, error) {
 	return c.installationToken(installationID, "{}")
 }
 
+// tokenError is a refused request for an installation token.
+type tokenError struct{ code int }
+
+func (e *tokenError) Error() string {
+	return fmt.Sprintf("GitHub installation token: HTTP %d", e.code)
+}
+
 func (c *Client) installationToken(installationID int64, body string) (*Token, error) {
 	if installationID <= 0 {
 		return nil, fmt.Errorf("GitHub installation id is required")
@@ -187,7 +206,7 @@ func (c *Client) installationToken(installationID int64, body string) (*Token, e
 		return nil, err
 	}
 	if code != http.StatusCreated && code != http.StatusOK {
-		return nil, fmt.Errorf("GitHub installation token: HTTP %d", code)
+		return nil, &tokenError{code}
 	}
 	var out struct {
 		Token     string    `json:"token"`
@@ -294,40 +313,52 @@ func (c *Client) ChecksForSHA(installationID int64, owner, repo, sha string) (Ch
 	}
 	// Every run so far passed, but the next job of a workflow gets its run only
 	// when the jobs it needs are done. The workflow's suite is open until then.
-	open, err := c.hasOpenSuite(tok.Token, owner, repo, sha)
-	if err != nil {
-		return "", err
-	}
-	if open {
-		return CheckPending, nil
-	}
-	return CheckPassed, nil
+	return c.suitesState(tok.Token, owner, repo, sha)
 }
 
-// hasOpenSuite reports whether a check suite that has runs is not completed.
-// GitHub also creates a suite for every app that may write checks. It has no
-// runs and stays queued when the app does not use it, so it does not count.
-func (c *Client) hasOpenSuite(token, owner, repo, sha string) (bool, error) {
+// actionsApp is the app of the check suites of GitHub Actions.
+const actionsApp = "github-actions"
+
+// suitesState judges the check suites of a commit whose runs have all passed.
+//
+// GitHub creates a suite for every app that may write checks. It has no runs
+// and stays queued when the app does not use it, so such a suite says nothing.
+// Actions is different: it has a suite only for a workflow that was started.
+// Without a run that workflow has yet to begin, or it could not.
+func (c *Client) suitesState(token, owner, repo, sha string) (CheckState, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-suites?per_page=100", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
-	open := false
+	state := CheckPassed
 	err := c.list(path, token, fmt.Sprintf("GitHub check-suites %s/%s@%s", owner, repo, sha), func(raw []byte) error {
 		var out struct {
 			CheckSuites []struct {
-				Status string `json:"status"`
-				Runs   int    `json:"latest_check_runs_count"`
+				Status     string `json:"status"`
+				Conclusion string `json:"conclusion"`
+				Runs       int    `json:"latest_check_runs_count"`
+				App        struct {
+					Slug string `json:"slug"`
+				} `json:"app"`
 			} `json:"check_suites"`
 		}
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return err
 		}
 		for _, suite := range out.CheckSuites {
-			if suite.Runs > 0 && suite.Status != "completed" {
-				open = true
+			switch {
+			case suite.Runs == 0 && suite.App.Slug != actionsApp:
+			case suite.Status != "completed":
+				if state == CheckPassed {
+					state = CheckPending
+				}
+			case suite.Runs == 0 && failedConclusion(suite.Conclusion):
+				state = CheckFailed
 			}
 		}
 		return nil
 	})
-	return open, err
+	if err != nil {
+		return "", err
+	}
+	return state, nil
 }
 
 func (c *Client) listCheckRuns(token, owner, repo, sha string) ([]CheckRun, error) {

@@ -22,6 +22,15 @@ type CommitStatus struct {
 	State string
 }
 
+// failedConclusion reports whether a completed run or suite did not succeed.
+func failedConclusion(conclusion string) bool {
+	switch strings.ToLower(conclusion) {
+	case "failure", "cancelled", "timed_out", "action_required", "stale", "startup_failure":
+		return true
+	}
+	return false
+}
+
 // EvaluateChecks implements Heroku-style "wait for CI":
 // pending while any check/status is in progress; failed if any failed;
 // passed when everything completed successfully. Zero checks with a completed
@@ -46,11 +55,8 @@ func EvaluateChecks(runs []CheckRun, statuses []CommitStatus, combinedState stri
 		if st == "queued" || st == "in_progress" || st == "waiting" || st == "pending" {
 			return CheckPending
 		}
-		if st == "completed" {
-			switch conc {
-			case "failure", "cancelled", "timed_out", "action_required", "stale", "startup_failure":
-				return CheckFailed
-			}
+		if st == "completed" && failedConclusion(conc) {
+			return CheckFailed
 		}
 	}
 	// GitHub also reports "pending" for a commit that has no statuses at all,
