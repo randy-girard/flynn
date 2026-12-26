@@ -946,16 +946,16 @@ func (in *Installer) restorePreviousRelease(app *ct.App, dep *pluginDeploy) {
 		return
 	}
 	in.logf("restoring previous %s release %s after failed readiness", app.Name, dep.prev.ID)
-	in.scaleRelease(app, dep, dep.prev.ID, dep.prevForm.Processes)
+	in.scaleRelease(app, dep, dep.prev.ID, dep.prevForm.Processes, true)
 	if err := in.Client.SetAppRelease(app.ID, dep.prev.ID); err != nil {
 		in.logf("could not set %s back to release %s: %v", app.Name, dep.prev.ID, err)
 	}
 	// The controller refuses a scale that names a process type which the
 	// release does not have.
-	in.scaleRelease(app, dep, dep.newID, previousReleaseScaleDown(&ct.Release{Processes: dep.newProcesses}, nil))
+	in.scaleRelease(app, dep, dep.newID, previousReleaseScaleDown(&ct.Release{Processes: dep.newProcesses}, nil), true)
 }
 
-func (in *Installer) scaleRelease(app *ct.App, dep *pluginDeploy, release string, procs map[string]int) {
+func (in *Installer) scaleRelease(app *ct.App, dep *pluginDeploy, release string, procs map[string]int, noWait bool) {
 	if release == "" || len(procs) == 0 {
 		return
 	}
@@ -963,7 +963,7 @@ func (in *Installer) scaleRelease(app *ct.App, dep *pluginDeploy, release string
 	if err := in.Client.ScaleAppRelease(app.ID, release, ct.ScaleOptions{
 		Processes: procs,
 		Timeout:   &timeout,
-		NoWait:    true,
+		NoWait:    noWait,
 	}); err != nil {
 		in.logf("could not scale %s release %s to %v: %v", app.Name, release, procs, err)
 	}
@@ -976,7 +976,12 @@ func (in *Installer) retirePreviousRelease(app *ct.App, dep *pluginDeploy) {
 		return
 	}
 	in.logf("retiring previous %s release %s after new jobs are ready", app.Name, dep.prev.ID)
-	in.scaleRelease(app, dep, dep.prev.ID, previousReleaseScaleDown(dep.prev, dep.prevForm))
+	in.scaleRelease(app, dep, dep.prev.ID, previousReleaseScaleDown(dep.prev, dep.prevForm), true)
+	in.retireInterrupted(app, dep, true)
+}
+
+// retireInterrupted stops the releases that interrupted updates left running.
+func (in *Installer) retireInterrupted(app *ct.App, dep *pluginDeploy, noWait bool) {
 	formations, err := in.Client.FormationList(app.ID)
 	if err != nil {
 		in.logf("could not look for other running releases of %s: %v", app.Name, err)
@@ -986,7 +991,7 @@ func (in *Installer) retirePreviousRelease(app *ct.App, dep *pluginDeploy) {
 			continue
 		}
 		in.logf("retiring %s release %s of an interrupted update", app.Name, f.ReleaseID)
-		in.scaleRelease(app, dep, f.ReleaseID, previousReleaseScaleDown(nil, f))
+		in.scaleRelease(app, dep, f.ReleaseID, previousReleaseScaleDown(nil, f), noWait)
 	}
 }
 
@@ -1049,6 +1054,7 @@ func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact,
 					return dep, fmt.Errorf("scale down previous %s release: %w", app.Name, err)
 				}
 			}
+			in.retireInterrupted(app, dep, false)
 		} else {
 			dep.retireAfterReady = true
 			in.logf("keeping previous %s release %s up until the new jobs pass readiness", app.Name, prev.ID)

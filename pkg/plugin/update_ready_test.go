@@ -256,6 +256,21 @@ func TestUpdateAfterAnInterruptedOne(t *testing.T) {
 	}
 }
 
+// A single job has to stop before the new one can be placed. So has the job of
+// an interrupted update.
+func TestSingletonUpdateAfterAnInterruptedOne(t *testing.T) {
+	in, fc, m, root, addNew := newRoll(t)
+	addNew(answer(http.StatusOK))
+	fc.formations["rel-2"], fc.types["rel-2"] = map[string]int{"web": 1}, "web"
+	err := in.deploy(root, m, &Resolved{Input: "demo", Ref: "v2"}, InstallOptions{Update: true}, &ct.Artifact{ID: "art-1"}, map[string]string{"SINGLETON": "true"})
+	if err != nil || fc.running() != "rel-new* rel-new" {
+		t.Fatalf("err %v, running %s", err, fc.running())
+	}
+	if got := strings.Join(fc.steps, ", "); !strings.HasPrefix(got, "stop rel-old, stop rel-2, start rel-new") {
+		t.Fatalf("steps %s", got)
+	}
+}
+
 func TestUpdateStopsNothingWhenTheOldFormationIsUnknown(t *testing.T) {
 	in, fc, m, root, addNew := newRoll(t)
 	fc.fail["formation"] = errors.New("controller is down")

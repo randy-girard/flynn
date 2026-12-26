@@ -54,6 +54,7 @@ func (f *metaFakeClient) GetAppRelease(string) (*ct.Release, error) {
 	return f.prevRel, nil
 }
 
+func (f *metaFakeClient) FormationList(string) ([]*ct.Formation, error) { return nil, nil }
 func (f *metaFakeClient) GetFormation(string, string) (*ct.Formation, error) {
 	return f.prevForm, nil
 }
