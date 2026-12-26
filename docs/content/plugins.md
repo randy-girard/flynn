@@ -885,7 +885,21 @@ framing).
     under its old name does its work; without `Serving` it deletes nothing.
     When no app has the old name, it goes only when no resource names it any
     more. `Of` lists those of one instance, to delete them with the resource.
-    Postgres uses both.
+    Postgres, MySQL and Redis use both.
+  - Resources of one instance (`AddOns`): after a promote the resource of the
+    old primary is on the promoted instance, which has a resource of its own.
+    A DELETE of either one takes the instance only when `Destroy.Last` says that
+    no other resource names it; also give it the service name that the instance
+    took over in a failover. `Destroy.Instance` is the app that the resource is on
+    now, which need not be the one of its external ID. When the instance stays,
+    save `Destroy.Note` as its app's metadata: the controller drops a resource
+    only after the plugin's answer. `Destroy.Named` tells a follower that is a
+    resource from one that only belongs to its primary.
+  - Instances and what they replaced (`Places`): `Replaced` lists the retired
+    primaries whose place an instance has, the oldest first. Delete them in that
+    order and before the instance: the controller does not delete an app that
+    another release still names. `Successor` is the instance that has the place of
+    an old one now, also when its promote stopped before it moved the resource.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
     Detach frees them. `flynn env:set`/`env:unset` and every datastore
