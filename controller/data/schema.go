@@ -1760,6 +1760,15 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`ALTER TABLE tenant_backup_status DROP CONSTRAINT tenant_backup_status_state_check`,
 		`ALTER TABLE tenant_backup_status ADD CONSTRAINT tenant_backup_status_state_check CHECK (attempt_state IN ('', 'running', 'succeeded', 'failed'))`,
 	)
+
+	// A plugin that was uninstalled can be installed again with the name and the
+	// URL of its deleted provider (NEW-191).
+	migrations.Add(111,
+		`ALTER TABLE providers DROP CONSTRAINT providers_name_key, DROP CONSTRAINT providers_url_key`,
+		`CREATE UNIQUE INDEX providers_name_key ON providers (name) WHERE deleted_at IS NULL`,
+		`CREATE UNIQUE INDEX providers_url_key ON providers (url) WHERE deleted_at IS NULL`,
+		`INSERT INTO event_types (name) VALUES ('provider_deletion')`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

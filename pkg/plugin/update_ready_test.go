@@ -28,6 +28,12 @@ type rollFakeClient struct {
 	types      map[string]string // process types of a release
 	created    int
 	fail       map[string]error // by call
+	provider   ct.Provider
+}
+
+func (f *rollFakeClient) UpdateProvider(p *ct.Provider) error {
+	f.provider = *p
+	return nil
 }
 
 func (f *rollFakeClient) step(s string) {
@@ -89,7 +95,8 @@ func (f *rollFakeClient) ScaleAppRelease(_, release string, opts ct.ScaleOptions
 }
 
 func (f *rollFakeClient) ProviderList() ([]*ct.Provider, error) {
-	return []*ct.Provider{{Name: "demo"}}, f.fail["providers"]
+	p := f.provider
+	return []*ct.Provider{&p}, f.fail["providers"]
 }
 
 func (f *rollFakeClient) SetAppRelease(_, release string) error {
@@ -126,6 +133,7 @@ func newRoll(t *testing.T) (in *Installer, fc *rollFakeClient, m *Manifest, root
 		formations:     map[string]map[string]int{"rel-old": {"web": 2}},
 		types:          map[string]string{"rel-old": "web"},
 		fail:           map[string]error{},
+		provider:       ct.Provider{ID: "p1", Name: "demo", URL: "http://demo-plugin.discoverd/v0"},
 	}
 	in.Client = fc
 	old := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { fc.step("old " + r.Method + " " + r.URL.Path) }))
@@ -190,8 +198,8 @@ func TestUpdateWithoutANewJobKeepsTheOldRelease(t *testing.T) {
 			if got, want := strings.Join(fc.steps, ", "), "start rel-new, start rel-old, set rel-old, stop rel-new"; got != want {
 				t.Fatalf("steps %s, want %s", got, want)
 			}
-			if fc.meta[MetaPluginRef] != "v1" {
-				t.Fatalf("ref %s", fc.meta[MetaPluginRef])
+			if fc.meta[MetaPluginRef] != "v1" || fc.provider.URL != "http://demo-plugin.discoverd/v0" {
+				t.Fatalf("ref %s, provider %s", fc.meta[MetaPluginRef], fc.provider.URL)
 			}
 		})
 	}
@@ -212,8 +220,8 @@ func TestFailedUpdateGoesBack(t *testing.T) {
 			in, fc, m, root, addNew := newRoll(t)
 			addNew(answer(http.StatusOK))
 			fc.fail[call] = errors.New("controller is down")
-			if err := fc.update(in, root, m); err == nil || fc.running() != "rel-old* rel-old" {
-				t.Fatalf("err %v, running %s", err, fc.running())
+			if err := fc.update(in, root, m); err == nil || fc.running() != "rel-old* rel-old" || fc.provider.URL != "http://demo-plugin.discoverd/v0" {
+				t.Fatalf("err %v, running %s, provider %s", err, fc.running(), fc.provider.URL)
 			}
 		})
 	}

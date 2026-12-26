@@ -38,6 +38,7 @@ type Client interface {
 	DeleteApp(appID string) (*ct.AppDeletion, error)
 	CreateProvider(provider *ct.Provider) error
 	UpdateProvider(provider *ct.Provider) error
+	DeleteProvider(providerID string) error
 	GetProvider(providerID string) (*ct.Provider, error)
 	ProvisionResource(req *ct.ResourceReq) (*ct.Resource, error)
 	GetResource(providerID, resourceID string) (*ct.Resource, error)

@@ -28,6 +28,26 @@ type uninstallStub struct {
 	appResErr    error
 	releases     map[string]*ct.Release
 	getApp       func(id string) (*ct.App, error)
+	providers    []*ct.Provider
+	delProvErr   error
+	delProviders []string
+}
+
+func (s *uninstallStub) GetProvider(id string) (*ct.Provider, error) {
+	for _, p := range s.providers {
+		if p.ID == id || p.Name == id {
+			return p, nil
+		}
+	}
+	return nil, ct.ErrNotFound
+}
+
+func (s *uninstallStub) DeleteProvider(id string) error {
+	if len(s.deleted) == 0 {
+		return fmt.Errorf("the plugin still runs")
+	}
+	s.delProviders = append(s.delProviders, id)
+	return s.delProvErr
 }
 
 func (s *uninstallStub) AppList() ([]*ct.App, error) {
@@ -273,6 +293,83 @@ func TestUninstallAllowsProviderResourcesOnPluginApp(t *testing.T) {
 	}
 	if len(stub.deleted) != 1 {
 		t.Fatalf("deleted=%v", stub.deleted)
+	}
+}
+
+func noHosts() ([]WebhookHost, error) { return nil, nil }
+
+// NEW-191: the provider goes with its plugin, unless something else needs it. An
+// uninstall never fails because of it.
+func TestUninstallDeletesTheProvider(t *testing.T) {
+	const own = "http://frobdb-plugin.discoverd/clusters"
+	other := func(name, kind, provider string) *ct.App {
+		app := uninstallPluginApp(name)
+		app.Meta["flynn-system-app"] = "true"
+		app.Meta[MetaPluginKind] = kind
+		app.Meta[MetaPluginRecord] = `{"provider": "` + provider + `"}`
+		return app
+	}
+	for what, tc := range map[string]struct {
+		url    string
+		others []*ct.App
+		kind   string
+		err    error
+		asked  bool
+		log    string
+	}{
+		"its own":                        {own, []*ct.App{other("demo", KindResourceProvider, "demo")}, KindResourceProvider, nil, true, "deleted the provider frobdb"},
+		"an app of a tenant":             {"http://frobdb.discoverd/clusters", []*ct.App{{ID: "t", Name: "frobdb", Meta: map[string]string{MetaPluginRecord: `{"provider": "frobdb"}`}}}, KindResourceProvider, nil, true, "deleted"},
+		"resources left":                 {own, nil, KindResourceProvider, fmt.Errorf("provider frobdb still has 2 resource(s)"), true, "still has 2 resource(s)"},
+		"a controller without this API":  {own, nil, KindResourceProvider, ct.ErrNotFound, true, "stays"},
+		"another plugin has it":          {own, []*ct.App{other("frobdb-ha", KindResourceProvider, "frobdb")}, KindResourceProvider, nil, false, "frobdb-ha"},
+		"it leads to an older appliance": {"http://frobdb-api.discoverd/clusters", []*ct.App{{ID: "x", Name: "frobdb", Meta: map[string]string{"flynn-system-app": "true"}}}, KindResourceProvider, nil, false, "stays"},
+		"there is none":                  {"", nil, KindResourceProvider, nil, false, ""},
+		"no provider plugin":             {own, nil, KindApp, nil, false, ""},
+	} {
+		t.Run(what, func(t *testing.T) {
+			app := uninstallPluginApp("frobdb-plugin")
+			app.ID, app.Name = "own-id", "frobdb-plugin"
+			app.Meta[MetaPluginSource] = t.TempDir() // no hook
+			app.Meta[MetaPluginKind] = tc.kind
+			raw, _ := json.Marshal(Installed{Name: "frobdb", Kind: tc.kind, Provider: "frobdb"})
+			app.Meta[MetaPluginRecord] = string(raw)
+			stub := &uninstallStub{apps: append([]*ct.App{app}, tc.others...), delProvErr: tc.err}
+			if tc.url != "" {
+				stub.providers = []*ct.Provider{{ID: "p1", Name: "frobdb", URL: tc.url}}
+			}
+			var log strings.Builder
+			if err := (&Installer{Stdout: &log, UninstallClient: stub, Hosts: noHosts}).Uninstall(UninstallOptions{Name: "frobdb-plugin", Force: true}); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(stub.delProviders, ","); got != map[bool]string{true: "p1"}[tc.asked] {
+				t.Errorf("deleted providers %q", got)
+			}
+			if !strings.Contains(log.String(), tc.log) || tc.log == "" && strings.Contains(log.String(), "the provider") {
+				t.Errorf("log %q, want %q", log.String(), tc.log)
+			}
+			if len(stub.deleted) != 1 || !strings.Contains(log.String(), "uninstalled") {
+				t.Errorf("deleted %v, log %q", stub.deleted, log.String())
+			}
+		})
+	}
+}
+
+func TestUninstallKeepsTheProviderWhenTheAppsAreUnknown(t *testing.T) {
+	app := uninstallPluginApp("frobdb-plugin")
+	app.Meta[MetaPluginSource] = t.TempDir()
+	app.Meta[MetaPluginKind] = KindResourceProvider
+	app.Meta[MetaPluginRecord] = `{"name": "frobdb", "kind": "resource-provider", "provider": "frobdb"}`
+	stub := &uninstallStub{apps: []*ct.App{app}, providers: []*ct.Provider{{ID: "p1", Name: "frobdb", URL: "http://frobdb.discoverd"}}}
+	stub.getApp = func(string) (*ct.App, error) {
+		stub.listErr = fmt.Errorf("controller down") // after the delete
+		return nil, ct.ErrNotFound
+	}
+	var log strings.Builder
+	if err := (&Installer{Stdout: &log, UninstallClient: stub, Hosts: noHosts}).Uninstall(UninstallOptions{Name: "frobdb"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.delProviders) != 0 || !strings.Contains(log.String(), "stays: controller down") {
+		t.Fatalf("deleted %v, a provider that another app may use: %s", stub.delProviders, log.String())
 	}
 }
 

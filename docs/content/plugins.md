@@ -347,9 +347,12 @@ ignored:
 ```
 
 The controller stores it on the provider. Install creates the provider with
-the flag, and every later install or update sets the stored flag to the
-manifest's value (`PUT /providers/:id`, cluster key only), so turning it on
-or off in a new plugin release takes effect on update. In `hosted` tenancy
+the flag, and every later install or update sets the stored flag and the stored
+URL to the manifest's values (`PUT /providers/:id`, cluster key only), so a change
+in a new plugin release takes effect on update. If the update fails and the old
+release runs again, the old URL comes back. The stored URL stays, with a warning,
+when it leads to another system app or to the platform database, and when the
+controller is older than this rule. In `hosted` tenancy
 mode, a non-operator can provision only providers with `tenant_safe` true,
 and `GET /plugin-catalog` leaves the others out of that user's catalog.
 `self_hosted` ignores the flag. Leave it false until the provider has
@@ -438,8 +441,11 @@ never provisions a replacement database over an existing `DATABASE_URL`.
 Resource-provider plugins refuse unless `--force` when any provider
 resource is attached to another app or attached to no app at all (only
 resources attached solely to the plugin app are ignored), and when the
-resource list cannot be read. The controller has no delete-provider
-API, so the provider row may remain. A declared uninstall hook that is
+resource list cannot be read. When the app is gone, uninstall deletes the
+provider (`DELETE /providers/:id`, cluster key only). The provider stays, and the
+output says why, while one of its resources exists (`--force`), when another plugin
+has the same provider or its URL leads to another system app, and with an older
+controller. The uninstall does not fail because of it. A declared uninstall hook that is
 missing fails; if the original source cannot be resolved, uninstall logs a
 warning and continues.
 

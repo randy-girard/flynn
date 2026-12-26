@@ -99,7 +99,12 @@ var preparedStatements = map[string]string{
 	"provider_select_by_name":                  providerSelectByNameQuery,
 	"provider_select_by_name_or_id":            providerSelectByNameOrIDQuery,
 	"provider_insert":                          providerInsertQuery,
-	"provider_update_tenant_safe":              providerUpdateTenantSafeQuery,
+	"provider_select_by_name_for_update":       providerSelectByNameQuery + " FOR UPDATE",
+	"provider_select_by_name_or_id_for_update": providerSelectByNameOrIDQuery + " FOR UPDATE",
+	"provider_hold":                            providerHoldQuery,
+	"provider_update":                          providerUpdateQuery,
+	"provider_count_resources":                 providerCountResourcesQuery,
+	"provider_delete":                          providerDeleteQuery,
 	"resource_list":                            resourceListQuery,
 	"resource_list_by_provider":                resourceListByProviderQuery,
 	"resource_list_by_owners":                  resourceListByOwnersQuery,
@@ -955,10 +960,18 @@ FROM providers WHERE deleted_at IS NULL AND (provider_id = $1 OR name = $2) LIMI
 	providerInsertQuery = `
 INSERT INTO providers (name, url, tenant_safe) VALUES ($1, $2, $3)
 RETURNING provider_id, created_at, updated_at`
-	providerUpdateTenantSafeQuery = `
-UPDATE providers SET tenant_safe = $2, updated_at = now()
+	providerUpdateQuery = `
+UPDATE providers SET tenant_safe = COALESCE($2, tenant_safe), url = COALESCE($3, url), updated_at = now()
 WHERE provider_id = $1 AND deleted_at IS NULL
 RETURNING provider_id, name, url, tenant_safe, created_at, updated_at`
+	providerHoldQuery = `
+SELECT name FROM providers WHERE provider_id = $1 AND deleted_at IS NULL FOR KEY SHARE`
+	providerCountResourcesQuery = `
+SELECT count(*)::int FROM resources r
+WHERE r.provider_id = $1 AND (r.deleted_at IS NULL OR EXISTS (
+  SELECT 1 FROM app_resources a WHERE a.resource_id = r.resource_id AND a.deleted_at IS NULL))`
+	providerDeleteQuery = `
+UPDATE providers SET deleted_at = now(), updated_at = now() WHERE provider_id = $1`
 	resourceListQuery = `
 SELECT resource_id, provider_id, external_id, env,
   ARRAY(

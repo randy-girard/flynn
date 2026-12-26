@@ -275,8 +275,9 @@ func (c *Client) CreateProvider(provider *ct.Provider) error {
 	return c.Post("/providers", provider, provider)
 }
 
-// UpdateProvider sets tenant_safe on the provider named by provider.ID, or
-// provider.Name when ID is empty. Other fields are not changed.
+// UpdateProvider sets tenant_safe, and the URL if it is not empty, on the provider
+// named by provider.ID, or provider.Name when ID is empty. It fills provider with
+// the result: an older controller does not change the URL.
 func (c *Client) UpdateProvider(provider *ct.Provider) error {
 	id := provider.ID
 	if id == "" {
@@ -286,9 +287,16 @@ func (c *Client) UpdateProvider(provider *ct.Provider) error {
 		return errors.New("controller: provider id or name required")
 	}
 	body := struct {
-		TenantSafe bool `json:"tenant_safe"`
-	}{provider.TenantSafe}
+		TenantSafe bool   `json:"tenant_safe"`
+		URL        string `json:"url,omitempty"`
+	}{provider.TenantSafe, provider.URL}
 	return c.Put(fmt.Sprintf("/providers/%s", id), body, provider)
+}
+
+// DeleteProvider deletes the provider with this id or name. The controller
+// refuses it while a resource of the provider exists.
+func (c *Client) DeleteProvider(providerID string) error {
+	return c.Delete(fmt.Sprintf("/providers/%s", providerID), nil)
 }
 
 // GetProvider returns the provider identified by providerID.

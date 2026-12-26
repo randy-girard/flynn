@@ -753,8 +753,8 @@ func (s *S) TestUpdateProviderTenantSafe(c *C) {
 	provider := s.createTestProvider(c, &ct.Provider{URL: "https://update-tenant-safe.example.com", Name: "update-tenant-safe"})
 	c.Assert(provider.TenantSafe, Equals, false)
 
-	// Only tenant_safe changes. Name and URL in the body are ignored.
-	c.Assert(s.c.UpdateProvider(&ct.Provider{ID: provider.ID, Name: "renamed", URL: "https://other.example.com", TenantSafe: true}), IsNil)
+	// Only tenant_safe changes. The name in the body is ignored.
+	c.Assert(s.c.UpdateProvider(&ct.Provider{ID: provider.ID, Name: "renamed", TenantSafe: true}), IsNil)
 	got, err := s.c.GetProvider(provider.ID)
 	c.Assert(err, IsNil)
 	c.Assert(got.TenantSafe, Equals, true)

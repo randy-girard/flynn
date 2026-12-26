@@ -518,6 +518,10 @@ type providerStub struct {
 	createErr error
 	updated   []*ct.Provider
 	updateErr error
+	apps      []*ct.App
+	appErr    error
+	// oldController does not change the URL.
+	oldController bool
 }
 
 func (s *providerStub) ProviderList() ([]*ct.Provider, error) {
@@ -530,8 +534,91 @@ func (s *providerStub) CreateProvider(p *ct.Provider) error {
 }
 
 func (s *providerStub) UpdateProvider(p *ct.Provider) error {
-	s.updated = append(s.updated, p)
+	sent := *p
+	s.updated = append(s.updated, &sent)
+	if s.oldController {
+		for _, stored := range s.list {
+			if stored.ID == p.ID {
+				p.URL = stored.URL
+			}
+		}
+	}
 	return s.updateErr
+}
+
+func (s *providerStub) AppList() ([]*ct.App, error) { return s.apps, s.appErr }
+
+func ensureProvider(client providerClient, name, url string, tenantSafe bool) error {
+	_, err := (&Installer{}).ensureProvider(client, "own", &Provider{Name: name, URL: url, TenantSafe: tenantSafe})
+	return err
+}
+
+// NEW-191: a plugin that is installed or updated can have another URL than the
+// one before. A row that leads to another app of the system is not its own.
+func TestEnsureProviderUpdatesTheURL(t *testing.T) {
+	const next = "http://frobdb-plugin.discoverd/v2"
+	system := func(id, name string) *ct.App {
+		return &ct.App{ID: id, Name: name, Meta: map[string]string{"flynn-system-app": "true"}}
+	}
+	for what, tc := range map[string]struct {
+		url    string // of the row
+		apps   []*ct.App
+		appErr error
+		old    bool   // controller
+		want   string // the URL that is sent
+		log    string
+		fails  bool
+	}{
+		"another path":                 {"http://frobdb-plugin.discoverd/v1", []*ct.App{system("own", "frobdb-plugin")}, nil, false, next, "http://frobdb-plugin.discoverd/v1", false},
+		"an app that is gone":          {"http://frob-plugin.discoverd/v1", []*ct.App{system("own", "frobdb-plugin")}, nil, false, next, "", false},
+		"the name of a tenant's app":   {"http://frob-plugin.discoverd/v1", []*ct.App{{ID: "t", Name: "frob-plugin"}, {ID: "u", Name: "frob"}}, nil, false, next, "", false},
+		"another server":               {"https://frob.example.com/", nil, nil, false, next, "", false},
+		"another plugin":               {"http://frobdb-ha-plugin.discoverd/v1", []*ct.App{system("own", "frobdb-plugin"), system("ha", "frobdb-ha-plugin")}, nil, false, "", "frobdb-ha-plugin", false},
+		"an appliance of older Flynns": {"http://frobdb-api.discoverd:80/v1", []*ct.App{system("own", "frobdb-plugin"), system("x", "frobdb")}, nil, false, "", "frobdb", false},
+		"the database of the platform": {"http://postgres-api.discoverd/databases", nil, nil, false, "", "platform", false},
+		"an older controller":          {"http://frobdb-plugin.discoverd/v1", nil, nil, true, next, "older", false},
+		"the apps cannot be listed":    {"http://frobdb-plugin.discoverd/v1", nil, fmt.Errorf("down"), false, "", "", true},
+	} {
+		t.Run(what, func(t *testing.T) {
+			for _, safe := range []bool{false, true} {
+				stub := &providerStub{list: []*ct.Provider{{ID: "p1", Name: "frobdb", URL: tc.url}}, apps: tc.apps, appErr: tc.appErr, oldController: tc.old}
+				var log strings.Builder
+				undo, err := (&Installer{Stdout: &log}).ensureProvider(stub, "own", &Provider{Name: "frobdb", URL: next, TenantSafe: safe})
+				if (err != nil) != tc.fails {
+					t.Fatal(err)
+				}
+				if tc.fails {
+					continue
+				}
+				var got []string
+				for _, p := range stub.updated {
+					got = append(got, p.ID+" "+p.URL)
+					if p.TenantSafe != safe {
+						t.Errorf("tenant_safe %v", p.TenantSafe)
+					}
+				}
+				want := tc.want
+				if want == "" && safe {
+					want = tc.url // only the flag is new
+				}
+				if want != "" {
+					want = "p1 " + want
+				}
+				if strings.Join(got, ",") != want {
+					t.Errorf("tenant_safe %v: sent %q, want %q", safe, got, want)
+				}
+				if !strings.Contains(log.String(), tc.log) {
+					t.Errorf("log %q, want %q", log.String(), tc.log)
+				}
+				// A failed update starts the old release again.
+				stub.updated = nil
+				undo()
+				if back := tc.want != "" && !tc.old; back != (len(stub.updated) == 1) || back && (stub.updated[0].URL != tc.url || stub.updated[0].TenantSafe) {
+					t.Errorf("went back with %+v", stub.updated)
+				}
+			}
+		})
+	}
 }
 
 // An existing provider row keeps the tenant_safe value it was first created

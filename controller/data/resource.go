@@ -45,6 +45,9 @@ func (rr *ResourceRepo) add(tx *postgres.DBTx, r *ct.Resource) error {
 	if r.OwnerApp != "" {
 		ownerApp = &r.OwnerApp
 	}
+	if err := holdProvider(tx, r.ProviderID); err != nil {
+		return err
+	}
 	port := envInstancePort(r.Env)
 	if err := tx.QueryRow("resource_insert", r.ID, r.ProviderID, r.ExternalID, r.Env, owner, ownerApp, port).Scan(&r.CreatedAt); err != nil {
 		return instancePortError(err, port)

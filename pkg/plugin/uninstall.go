@@ -27,6 +27,8 @@ type uninstallAPI interface {
 	DeleteApp(appID string) (*ct.AppDeletion, error)
 	ResourceList(providerID string) ([]*ct.Resource, error)
 	AppResourceList(appID string) ([]*ct.Resource, error)
+	GetProvider(providerID string) (*ct.Provider, error)
+	DeleteProvider(providerID string) error
 }
 
 // UninstallOptions is flynn-host plugin:uninstall.
@@ -103,9 +105,57 @@ func (in *Installer) Uninstall(opts UninstallOptions) error {
 		}
 		return err
 	}
+	in.deleteProvider(api, rec)
 	in.persistInventory()
 	in.logf("plugin %s uninstalled", rec.Name)
 	return nil
+}
+
+// deleteProvider deletes the provider of a plugin whose app is gone (NEW-191). It
+// stays when another app has it, and the controller keeps it while a resource of it
+// exists (--force). The plugin is uninstalled either way.
+func (in *Installer) deleteProvider(api uninstallAPI, rec Installed) {
+	if rec.Kind != KindResourceProvider {
+		return
+	}
+	stays := func(why any) { in.logf("the provider %s stays: %v", rec.provider(), why) }
+	p, err := api.GetProvider(rec.provider())
+	if errors.Is(err, controller.ErrNotFound) {
+		return
+	}
+	if err != nil {
+		stays(err)
+		return
+	}
+	apps, err := api.AppList()
+	if err != nil {
+		stays(err)
+		return
+	}
+	user := providerUser(apps, p.URL, rec.AppID)
+	for _, app := range apps {
+		if app != nil && app.Plugin() && app.ID != rec.AppID && RecordFromApp(app).provider() == p.Name {
+			user = "the app " + app.Name
+		}
+	}
+	if user != "" {
+		stays("it belongs to " + user)
+		return
+	}
+	if err := api.DeleteProvider(p.ID); err != nil {
+		stays(err)
+		return
+	}
+	in.logf("deleted the provider %s", p.Name)
+}
+
+// provider is the name of the plugin's provider, or empty.
+func (rec Installed) provider() string {
+	name := strings.TrimSpace(rec.Provider)
+	if name == "" && rec.Kind == KindResourceProvider {
+		name = rec.Name
+	}
+	return name
 }
 
 func (in *Installer) waitAppGone(api uninstallAPI, app *ct.App) error {
@@ -141,12 +191,9 @@ func (in *Installer) waitAppGone(api uninstallAPI, app *ct.App) error {
 }
 
 func (in *Installer) ensureProviderUnused(rec Installed, pluginAppID string, force bool) error {
-	provider := strings.TrimSpace(rec.Provider)
-	if provider == "" && rec.Kind != KindResourceProvider {
-		return nil
-	}
+	provider := rec.provider()
 	if provider == "" {
-		provider = rec.Name
+		return nil
 	}
 	api := in.uninstallAPI()
 	if api == nil {

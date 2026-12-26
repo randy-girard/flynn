@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/randy-girard/flynn/controller/authz"
@@ -18,23 +19,30 @@ import (
 	"golang.org/x/net/context"
 )
 
-// UpdateProvider is PUT /providers/:providers_id. It changes tenant_safe
-// only; name and URL in the body are ignored. Authz limits it to the cluster
-// key (plugin install and update).
+// UpdateProvider is PUT /providers/:providers_id. It changes tenant_safe and the
+// URL; a name in the body is ignored. Authz limits it to the cluster key (plugin
+// install and update).
 func (c *controllerAPI) UpdateProvider(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	var in struct {
-		TenantSafe *bool `json:"tenant_safe"`
+		TenantSafe *bool   `json:"tenant_safe"`
+		URL        *string `json:"url"`
 	}
 	if err := httphelper.DecodeJSON(req, &in); err != nil {
 		respondWithError(w, err)
 		return
 	}
-	if in.TenantSafe == nil {
-		respondWithError(w, ct.ValidationError{Field: "tenant_safe", Message: "must be set"})
+	if in.TenantSafe == nil && in.URL == nil {
+		respondWithError(w, ct.ValidationError{Field: "tenant_safe", Message: "or url must be set"})
 		return
 	}
+	if in.URL != nil {
+		if u, err := url.Parse(*in.URL); err != nil || u.Scheme == "" || u.Host == "" {
+			respondWithError(w, ct.ValidationError{Field: "url", Message: "must be the full URL of the provider"})
+			return
+		}
+	}
 	params, _ := ctxhelper.ParamsFromContext(ctx)
-	p, err := c.providerRepo.SetTenantSafe(params.ByName("providers_id"), *in.TenantSafe)
+	p, err := c.providerRepo.Update(params.ByName("providers_id"), in.TenantSafe, in.URL)
 	if err != nil {
 		respondWithError(w, err)
 		return

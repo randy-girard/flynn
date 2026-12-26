@@ -26,6 +26,7 @@
         "key",
         "key_deletion",
         "provider",
+        "provider_deletion",
         "release",
         "release_deletion",
         "resource",

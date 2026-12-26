@@ -527,6 +527,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	})
 	crud(rt, "providers", ct.Provider{}, api.providerRepo, crudAuthz{
 		Create: authz.ClusterOnly(),
+		Remove: authz.ClusterOnly(),
 		Get:    authz.AnyAuth(),
 		List:   authz.AnyAuth(),
 	})

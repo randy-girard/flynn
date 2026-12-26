@@ -1197,6 +1197,7 @@ const (
 	EventTypeReleaseDeletion         EventType = "release_deletion"
 	EventTypeArtifact                EventType = "artifact"
 	EventTypeProvider                EventType = "provider"
+	EventTypeProviderDeletion        EventType = "provider_deletion"
 	EventTypeResource                EventType = "resource"
 	EventTypeResourceDeletion        EventType = "resource_deletion"
 	EventTypeResourceAppDeletion     EventType = "resource_app_deletion"
