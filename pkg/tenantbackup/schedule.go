@@ -3,6 +3,7 @@ package tenantbackup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -416,18 +417,31 @@ const sweepRetryAfter = time.Hour
 // Sweeping reports whether leftovers are being deleted.
 func (s *Scheduler) Sweeping() bool { return s.sweeping.Load() }
 
+// NoInstance is the error of a resource that has no instance of its own.
+type NoInstance string
+
+func (e NoInstance) Error() string { return string(e) }
+
 // Siblings are the IDs of the other resources in list whose instance, as app
-// tells it, is the one of target. A resource whose instance cannot be read is
-// left out: its backup cannot start either.
-func Siblings(list []*ct.Resource, target Target, app func(*ct.Resource) (string, error)) []string {
+// tells it, is the one of target. Only a resource that surely has none, or is
+// a follower, is left out. When app cannot tell, the answer is an error: a
+// backup of that resource could start during the restore.
+func Siblings(list []*ct.Resource, target Target, app func(*ct.Resource) (string, error)) ([]string, error) {
 	var ids []string
 	for _, res := range list {
 		if res == nil || res.ID == target.ResourceID {
 			continue
 		}
-		if name, err := app(res); err == nil && name == target.App {
+		name, err := app(res)
+		if none := NoInstance(""); errors.As(err, &none) || errors.Is(err, ErrFollower) || errors.Is(err, ct.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot tell whether the resource %s has the same instance, try again: %w", res.ID, err)
+		}
+		if name == target.App {
 			ids = append(ids, res.ID)
 		}
 	}
-	return ids
+	return ids, nil
 }

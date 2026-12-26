@@ -19,6 +19,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/randy-girard/flynn/pkg/random"
@@ -797,7 +798,7 @@ func beatUntil(ctx context.Context, every, lease time.Duration, held time.Time, 
 
 // beatRestore keeps the restore lock until ctx ends. A failed heartbeat does
 // not stop the restore: a half-restored database is worse than a lost lock.
-func beatRestore(ctx context.Context, status StatusStore, resources []string, token string) {
+func beatRestore(ctx context.Context, status StatusStore, resource, token string) {
 	t := time.NewTicker(heartbeatEvery)
 	defer t.Stop()
 	for {
@@ -805,9 +806,7 @@ func beatRestore(ctx context.Context, status StatusStore, resources []string, to
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			for _, id := range resources {
-				_ = status.HeartbeatRestore(id, token, now.UTC())
-			}
+			_ = status.HeartbeatRestore(resource, token, now.UTC())
 		}
 	}
 }
@@ -830,19 +829,24 @@ func lockRestore(ctx context.Context, in Input, token string) (unlock func(), er
 			err = ErrBusy
 		}
 		if err != nil {
-			release(resources[:i])
+			// This one too: when the answer was lost, it may be locked.
+			release(resources[:i+1])
 			return nil, err
 		}
 	}
 	beat, stop := context.WithCancel(context.WithoutCancel(ctx))
-	beaten := make(chan struct{})
-	go func() {
-		defer close(beaten)
-		beatRestore(beat, in.Status, resources, token)
-	}()
+	var beats sync.WaitGroup
+	for _, id := range resources {
+		// Each on its own, so that a request that hangs keeps no other back.
+		beats.Add(1)
+		go func() {
+			defer beats.Done()
+			beatRestore(beat, in.Status, id, token)
+		}()
+	}
 	return func() {
 		stop()
-		<-beaten
+		beats.Wait()
 		release(resources)
 	}, nil
 }
