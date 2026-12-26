@@ -337,6 +337,71 @@ func TestShortLivesLeaveNoHeap(t *testing.T) {
 	}
 }
 
+// A third API process ends and starts again and again while y reads the primary and x does
+// not. The clock of y is behind, so its record looks like the oldest one.
+func TestShortLivesHideNoReader(t *testing.T) {
+	d := &pluginkittest.Discoverd{}
+	x, y := &Sightings{Store: d.Meta("failover"), Later: laterNumber}, &Sightings{Store: d.Meta("failover"), Later: laterNumber}
+	base := time.Now()
+	right := func(n int) time.Time { return base.Add(time.Duration(n) * time.Second) }
+	young := func(n int) {
+		s := &Sightings{Store: d.Meta("failover"), Later: laterNumber}
+		s.Look("other"+strconv.Itoa(n), "x:1", []*ct.Job{upJob("o")}, right(n), func(string) (string, error) { return "1", nil })
+		save(t, s, right(n))
+	}
+	for n := -mostRecords - 5; n < 0; n++ {
+		young(20 * n)
+	}
+	stop := base.Round(0).Add(80 * time.Second)
+	for n := range 700 {
+		jobs := []*ct.Job{upJob("a")}
+		if n >= 80 {
+			jobs = []*ct.Job{lostJob("a", stop)}
+		}
+		if n%20 == 4 {
+			young(n)
+		}
+		if n%5 == 0 {
+			x.Look("db", "x:1", jobs, right(n), func(string) (string, error) {
+				if n >= 60 {
+					return "", errors.New("timeout")
+				}
+				return strconv.Itoa(n), nil
+			})
+			save(t, x, right(n))
+			if _, err := x.Last("db", jobs, stop, right(n), 30*time.Second); n >= 110 && !errors.Is(err, ErrRunsOn) {
+				t.Fatalf("after %d s: %v", n, err)
+			}
+		}
+		if n%5 == 2 {
+			at := offBy(right(n), -30*time.Minute)
+			y.Look("db", "x:1", jobs, at, func(string) (string, error) { return strconv.Itoa(n), nil })
+			save(t, y, at)
+		}
+	}
+}
+
+// The only process that saw a primary has ended too. Its record goes after those that say
+// nothing that a later one does not.
+func TestShortLivesKeepTheLastSighting(t *testing.T) {
+	d := &pluginkittest.Discoverd{}
+	base := time.Now()
+	look := func(app, position string, at time.Time) {
+		s := &Sightings{Store: d.Meta("failover"), Later: laterNumber}
+		s.Look(app, "x:1", []*ct.Job{upJob(app)}, at, func(string) (string, error) { return position, nil })
+		save(t, s, at)
+	}
+	look("dead", "7", base)
+	for n := range 3 * mostRecords {
+		look("db", strconv.Itoa(n), base.Add(time.Duration(n+1)*2*time.Minute))
+	}
+	s, now := &Sightings{Store: d.Meta("failover"), Later: laterNumber}, base.Add(time.Duration(3*mostRecords+1)*2*time.Minute)
+	stop := base.Round(0).Add(5 * time.Second)
+	if seen, err := s.Last("dead", []*ct.Job{endedJob("dead", stop)}, stop, now, 30*time.Second); err != nil || seen.Position != "7" {
+		t.Errorf("%+v, %v", seen, err)
+	}
+}
+
 // Discoverd is away for both when the controller gives up the host. Afterwards y needs a
 // tick to say that the primary runs.
 func TestNoPromoteRightAfterDiscoverdWasAway(t *testing.T) {

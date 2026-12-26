@@ -1274,6 +1274,8 @@ framing).
     it sees them write. It cannot do that for a process that ended before it started, so
     keep the clocks within a minute. When a clock jumps ahead because it was set or
     the machine was paused, what its process read before counts as that much older.
+    What another process wrote before such a pause looks younger by as much as the
+    clock of that one was ahead.
   - `Sightings.Last` gives the sighting that counts for a failover now. It returns
     `ErrRunsOn` while the primary answers any of the processes, also one for which
     the controller does not list the jobs: do not promote, and do not advise to

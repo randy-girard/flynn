@@ -1,6 +1,7 @@
 package pluginkit
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -591,10 +592,23 @@ func (s *Sightings) Save(now time.Time) error {
 			return now.Sub(seen.Answered) > sightingKept || have[app].Answered.Sub(seen.Answered) > sightingOutdated
 		})
 	}
-	s.mu.Unlock()
 	maps.DeleteFunc(records, func(_ string, r record) bool { return len(r.Sightings) == 0 })
+	says := map[string]int{} // what is lost with a record
+	for id, r := range records {
+		for app, seen := range r.Sightings {
+			switch {
+			case seen.runsOn() && now.Sub(s.clocks[id].answers[app].heard) < lastWord:
+				says[id] = 2 // Last must hear of it, however slow its clock is.
+			case !have[app].Answered.After(seen.shifted(s.clocks[id].shift).Answered):
+				says[id] = max(says[id], 1)
+			}
+		}
+	}
+	s.mu.Unlock()
 	others := slices.DeleteFunc(slices.Collect(maps.Keys(records)), func(other string) bool { return other == id })
-	slices.SortFunc(others, func(a, b string) int { return records[a].Clock.Compare(records[b].Clock) })
+	slices.SortFunc(others, func(a, b string) int {
+		return cmp.Or(says[a]-says[b], records[a].Clock.Compare(records[b].Clock))
+	})
 	for _, old := range others[:max(0, len(records)-mostRecords)] {
 		delete(records, old)
 	}
@@ -805,7 +819,8 @@ const (
 	storeBack = 15 * time.Second
 
 	// mostRecords is how many processes can have a record. A process that ends before it
-	// is sightingOutdated old removes none of those that ended before it.
+	// is sightingOutdated old removes none of those that ended before it. The first to go
+	// are the oldest that say nothing that no later one says.
 	mostRecords = 40
 )
 
