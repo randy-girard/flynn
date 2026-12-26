@@ -1264,6 +1264,10 @@ func (s *Scheduler) HandleSinkChange(sink *ct.Sink) {
 // When several volumes match, the most recently used one is returned so a
 // replacement job gets the newest data rather than an older leftover dataset.
 func (s *Scheduler) findVolume(job *Job, req *ct.VolumeReq) *Volume {
+	// a scratch volume is always a new, empty one
+	if req.DeleteOnStop {
+		return nil
+	}
 	var best *Volume
 	for _, vol := range s.volumes {
 		// skip destroyed or decommissioned volumes

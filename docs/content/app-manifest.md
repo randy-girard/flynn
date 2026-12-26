@@ -93,7 +93,7 @@ provisioned.
 | `formation.<type>.runtime` | Named runtime: `small` (512MB / 500 cpu), `medium` (1GB / 1000), `large` (2GB / 2000), or a custom runtime. |
 | `formation.<type>.tags` | Host placement tags. A non-admin apply needs `runtime:allow-user-scale-tags`. The cluster key bypasses that. |
 | `formation.<type>.limits` | Raw `limit:set` (`cpu`, `memory`, `max_fd`, `temp_disk`). Applied only when the cluster allows custom limits. |
-| `formation.<type>.volumes` | `{path, delete_on_stop}` merged onto that process type. `path` is required. |
+| `formation.<type>.volumes` | `{path, delete_on_stop}` merged onto that process type. `path` is required. With `delete_on_stop` every job gets a new, empty volume, and the host destroys it when the job stops. The scheduler destroys one that was left behind (the host refused the job, or its destroy failed) after 10 minutes. |
 | `addons` | String, or `{type, as, options}`. `flynn addons:create`. No plan tiers. `options` match `addons:create` (`runtime` default `small` for databases, `follow`, `replication`, `auto_failover`, and `cpu` / `memory` / `disk` only when that type allows custom sizes and a cluster admin enabled them). `as` matches `--as` (`ANALYTICS` becomes `ANALYTICS_URL`). The provider still injects `DATABASE_URL`, `REDIS_URL`, and the other default URL when `as` is omitted. Do not also set those under `env`. Order is array order. Apply returns once the instance is scheduled. |
 | `scripts.postdeploy` | One-shot after the first create. String or `{command, runtime}`. |
 | `scripts.preview_destroy` | One-shot when a pipeline preview app is destroyed, before the app is removed. No-op when the app is not a preview. `flynn pipeline:preview-destroy <pipeline> <app>` runs it. |

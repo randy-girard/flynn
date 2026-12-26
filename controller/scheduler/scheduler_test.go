@@ -1367,6 +1367,12 @@ func (TestSuite) TestFindVolumeCrossRelease(c *C) {
 	got = s.findVolume(jobFor(testAppID, newReleaseID, "postgres"), &ct.VolumeReq{Path: "/data"})
 	c.Assert(got, IsNil)
 
+	// and a job that asks for a scratch volume does not get old data
+	free := addVolume("vol-free", testAppID, newReleaseID, "postgres", "/data")
+	got = s.findVolume(jobFor(testAppID, newReleaseID, "postgres"), &ct.VolumeReq{Path: "/data", DeleteOnStop: true})
+	c.Assert(got, IsNil)
+	delete(s.volumes, free.ID)
+
 	// persistent volumes still on the scheduler but missing from a single
 	// host listing (incomplete ListVolumes after restart) must be adopted
 	// so HA sirenia does not allocate an empty replica dataset.

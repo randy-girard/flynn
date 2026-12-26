@@ -519,6 +519,67 @@ func TestAddJobFailureKeepsCreatedVolume(t *testing.T) {
 	}
 }
 
+// A host that refuses a job keeps the volume made for it (DATA-82).
+func TestRefusedJobLeavesNoScratchVolume(t *testing.T) {
+	log := log15.New()
+	c := testutils.NewFakeHostClient("h1", false)
+	h := NewHost(c, log)
+	leader := true
+	s := &Scheduler{
+		isLeader:          &leader,
+		logger:            log,
+		jobs:              Jobs{},
+		volumes:           map[string]*Volume{},
+		hostVolumeIDs:     map[string]map[string]struct{}{},
+		hosts:             map[string]*Host{"h1": h},
+		controllerPersist: make(chan interface{}, 8),
+		placementRequests: make(chan *PlacementRequest),
+	}
+	go func() {
+		for range s.controllerPersist {
+		}
+	}()
+	go func() {
+		for req := range s.placementRequests {
+			s.HandlePlacementRequest(req)
+		}
+	}()
+	var adds int
+	c.OnAddJob = func(*host.Job) {
+		adds++
+		if adds <= 2 {
+			c.AddJobErr = errors.New("busy")
+			return
+		}
+		c.AddJobErr = nil
+	}
+	job := persistSingletonTestJob("redis")
+	job.Formation.Release.Processes["redis"].Volumes[0].DeleteOnStop = true
+	markPlaceable(job)
+	job.ID = "job"
+	job.State = JobStatePending
+	done := make(chan struct{})
+	go func() {
+		s.StartJob(job)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("AddJob failure did not retry")
+	}
+	if len(job.Volumes) != 1 || len(s.volumes) != 3 {
+		t.Fatalf("job volumes %d of %d, want 1 of 3", len(job.Volumes), len(s.volumes))
+	}
+	job.State = JobStateRunning
+	s.jobs = Jobs{job.ID: job}
+	s.reapDecommissionedVolumes(time.Now().Add(2 * decommissionedVolumeGrace))
+	left, _ := c.ListVolumes()
+	if len(left) != 1 || left[0].ID != job.Volumes[0].ID {
+		t.Fatalf("volumes on the host %v, want only %s", left, job.Volumes[0].ID)
+	}
+}
+
 func placedSingleton(id, typ, hostID string, state JobState) *Job {
 	job := persistSingletonTestJob(typ)
 	markPlaceable(job)

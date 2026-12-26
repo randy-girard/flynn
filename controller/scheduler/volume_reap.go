@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -17,31 +18,49 @@ const decommissionedVolumeGrace = 10 * time.Minute
 
 // reapDecommissionedVolumes destroys, on their hosts, decommissioned volumes
 // whose grace period has passed and that no live job holds, then records
-// them destroyed. Only the leader does it, and only on healthy hosts. A host
-// that no longer has the volume answers 404, which counts as destroyed, so
-// the destroy is idempotent. A failed destroy (a busy dataset, a host that
-// went away) is retried on the next pass. It runs on the scheduler loop
-// after each volume sync.
+// them destroyed. It does the same with scratch volumes (delete_on_stop) that
+// no job has: a host destroys them when their job stops, but not when it
+// refused the job, or when that destroy failed (DATA-82).
+//
+// Only the leader does it, and only on healthy hosts. A host that no longer
+// has the volume answers 404, which counts as destroyed, so the destroy is
+// idempotent. A failed destroy (a busy dataset, a host that went away) is
+// retried on the next pass. It runs on the scheduler loop after each volume
+// sync.
 func (s *Scheduler) reapDecommissionedVolumes(now time.Time) {
 	if s.isLeader == nil || !*s.isLeader {
 		return
 	}
-	log := s.logger.New("fn", "reapDecommissionedVolumes")
 	held := s.volumesHeldByLiveJobs()
 	if s.volumeReaping == nil {
 		s.volumeReaping = make(map[string]struct{})
 	}
+	reaps := make(map[string][]*Volume)
 	for id, vol := range s.volumes {
-		if vol.DecommissionedAt == nil || vol.GetState() == ct.VolumeStateDestroyed || vol.HostID == "" {
+		if vol.GetState() == ct.VolumeStateDestroyed || vol.HostID == "" {
 			continue
 		}
-		if now.Sub(*vol.DecommissionedAt) < decommissionedVolumeGrace {
+		var unused time.Time
+		switch {
+		case vol.DecommissionedAt != nil:
+			if s.volumeHeldByLiveJob(vol) {
+				continue
+			}
+			unused = *vol.DecommissionedAt
+		case vol.DeleteOnStop && vol.GetState() == ct.VolumeStateCreated:
+			// JobID does not say that the job uses it: a job that was
+			// refused runs with the volume of a later attempt.
+			unused = vol.usedAt()
+		default:
+			continue
+		}
+		if now.Sub(unused) < decommissionedVolumeGrace {
 			continue
 		}
 		if _, ok := s.volumeReaping[id]; ok {
 			continue
 		}
-		if _, ok := held[id]; ok || s.volumeHeldByLiveJob(vol) {
+		if _, ok := held[id]; ok {
 			continue
 		}
 		h, ok := s.hosts[vol.HostID]
@@ -49,31 +68,62 @@ func (s *Scheduler) reapDecommissionedVolumes(now time.Time) {
 			continue
 		}
 		s.volumeReaping[id] = struct{}{}
-		destroy := func(vol *Volume, h *Host) {
-			err := h.client.DestroyVolume(vol.ID)
-			gone := err == nil || err == cluster.ErrNotFound || httphelper.IsObjectNotFoundError(err)
-			s.onLoop(func() {
-				delete(s.volumeReaping, vol.ID)
-				if !gone {
-					log.Warn("could not destroy decommissioned volume, will retry", "vol.id", vol.ID, "host.id", vol.HostID, "app.id", vol.AppID, "err", err)
-					return
-				}
-				log.Info("destroyed decommissioned volume", "vol.id", vol.ID, "host.id", vol.HostID, "app.id", vol.AppID, "job.type", vol.JobType, "decommissioned_at", vol.DecommissionedAt, "already_gone", err != nil)
-				vol.SetState(ct.VolumeStateDestroyed)
-				vol.JobID = nil
-				s.persistVolume(vol)
-			})
-		}
+		reaps[vol.HostID] = append(reaps[vol.HostID], vol)
+	}
+	for hostID, vols := range reaps {
+		h := s.hosts[hostID]
 		if !s.loopActive {
 			// tests and startup: no loop to hand the result back to
-			destroy(vol, h)
+			s.destroyVolumes(h, vols)
 			continue
 		}
 		s.volumeReaps.Add(1)
-		go func(vol *Volume, h *Host) {
+		go func(h *Host, vols []*Volume) {
 			defer s.volumeReaps.Done()
-			destroy(vol, h)
-		}(vol, h)
+			s.destroyVolumes(h, vols)
+		}(h, vols)
+	}
+}
+
+// destroyVolumes destroys vols on h, except those of a job that runs there. No
+// new job gets one of them, so the list of jobs stays good for all.
+func (s *Scheduler) destroyVolumes(h *Host, vols []*Volume) {
+	log := s.logger.New("fn", "destroyVolumes", "host.id", h.ID)
+	used := make(map[string]string)
+	jobs, listErr := h.client.ListActiveJobs()
+	for id, job := range jobs {
+		if job.Job == nil {
+			continue
+		}
+		for _, v := range job.Job.Config.Volumes {
+			used[v.VolumeID] = id
+		}
+	}
+	for _, vol := range vols {
+		vol := vol
+		err := listErr
+		if err == nil && used[vol.ID] != "" {
+			err = fmt.Errorf("job %s uses it", used[vol.ID])
+		}
+		if err == nil {
+			err = h.client.DestroyVolume(vol.ID)
+		}
+		gone := err == nil || err == cluster.ErrNotFound || httphelper.IsObjectNotFoundError(err)
+		s.onLoop(func() {
+			delete(s.volumeReaping, vol.ID)
+			if !gone {
+				log.Warn("could not destroy unused volume, will retry", "vol.id", vol.ID, "app.id", vol.AppID, "err", err)
+				return
+			}
+			msg := "destroyed decommissioned volume"
+			if vol.DecommissionedAt == nil {
+				msg = "destroyed leftover scratch volume"
+			}
+			log.Info(msg, "vol.id", vol.ID, "app.id", vol.AppID, "job.type", vol.JobType, "decommissioned_at", vol.DecommissionedAt, "already_gone", err != nil)
+			vol.SetState(ct.VolumeStateDestroyed)
+			vol.JobID = nil
+			s.persistVolume(vol)
+		})
 	}
 }
 

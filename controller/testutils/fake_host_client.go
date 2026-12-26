@@ -57,6 +57,8 @@ type FakeHostClient struct {
 	// OnDestroyVolume, when set, can fail a DestroyVolume.
 	OnDestroyVolume func(id string) error
 	AddJobErr       error
+	// ListActiveJobsErr is the answer of ListActiveJobs when it is set.
+	ListActiveJobsErr error
 	// GetJobErr, when set, fails GetJob (an unreachable host).
 	GetJobErr error
 
@@ -129,6 +131,9 @@ func (c *FakeHostClient) ListActiveJobs() (map[string]host.ActiveJob, error) {
 	c.jobsMtx.RUnlock()
 	if c.OnListActiveJobs != nil {
 		c.OnListActiveJobs()
+	}
+	if c.ListActiveJobsErr != nil {
+		return nil, c.ListActiveJobsErr
 	}
 	return jobs, nil
 }
@@ -262,7 +267,9 @@ func (c *FakeHostClient) CreateVolume(providerID string, info *volume.Info) erro
 			return err
 		}
 	}
-	info.ID = random.UUID()
+	if info.ID == "" {
+		info.ID = random.UUID()
+	}
 	// Like flynn-host, answer with the size the volume got: the request's,
 	// or the default refquota.
 	info.Size = volume.RefquotaBytes(info)
