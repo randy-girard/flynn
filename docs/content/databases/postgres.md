@@ -144,15 +144,18 @@ the leader's login, moves the promoted resource's own attachments onto that
 writable login, deploys each app and waits for it; the result's `Rewritten`
 lists them and the CLI prints the apps and keys. Apps cannot write between
 the stop and their deploy. If a step fails after the new primary takes writes,
-the promote says what is left; run it again to finish. If the plugin process
-itself died in between, promote again asks for `--force`. The old primary stays stopped with its data; destroying its resource
+the promote says what is left; run it again to finish. That also ends a promote
+whose plugin process died. The old primary stays stopped with its data; destroying its resource
 deletes it. Running the promote again afterwards changes nothing.
 
 One upgrade, promote, failover or unfollow runs per database at a time; a second
 one is refused. If the plugin process that runs it dies, the other one goes back
 to the old primary, or finishes when the new one was already open to clients. It
 can start when the lock of the dead process has expired (10 seconds). Automatic
-failover leaves the database alone until it is done.
+failover leaves the database alone until it is done. When the new primary serves
+and something after that keeps failing for 2 minutes, for example the deploy of
+an app, the dashboard event **Switch not finished** names the reason and the
+command that does the rest.
 When an error says that the plugin finishes or undoes the switch as soon as it
 can, wait for `settled an unfinished switch` in the plugin log. Do not delete or
 scale the apps by hand in the meantime.
@@ -221,7 +224,10 @@ again; the copy is deleted only after that. Otherwise the old primary stays
 stopped as `<name>-retired1` for 7 days and is then deleted, but only while the
 new primary accepts writes; destroying the resource deletes it too. A
 replacement follower takes the old follower's name and is scaled back up to its
-original process count; a failed switch restores both apps. A
+original process count; a failed switch restores both apps. An old follower that
+you unfollow or destroy while its replacement still copies is not replaced. If
+you promote it, the upgrade ends with an error, and `flynn pg:upgrade` of that
+instance is the next step. A
 follower may use a different `--runtime` name.
 
 `flynn pg:info` shows the role, who follows whom, auto-failover, replica
