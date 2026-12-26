@@ -1266,7 +1266,8 @@ framing).
     process that reads it writes that every 20 seconds. The clocks of the hosts can
     differ, and be set. A process converts the times of the others to its own clock when
     it sees them write. It cannot do that for a process that ended before it started, so
-    keep the clocks within a minute.
+    keep the clocks within a minute. When a clock jumps ahead because it was set or
+    the machine was paused, what its process read before counts as that much older.
   - `Sightings.Last` gives the sighting that counts for a failover now. It returns
     `ErrRunsOn` while the primary answers any of the processes, also one for which
     the controller does not list the jobs: do not promote, and do not advise to

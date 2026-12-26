@@ -198,6 +198,145 @@ func TestAWatchThatWasPaused(t *testing.T) {
 	}
 }
 
+// The machine of x is paused from 60 s to 600 s, and so is its monotonic clock. The primary
+// ends at 598 s. x read it at 58 s, and y until it ends itself.
+func TestAWatchThatReadThePrimaryAndWasPaused(t *testing.T) {
+	gone := func(string) (string, error) { return "", errors.New("timeout") }
+	for _, yLast := range []int{0, 300, 301, 560, 590} { // At 301 the clock of y is a minute ahead.
+		for _, xAsks := range []bool{true, false} {
+			d := &pluginkittest.Discoverd{}
+			x, y, z := &Sightings{Store: d.Meta("failover"), Later: laterNumber}, &Sightings{Store: d.Meta("failover"), Later: laterNumber}, &Sightings{Store: d.Meta("failover"), Later: laterNumber}
+			base := time.Now()
+			right := func(n int) time.Time { return base.Add(time.Duration(n) * time.Second) }
+			paused := func(n int) time.Time { return offBy(right(n-540), 540*time.Second) }
+			up := []*ct.Job{upJob("a")}
+			ahead := time.Duration(yLast%10) * time.Minute
+			look := func(s *Sightings, n int, off time.Duration) {
+				s.Look("db", "x:1", up, offBy(right(n), off), func(string) (string, error) { return strconv.Itoa(n), nil })
+				save(t, s, offBy(right(n), off))
+			}
+			look(x, 40, 0)
+			if yLast > 0 {
+				look(y, 50, ahead)
+			}
+			look(x, 58, 0)
+			for n := 100; n <= yLast; n += 10 {
+				look(y, n, ahead)
+			}
+			stop := base.Round(0).Add(598 * time.Second)
+			ended := lostJob("a", stop)
+			status := int32(1)
+			ended.ExitStatus = &status
+			down, got := []*ct.Job{ended}, ""
+			for n := 601; n < 1000 && got == ""; n += 5 {
+				x.Look("db", "x:1", down, paused(n), gone)
+				save(t, x, paused(n))
+				z.Look("db", "x:1", down, right(n+1), gone)
+				save(t, z, right(n+1))
+				if n < 631 {
+					continue
+				}
+				asks, now := z, right(n+2)
+				if xAsks {
+					asks, now = x, paused(n+2)
+				}
+				if seen, err := asks.Last("db", down, stop, now, 30*time.Second); err == nil {
+					got = seen.Position
+				}
+			}
+			want := ""
+			if yLast == 590 {
+				want = "580" // the last one that y stored
+			}
+			if got != want {
+				t.Errorf("y read it until %d s, x asks: %v: a follower that has %q may become the primary, want %q", yLast, xAsks, got, want)
+			}
+		}
+	}
+}
+
+func TestTheOwnTimesAfterAPause(t *testing.T) {
+	base := time.Now()
+	seen := Sighting{At: base, Answered: base.Add(5 * time.Second), Quiet: base.Add(10 * time.Second)}
+	at := func(seen Sighting) (at, answered, quiet time.Duration) {
+		wall := base.Round(0)
+		return seen.At.Sub(wall), seen.Answered.Sub(wall), seen.Quiet.Sub(wall)
+	}
+	now := base.Add(20 * time.Second)
+	for off, want := range map[time.Duration][3]time.Duration{
+		0:               {0, 5 * time.Second, 10 * time.Second},
+		time.Hour:       {0, 5 * time.Second, time.Hour + 10*time.Second},
+		-10 * time.Hour: {-10 * time.Hour, -10*time.Hour + 5*time.Second, -10*time.Hour + 10*time.Second},
+	} {
+		if a, b, c := at(seen.by(offBy(now, off))); [3]time.Duration{a, b, c} != want {
+			t.Errorf("the clock jumped by %v: %v %v %v, want %v", off, a, b, c, want)
+		}
+	}
+}
+
+// x never read the primary, y did and ended. The clock of x is set forward.
+func TestAClockThatIsSetForwardAfterTheLastReaderEnded(t *testing.T) {
+	for _, off := range []time.Duration{time.Minute, 5 * time.Minute, time.Hour, 200 * 24 * time.Hour} {
+		for _, when := range []int{20, 65, 85} {
+			sp := newSplit()
+			sp.xOff, sp.xLost, sp.yEnds = setAt(when, -off), 0, 60
+			if p := sp.run(); len(p) == 0 || p[0] > 116 || sp.position != "42" {
+				t.Errorf("x, set forward by %v at %d s, may promote at %v with position %q", off, when, p, sp.position)
+			}
+		}
+	}
+}
+
+// The primary answers x while the controller lists it as down. A pause of the machine of x
+// is no time in which nobody reached the primary.
+func TestAPauseIsNoSilence(t *testing.T) {
+	d := &pluginkittest.Discoverd{}
+	x := &Sightings{Store: d.Meta("failover"), Later: laterNumber}
+	base := time.Now()
+	paused := func(n int) time.Time { return offBy(base.Add(time.Duration(n-300)*time.Second), 300*time.Second) }
+	stop := base.Round(0).Add(10 * time.Second)
+	down := []*ct.Job{lostJob("a", stop)}
+	reads := func(string) (string, error) { return "7", nil }
+	x.Look("db", "x:1", []*ct.Job{upJob("a")}, base, reads)
+	x.Look("db", "x:1", down, base.Add(40*time.Second), reads)
+	save(t, x, base.Add(40*time.Second))
+	if _, err := x.Last("db", down, stop, paused(345), 30*time.Second); !errors.Is(err, ErrRunsOn) {
+		t.Errorf("before it asked again: %v", err)
+	}
+	x.Look("db", "x:1", down, base.Add(45*time.Second), func(string) (string, error) { return "", errors.New("timeout") })
+	save(t, x, base.Add(45*time.Second))
+	if _, err := x.Last("db", down, stop, paused(350), 30*time.Second); err == nil {
+		t.Error("the primary is quiet for 5 s, and x may promote")
+	}
+}
+
+// API processes that end before they are old enough to remove what others left.
+func TestShortLivesLeaveNoHeap(t *testing.T) {
+	d := &pluginkittest.Discoverd{}
+	base, last := time.Now(), ""
+	for n := range 300 {
+		s := &Sightings{Store: d.Meta("failover"), Later: laterNumber}
+		now := base.Add(time.Duration(n) * 2 * time.Minute)
+		s.Look("db", "x:1", []*ct.Job{upJob("a")}, now, func(string) (string, error) { return strconv.Itoa(n), nil })
+		save(t, s, now)
+		records, _, err := s.stored()
+		if err != nil || len(records) > mostRecords {
+			t.Fatalf("after %d processes: %d records, %v", n+1, len(records), err)
+		}
+		if records[s.id].Sightings["db"].Position != strconv.Itoa(n) || last != "" && records[last].Sightings["db"].Position != strconv.Itoa(n-1) {
+			t.Fatalf("after %d processes the last ones are gone", n+1)
+		}
+		last = s.id
+	}
+	// One with a clock that is behind keeps what it says itself.
+	s, late := &Sightings{Store: d.Meta("failover"), Later: laterNumber}, base.Add(-time.Hour)
+	s.Look("db2", "x:1", []*ct.Job{upJob("b")}, late, func(string) (string, error) { return "1", nil })
+	save(t, s, late)
+	if records, _, _ := s.stored(); records[s.id].Sightings["db2"].Position != "1" {
+		t.Error("the record of a process with a slow clock is gone")
+	}
+}
+
 // Discoverd is away for both when the controller gives up the host. Afterwards y needs a
 // tick to say that the primary runs.
 func TestNoPromoteRightAfterDiscoverdWasAway(t *testing.T) {

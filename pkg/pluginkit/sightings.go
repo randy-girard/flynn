@@ -586,6 +586,11 @@ func (s *Sightings) Save(now time.Time) error {
 	}
 	s.mu.Unlock()
 	maps.DeleteFunc(records, func(_ string, r record) bool { return len(r.Sightings) == 0 })
+	others := slices.DeleteFunc(slices.Collect(maps.Keys(records)), func(other string) bool { return other == id })
+	slices.SortFunc(others, func(a, b string) int { return records[a].Clock.Compare(records[b].Clock) })
+	for _, old := range others[:max(0, len(records)-mostRecords)] {
+		delete(records, old)
+	}
 	data, err := json.Marshal(storedSightings{Processes: records})
 	if err != nil {
 		return err
@@ -627,21 +632,30 @@ func (seen Sighting) shifted(by time.Duration) Sighting {
 	return seen
 }
 
-// by is seen with the times that the clock which shows now has for them. In this process
-// they keep their distance to now when the clock is set, but not what they show: that is
-// what others read.
+// by is seen with the times that the clock which shows now has for them: that is what
+// others read. A clock that is set back takes them along. One that jumps ahead was set, or
+// the machine was paused, and then nobody here knows how long. So an answer is as old as
+// it can be, and a silence as short.
 func (seen Sighting) by(now time.Time) Sighting {
-	for _, t := range []*time.Time{&seen.At, &seen.Answered, &seen.Quiet} {
-		*t = by(*t, now)
-	}
+	seen.At, seen.Answered, seen.Quiet = older(seen.At, now), older(seen.Answered, now), by(seen.Quiet, now)
 	return seen
 }
 
+// by is t, which is of this process, as the clock that shows now has it. It keeps its
+// distance to now when the clock is set.
 func by(t, now time.Time) time.Time {
 	if t.IsZero() {
 		return t
 	}
 	return now.Add(t.Sub(now))
+}
+
+// older is by, or what the clock showed at t when that is longer ago.
+func older(t, now time.Time) time.Time {
+	if was := t.Round(0); was.Before(by(t, now)) {
+		return was
+	}
+	return by(t, now)
 }
 
 // failed records that Store failed at now.
@@ -704,8 +718,9 @@ type answer struct{ said, heard time.Time }
 // it can be gone, and then its clock is taken as it is.
 //
 // When the clock of this process was set back since the read before, so are the times of
-// the others. A clock that jumps ahead can be one of a machine that was paused, and then
-// what the others stored before is really that old.
+// the others. One that jumps ahead can have been set too, and then it is right now: a clock
+// that seemed to be ahead of it no longer is. Or the machine was paused, and then what the
+// others stored is really that old. A process that writes afterwards shows which it was.
 //
 // It is false for an answer from before the last one.
 func (s *Sightings) hear(records map[string]record, index uint64, now time.Time) bool {
@@ -714,13 +729,12 @@ func (s *Sightings) hear(records map[string]record, index uint64, now time.Time)
 	if index < s.heardIndex && now.Sub(s.heardAt) < lastWord {
 		return false
 	}
-	heardAt := by(s.heardAt, now)
-	back := min(0, heardAt.Round(0).Sub(s.heardAt.Round(0)))
-	s.heardAt = heardAt
+	jump := by(s.heardAt, now).Round(0).Sub(s.heardAt.Round(0))
+	s.heardAt = older(s.heardAt, now)
 	clocks := make(map[string]heard, len(records))
 	for id, r := range records {
 		h, ok := s.clocks[id]
-		h.shift += back
+		h.shift = min(h.shift+jump, max(h.shift, 0))
 		if !ok || !h.clock.Equal(r.Clock) {
 			h.clock, h.shift = r.Clock, min(h.shift, now.Sub(r.Clock))
 			if !s.heardAt.IsZero() {
@@ -782,6 +796,10 @@ const (
 	// storeBack is how long after an error of the store the others have to say that the
 	// primary runs. They try it in each tick.
 	storeBack = 15 * time.Second
+
+	// mostRecords is how many processes can have a record. A process that ends before it
+	// is sightingOutdated old removes none of those that ended before it.
+	mostRecords = 40
 )
 
 // Last is the last sighting of the primary app, for a failover at now. jobs are the
@@ -805,9 +823,9 @@ const (
 // some process had seen that run before.
 func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, maxAge time.Duration) (Sighting, error) {
 	s.mu.Lock()
-	last, quiet := s.own[app].by(now), by(s.quiet[app], now)
+	last, asked, quiet := s.own[app].by(now), s.own[app].Answered, by(s.quiet[app], now)
 	s.mu.Unlock()
-	if last.runsOn() && now.Sub(last.Answered) < lastWord {
+	if last.runsOn() && now.Sub(asked) < lastWord {
 		return Sighting{}, ErrRunsOn
 	}
 	if s.Store != nil {
