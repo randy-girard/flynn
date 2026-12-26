@@ -156,6 +156,13 @@ func (c *cluster) JobList(app string) ([]*ct.Job, error) {
 	return jobs, nil
 }
 
+func (c *cluster) FormationList(app string) (out []*ct.Formation, err error) {
+	for rel, n := range c.up[app] {
+		out = append(out, &ct.Formation{AppID: app, ReleaseID: rel, Processes: map[string]int{"db": n}})
+	}
+	return out, nil
+}
+
 func (c *cluster) running() string {
 	var out []string
 	for _, app := range []string{"old", "new"} {
@@ -436,6 +443,22 @@ func TestAdoptStopsTheRunningRelease(t *testing.T) {
 	}
 	if want := strings.ReplaceAll(stateBefore, "rel-old", "rel-stamp"); c.state() != want {
 		t.Fatal(c.state())
+	}
+}
+
+// The host of the primary is dead, and the last stamp of the app has not been
+// started. The scheduler starts the formation when the host comes back.
+func TestPromoteScalesDownADeadOriginal(t *testing.T) {
+	fastSteps(t)
+	c := newCluster()
+	c.releases["rel-stamp"] = &ct.Release{ID: "rel-stamp", Processes: c.releases["rel-old"].Processes}
+	c.current["old"] = "rel-stamp"
+	c.crashing = map[string]bool{"rel-old": true}
+	if err := testAdoption().Promote(c, prevID, nextID); err != nil {
+		t.Fatal(err)
+	}
+	if c.up["old"]["rel-old"] != 0 {
+		t.Fatalf("two primaries when the host is back: %s", c.state())
 	}
 }
 

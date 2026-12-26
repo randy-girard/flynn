@@ -246,6 +246,23 @@ func (a Adoption) side(c AppController, app string, rel *ct.Release) (SwitchSide
 	}
 	if listed && len(jobs) > 0 && jobs[0].ReleaseID != "" {
 		s.Running = jobs[0].ReleaseID
+	} else if len(jobs) == 0 {
+		// The host may be dead. When it is back, the scheduler starts what the
+		// formation says.
+		lister, ok := c.(interface {
+			FormationList(string) ([]*ct.Formation, error)
+		})
+		if ok {
+			formations, err := lister.FormationList(app)
+			if err != nil {
+				return s, fmt.Errorf("list the formations of %s: %w", app, err)
+			}
+			for _, f := range formations {
+				if f != nil && processes(f) > 0 {
+					s.Running = f.ReleaseID
+				}
+			}
+		}
 	}
 	up := a.originalScale(c, app, s.Running)
 	s.Procs, s.Tags = up.Processes, up.Tags
