@@ -3,6 +3,7 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -402,6 +403,38 @@ func TestInstallRefusesATakenType(t *testing.T) {
 		renamed.Meta[MetaPluginSource] = dir // the same checkout
 		// Without dist/ the install stops at the step after the check.
 		err := (&Installer{Client: appListClient{apps: tc.apps}}).Install(InstallOptions{Source: dir, NoBuild: true, Yes: true})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v\nwant %s", what, err, tc.want)
+		}
+	}
+}
+
+// A plugin that got a new name and a new repo lists its old name under aliases.
+// The app of the old name is still its install.
+func TestInstallUpdatesTheAppOfAnOldName(t *testing.T) {
+	old := typeApp(t, 2, "frob", "frobdb", "frobdb", nil)
+	old.Name = "frob"
+	old.Meta[MetaPluginRecord] = `{"provider": "frobdb", "github_repo": "flynn-plugin-frob"}`
+	dir, _ := typeManifest(t, "frobdb", "frobdb", "frobdb", nil)
+	path := filepath.Join(dir, ManifestName)
+	for what, tc := range map[string]struct {
+		aliases []string
+		want    string
+	}{
+		"its old name": {[]string{"frob"}, "dist"},
+		"no old name":  {nil, `belongs to the installed plugin frob`},
+	} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["aliases"] = tc.aliases
+		writeJSON(t, path, m)
+		err = (&Installer{Client: appListClient{apps: []*ct.App{old}}}).Install(InstallOptions{Source: dir, NoBuild: true, Yes: true})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v\nwant %s", what, err, tc.want)
 		}
