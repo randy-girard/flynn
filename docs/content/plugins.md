@@ -769,6 +769,9 @@ compiled-in list.
   The dashboard drops the script, so the button would do nothing. Send a form, or make it
   a link. The dashboard has its own scripts for a rich select (`data-rich-select`), for
   rows of variables (`data-env-add`, `data-env-remove`) and for the ports of a graph.
+- `pluginui.Select` is a list whose options have a description, for one value or for more,
+  and the user can add a value if `Add` is set. A page that a browser also opens by itself
+  needs `pluginui.SelectScript()` at its end.
 - A route that gets a form of a page (`pluginui.FromPage`) answers with the page, and
   `pluginui.Notice` says on it what was done or why not. Others get JSON.
   `tenantbackup.Page` is the page "Backup" of a plugin whose backups are in the object
