@@ -19,9 +19,9 @@ func TestSightingsWithDiscoverd(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Sightings{Store: client.Service("db-failover")}
-	for i, at := range []time.Time{noon, noon.Add(5 * time.Second)} {
+	for i, at := range []time.Time{noon, noon.Add(sightingEvery)} {
 		s.Record("db", NewSighting([]string{"100", "105"}[i], at, []*ct.Job{upJob("a")}))
-		if err := s.Save("db", at); err != nil {
+		if err := s.Save(at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -36,7 +36,7 @@ func TestSightingsWithDiscoverd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hb.Close()
-	stop := noon.Add(8 * time.Second)
+	stop := noon.Add(sightingEvery + 3*time.Second)
 	if got := position(t, &Sightings{Store: client.Service("db-failover")}, "db", stop, endedJob("a", stop)); got != "105" {
 		t.Errorf("after all processes were gone: %q", got)
 	}

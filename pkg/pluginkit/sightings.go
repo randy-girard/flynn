@@ -1,10 +1,12 @@
 package pluginkit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -15,23 +17,51 @@ import (
 	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
-// Sighting is what a failover watch read from a primary that ran.
+// Sighting is what the failover watches know about a primary that ran.
 type Sighting struct {
-	// Position is how far the primary had written, in the engine's own words.
-	Position string `json:"position"`
-	// At is when the watch began to read Position.
-	At time.Time `json:"at"`
-	// Job is the job of the primary that was up then.
+	// Position is how far the primary had written, in the engine's own words, and At
+	// is when the watch began to read it.
+	Position string    `json:"position"`
+	At       time.Time `json:"at"`
+	// Answered is when the primary was last asked and answered. It is after At when it
+	// did not say its position then, for example because the tenants use every
+	// connection.
+	Answered time.Time `json:"answered"`
+	// Quiet is the first look after Answered that got no answer.
+	Quiet time.Time `json:"quiet,omitzero"`
+	// Job is the job of the primary that was up then, or the last one that had
+	// ended when RunsOn is set.
 	Job string `json:"job,omitempty"`
+	// Addr is the address (ip:port) that the primary had. Look uses it when
+	// discoverd does not have the primary any more.
+	Addr string `json:"addr,omitempty"`
+	// RunsOn is set when the primary answered while the controller listed no job of
+	// it. The scheduler lists the jobs of a host that it cannot reach as down, and
+	// the primary can run on there.
+	RunsOn bool `json:"runs_on,omitempty"`
 }
 
 // NewSighting is a Sighting of the primary that has jobs.
 func NewSighting(position string, at time.Time, jobs []*ct.Job) Sighting {
-	seen := Sighting{Position: position, At: at}
+	seen := Sighting{Position: position, At: at, Answered: at, RunsOn: !slices.ContainsFunc(jobs, runs)}
 	if i := slices.IndexFunc(jobs, func(j *ct.Job) bool { return j != nil && j.State == ct.JobStateUp }); i >= 0 {
 		seen.Job = jobRef(jobs[i])
+	} else if last := LastJob(jobs); last != nil && seen.RunsOn {
+		seen.Job = jobRef(last)
 	}
 	return seen
+}
+
+// runs is whether j runs, or is about to start or to stop.
+func runs(j *ct.Job) bool {
+	if j == nil {
+		return false
+	}
+	switch j.State {
+	case ct.JobStateUp, ct.JobStateStarting, ct.JobStatePending, ct.JobStateStopping:
+		return true
+	}
+	return false
 }
 
 // SightingStore is the meta of one discoverd service that nothing else has meta
@@ -45,27 +75,152 @@ type SightingStore interface {
 // follower of a dead primary only when it has the Position of the last one, so
 // what can get lost is what the primary acknowledged after At.
 //
-// Each API process keeps its own in memory. When a primary does not answer any
-// more it stores the last one (Save): the processes can all end before a
-// failover, for example in an update of the plugin, and the next one has seen
-// nothing (NEW-62). So a stored one is as good as the one in memory, and nothing
-// is written while the primaries run. When all processes end together with the
-// primary nothing is stored, and there is no failover.
+// In each tick every API process calls Look for each primary that has a failover
+// target, and then Save. The one with the failover lease asks Last before it
+// promotes, and once more after another Look right before it stops the primary.
+//
+// Each process keeps its own sightings in memory and stores them for the others
+// (Save), because the processes can all end before a failover: with the host of the
+// primary, or in an update of the plugin (NEW-62).
 type Sightings struct {
 	Store SightingStore // nil keeps them in memory only
+	// Resolve finds the address of a primary, as net.DefaultResolver.LookupHost
+	// does. With nil Look asks only by name.
+	Resolve func(ctx context.Context, host string) ([]string, error)
+	// Dial is a net.Dialer's DialContext. Tests replace it.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
-	mu  sync.Mutex
-	own map[string]Sighting
+	mu    sync.Mutex
+	own   map[string]Sighting
+	wrote map[string]Sighting  // the last that this process stored
+	quiet map[string]time.Time // since when this process gets no answer
 }
 
-// Record keeps seen as the last sighting of the primary app.
+// Record keeps seen as the last sighting of the primary app, which answered. A look
+// that began before the last one that got an answer does not count.
 func (s *Sightings) Record(app string, seen Sighting) {
+	if seen.Answered.IsZero() {
+		seen.Answered = seen.At
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if seen.Answered.Before(s.own[app].Answered) {
+		return
+	}
+	s.record(app, seen)
+	delete(s.quiet, app)
+}
+
+func (s *Sightings) record(app string, seen Sighting) {
 	if s.own == nil {
 		s.own = map[string]Sighting{}
 	}
 	s.own[app] = seen
+}
+
+// noAnswer records a look at now that got no answer.
+func (s *Sightings) noAnswer(app string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.quiet[app]; ok || now.Before(s.own[app].Answered) {
+		return
+	}
+	if s.quiet == nil {
+		s.quiet = map[string]time.Time{}
+	}
+	s.quiet[app] = now
+	if seen, ok := s.own[app]; ok {
+		seen.Quiet = now
+		s.record(app, seen)
+	}
+}
+
+// lookTimeout is how long Look waits for an address, and for a connection to it.
+// The host of a primary that is really gone does not answer at all.
+const lookTimeout = 2 * time.Second
+
+// ErrNoPosition is what a read for Look returns when the primary answers without
+// its position, for example because the tenants use every connection.
+var ErrNoPosition = errors.New("the primary runs, but does not say its position")
+
+// Look is one look at the primary app, which has jobs and serves at endpoint
+// (host:port, a discoverd name). now is from before jobs was read. read asks the
+// primary for its position, at addr or, when that is empty, by its name. An empty
+// position is the answer of a server that is no primary now, and proves nothing.
+// ErrNoPosition is the one of a primary that runs but does not say its position. Any
+// other error is no answer.
+//
+// When the controller lists no job of the primary, Look asks too, and also at the
+// address that the primary had: discoverd drops it after ten seconds without a
+// heartbeat.
+func (s *Sightings) Look(app, endpoint string, jobs []*ct.Job, now time.Time, read func(addr string) (position string, err error)) {
+	seen := NewSighting("", now, jobs)
+	var err error
+	if seen.Position, err = read(""); answered(err) {
+		seen.Addr = s.addrOf(endpoint)
+	} else if seen.RunsOn {
+		if seen.Addr = s.lastAddr(app); s.listens(seen.Addr) {
+			seen.Position, err = read(seen.Addr)
+		}
+	}
+	switch {
+	case !answered(err):
+		s.noAnswer(app, now)
+		return
+	case err != nil:
+		last, _ := s.Own(app)
+		seen.Position, seen.At = last.Position, last.At
+	case seen.Position == "":
+		return
+	}
+	if seen.Addr == "" {
+		seen.Addr = s.lastAddr(app)
+	}
+	s.Record(app, seen)
+}
+
+func answered(err error) bool { return err == nil || errors.Is(err, ErrNoPosition) }
+
+func (s *Sightings) addrOf(endpoint string) string {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil || s.Resolve == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookTimeout)
+	defer cancel()
+	ips, err := s.Resolve(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return ""
+	}
+	return net.JoinHostPort(ips[0], port)
+}
+
+// lastAddr is where the primary app was when it was last seen, here or in the
+// process that stored it.
+func (s *Sightings) lastAddr(app string) string {
+	if seen, ok := s.Own(app); ok || s.Store == nil {
+		return seen.Addr
+	}
+	stored, _, _ := s.stored()
+	return stored[app].Addr
+}
+
+func (s *Sightings) listens(addr string) bool {
+	if addr == "" {
+		return false
+	}
+	dial := s.Dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookTimeout)
+	defer cancel()
+	conn, err := dial(ctx, "tcp", addr)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // Own is the last sighting of app in this process.
@@ -80,33 +235,84 @@ func (s *Sightings) Own(app string) (Sighting, bool) {
 // longer needs a forced promote once all API processes have restarted.
 const sightingKept = 7 * 24 * time.Hour
 
-// Save stores the last sighting of app, which does not answer now, unless another
-// process stored a newer one. Every process calls it in each tick of the outage;
-// it writes once. After an error the next tick tries again: another process may
-// have written at the same time.
-func (s *Sightings) Save(app string, now time.Time) error {
-	seen, ok := s.Own(app)
-	if s.Store == nil || !ok || now.Sub(seen.At) > sightingKept {
+// sightingEvery is how old the stored sighting of a primary that answers gets before
+// a process stores a newer one. All primaries are in one write, and the processes
+// share it: each of them writes only what the others have not. With two ticks of 5 s
+// until it is written, a stored one is at most 30 s old when all processes end.
+const sightingEvery = 20 * time.Second
+
+// Save stores what this process saw and the stored sightings do not have. Every
+// process calls it once in each tick. It reads the stored ones, and writes when the
+// one of a primary that answers is older than sightingEvery, when a primary does not
+// answer any more, and when one answers that the controller lists as down. In an
+// outage each process writes at most once, and once more when it finds a sighting from
+// the future. After an error the next tick tries again: another process may have
+// written at the same time.
+func (s *Sightings) Save(now time.Time) error {
+	s.mu.Lock()
+	own, wrote := maps.Clone(s.own), maps.Clone(s.wrote)
+	s.mu.Unlock()
+	old := func(_ string, seen Sighting) bool { return now.Sub(seen.Answered) > sightingKept }
+	maps.DeleteFunc(own, old)
+	if s.Store == nil || len(own) == 0 {
 		return nil
 	}
 	stored, index, err := s.stored()
 	if err != nil {
 		return err
 	}
-	// One from the future is from a host whose clock was wrong.
-	if have, ok := stored[app]; ok && !seen.At.After(have.At) && !have.At.After(now) {
+	due := false
+	for app, seen := range own {
+		have, ok := stored[app]
+		if ok && !fromTheFuture(have, now) && !seen.adds(have) {
+			delete(own, app)
+			continue
+		}
+		due = due || seen.due(have, ok, wrote[app], now)
+	}
+	if !due {
 		return nil
 	}
-	stored[app] = seen
-	maps.DeleteFunc(stored, func(_ string, old Sighting) bool { return now.Sub(old.At) > sightingKept })
+	maps.Copy(stored, own)
+	maps.DeleteFunc(stored, old)
 	data, err := json.Marshal(storedSightings{stored})
 	if err != nil {
 		return err
 	}
 	if err := s.Store.SetMeta(&discoverd.ServiceMeta{Data: data, Index: index}); err != nil {
-		return fmt.Errorf("store the last sighting of %s: %w", app, err)
+		return fmt.Errorf("store the last sightings of the primaries: %w", err)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wrote == nil {
+		s.wrote = map[string]Sighting{}
+	}
+	maps.Copy(s.wrote, own)
 	return nil
+}
+
+// adds is whether seen says more than have, which is of the same primary.
+func (seen Sighting) adds(have Sighting) bool {
+	return seen.Answered.After(have.Answered) || seen.Answered.Equal(have.Answered) && have.Quiet.IsZero() && !seen.Quiet.IsZero()
+}
+
+// due is whether seen has to be stored now. have is what is stored, if ok, and wrote
+// what this process stored last.
+func (seen Sighting) due(have Sighting, ok bool, wrote Sighting, now time.Time) bool {
+	future := ok && fromTheFuture(have, now)
+	if seen == wrote {
+		return !ok || future
+	}
+	last := wrote.Answered
+	if ok && !future && have.Answered.After(last) {
+		last = have.Answered
+	}
+	return !ok || !seen.Quiet.IsZero() || seen.RunsOn != have.RunsOn || seen.Answered.Sub(last) >= sightingEvery
+}
+
+// fromTheFuture is whether the clock of the host that stored seen was wrong.
+func fromTheFuture(seen Sighting, now time.Time) bool {
+	return seen.Answered.Sub(now) > clockSkew
 }
 
 type storedSightings struct {
@@ -126,56 +332,133 @@ func (s *Sightings) stored() (map[string]Sighting, uint64, error) {
 	if json.Unmarshal(meta.Data, &data) != nil || data.Sightings == nil {
 		return none, meta.Index, nil // It proves nothing, and the next write replaces it.
 	}
+	for app, seen := range data.Sightings {
+		if seen.Answered.IsZero() { // from before the field
+			seen.Answered = seen.At
+			data.Sightings[app] = seen
+		}
+	}
 	return data.Sightings, meta.Index, nil
 }
+
+// ErrRunsOn is the answer of Last when the primary answers while the controller lists
+// its job as down. A second primary must not start then.
+var ErrRunsOn = errors.New("the primary answers while the controller lists its job as down")
 
 // ErrNoSighting is the answer of Last when nothing shows what the primary had.
 var ErrNoSighting = errors.New("no API process is known to have seen the primary run shortly before it stopped")
 
-// Last is the last sighting of the primary app, which stopped at stopped. It has
-// to be at most maxAge older than that: a follower can have stopped replicating
-// long before the primary did. A stored one counts under two more conditions,
-// because nobody may have looked since. The job that was seen is one of jobs, the
-// jobs of app, so app is still the same instance and not the copy that an upgrade
-// gave its name. And no other of jobs ended later, so the primary did not run
-// again, and take writes, after it.
-func (s *Sightings) Last(app string, stopped time.Time, maxAge time.Duration, jobs []*ct.Job) (Sighting, error) {
-	last, ok := s.Own(app)
-	ok = ok && stopped.Sub(last.At) <= maxAge
+const (
+	// clockSkew is how much later than the stop of its primary a stored sighting can
+	// be. More says that the clock of its host was wrong, and then nobody knows how
+	// old it is.
+	clockSkew = 5 * time.Second
+
+	// hostGivenUp is how long after the end of a host the last of it can happen: the
+	// scheduler lists its jobs as down after 15 s to 131 s, and starts the API process
+	// that ran there on another host. The clocks can differ by a minute.
+	hostGivenUp = 4 * time.Minute
+
+	// lastWord is how long a process waits after another one said that the primary
+	// answers and nothing since. That one says it again every sightingEvery.
+	lastWord = 2 * time.Minute
+)
+
+// Last is the last sighting of the primary app, for a failover at now. jobs are the
+// jobs of app, and none of them runs. stopped is when the last one ended.
+//
+// The Position has to be at most maxAge older than the moment at which the primary
+// stopped: a follower can have stopped replicating long before the primary did. The
+// controller knows that moment when it saw the job end. It does not when it gave up
+// the host, which it does up to hostGivenUp later. Then it is the first look that got
+// no answer; see lost.
+//
+// A stored sighting counts only when the job that was seen is the last one of jobs
+// that ran. So app is still the same instance and not the copy that an upgrade gave
+// its name, and it did not run again, and take writes, after the sighting.
+func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, maxAge time.Duration) (Sighting, error) {
+	s.mu.Lock()
+	last, quiet := s.own[app], s.quiet[app]
+	s.mu.Unlock()
+	if last.RunsOn && last.Quiet.IsZero() {
+		return Sighting{}, ErrRunsOn
+	}
 	if s.Store != nil {
 		stored, _, err := s.stored()
-		if err != nil && !ok {
+		if err != nil {
+			// Another process can reach the primary.
 			return Sighting{}, err
 		}
-		if seen, found := stored[app]; found && stopped.Sub(seen.At) <= maxAge && seen.At.Sub(stopped) <= clockSkew && ranLast(seen, jobs) && (!ok || seen.At.After(last.At)) {
-			last, ok = seen, true
+		if seen, ok := stored[app]; ok && ranLast(seen, jobs) && (seen.RunsOn || seen.At.Sub(stopped) <= clockSkew) {
+			if seen.RunsOn && seen.Quiet.IsZero() && now.Sub(seen.Answered) < lastWord {
+				return Sighting{}, ErrRunsOn
+			}
+			last = latest(last, seen)
 		}
 	}
-	if !ok {
+	if last.At.IsZero() {
+		return Sighting{}, ErrNoSighting
+	}
+	if gaveUp(jobs) || last.RunsOn {
+		if err := last.lost(quiet, stopped, now, maxAge); err != nil {
+			return Sighting{}, err
+		}
+	} else if stopped.Sub(last.At) > maxAge {
 		return Sighting{}, ErrNoSighting
 	}
 	return last, nil
 }
 
-// clockSkew is how much later than the stop of its primary a stored sighting can
-// be. More says that the clock of its host was wrong, and then nobody knows how
-// old it is.
-const clockSkew = 5 * time.Second
-
-// ranLast is whether the job of seen is one of jobs and the last one that ran.
-func ranLast(seen Sighting, jobs []*ct.Job) bool {
-	found := false
-	for _, j := range jobs {
-		if j == nil || j.State == ct.JobStateBlocked {
-			continue
-		}
-		if jobRef(j) == seen.Job {
-			found = seen.Job != ""
-		} else if j.UpdatedAt == nil || j.UpdatedAt.After(seen.At) {
-			return false
-		}
+// latest has the later position of a and b and the later answer.
+func latest(a, b Sighting) Sighting {
+	if b.At.After(a.At) {
+		a, b = b, a
 	}
-	return found
+	if b.adds(a) {
+		a.Answered, a.Quiet, a.RunsOn = b.Answered, b.Quiet, b.RunsOn
+	}
+	return a
+}
+
+// lost is whether seen is good for a primary of which nobody saw the end. quiet is
+// since when this process gets no answer.
+//
+// The process that had the answers then saw them stop. When it ended before, with the
+// host for example, the first look of this process has to be soon enough for that. A
+// primary that ran on after the controller had given it up has to be quiet for maxAge.
+func (seen Sighting) lost(quiet, stopped, now time.Time, maxAge time.Duration) error {
+	limit := maxAge
+	if !seen.Quiet.IsZero() {
+		quiet = seen.Quiet
+	} else if limit = hostGivenUp; !quiet.IsZero() && quiet.Before(seen.Answered) {
+		quiet = seen.Answered // another process reached it for longer
+	}
+	switch {
+	case quiet.IsZero() || quiet.Sub(seen.At) > limit:
+		return ErrNoSighting
+	case stopped.Sub(quiet) > hostGivenUp:
+		return ErrNoSighting // the scheduler reached its host for longer
+	case seen.RunsOn && now.Sub(quiet) < maxAge:
+		return ErrRunsOn
+	}
+	return nil
+}
+
+// gaveUp is whether the scheduler listed the last job as down without having seen its
+// end, as it does with those of a host that it cannot reach.
+func gaveUp(jobs []*ct.Job) bool {
+	last := LastJob(jobs)
+	return last != nil && last.ExitStatus == nil && last.HostError == nil
+}
+
+// ranLast is whether the job of seen is the last one of jobs that ran. Only the times
+// of the controller are compared: the clock of the API can differ.
+func ranLast(seen Sighting, jobs []*ct.Job) bool {
+	unknown := func(j *ct.Job) bool {
+		return j != nil && j.State != ct.JobStateBlocked && j.UpdatedAt == nil
+	}
+	last := LastJob(jobs)
+	return seen.Job != "" && last != nil && jobRef(last) == seen.Job && !slices.ContainsFunc(jobs, unknown)
 }
 
 func jobRef(j *ct.Job) string {

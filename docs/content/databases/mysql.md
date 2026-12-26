@@ -142,16 +142,26 @@ the same way as a standalone copy and leaves the old primary untouched.
 `--auto-failover` places the replica on another host. If the primary job
 stays down for 30 seconds, Flynn promotes that follower, fences the old
 primary, and starts a replacement replica. Both plugin API processes read the
-primary's GTID position every 5 seconds while it runs; the follower is
-promoted only when it has applied the position the primary had when it was
-last seen running (no more than 30 seconds before its job stopped). Its IO
-thread cannot connect to a stopped primary, so that thread's state does not
-count. The processes store the last position when the primary stops answering, so
-a failover also works after the plugin itself restarted. What the primary
-acknowledged after that position can be lost: normally the last seconds, at most
-the last 30. With no such sighting, or a follower that is behind, nothing changes
-and the plugin logs why; `flynn mysql:promote --force` is the way out. The
-promote is the verified `mysql:promote` sequence: the old primary is stopped
+primary's GTID position every 5 seconds and store it, so a failover also works
+after the plugin itself restarted. The follower is promoted only when it has applied
+the last one, read no more than 30 seconds before the primary stopped. Its IO
+thread cannot connect to a stopped primary, so its connect errors do not count.
+What the primary acknowledged after that position can be lost: normally the last
+seconds, at most the last 30. With no such position, or a follower that is behind,
+nothing changes and the plugin logs why; `flynn mysql:promote --force` is the way
+out.
+
+When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
+The failover follows about 30 seconds later, and not before the follower has noticed
+that its connection is dead (up to 60 seconds after the power failure). When only
+`flynn-host` does not answer, the primary can still run. As long as the plugin
+reaches it, nothing is promoted and the plugin log says `the primary still runs`:
+repair `flynn-host`, and do not force a promote. A host that is cut off from the
+plugin and from the follower looks the same as one without power. If your apps still
+reach the primary there, what they write after that is only on the old primary. That
+one is stopped when its host is back, and keeps its data.
+
+The promote is the verified `mysql:promote` sequence: the old primary is stopped
 and stamped `deposed` (it refuses to start) before the follower restarts as
 the primary, which must be writable with that GTID and accept a write. A
 failover that stops half way, because a step failed or the plugin process died,

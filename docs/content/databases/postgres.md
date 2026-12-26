@@ -211,15 +211,25 @@ availability is `manual` and the primary job has been gone for about 30
 seconds, Flynn promotes that follower and leaves `DATABASE_URL` on the
 original discoverd name. The follower must have replayed the position of the
 primary's clean shutdown, if it recorded one. Otherwise it must have replayed the
-position the primary had when a plugin process last saw it running, no more than
-30 seconds before its job stopped (both processes read it every 5 seconds). They
-store the last position when the primary stops answering, so a failover also works
-after the plugin itself restarted. What the primary acknowledged after that
-position can be lost: normally the last seconds, at most the last 30. With
-neither position (no plugin process saw the primary run shortly before it
-stopped, or all of them ended with it), or with a follower that is behind,
+position the primary had when a plugin process last read it, no more than
+30 seconds before the primary stopped (both processes read it every 5 seconds, and
+store it, so a failover also works after the plugin itself restarted). What the
+primary acknowledged after that position can be lost: normally the last seconds, at
+most the last 30. With neither position, or with a follower that is behind,
 nothing changes and the plugin logs why once;
-`flynn pg:promote --force` is the way out. The promote is the same verified
+`flynn pg:promote --force` is the way out.
+
+When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
+The failover follows about 30 seconds later, and not before the follower has noticed
+that its connection is dead (up to 60 seconds after the power failure). When only
+`flynn-host` does not answer, the primary can still run. As long as the plugin
+reaches it, nothing is promoted and the plugin log says `the primary still runs`:
+repair `flynn-host`, and do not force a promote. A host that is cut off from the
+plugin and from the follower looks the same as one without power. If your apps still
+reach the primary there, what they write after that is only on the old primary. That
+one is stopped when its host is back, and keeps its data.
+
+The promote is the same verified
 sequence as `pg:promote`: the old primary is stopped and stamped `deposed` (it
 refuses to start writable)
 before the follower is restarted as the primary. A failure before that restart

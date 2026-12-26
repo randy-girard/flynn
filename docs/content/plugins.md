@@ -1101,12 +1101,25 @@ framing).
     an old one now, also when its promote stopped before it moved the resource.
   - Last sightings of the primaries (`Sightings`): a failover watch promotes a
     follower only when it has the position that the primary had when it was last
-    seen. `Record` keeps it in memory at each check; `Save` stores it in the
-    metadata of the plugin's failover service in discoverd when the primary does
-    not answer any more, so that an API process that starts later has it. `Last`
-    gives the newest one that counts for a given stop of the primary. What the
-    primary acknowledged after it can be lost, so give `Last` a small maximum age.
-    Postgres and MySQL use it.
+    seen. In each check every API process calls `Look` for each primary with a
+    failover target, also when the controller lists its job as down, and then `Save`
+    once. `Look` reads the position with the function that the plugin gives it: by
+    name and, when the controller lists no job, also at the last address (`Resolve`
+    finds that). The function returns an error that wraps `ErrNoPosition` when the
+    server answers but has no connection left, and an empty position when the server
+    is no primary. `Save` stores what is new in the metadata of the plugin's
+    failover service in discoverd (`Store`): all primaries in one write, about every
+    20 seconds, and each process once more when a primary does not answer.
+  - `Sightings.Last` gives the sighting that counts for a failover now. It returns
+    `ErrRunsOn` while the primary answers any of the processes: do not promote, and
+    do not advise to force it. It returns `ErrNoSighting` when nothing shows what
+    the primary had shortly before it stopped. Any other error comes from discoverd;
+    try again. When the scheduler gave up the host of the primary, nobody saw it
+    stop, and the first `Look` without an answer counts. What the primary
+    acknowledged after the sighting can be lost, so give `Last` a small maximum age.
+    Call `Look` and `Last` once more under the lock, right before you stop the
+    primary, and refuse on any error but `ErrNoSighting`. Refuse also while the
+    follower is still connected to the primary. Postgres and MySQL do all this.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
     Detach frees them. `flynn env:set`/`env:unset` and every datastore
