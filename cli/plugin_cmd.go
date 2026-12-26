@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,7 +87,9 @@ func parsePluginArgs(spec *plugin.CLI, name string, args []string, exit bool) (*
 		return nil, nil, err
 	}
 	plugin.FoldColonBools(spec, parsed.Bool)
-	moveBackupTimestamp(parsed)
+	if len(args) > 0 && slices.ContainsFunc(usageOperands(usage, name, args[0]), func(operands []string) bool { return slices.Contains(operands, "<timestamp>") }) {
+		moveBackupTimestamp(parsed)
+	}
 	if resourceName == "" {
 		resourceName = takePluginInstanceArg(name, parsed)
 	}
@@ -124,14 +127,21 @@ func peelResourceNameFor(usage, command string, args []string) (string, []string
 	return peelResourceName(command, args)
 }
 
-// usageTakesResourceOperand is true when a usage line (not an example) for
-// <command>:<verb> starts with <resource>, <follower> or <primary>, also as an
-// optional one.
+// usageTakesResourceOperand is true when a usage line for <command>:<verb>
+// starts with <resource>, <follower> or <primary>, also as an optional one.
 func usageTakesResourceOperand(usage, command, verb string) bool {
+	return slices.ContainsFunc(usageOperands(usage, command, verb), func(operands []string) bool {
+		return slices.Contains([]string{"<resource>", "<follower>", "<primary>"}, operands[0])
+	})
+}
+
+// usageOperands has what follows <command>:<verb> in each of its usage lines
+// (not in an example), without the brackets of optional words.
+func usageOperands(usage, command, verb string) (lines [][]string) {
 	command = strings.ToLower(strings.TrimSpace(command))
 	verb = strings.ToLower(strings.TrimSpace(verb))
 	if command == "" || verb == "" || strings.HasPrefix(verb, "-") {
-		return false
+		return nil
 	}
 	for _, line := range strings.Split(usage, "\n") {
 		fields := strings.Fields(line)
@@ -150,15 +160,12 @@ func usageTakesResourceOperand(usage, command, verb string) bool {
 		default:
 			continue
 		}
-		if len(rest) == 0 {
-			continue
+		for i := range rest {
+			rest[i] = strings.Trim(rest[i], "[]")
 		}
-		switch strings.Trim(rest[0], "[]") {
-		case "<resource>", "<follower>", "<primary>":
-			return true
-		}
+		lines = append(lines, rest)
 	}
-	return false
+	return lines
 }
 
 // peelResourceName removes one full resource app name (redis-kelp-20218,

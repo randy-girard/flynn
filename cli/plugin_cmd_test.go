@@ -1453,7 +1453,10 @@ func TestRestoreKeepsTheChosenTimestamp(t *testing.T) {
 		"restore " + ts:                    {"", ts},
 		"restore":                          {"", ""},
 		"dump mongodb-kelp-20218":          {"mongodb-kelp-20218", ""},
-		"scale 3 mongodb-kelp-20218":       {"mongodb-kelp-20218", ""},
+		// Only restore takes a timestamp. These name a resource that is not there.
+		"dump " + ts:                 {ts, ""},
+		"scale 3 " + ts:              {ts, ""},
+		"scale 3 mongodb-kelp-20218": {"mongodb-kelp-20218", ""},
 	} {
 		parsed, _, err := parsePluginArgs(spec, "mongodb", strings.Fields(line), false)
 		if err != nil {
