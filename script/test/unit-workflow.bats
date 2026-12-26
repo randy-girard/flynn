@@ -110,19 +110,19 @@ workflow_job() {
   fi
 }
 
-# Packages validate-govet checks when called with no arguments (EDGE-18
-# added discoverd and the edge services, NEW-23 the controller and pkg).
-GOVET_PACKAGES="./discoverd/... ./router/... ./blobstore/... ./gitreceive/... ./logaggregator/... ./tarreceive/... ./cli/... ./slugbuilder/... ./controller/... ./pkg/..."
-
-@test "unit workflow, run-unit-tests and the unit container run go vet on discoverd, the edge packages, controller and pkg" {
+@test "unit workflow, run-unit-tests and the unit container run go vet on every package" {
   validator="${ROOT}/util/commit-validator/validate-govet"
   [[ -x "${validator}" ]]
-  for pkg in ${GOVET_PACKAGES}; do
-    if ! grep -qF -- "${pkg}" "${validator}"; then
-      echo "validate-govet must vet ${pkg} by default" >&2
-      return 1
-    fi
-  done
+  # NEW-80: without arguments it vets everything, for Linux on any host.
+  bin="$(mktemp -d)"
+  printf '#!/bin/sh\necho "GOOS=${GOOS} $*"\n' >"${bin}/go"
+  chmod +x "${bin}/go"
+  run env -u GOOS PATH="${bin}:${PATH}" "${validator}"
+  rm -r "${bin}"
+  if [[ "${status}" -ne 0 || "${output}" != *"GOOS=linux vet ./..."* ]]; then
+    echo "validate-govet must run GOOS=linux go vet ./... by default, got: ${output}" >&2
+    return 1
+  fi
   job="$(workflow_job "${ROOT}/.github/workflows/unit-tests.yml" unit)"
   if ! echo "${job}" | grep -Eq '^[[:space:]]+run:[[:space:]]*util/commit-validator/validate-govet[[:space:]]*$'; then
     echo "unit job must run util/commit-validator/validate-govet" >&2

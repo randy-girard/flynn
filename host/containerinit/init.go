@@ -257,9 +257,9 @@ func (c *ContainerInit) GetStreams(arg struct{}, fds *[]fdrpc.FD) error {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 	*fds = []fdrpc.FD{
-		{int(c.stdout.Fd())},
-		{int(c.stderr.Fd())},
-		{int(c.logFile.Fd())},
+		{FD: int(c.stdout.Fd())},
+		{FD: int(c.stderr.Fd())},
+		{FD: int(c.logFile.Fd())},
 	}
 	return nil
 }

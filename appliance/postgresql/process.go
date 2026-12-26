@@ -1710,8 +1710,8 @@ func (p *Process) waitForSync(inst *discoverd.Instance, enableWrites bool) {
 		log := p.log.New(
 			"fn", "waitForSync",
 			"sync_name", inst.Meta[IDKey],
-			"start_time", log15.Lazy{func() time.Time { return startTime }},
-			"last_flushed", log15.Lazy{func() xlog.Position { return lastFlushed }},
+			"start_time", log15.Lazy{Fn: func() time.Time { return startTime }},
+			"last_flushed", log15.Lazy{Fn: func() xlog.Position { return lastFlushed }},
 		)
 
 		shouldStop := func() bool {

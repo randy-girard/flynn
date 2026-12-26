@@ -1,12 +1,13 @@
 #!/bin/bash
 #
-# Run go vet over the packages that must stay vet-clean. CI and
-# script/run-unit-tests call this; it fails on any vet finding.
+# Run go vet over every package. CI and script/run-unit-tests call this; it
+# fails on any vet finding.
 #
 # Usage: util/commit-validator/validate-govet [packages...]
-#   default packages: discoverd, the edge services (router, blobstore,
-#   gitreceive, logaggregator, tarreceive, cli, slugbuilder), controller
-#   and pkg
+#   default packages: ./...
+#
+# It vets the Linux build on every host: the host daemon, the appliances and
+# the integration tests build only there.
 #
 set -eo pipefail
 
@@ -14,18 +15,10 @@ cd "$(dirname "${BASH_SOURCE}")/../.."
 
 export GOFLAGS="${GOFLAGS:--mod=vendor -buildvcs=false}"
 
+export GOOS="${GOOS:-linux}"
+
 if [ $# -eq 0 ]; then
-  set -- \
-    ./discoverd/... \
-    ./router/... \
-    ./blobstore/... \
-    ./gitreceive/... \
-    ./logaggregator/... \
-    ./tarreceive/... \
-    ./cli/... \
-    ./slugbuilder/... \
-    ./controller/... \
-    ./pkg/...
+  set -- ./...
 fi
 
 echo "==> go vet $*"

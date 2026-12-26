@@ -145,7 +145,6 @@ func (s *DeployerSuite) waitForDeploymentStatus(t *c.C, events chan *ct.Deployme
 			t.Fatalf("timed out waiting for deploy %s event", status)
 		}
 	}
-	return nil
 }
 
 func (t *testDeploy) waitForJobEvents(typ string, expected []*ct.Job) {

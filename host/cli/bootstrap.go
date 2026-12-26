@@ -766,7 +766,7 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 		return err
 	}
 
-	state.StepData["controller-key"] = &bootstrap.RandomData{controllerKey}
+	state.StepData["controller-key"] = &bootstrap.RandomData{Data: controllerKey}
 
 	// deploy tarreceive if it wasn't in the backup
 	if _, err := client.GetApp("tarreceive"); err == controller.ErrNotFound {
