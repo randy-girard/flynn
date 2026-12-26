@@ -1200,6 +1200,11 @@ framing).
     10 seconds loses the lock while it still works, so call `Check` before each
     step that must not run twice (delete a job, change a formation). Tests use
     `pluginkittest.Discoverd`.
+  - Controller requests (`NewControllerClient`, `ControllerGET`): one request may
+    take 30 seconds (`ControllerTimeout`), with its body. `controller.NewClient`
+    limits only the wait for the headers, and `http.DefaultClient` nothing: a
+    failover watch that waits for such an answer does nothing for any primary.
+    Event streams and provisions are not limited.
   - Instance releases (`Releases`): each API process has its own memory, and
     what another one did to an instance (promote, unfollow, failover) is only in
     the instance's release. `Reader` lists the apps and reads only the releases
