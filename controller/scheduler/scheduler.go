@@ -79,8 +79,8 @@ type Scheduler struct {
 
 	maxHostChecks int
 
-	// snapshotTimeout bounds one formation or volume stream connection:
-	// if the current-list marker has not arrived by then the stream is
+	// snapshotTimeout bounds one host, formation or volume stream connection:
+	// if nothing of the current list has arrived for that long the stream is
 	// dropped and reconnected. snapshotGiveUp bounds the whole wait; past
 	// it the scheduler exits (deregistering from discoverd) so another
 	// scheduler can lead. exit is the exit hook, replaced in tests.
@@ -400,65 +400,32 @@ func (s *Scheduler) streamFormationEvents() {
 	})
 }
 
+// streamHostEvents follows the hosts in discoverd. Before the marker that ends
+// the current list each host is followed here, so that the scheduler streams the
+// job events of all of them before it starts the main loop.
 func (s *Scheduler) streamHostEvents() {
-	log := s.logger.New("fn", "streamHostEvents")
-
-	var events chan *discoverd.Event
-	var stream stream.Stream
-	connect := func() (err error) {
-		log.Info("connecting host event stream")
-		events = make(chan *discoverd.Event, eventBufferSize)
-		stream, err = s.StreamHostEvents(events)
-		if err != nil {
-			log.Error("error connecting host event stream", "err", err)
-		}
-		return
-	}
-
-	current := make(chan struct{})
-	go func() {
-		var isCurrent bool
-		for {
-			for {
-				if err := connect(); err == nil {
-					break
-				}
-				time.Sleep(100 * time.Millisecond)
+	followSnapshotStream(s, s.logger.New("fn", "streamHostEvents"), snapshotStream[*discoverd.Event]{
+		name: "host",
+		connect: func(_ *time.Time, ch chan *discoverd.Event) (stream.Stream, error) {
+			return s.StreamHostEvents(ch)
+		},
+		isMarker:  func(e *discoverd.Event) bool { return e.Kind == discoverd.EventKindCurrent },
+		updatedAt: func(*discoverd.Event) *time.Time { return nil },
+		initial: func(e *discoverd.Event) {
+			if hostEvent(e) {
+				s.HandleHostEvent(e)
 			}
-			for event := range events {
-				switch event.Kind {
-				case discoverd.EventKindCurrent:
-					if !isCurrent {
-						isCurrent = true
-						close(current)
-					}
-				case discoverd.EventKindUp, discoverd.EventKindUpdate, discoverd.EventKindDown:
-					// if we are not current, explicitly handle the event
-					// so that the scheduler is streaming job events from
-					// all current hosts before starting the main loop.
-					if !isCurrent {
-						s.HandleHostEvent(event)
-						continue
-					}
-					s.hostEvents <- event
-				}
+		},
+		deliver: func(e *discoverd.Event) {
+			if hostEvent(e) {
+				s.hostEvents <- e
 			}
-			log.Warn("host event stream disconnected", "err", stream.Err())
-		}
-	}()
+		},
+	})
+}
 
-	// wait until we have the current list of hosts and their
-	// jobs before starting the main scheduler loop
-	start := time.Now()
-	tick := time.Tick(30 * time.Second)
-	for {
-		select {
-		case <-current:
-			return
-		case <-tick:
-			log.Warn("still waiting for current host and job list", "duration", time.Since(start))
-		}
-	}
+func hostEvent(e *discoverd.Event) bool {
+	return e.Kind.Any(discoverd.EventKindUp, discoverd.EventKindUpdate, discoverd.EventKindDown)
 }
 
 func (s *Scheduler) streamVolumeEvents() {

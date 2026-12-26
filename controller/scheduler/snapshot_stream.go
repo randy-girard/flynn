@@ -7,14 +7,14 @@ import (
 	"github.com/randy-girard/flynn/pkg/stream"
 )
 
-// snapshotStream is a controller event stream that first sends the current
-// list, then an empty marker item, then live changes (formations, volumes).
+// snapshotStream is an event stream that first sends the current list, then a
+// marker item, then live changes (hosts, formations, volumes).
 type snapshotStream[T any] struct {
-	// name is used in log messages ("formation", "volume").
+	// name is used in log messages ("host", "formation", "volume").
 	name string
 	// connect opens the stream, resuming after since when it is set.
 	connect func(since *time.Time, ch chan T) (stream.Stream, error)
-	// isMarker reports the empty item that ends the current list.
+	// isMarker reports the item that ends the current list.
 	isMarker func(T) bool
 	// updatedAt is the resume point an item moves the stream to.
 	updatedAt func(T) *time.Time
@@ -26,10 +26,10 @@ type snapshotStream[T any] struct {
 
 // followSnapshotStream keeps cfg's stream connected in the background and
 // returns once the current list has arrived. Until then each connection has
-// s.snapshotTimeout to deliver the marker before it is dropped and
-// reconnected (the controller keeps a stream whose query hangs open with
+// s.snapshotTimeout to deliver the next item or the marker before it is dropped
+// and reconnected (the controller keeps a stream whose query hangs open with
 // keepalives, so only a deadline notices it). Past s.snapshotGiveUp the
-// scheduler exits: it is already registered in discoverd and must not stay
+// scheduler exits: it can be registered in discoverd already and must not stay
 // there without the list, so another scheduler can lead. A stopped scheduler
 // just returns.
 func followSnapshotStream[T any](s *Scheduler, log log15.Logger, cfg snapshotStream[T]) {
@@ -86,7 +86,8 @@ func followSnapshotStream[T any](s *Scheduler, log log15.Logger, cfg snapshotStr
 					// before the marker the item is part of the current
 					// list, which must be applied before the main loop
 					if !isCurrent {
-						cfg.initial(item)
+						cfg.initial(item) // To follow a host takes a while.
+						timer.Reset(s.snapshotTimeout)
 						continue
 					}
 					cfg.deliver(item)
