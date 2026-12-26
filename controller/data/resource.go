@@ -1,6 +1,10 @@
 package data
 
 import (
+	"fmt"
+	"slices"
+	"strings"
+
 	"github.com/jackc/pgx"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/instanceport"
@@ -261,6 +265,30 @@ func (r *ResourceRepo) ListOwnedBy(providerID string, owners []string) ([]*ct.Re
 	}
 	defer rows.Close()
 	return resourceList(rows)
+}
+
+// AttachedProviders is which of the providers have a resource that is attached to
+// one of the apps. It starts from the apps, so it reads no resource of another
+// one.
+func (r *ResourceRepo) AttachedProviders(appIDs, providerIDs []string) (map[string]bool, error) {
+	appIDs = slices.DeleteFunc(slices.Clone(appIDs), func(id string) bool { return !idPattern.MatchString(id) })
+	if len(appIDs) == 0 || len(providerIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.Query("provider_list_attached", fmt.Sprintf("{%s}", strings.Join(appIDs, ",")), fmt.Sprintf("{%s}", strings.Join(providerIDs, ",")))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 func resourceList(rows *pgx.Rows) ([]*ct.Resource, error) {

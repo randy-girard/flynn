@@ -106,6 +106,7 @@ var preparedStatements = map[string]string{
 	"resource_list_by_app":                     resourceListByAppQuery,
 	"resource_env_list_by_apps":                resourceEnvListByAppsQuery,
 	"app_list_engine_names":                    appListEngineNamesQuery,
+	"provider_list_attached":                   providerListAttachedQuery,
 	"datastore_guard_app_refs":                 datastoreGuardAppRefsQuery,
 	"resource_select":                          resourceSelectQuery,
 	"resource_insert":                          resourceInsertQuery,
@@ -1018,6 +1019,13 @@ FROM app_resources a
 JOIN resources r USING (resource_id)
 LEFT JOIN providers p USING (provider_id)
 WHERE a.app_id = ANY($1) AND a.deleted_at IS NULL AND r.deleted_at IS NULL`
+	providerListAttachedQuery = `
+SELECT DISTINCT r.provider_id
+FROM app_resources a
+JOIN apps USING (app_id)
+JOIN resources r USING (resource_id)
+WHERE a.app_id = ANY($1) AND r.provider_id = ANY($2)
+  AND a.deleted_at IS NULL AND r.deleted_at IS NULL AND apps.deleted_at IS NULL`
 	appListEngineNamesQuery = `
 SELECT name FROM apps
 WHERE name = ANY($1) AND deleted_at IS NULL

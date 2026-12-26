@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/randy-girard/flynn/controller/authorizer"
@@ -377,4 +378,24 @@ func GrantFor(tok *authorizer.Token, appID string) []string {
 		}
 	}
 	return out
+}
+
+// AppsWithPermission is the ids of the apps where tok holds the permission need,
+// as GrantFor and HasAppPermission decide it for one app.
+func AppsWithPermission(tok *authorizer.Token, need string) []string {
+	if tok == nil {
+		return nil
+	}
+	var ids []string
+	perms := make(map[string][]string, len(tok.AppGrants))
+	for _, g := range tok.AppGrants {
+		if g.AppID == "" {
+			continue
+		}
+		if _, ok := perms[g.AppID]; !ok {
+			ids = append(ids, g.AppID)
+		}
+		perms[g.AppID] = append(perms[g.AppID], g.Permissions...)
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return !HasAppPermission(perms[id], need) })
 }

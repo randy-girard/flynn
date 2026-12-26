@@ -9,6 +9,7 @@ import (
 
 	. "github.com/flynn/go-check"
 	"github.com/jackc/pgx"
+	"github.com/randy-girard/flynn/controller/api"
 	"github.com/randy-girard/flynn/controller/tenancy"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/plugin"
@@ -285,4 +286,133 @@ func (s *S) TestTheFirstPluginHasTheType(c *C) {
 		}
 	}
 	c.Assert(n, Equals, 1)
+}
+
+// hiddenAddon is an add-on type of a new plugin that a hosted tenant does not
+// see. It returns the word that its variables have.
+func (s *S) hiddenAddon(c *C) (*ct.Provider, string) {
+	typ, word := engineWord()
+	s.createEnginePlugin(c, typ, word)
+	return s.createTestProvider(c, &ct.Provider{URL: "https://" + typ + ".example.com", Name: typ}), word
+}
+
+func (s *S) attachHidden(c *C, p *ct.Provider, word string, app *ct.App) *ct.Resource {
+	r := &ct.Resource{ProviderID: p.ID, ExternalID: "/things/" + random.UUID(), Apps: []string{app.ID}, Env: map[string]string{"FLYNN_" + word: "x"}}
+	c.Assert(s.api.resourceRepo.Add(r), IsNil)
+	return r
+}
+
+// NEW-172: the names of an add-on are for a caller who may list the resources of
+// the app, as GET /apps/:id/resources does. Any other permission on the app is
+// not enough.
+func (s *S) TestHostedCatalogNamesNeedResourcesRead(c *C) {
+	p, word := s.hiddenAddon(c)
+	_, other := s.hiddenAddon(c)
+	tag := random.String(6)
+	user := func(name string) *ct.User {
+		return s.createLoginUser(c, name+"-"+tag+"@flynn.test", name+"-"+tag, "pw-"+name, false)
+	}
+	owner, stranger, viewer := user("n172-owner"), user("n172-stranger"), user("n172-viewer")
+	app := s.createTestApp(c, &ct.App{Name: "n172-" + tag, OwnerAccount: "user:" + owner.ID})
+	res := s.attachHidden(c, p, word, app)
+	c.Assert(s.api.tenancy.SetSettings(tenancy.ModeHosted, nil), IsNil)
+	defer func() { c.Assert(s.api.tenancy.SetSettings(tenancy.ModeSelfHosted, nil), IsNil) }()
+
+	check := func(what string, u *ct.User, want bool, perms ...string) {
+		var grants []*api.AppGrant
+		if len(perms) > 0 {
+			grants = []*api.AppGrant{{AppId: app.ID, Permissions: perms}}
+		}
+		tok := s.signUser(c, u.ID, grants)
+		code, body := s.scopedStatus(c, http.MethodGet, tok, "/plugin-catalog", "")
+		c.Assert(code, Equals, http.StatusOK, Commentf(body))
+		c.Assert(strings.Contains(body, word), Equals, want, Commentf("%s: %s", what, body))
+		c.Assert(strings.Contains(body, other), Equals, false, Commentf("%s: %s", what, body))
+		// The rule is the one of the list of the resources.
+		code, _ = s.scopedStatus(c, http.MethodGet, tok, "/apps/"+app.ID+"/resources", "")
+		c.Assert(code == http.StatusOK, Equals, want, Commentf("%s: resources %d", what, code))
+	}
+	check("the owner", owner, true)
+	check("a stranger", stranger, false)
+	// A type that the tenant sees has its names there.
+	c.Assert(s.hc.db.Exec("UPDATE providers SET tenant_safe = true WHERE provider_id = $1", p.ID), IsNil)
+	_, body := s.scopedStatus(c, http.MethodGet, s.signUser(c, owner.ID, nil), "/plugin-catalog", "")
+	c.Assert(strings.Contains(body, word), Equals, true, Commentf(body))
+	c.Assert(strings.Contains(body, "attached_env"), Equals, false, Commentf(body))
+	c.Assert(s.hc.db.Exec("UPDATE providers SET tenant_safe = false WHERE provider_id = $1", p.ID), IsNil)
+	for perm, want := range map[string]bool{
+		"app:resources:read": true, "app:resources:write": true, "app:read": true, "app:write": true, "app:admin": true,
+		"app:logs:read": false, "app:team:read": false, "app:env:read": false, "app:deploy": true, "app:routes:write": false,
+	} {
+		check(perm, viewer, want, perm)
+	}
+	c.Assert(s.api.tenancy.TransferApp(app.ID, "user:"+stranger.ID), IsNil)
+	check("the old owner", owner, false)
+	check("the new owner", stranger, true)
+	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", app.ID), IsNil)
+	check("a deleted app", viewer, false, "app:read")
+	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = NULL WHERE app_id = $1", app.ID), IsNil)
+	check("the app again", viewer, true, "app:read")
+
+	names := func(what string, want bool) {
+		_, body := s.scopedStatus(c, http.MethodGet, s.signUser(c, stranger.ID, nil), "/plugin-catalog", "")
+		c.Assert(strings.Contains(body, word), Equals, want, Commentf("%s: %s", what, body))
+	}
+	_, err := s.api.resourceRepo.RemoveApp(res.ID, app.ID)
+	c.Assert(err, IsNil)
+	names("after a detach", false)
+	res = s.attachHidden(c, p, word, app)
+	names("a new add-on", true)
+	c.Assert(s.hc.db.Exec("UPDATE resources SET deleted_at = now() WHERE resource_id = $1", res.ID), IsNil)
+	names("a deleted add-on", false)
+}
+
+// NEW-167: one query finds the add-ons of the caller, for any number of hidden
+// types, and it does not read the add-ons of other tenants.
+func (s *S) TestHostedCatalogNamesQueryCount(c *C) {
+	tag := random.String(6)
+	u := s.createLoginUser(c, "n167-"+tag+"@flynn.test", "n167-"+tag, "pw-n167", false)
+	app := s.createTestApp(c, &ct.App{Name: "n167-" + tag, OwnerAccount: "user:" + u.ID})
+	stranger := s.createTestApp(c, &ct.App{Name: "n167-other-" + tag, OwnerAccount: "user:" + random.UUID()})
+	tok := s.signUser(c, u.ID, nil)
+	c.Assert(s.api.tenancy.SetSettings(tenancy.ModeHosted, nil), IsNil)
+	defer func() { c.Assert(s.api.tenancy.SetSettings(tenancy.ModeSelfHosted, nil), IsNil) }()
+	cs := s.newCountingServer(c, 5)
+	defer cs.close()
+
+	var words []string
+	count := func(want int) (queries, rows int) {
+		cs.counter.reset()
+		code, body, _ := cs.do(c, http.MethodGet, "/plugin-catalog", tok, "")
+		c.Assert(code, Equals, http.StatusOK, Commentf(body))
+		names := 0
+		for _, word := range words {
+			if strings.Contains(body, "FLYNN_"+word+"_") {
+				names++
+			}
+		}
+		c.Assert(names, Equals, want, Commentf(body))
+		for _, q := range cs.counter.snapshot() {
+			rows += q.rows
+		}
+		return cs.counter.count(), rows
+	}
+	add := func(n int) {
+		for range n {
+			p, word := s.hiddenAddon(c)
+			words = append(words, word)
+			s.attachHidden(c, p, word, app)
+			s.attachHidden(c, p, word, app)
+			for range 5 {
+				s.attachHidden(c, p, word, stranger)
+			}
+		}
+	}
+	add(1)
+	one, rows := count(1)
+	add(2)
+	three, moreRows := count(3)
+	c.Assert(three, Equals, one)
+	// Each type adds its plugin app, its provider and itself.
+	c.Assert(moreRows-rows, Equals, 2*3)
 }

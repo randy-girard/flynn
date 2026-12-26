@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"slices"
 
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
@@ -62,35 +61,28 @@ func (c *controllerAPI) GetPluginCatalog(ctx context.Context, w http.ResponseWri
 
 // hiddenAttachedEnv is the names of the add-ons on an app of the caller whose
 // provider is not tenant_safe. An operator attached them, or the cluster was not
-// hosted before. The CLI needs the names to detach another add-on.
+// hosted before. The CLI needs the names to detach another add-on. The caller must
+// be allowed to list the resources of the app (GET /apps/:id/resources).
 func (c *controllerAPI) hiddenAttachedEnv(ctx context.Context, apps []*ct.App, providers []*ct.Provider) ([]plugin.AddonEnv, error) {
-	tok := authz.TokenFromContext(ctx)
-	var out []plugin.AddonEnv
+	hidden := map[string]*plugin.AddonEnv{}
+	var ids []string
 	for _, p := range providers {
 		if p == nil || p.TenantSafe {
 			continue
 		}
-		env := plugin.UsedEnv(apps, p.Name)
-		if env == nil {
-			continue
+		if env := plugin.UsedEnv(apps, p.Name); env != nil {
+			hidden[p.ID] = env
+			ids = append(ids, p.ID)
 		}
-		resources, err := c.resourceRepo.ProviderList(p.ID)
-		if err != nil {
-			return nil, err
-		}
-		var ids []string
-		for _, r := range resources {
-			ids = append(ids, r.Apps...)
-		}
-		if len(ids) == 0 {
-			continue // no ids would list every app
-		}
-		attached, err := c.listApps(data.ListAppOptions{AppIDs: ids, LabelFilters: []ct.LabelFilter{}})
-		if err != nil {
-			return nil, err
-		}
-		if slices.ContainsFunc(attached, func(app *ct.App) bool { return appVisible(tok, app) }) {
-			out = append(out, *env)
+	}
+	attached, err := c.resourceRepo.AttachedProviders(authz.AppsWithPermission(authz.TokenFromContext(ctx), authz.PermAppResourcesRead), ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []plugin.AddonEnv
+	for _, id := range ids {
+		if attached[id] {
+			out = append(out, *hidden[id])
 		}
 	}
 	return out, nil
