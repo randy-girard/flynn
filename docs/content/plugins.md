@@ -586,6 +586,12 @@ compiled-in list.
   plugin that runs a process with a data volume stops the old jobs first. A
   volume that is deleted with its job does not count, so an API with two jobs
   keeps serving. The postgres, mongodb and clickhouse plugins use these helpers.
+- The dashboard shows a plugin page without its scripts: it removes `<script>`,
+  `on…` attributes and script addresses, and the proxy forbids scripts on the
+  dashboard's origin. To ask before an action, put the question in
+  `data-confirm` on the form, the submit button or the link; the dashboard asks
+  it. A name in that attribute needs HTML escaping only. A plugin page that is
+  opened by itself sends no form.
 - `surfaces` is one or more of `app.resources` (Resources tab card),
   `app.deploy` (Deploy tab mount), `cluster.settings`, or `cluster.nav`.
   GitHub-style integrations use deploy/settings, not a Resources card.
@@ -848,8 +854,9 @@ framing).
     step that must not run twice (delete a job, change a formation). Tests use
     `pluginkittest.Discoverd`.
   - Retired apps (`RetiredReaper`): Adopt stamps the app it puts aside
-    (`flynn-retired-at`). `Reap` deletes it after 7 days, unless it runs or
-    an attached app still points at it. `Of` lists those of one instance, to
+    (`flynn-retired-at`). `Reap` deletes it after 7 days, unless it runs, an
+    attached app still points at it, or `Serving` does not say that the app
+    under its old name does its work; without `Serving` it deletes nothing. `Of` lists those of one instance, to
     delete them with the resource. Postgres uses both.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
