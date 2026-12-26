@@ -58,7 +58,8 @@ type RetiredReaper struct {
 
 // Reap deletes the retired apps whose RetiredGrace is over. A retired app can
 // be the last copy of the data (DATA-21), so it goes only when another app has
-// its name, runs and serves (Serving). Reap also keeps one that runs, that an
+// its name, runs and serves (Serving), or when no app has it and no resource
+// names it: then the resource was destroyed. Reap also keeps one that runs, that an
 // attached app still points at, or that is part of an unsettled switch. One
 // without a readable stamp (retired by an older plugin) gets its stamp now. An
 // error with one app does not stop the others; the first error is returned.
@@ -90,7 +91,7 @@ func (r RetiredReaper) Reap(c RetiredController) (deleted []string, err error) {
 			e = c.UpdateAppMeta(app)
 		case now().Sub(at) < RetiredGrace:
 		default:
-			if ok, e = r.replaced(c, byName[original], app); ok && e == nil {
+			if ok, e = r.replaced(c, original, byName[original], app); ok && e == nil {
 				if _, e = c.DeleteApp(app.ID); e == nil {
 					deleted = append(deleted, app.Name)
 				}
@@ -104,20 +105,46 @@ func (r RetiredReaper) Reap(c RetiredController) (deleted []string, err error) {
 }
 
 // replaced tells whether nobody needs retired any more. Every doubt is a no.
-func (r RetiredReaper) replaced(c RetiredController, current, retired *ct.App) (bool, error) {
-	if r.Serving == nil || current == nil || current.ID == retired.ID || current.Meta[MetaSwitch] != "" {
+func (r RetiredReaper) replaced(c RetiredController, original string, current, retired *ct.App) (bool, error) {
+	if r.Serving == nil || current != nil && (current.ID == retired.ID || current.Meta[MetaSwitch] != "") {
 		return false, nil
 	}
 	if runs, err := appRuns(c, retired.ID, occupies); err != nil || runs {
 		return false, err
 	}
-	if up, err := appRuns(c, current.ID, func(s ct.JobState) bool { return s == ct.JobStateUp }); err != nil || !up {
+	if current == nil {
+		if named, err := resourceNames(c, original); err != nil || named {
+			return false, err
+		}
+	} else if up, err := appRuns(c, current.ID, func(s ct.JobState) bool { return s == ct.JobStateUp }); err != nil || !up {
 		return false, err
 	}
 	if who, err := datastoreguard.ReferencingApp(datastoreguard.NewControllerSource(c), retired.Name); err != nil || who != "" {
 		return false, err
 	}
+	if current == nil {
+		return true, nil
+	}
 	return r.Serving(current, retired)
+}
+
+// resourceNames tells whether a resource is still that of the instance name.
+func resourceNames(c RetiredController, name string) (bool, error) {
+	resources, err := c.ResourceListAll()
+	if err != nil {
+		return false, err
+	}
+	for _, res := range resources {
+		if res == nil {
+			continue
+		}
+		for _, v := range res.Env {
+			if strings.Contains(v, name) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // Of returns the retired apps of the instance named original. They go when

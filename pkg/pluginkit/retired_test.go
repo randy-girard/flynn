@@ -16,12 +16,13 @@ type fakeRetired struct {
 	jobs      map[string][]*ct.Job
 	jobErr    map[string]error
 	metaErr   error
+	resErr    error
 	stamped   map[string]string
 	deleted   []string
 }
 
 func (f *fakeRetired) AppList() ([]*ct.App, error)              { return f.apps, nil }
-func (f *fakeRetired) ResourceListAll() ([]*ct.Resource, error) { return f.resources, nil }
+func (f *fakeRetired) ResourceListAll() ([]*ct.Resource, error) { return f.resources, f.resErr }
 func (f *fakeRetired) GetAppRelease(id string) (*ct.Release, error) {
 	if r := f.releases[id]; r != nil {
 		return r, nil
@@ -138,20 +139,30 @@ func TestReaperKeepsTheLastCopy(t *testing.T) {
 		return func(f *fakeRetired, _ *RetiredReaper) { f.jobs[retired] = []*ct.Job{{State: s}} }
 	}
 	for why, setup := range map[string]func(*fakeRetired, *RetiredReaper){
-		"":                           func(*fakeRetired, *RetiredReaper) {},
-		"nobody has the name":        func(f *fakeRetired, _ *RetiredReaper) { f.apps = f.apps[:1] },
-		"no job":                     down(),
-		"the job is down":            down(ct.JobStateDown, ct.JobStateFailed),
-		"the job only starts":        down(ct.JobStatePending, ct.JobStateStarting),
-		"the job stops":              down(ct.JobStateStopping),
-		"not the primary":            func(f *fakeRetired, _ *RetiredReaper) { f.apps[1].Meta["role"] = "follower" },
-		"unsettled":                  func(f *fakeRetired, _ *RetiredReaper) { f.apps[0].Meta[MetaSwitch] = "{}" },
-		"unsettled promote":          func(f *fakeRetired, _ *RetiredReaper) { f.apps[1].Meta[MetaSwitch] = "{}" },
-		"nobody asks for the role":   func(_ *fakeRetired, r *RetiredReaper) { r.Serving = nil },
-		"the retired app is pending": retiredRuns(ct.JobStatePending),
-		"the retired app starts":     retiredRuns(ct.JobStateStarting),
-		"the retired app stops":      retiredRuns(ct.JobStateStopping),
-		"unknown jobs":               func(f *fakeRetired, _ *RetiredReaper) { f.jobErr = map[string]error{"id-" + name: errors.New("no")} },
+		"":                          func(*fakeRetired, *RetiredReaper) {},
+		"yes, the resource is gone": func(f *fakeRetired, _ *RetiredReaper) { f.apps = f.apps[:1] },
+		"nobody has the name": func(f *fakeRetired, _ *RetiredReaper) {
+			f.apps = f.apps[:1]
+			f.resources = []*ct.Resource{nil, {ID: "r", Env: map[string]string{"FLYNN_DB": name}}}
+		},
+		"nobody has the name and it runs": func(f *fakeRetired, _ *RetiredReaper) {
+			f.apps = f.apps[:1]
+			f.jobs[retired] = []*ct.Job{{State: ct.JobStateUp}}
+		},
+		"nobody has the name or asks for the role": func(f *fakeRetired, r *RetiredReaper) { f.apps, r.Serving = f.apps[:1], nil },
+		"unknown resources":                        func(f *fakeRetired, _ *RetiredReaper) { f.apps, f.resErr = f.apps[:1], errors.New("no") },
+		"no job":                                   down(),
+		"the job is down":                          down(ct.JobStateDown, ct.JobStateFailed),
+		"the job only starts":                      down(ct.JobStatePending, ct.JobStateStarting),
+		"the job stops":                            down(ct.JobStateStopping),
+		"not the primary":                          func(f *fakeRetired, _ *RetiredReaper) { f.apps[1].Meta["role"] = "follower" },
+		"unsettled":                                func(f *fakeRetired, _ *RetiredReaper) { f.apps[0].Meta[MetaSwitch] = "{}" },
+		"unsettled promote":                        func(f *fakeRetired, _ *RetiredReaper) { f.apps[1].Meta[MetaSwitch] = "{}" },
+		"nobody asks for the role":                 func(_ *fakeRetired, r *RetiredReaper) { r.Serving = nil },
+		"the retired app is pending":               retiredRuns(ct.JobStatePending),
+		"the retired app starts":                   retiredRuns(ct.JobStateStarting),
+		"the retired app stops":                    retiredRuns(ct.JobStateStopping),
+		"unknown jobs":                             func(f *fakeRetired, _ *RetiredReaper) { f.jobErr = map[string]error{"id-" + name: errors.New("no")} },
 		"unknown role": func(_ *fakeRetired, r *RetiredReaper) {
 			r.Serving = func(*ct.App, *ct.App) (bool, error) { return true, errors.New("no") }
 		},
@@ -164,7 +175,7 @@ func TestReaperKeepsTheLastCopy(t *testing.T) {
 		if strings.HasPrefix(why, "unknown") != (err != nil) {
 			t.Errorf("%s: err %v", why, err)
 		}
-		if want := why == ""; want != (len(deleted) == 1) || want != (len(f.deleted) == 1) {
+		if want := why == "" || strings.HasPrefix(why, "yes"); want != (len(deleted) == 1) || want != (len(f.deleted) == 1) {
 			t.Errorf("%q: deleted %v", why, f.deleted)
 		}
 	}
