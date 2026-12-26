@@ -475,9 +475,13 @@ func (m *Manifest) Validate() error {
 	return m.validateNames()
 }
 
-// validateNames checks addon.env and dashboard.resource.
+// validateNames checks addon.env, dashboard.resource and what Flynn does for its
+// own engines only.
 func (m *Manifest) validateNames() error {
 	if err := m.validateEnv(); err != nil {
+		return err
+	}
+	if err := m.Addon.validateBuiltinOnly(); err != nil {
 		return err
 	}
 	if m.Dashboard == nil {

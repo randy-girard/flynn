@@ -10,6 +10,7 @@ import (
 	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/dbruntime"
 	"github.com/randy-girard/flynn/pkg/resname"
 )
 
@@ -183,6 +184,24 @@ func (m *Manifest) validateEnv() error {
 		block = "dashboard.resource.env."
 	}
 	return fmt.Errorf("%s: %s%w", ManifestName, block, bad)
+}
+
+// validateBuiltinOnly refuses what works for the engines that Flynn knows only:
+// the sizes of the cluster's catalog (pkg/dbruntime) and addons:expose
+// (pkg/resourceexpose). Every create or expose would fail (NEW-162).
+func (a *AddonSpec) validateBuiltinOnly() error {
+	if a == nil {
+		return nil
+	}
+	if rt := a.Runtimes; rt != nil && rt.Source == "catalog" {
+		if _, err := dbruntime.NormalizeEngine(rt.Engine); err != nil {
+			return fmt.Errorf("%s: addon.runtimes.engine %q has no sizes in Flynn's catalog (%s); name the sizes of the plugin with \"source\": \"list\"", ManifestName, rt.Engine, strings.Join(dbruntime.Engines, ", "))
+		}
+	}
+	if _, ok := a.engine(); ok && a.Supports(VerbExpose) {
+		return fmt.Errorf("%s: addon.verbs: Flynn cannot expose an engine with an addon.env of its own; remove %q and addon.expose", ManifestName, VerbExpose)
+	}
+	return nil
 }
 
 // refuseTakenNames refuses a manifest that takes the add-on type, the provider

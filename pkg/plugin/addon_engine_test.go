@@ -501,3 +501,47 @@ func TestAttachedNamesComeFirst(t *testing.T) {
 		t.Errorf("engines %+v", es)
 	}
 }
+
+// NEW-162: Flynn has sizes for its own engines only, and exposes only them. Such
+// a manifest was installed and the first create or expose failed.
+func TestManifestRefusesWhatOnlyBuiltinEnginesHave(t *testing.T) {
+	const own = `{"prefix": "FLYNN_FROBDB_", "conventional": "FROBDB_URL"}`
+	expose := []string{"create", "expose"}
+	catalog := func(engine string) map[string]any { return map[string]any{"source": "catalog", "engine": engine} }
+	for what, tc := range map[string]struct {
+		extra map[string]any
+		want  string
+	}{
+		"sizes of the catalog":        {map[string]any{"runtimes": catalog("frobdb")}, `addon.runtimes.engine "frobdb" has no sizes in Flynn's catalog`},
+		"sizes of a built-in engine":  {map[string]any{"runtimes": catalog("Redis ")}, ""},
+		"a list":                      {map[string]any{"runtimes": map[string]any{"source": "list", "names": []map[string]string{{"name": "small"}}}}, ""},
+		"expose":                      {map[string]any{"env": json.RawMessage(own), "verbs": expose, "expose": map[string]string{"protocol": "tcp"}}, `addon.verbs: Flynn cannot expose an engine with an addon.env of its own`},
+		"no expose":                   {map[string]any{"env": json.RawMessage(own)}, ""},
+		"expose, no names":            {map[string]any{"verbs": expose, "expose": map[string]string{"protocol": "tcp"}}, ""},
+		"expose of its own interface": {map[string]any{"env": json.RawMessage(own), "verbs": expose, "expose": map[string]string{"protocol": "tcp"}, "backend": "plugin", "api": "http://frobdb.discoverd"}, ""},
+	} {
+		addon := map[string]any{"type": "frobdb", "verbs": []string{"create"}, "backend": "resource"}
+		for k, v := range tc.extra {
+			addon[k] = v
+		}
+		dir := t.TempDir()
+		writeJSON(t, filepath.Join(dir, ManifestName), map[string]any{
+			"name": "frobdb", "kind": KindResourceProvider, "addon": addon,
+			"provider": map[string]string{"name": "frobdb", "url": "http://frobdb.discoverd/things"},
+			"app":      map[string]any{"processes": map[string]any{"web": map[string]any{"args": []string{"/bin/api"}}}},
+		})
+		_, err := LoadManifest(dir)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, want %q", what, err, tc.want)
+		}
+		// An installed plugin can still be uninstalled with its hook.
+		if _, err := loadManifestAnyNames(dir); err != nil {
+			t.Errorf("%s: uninstall: %v", what, err)
+		}
+	}
+	for _, p := range mustOfficial().Plugins {
+		if err := p.Addon.validateBuiltinOnly(); err != nil {
+			t.Errorf("%s: %v", p.Name, err)
+		}
+	}
+}

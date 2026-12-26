@@ -90,7 +90,9 @@ that was installed first has the type and the command.
 mongodb, kafka, and clickhouse) go in `reject` with the plugin's message.
 `--runtime` is recognized by core only when `runtimes` is set. `source:
 catalog` uses the cluster database-runtime catalog (`flynn-host db-runtime`).
-`source: list` is the plugin's own names. Custom `--cpu` / `--memory` /
+The catalog has sizes for the six
+engines that Flynn knows only (see `env` below), so `plugin:install` refuses another
+`engine`. `source: list` is the plugin's own names. Custom `--cpu` / `--memory` /
 `--disk` stay admin-gated and only for types with `custom_sizing`.
 
 `env` names the variables of an add-on. Flynn has its own rules for the six
@@ -163,7 +165,10 @@ names; the other one must take other names first.
 An add-on that was created before the controller knew this block has no
 URL in its resource record, so it cannot be attached: create a new one.
 
-`expose` opts the type into `addons:expose` / `addons:unexpose`. The route
+`expose` opts the type into `addons:expose` / `addons:unexpose`. Flynn can expose
+only the six engines: `plugin:install` refuses the verb for a plugin with a
+`prefix` of its own. `flynn export` does not include the data of such an engine. It
+fails and says how to dump it, or leaves it out with `--skip-databases`. The route
 port is the lowest free port in 10000–29999 unless `-p` is set inside that
 window. The printed URL is the client URL on the node IP and that port, including when the add-on is
 already exposed. The cluster firewall opens and closes that TCP route port on
