@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"net"
@@ -44,6 +45,9 @@ type netPolicy struct {
 	// replaceSystemIPs is iptables.ReplaceSetIPs for the platform Postgres
 	// set; tests replace it.
 	replaceSystemIPs func(set string, ips []net.IP) error
+	// replaceEnginePorts is iptables.ReplaceSetPorts for the client ports of
+	// the engines that Flynn has no port list for; tests replace it.
+	replaceEnginePorts func(set string, ports []netpolicy.EnginePort) error
 }
 
 func newNetPolicy(log log15.Logger) *netPolicy {
@@ -54,8 +58,9 @@ func newNetPolicy(log log15.Logger) *netPolicy {
 		inflight: make(map[string]struct{}),
 		addSetIP: iptables.AddSetIP,
 
-		dataPeersChanged: make(chan struct{}, 1),
-		replaceSystemIPs: iptables.ReplaceSetIPs,
+		dataPeersChanged:   make(chan struct{}, 1),
+		replaceSystemIPs:   iptables.ReplaceSetIPs,
+		replaceEnginePorts: iptables.ReplaceSetPorts,
 	}
 }
 
@@ -115,11 +120,11 @@ func (p *netPolicy) syncDatastorePeersLoop(client *discoverd.Client) {
 	}
 }
 
-// syncDatastorePeers replaces the datastore peer pair set and the platform
-// Postgres set from the flynn-net-data registrations plus this host's own
-// engines. A failed
-// lookup leaves the live set alone; a missing service (no engines
-// registered yet) pairs the local engines only.
+// syncDatastorePeers replaces the datastore peer pair set, the platform
+// Postgres set and the client port set from the flynn-net-data registrations
+// plus this host's own engines. A failed
+// lookup leaves the live sets alone; a missing service (no engines
+// registered yet) uses the local engines only.
 func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, error), replace func(string, [][2]net.IP) error) error {
 	insts, err := lookup()
 	if err != nil && !discoverd.IsNotFound(err) {
@@ -131,7 +136,7 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 		if e.job == nil || e.ip == nil || netpolicy.ClassifyJob(e.job) != netpolicy.ClassDatastore {
 			continue
 		}
-		peers = append(peers, netpolicy.DatastorePeer{IP: e.ip, App: netpolicy.DatastoreJobApp(e.job), Known: true, System: netpolicy.DatastoreJobSystem(e.job)})
+		peers = append(peers, netpolicy.DatastorePeer{IP: e.ip, App: netpolicy.DatastoreJobApp(e.job), Known: true, System: netpolicy.DatastoreJobSystem(e.job), Ports: netpolicy.DatastoreClientPorts(e.job)})
 	}
 	p.mu.Unlock()
 	for _, inst := range insts {
@@ -140,14 +145,23 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 			continue
 		}
 		app, known := netpolicy.DatastoreAppFromMeta(inst.Meta)
-		peers = append(peers, netpolicy.DatastorePeer{IP: ip, App: app, Known: known, System: netpolicy.DatastoreSystemFromMeta(inst.Meta)})
+		peer := netpolicy.DatastorePeer{IP: ip, App: app, Known: known, System: netpolicy.DatastoreSystemFromMeta(inst.Meta)}
+		// This host knows the ports of its own jobs. A registration with
+		// the address of one can be of an engine that had it before.
+		if !p.isLocalIP(ip) {
+			peer.Ports = netpolicy.DatastorePortsFromMeta(inst.Meta)
+		}
+		peers = append(peers, peer)
 	}
+	// Ports before the return below: an engine that is gone must lose its
+	// entry also when another set fails.
+	portErr := p.replaceEnginePorts(iptables.DataPortSet, netpolicy.EnginePorts(peers))
 	// Pairs first: a new platform peer must be paired before it is in the
 	// drop set, or its own peers would lose it.
 	if err := replace(iptables.DataPeerSet, netpolicy.DatastorePeerPairs(peers)); err != nil {
-		return err
+		return errors.Join(err, portErr)
 	}
-	return p.replaceSystemIPs(iptables.DataSystemSet, netpolicy.SystemDatastoreIPs(peers))
+	return errors.Join(p.replaceSystemIPs(iptables.DataSystemSet, netpolicy.SystemDatastoreIPs(peers)), portErr)
 }
 
 // Track puts a job's overlay IP into its class's ipset and registers it in

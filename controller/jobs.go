@@ -767,22 +767,17 @@ func (c *controllerAPI) stampDiscoverdAllow(app *ct.App, jobMeta, metadata map[s
 	}
 	if v, ok := jobMeta[netpolicy.MetaJobDiscoverdAllow]; ok {
 		metadata[netpolicy.MetaJobDiscoverdAllow] = v
+		metadata[netpolicy.MetaJobDiscoverdEngines] = jobMeta[netpolicy.MetaJobDiscoverdEngines]
 		return nil
 	}
 	if c.resourceRepo == nil {
 		return fmt.Errorf("cannot list attached resources")
 	}
-	list, err := c.resourceRepo.AppList(app.ID)
+	allow, engines, err := c.resourceRepo.DiscoverdServices(app.ID)
 	if err != nil {
 		return err
 	}
-	envs := make([]map[string]string, 0, len(list))
-	for _, r := range list {
-		if r != nil {
-			envs = append(envs, r.Env)
-		}
-	}
-	metadata[netpolicy.MetaJobDiscoverdAllow] = strings.Join(netpolicy.AttachedDiscoverdServices(envs), ",")
+	netpolicy.StampDiscoverdAllow(metadata, allow, engines)
 	return nil
 }
 

@@ -105,6 +105,7 @@ var preparedStatements = map[string]string{
 	"resource_list_by_provider_and_owners":     resourceListByProviderAndOwnersQuery,
 	"resource_list_by_app":                     resourceListByAppQuery,
 	"resource_env_list_by_apps":                resourceEnvListByAppsQuery,
+	"app_list_engine_names":                    appListEngineNamesQuery,
 	"datastore_guard_app_refs":                 datastoreGuardAppRefsQuery,
 	"resource_select":                          resourceSelectQuery,
 	"resource_insert":                          resourceInsertQuery,
@@ -1012,10 +1013,15 @@ FROM apps a
 LEFT JOIN releases r ON r.release_id = a.release_id AND r.deleted_at IS NULL
 WHERE a.deleted_at IS NULL`
 	resourceEnvListByAppsQuery = `
-SELECT a.app_id, r.env
+SELECT a.app_id, r.env, COALESCE(p.name, ''), COALESCE(p.url, '')
 FROM app_resources a
 JOIN resources r USING (resource_id)
+LEFT JOIN providers p USING (provider_id)
 WHERE a.app_id = ANY($1) AND a.deleted_at IS NULL AND r.deleted_at IS NULL`
+	appListEngineNamesQuery = `
+SELECT name FROM apps
+WHERE name = ANY($1) AND deleted_at IS NULL
+  AND meta->>'flynn-datastore' = 'true' AND meta->>'flynn-system-app' = 'true'`
 	resourceListByAppQuery = `
 SELECT DISTINCT(r.resource_id), r.provider_id, r.external_id, r.env,
   ARRAY(

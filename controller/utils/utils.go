@@ -56,7 +56,7 @@ func JobConfig(f *ct.ExpandedFormation, name, hostID string, uuid string) *host.
 		metadata[host.MetaControllerRuntime] = t.RuntimeProfile
 	}
 	if f.DiscoverdAllow != nil {
-		metadata[netpolicy.MetaJobDiscoverdAllow] = strings.Join(f.DiscoverdAllow, ",")
+		netpolicy.StampDiscoverdAllow(metadata, f.DiscoverdAllow, f.DiscoverdEngines)
 	}
 	job := &host.Job{
 		ID:       id,

@@ -478,8 +478,9 @@ func TestProvisionVolumeZeroSizeIsUnset(t *testing.T) {
 // derived from release env, and app meta cannot override it.
 func TestJobConfigStampsDiscoverdAllowFromFormation(t *testing.T) {
 	const key = "flynn-controller.discoverd_allow"
+	const engines = "flynn-controller.discoverd_engines"
 	f := &ct.ExpandedFormation{
-		App: &ct.App{ID: "app-1", Name: "demo", Meta: map[string]string{key: "redis-victim-1"}},
+		App: &ct.App{ID: "app-1", Name: "demo", Meta: map[string]string{key: "redis-victim-1", engines: "frobdb-victim-1"}},
 		Release: &ct.Release{
 			ID:        "rel-1",
 			Env:       map[string]string{"X": "leader.redis-victim-2.discoverd"},
@@ -489,6 +490,13 @@ func TestJobConfigStampsDiscoverdAllowFromFormation(t *testing.T) {
 	}
 	if got := JobConfig(f, "web", "host1", "u1").Metadata[key]; got != "redis-lagoon-59415" {
 		t.Fatalf("allow=%q", got)
+	}
+	if got := JobConfig(f, "web", "host1", "u1").Metadata[engines]; got != "" {
+		t.Fatalf("engines=%q, want none: nothing is attached", got)
+	}
+	f.DiscoverdEngines = []string{"frobdb-harbor-48291"}
+	if got := JobConfig(f, "web", "host1", "u1").Metadata[engines]; got != "frobdb-harbor-48291" {
+		t.Fatalf("engines=%q", got)
 	}
 
 	f.DiscoverdAllow = []string{}

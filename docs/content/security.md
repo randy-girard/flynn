@@ -614,7 +614,14 @@ provider or the cluster key can write, and the controller and scheduler
 stamp it on each job as the reserved `flynn-controller.discoverd_allow`
 metadata. Release env, `flynn env:set` and `flynn run -e` values are not
 read, so setting `X=leader.redis-other.discoverd` does not let a job resolve
-another app's datastore. Formation jobs pick up a newly attached or
+another app's datastore. The engine of a plugin that Flynn does not know has no
+name form that Flynn could check. The controller stamps such a name only as
+`flynn-controller.discoverd_engines`, and only if the app of this name has
+`flynn-system-app` and `flynn-datastore`, which only the cluster key can set.
+Discoverd answers it only if the leader's address is that of an engine in
+`flynn-net-data` other than the platform Postgres. The name of a platform service
+in a provision response is dropped; `postgres` is kept only for the platform's own
+provider. Formation jobs pick up a newly attached or
 detached resource on the next deploy (attaching one sets env, which
 deploys); one-off jobs read the current list. Jobs started by a controller from
 before this rule (still running after an update) keep the list read from
@@ -648,11 +655,16 @@ These rules match ipsets that hold the overlay IPs of each job class
 cluster node IPs (`flynn-net-nodes`), two per-service sets that flynn-host
 fills from discoverd: `flynn-net-build-svc` (the controller, blobstore and
 tarreceive instances) and `flynn-net-logagg` (the logaggregator instances),
-and two datastore sets: `flynn-net-data-peer`, a `hash:net,net` set of
-(source, destination) pairs of datastore engines of the same app, and
-`flynn-net-data-sys`, the platform Postgres engines. flynn-host publishes
-each engine's app id (and whether it is the platform Postgres) in its
-`flynn-net-data` registration and rebuilds both sets on every change of that service and every 15 seconds; a failed lookup
+and three datastore sets: `flynn-net-data-peer`, a `hash:net,net` set of
+(source, destination) pairs of datastore engines of the same app,
+`flynn-net-data-sys`, the platform Postgres engines, and `flynn-net-data-port`, a
+`hash:ip,port` set of the client ports of engines that Flynn does not know. User
+jobs can open a port in this set. It has only the TCP ports that an engine
+registers for the service with the name of its app, so an admin port under
+another service name stays closed. The six engines are never in it. flynn-host
+publishes each engine's app id (and whether it is the platform Postgres) and
+client ports in its `flynn-net-data` registration and rebuilds the three sets on
+every change of that service and every 15 seconds; a failed lookup
 keeps the previous contents. A registration from a flynn-host that predates
 the app id (during a rolling `flynn-host update`) is paired with every
 engine until its host re-registers it. flynn-host adds a job's IP when it

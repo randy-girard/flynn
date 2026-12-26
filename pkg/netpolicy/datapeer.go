@@ -78,6 +78,9 @@ type DatastorePeer struct {
 	App    string
 	Known  bool
 	System bool
+	// Ports are the TCP ports user jobs may open on it besides
+	// UserDatastoreTCPPorts.
+	Ports []int
 }
 
 // SystemDatastoreIPs are the unique platform engine IPs among peers.

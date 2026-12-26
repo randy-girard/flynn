@@ -1,0 +1,80 @@
+package iptables
+
+import (
+	"net"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/randy-girard/flynn/pkg/netpolicy"
+)
+
+// NEW-161: user jobs may open the client port of an engine that Flynn has no
+// port list for, and nothing else of it. DataPortSet has 100.64.14.2:7654.
+func TestUserJobsOpenTheClientPortOfAPluginEngine(t *testing.T) {
+	chain := installed(JobIsolationForwardRules(testOverlay, testBridge))
+	entry := []string{"100.64.14.2:7654/" + DataPortSet}
+	user, data, build := []string{netpolicy.ServiceUser}, []string{netpolicy.ServiceData}, []string{netpolicy.ServiceBuild}
+	for _, tc := range []struct {
+		name string
+		p    packet
+		want string
+	}{
+		{"client port", packet{src: user, dst: data, dstIP: "100.64.14.2", dport: "7654"}, "ACCEPT"},
+		{"admin port", packet{src: user, dst: data, dstIP: "100.64.14.2", dport: "7655"}, "DROP"},
+		{"client port, udp", packet{src: user, dst: data, dstIP: "100.64.14.2", proto: "udp", dport: "7654"}, "DROP"},
+		{"same port of another engine", packet{src: user, dst: data, dstIP: "100.64.14.3", dport: "7654"}, "DROP"},
+		// An entry can outlive its engine for a moment. The address must be
+		// an engine's at the time.
+		{"entry whose address is a system job", packet{src: user, dst: []string{netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"entry whose address is a user job", packet{src: user, dst: user, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"build job", packet{src: build, dst: data, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"engine of another app", packet{src: data, dst: data, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"overlay address in no set", packet{dst: data, dstIP: "100.64.14.2", dport: "7654"}, ""},
+		{"admin port of a built-in engine", packet{src: user, dst: data, dstIP: "100.64.14.4", dport: "5433"}, "DROP"},
+	} {
+		tc.p.ports = entry
+		if got := verdict(t, chain, tc.p); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The set is rebuilt like the others: an entry that stays is never missing.
+func TestReplaceSetPortsIsAtomicAndTyped(t *testing.T) {
+	k := &fakeIPSetKernel{
+		t:       t,
+		live:    DataPortSet,
+		sets:    map[string]map[string]bool{DataPortSet: {"100.64.1.2,tcp:7654": true, "100.64.9.9,tcp:7654": true}},
+		mustHas: []string{"100.64.1.2,tcp:7654"},
+	}
+	defer stubIPSetExec(t, k.run)()
+	if err := ReplaceSetPorts(DataPortSet, []netpolicy.EnginePort{
+		{IP: net.ParseIP("100.64.1.2"), Port: 7654}, {IP: net.ParseIP("100.64.2.3"), Port: 7660}, {Port: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(k.calls, "\n")
+	if !strings.Contains(calls, "create "+DataPortSet+" hash:ip,port family inet") {
+		t.Fatalf("the live set must be created as hash:ip,port:\n%s", calls)
+	}
+	got := k.sets[DataPortSet]
+	if len(got) != 2 || !got["100.64.1.2,tcp:7654"] || !got["100.64.2.3,tcp:7660"] {
+		t.Fatalf("live set = %v", got)
+	}
+	if len(k.sets) != 1 {
+		t.Fatalf("temporary set left behind: %v", k.sets)
+	}
+}
+
+func TestEnableJobIsolationCreatesThePortSets(t *testing.T) {
+	src, err := os.ReadFile("iptables.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, _ := strings.Cut(string(src), "func EnableJobIsolation(")
+	set, rule := strings.Index(body, "EnsurePortSets(JobIsolationPortSets()...)"), strings.Index(body, "JobIsolationForwardRules(")
+	if set < 0 || set > rule {
+		t.Fatal("EnableJobIsolation must create the port sets before the rules that match them")
+	}
+}

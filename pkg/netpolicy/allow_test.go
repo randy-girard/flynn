@@ -208,39 +208,14 @@ func TestDiscoverdAllowLegacyJobWithoutStampUsesEnv(t *testing.T) {
 	}
 }
 
-func TestAttachedDiscoverdServices(t *testing.T) {
-	path := t.TempDir() + "/installed-plugins.json"
-	t.Setenv("FLYNN_INSTALLED_PLUGINS", path)
-	if err := plugin.WriteInstalled(path, []plugin.Installed{
-		{Name: "redis", Datastore: true},
-	}); err != nil {
-		t.Fatal(err)
+func TestStampDiscoverdAllow(t *testing.T) {
+	meta := map[string]string{}
+	StampDiscoverdAllow(meta, []string{"redis-a", "pg-b"}, []string{"frobdb-c"})
+	if meta[MetaJobDiscoverdAllow] != "redis-a,pg-b" || meta[MetaJobDiscoverdEngines] != "frobdb-c" {
+		t.Fatalf("stamp=%v", meta)
 	}
-	got := AttachedDiscoverdServices([]map[string]string{
-		{"FLYNN_REDIS": "redis-lagoon-59415", "REDIS_URL": "redis://:x@leader.redis-lagoon-59415.discoverd:6379"},
-		{"DATABASE_URL": "postgres://u:p@leader.postgresql-concave-48291.discoverd:5432/db"},
-		nil,
-		{"FOO": "bar"},
-	})
-	if strings.Join(got, ",") != "postgresql-concave-48291,redis-lagoon-59415" {
-		t.Fatalf("got %v", got)
-	}
-	// The controller has no installed-plugins.json: shared appliance names
-	// are kept here and filtered on the host.
-	t.Setenv("FLYNN_INSTALLED_PLUGINS", t.TempDir()+"/missing.json")
-	if got := AttachedDiscoverdServices([]map[string]string{{"FLYNN_MYSQL": "MariaDB"}}); strings.Join(got, ",") != "mariadb" {
-		t.Fatalf("got %v", got)
-	}
-	if got := AttachedDiscoverdServices(nil); got == nil || len(got) != 0 {
-		t.Fatalf("no resources must give an empty, non-nil list, got %#v", got)
-	}
-	job := &host.Job{}
-	StampDiscoverdAllow(job, []string{"redis-a", "pg-b"})
-	if job.Metadata[MetaJobDiscoverdAllow] != "redis-a,pg-b" {
-		t.Fatalf("stamp=%q", job.Metadata[MetaJobDiscoverdAllow])
-	}
-	StampDiscoverdAllow(job, nil)
-	if v, ok := job.Metadata[MetaJobDiscoverdAllow]; !ok || v != "" {
-		t.Fatalf("empty stamp=%q ok=%v", v, ok)
+	StampDiscoverdAllow(meta, nil, nil)
+	if v, ok := meta[MetaJobDiscoverdAllow]; !ok || v != "" || meta[MetaJobDiscoverdEngines] != "" {
+		t.Fatalf("empty stamp=%v", meta)
 	}
 }

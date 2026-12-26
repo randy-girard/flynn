@@ -141,7 +141,8 @@ func (s *S) TestRunJobPluginResourceJobUsesTheResourceRelease(c *C) {
 	c.Assert(env[ct.PluginJobTokenEnv], Equals, "")
 	_, marked := meta[netpolicy.MetaJobPluginAPI]
 	c.Assert(marked, Equals, false)
-	c.Assert(meta[netpolicy.MetaJobDiscoverdAllow], Equals, f.resource.Name)
+	// The name has no form of a built-in engine, so it is a checked one.
+	c.Assert(meta[netpolicy.MetaJobDiscoverdEngines], Equals, f.resource.Name)
 }
 
 // A cluster admin keeps release_env (flynn-host style maintenance and the

@@ -115,11 +115,28 @@ is attached. When an app has two add-ons of the engine and one goes, these
 variables get the values of the other. Every other variable that starts with the
 prefix belongs to the tenant and stays.
 
-For an engine other than the six, an app can open the instance only under the
-discoverd name `<word>-<uuid>`, for example
-`leader.rabbitmq-0b9f6a52-7c1e-4a37-9d65-2f1f0c7f8a11.discoverd`. If all add-ons
-share one service, it can be the name of the plugin, with `"flynn-datastore":
-"true"` in `app.meta`.
+An app reaches the instance as `leader.<name>.discoverd`, where `<name>` is the
+name of the instance's app. For an engine other than the six this needs:
+
+- The provision response names the instance: in the `instance` variable, or as the
+  host of a URL.
+- The plugin creates the instance's app with the cluster key and with
+  `"flynn-system-app": "true"` and `"flynn-datastore": "true"` in `meta`. A
+  tenant cannot set these. An app without them gets no DNS answer.
+- The process type of the engine is not `web`.
+- The release declares the client port in `ports`, with the name of the app as the
+  service: `{"port": 5672, "proto": "tcp", "service": {"name":
+  "rabbitmq-harbor-48291", "create": true}}`. Apps can open this port. Give an
+  admin port another service name or none, and it stays closed.
+- The name has only `a-z`, `0-9` and `-`. It does not start with the name of one of
+  the six (`redis-`, `mariadb-`) and is not the name of a Flynn service
+  (`controller`).
+
+If all add-ons share one instance, the same rules hold for its app. The ports of
+the six (3306, 5432, 6379, 8123, 8443, 9000, 9092, 9440, 27017) are open to apps on
+every engine, so do not put an admin port on one of them. A release that is
+running gets the name on its next deploy. During a cluster update the instance
+can be reached when the controller and every host have the new version.
 
 A plugin can only name its own variables. `plugin:install` and `plugin:update`
 refuse a prefix that is not `FLYNN_<NAME>_`, a URL that is not named after the

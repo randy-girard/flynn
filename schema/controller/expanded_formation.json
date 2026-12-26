@@ -42,6 +42,13 @@
         "type": "string"
       }
     },
+    "discoverd_engines": {
+      "description": "attached engines of plugins that Flynn has no name form for, which the app's jobs may resolve through discoverd DNS",
+      "type": ["array", "null"],
+      "items": {
+        "type": "string"
+      }
+    },
     "pending_scale_request": {
       "description": "pending scale request",
       "type": "object"

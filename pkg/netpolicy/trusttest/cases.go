@@ -53,6 +53,18 @@ func Cases() []Case {
 			"flynn-system-app": "true", "flynn-datastore": "true", "flynn-plugin": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "redis", "flynn-controller.type": "maintenance"}}},
 		{"datastore plugin web API", &host.Job{Partition: "system", Metadata: map[string]string{
 			"flynn-system-app": "true", "flynn-datastore": "true", "flynn-plugin": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "redis", "flynn-controller.type": "web", "flynn-controller.formation": "true"}}},
+		{"engine of a plugin, own app", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-datastore": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "frobdb-harbor-48291", "flynn-controller.type": "frobdb", "flynn-controller.formation": "true"}}},
+		{"engine of a plugin, shared by all add-ons", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-datastore": "true", "flynn-plugin": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "frobdb", "flynn-controller.type": "frobdb", "flynn-controller.formation": "true"}}},
+		{"one-off in the app of a plugin's engine", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-datastore": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "frobdb-harbor-48291", "flynn-controller.type": "maintenance"}}},
+		{"web API of a plugin with its own engine", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-datastore": "true", "flynn-plugin": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "frobdb", "flynn-controller.type": "web", "flynn-controller.formation": "true"}}},
+		{"tenant app with the name of a plugin's engine", &host.Job{Partition: "user", Metadata: map[string]string{
+			"flynn-controller.app": appID, "flynn-controller.app_name": "frobdb-harbor-48291", "flynn-controller.type": "frobdb", "flynn-controller.formation": "true"}}},
+		{"tenant app that claims to be an engine", &host.Job{Partition: "user", Metadata: map[string]string{
+			"flynn-datastore": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "frobdb-harbor-48291", "flynn-controller.type": "frobdb", "flynn-controller.formation": "true"}}},
 		{"slugbuilder carrying the system marker (no producer today)", &host.Job{Partition: "system", Metadata: map[string]string{
 			"flynn-system-app": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "dashboard", "flynn-controller.type": "slugbuilder"}}},
 	}

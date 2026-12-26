@@ -2,6 +2,7 @@ package netpolicy
 
 import (
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,6 +31,13 @@ var identityDiscoverdEnv = []string{
 // datastore service names. The "flynn-controller." prefix is reserved: the
 // controller strips it from tenant app and one-off job metadata.
 const MetaJobDiscoverdAllow = "flynn-controller.discoverd_allow"
+
+// MetaJobDiscoverdEngines is host job metadata like MetaJobDiscoverdAllow, for
+// the attached engines of plugins that Flynn has no name form for. The
+// controller lists a name only when the app of this name is an engine. Only this
+// key makes flynn-host accept such a name: MetaJobDiscoverdAllow of an older
+// controller has every name that a plugin answered.
+const MetaJobDiscoverdEngines = "flynn-controller.discoverd_engines"
 
 // MetaJobPluginAPI is host job metadata the controller stamps on a plugin
 // CLI job it started with a per-job plugin token (NEW-44). The value is the
@@ -87,12 +95,16 @@ func OverlayInstanceMeta(job *host.Job) map[string]string {
 		if datastoreSystem(job) {
 			meta[MetaDatastoreSystem] = "true"
 		}
+		if ports := DatastoreClientPorts(job); len(ports) > 0 {
+			meta[MetaDatastorePorts] = joinPorts(ports)
+		}
 	}
 	return meta
 }
 
 // jobDiscoverdAllow is the stamped allowlist, filtered to datastore leader
-// names. A job with no stamp at all was started by a controller from before
+// names, and the engines of plugins that the controller found. A job with no
+// stamp at all was started by a controller from before
 // the stamp existed (it kept running across a flynn-host update); it keeps
 // the env-derived list so its datastore still resolves until its next
 // deploy. Every job a current controller or scheduler starts is stamped,
@@ -102,54 +114,34 @@ func jobDiscoverdAllow(job *host.Job) []string {
 	if !ok {
 		return DiscoverdServicesFromEnv(job.Config.Env)
 	}
-	return filterDiscoverdServices(strings.Split(v, ","))
+	engines := filterNames(strings.Split(job.Metadata[MetaJobDiscoverdEngines], ","), pluginEngineName)
+	return filterNames(append(strings.Split(v, ","), engines...), func(name string) bool {
+		return UserMayResolveDiscoverd(true, name) || slices.Contains(engines, name)
+	})
 }
 
-// AttachedDiscoverdServices is the allowlist the controller stamps for an
-// app, from the env of the resources attached to it. It is not filtered by
-// the installed-plugin list (the controller does not read the host's
-// installed-plugins.json); flynn-host and discoverd DNS filter it again.
-// The result is never nil, so callers can tell "no attachments" from "not
-// computed".
-func AttachedDiscoverdServices(resourceEnvs []map[string]string) []string {
-	seen := map[string]struct{}{}
-	out := []string{}
-	for _, env := range resourceEnvs {
-		for _, name := range discoverdNamesFromEnv(env) {
-			if strings.ContainsAny(name, ", ") {
-				continue
-			}
-			if _, ok := seen[name]; ok {
-				continue
-			}
-			seen[name] = struct{}{}
-			out = append(out, name)
-		}
-	}
-	sort.Strings(out)
-	return out
+// StampDiscoverdAllow sets MetaJobDiscoverdAllow and MetaJobDiscoverdEngines in
+// the metadata of a job. An empty list is stamped as "" so flynn-host restricts
+// the job to no datastores.
+func StampDiscoverdAllow(metadata map[string]string, services, engines []string) {
+	metadata[MetaJobDiscoverdAllow] = strings.Join(services, ",")
+	metadata[MetaJobDiscoverdEngines] = strings.Join(engines, ",")
 }
 
-// StampDiscoverdAllow sets MetaJobDiscoverdAllow on job. An empty list is
-// stamped as "" so flynn-host restricts the job to no datastores.
-func StampDiscoverdAllow(job *host.Job, services []string) {
-	if job == nil {
-		return
-	}
-	if job.Metadata == nil {
-		job.Metadata = map[string]string{}
-	}
-	job.Metadata[MetaJobDiscoverdAllow] = strings.Join(services, ",")
-}
-
-// filterDiscoverdServices lowercases, dedupes and sorts names, keeping only
-// those UserMayResolveDiscoverd accepts as a leader.
+// filterDiscoverdServices keeps the names that UserMayResolveDiscoverd accepts
+// as a leader.
 func filterDiscoverdServices(names []string) []string {
+	return filterNames(names, func(name string) bool { return UserMayResolveDiscoverd(true, name) })
+}
+
+// filterNames lowercases, dedupes and sorts names, keeping only those that keep
+// accepts.
+func filterNames(names []string, keep func(string) bool) []string {
 	seen := map[string]struct{}{}
 	var out []string
 	for _, name := range names {
 		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "" || !UserMayResolveDiscoverd(true, name) {
+		if name == "" || !keep(name) {
 			continue
 		}
 		if _, ok := seen[name]; ok {

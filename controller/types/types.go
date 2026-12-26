@@ -45,6 +45,12 @@ type ExpandedFormation struct {
 	// list survives JSON.
 	DiscoverdAllow []string `json:"discoverd_allow"`
 
+	// DiscoverdEngines is like DiscoverdAllow, for the attached engines of
+	// plugins whose names Flynn has no form for. The controller lists a name
+	// only when the app of this name is an engine. The scheduler stamps it as
+	// "flynn-controller.discoverd_engines".
+	DiscoverdEngines []string `json:"discoverd_engines,omitempty"`
+
 	// DeprecatedImageArtifact is for creating backwards compatible cluster
 	// backups (the restore process used to require the ImageArtifact field
 	// to be set).

@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+
+	"github.com/randy-girard/flynn/pkg/netpolicy"
 )
 
 func ipsetBin() (string, error) {
@@ -68,15 +70,30 @@ func bytesPreview(b []byte) string {
 	return s
 }
 
-// EnsureSets creates hash:ip sets if missing.
-func EnsureSets(names ...string) error {
+// The types of the sets.
+const (
+	typeIP   = "hash:ip"
+	typePair = "hash:net,net" // matched as `src,dst`
+	typePort = "hash:ip,port" // matched as `dst,dst`
+)
+
+func ensureSets(typ string, names ...string) error {
 	for _, name := range names {
-		if err := ipset("create", name, "hash:ip", "family", "inet", "-exist"); err != nil {
+		if err := ipset("create", name, typ, "family", "inet", "-exist"); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// EnsureSets creates hash:ip sets if missing.
+func EnsureSets(names ...string) error { return ensureSets(typeIP, names...) }
+
+// EnsurePairSets creates hash:net,net sets if missing.
+func EnsurePairSets(names ...string) error { return ensureSets(typePair, names...) }
+
+// EnsurePortSets creates hash:ip,port sets if missing.
+func EnsurePortSets(names ...string) error { return ensureSets(typePort, names...) }
 
 // AddSetIP adds addr to set. Missing sets are created.
 func AddSetIP(set string, addr net.IP) error {
@@ -121,66 +138,58 @@ func lockSet(set string) func() {
 // names are at most 31 characters.
 func tempSetName(set string) string { return set + "-swap" }
 
-// ReplaceSetIPs makes set contain exactly addrs without ever emptying it.
+// ReplaceSetIPs makes set contain exactly addrs.
+func ReplaceSetIPs(set string, addrs []net.IP) error {
+	var entries []string
+	for _, addr := range addrs {
+		if addr != nil {
+			entries = append(entries, addr.String())
+		}
+	}
+	return replaceSet(set, typeIP, entries)
+}
+
+// ReplaceSetPairs makes the pair set contain exactly pairs (source,
+// destination).
+func ReplaceSetPairs(set string, pairs [][2]net.IP) error {
+	var entries []string
+	for _, p := range pairs {
+		if p[0] != nil && p[1] != nil {
+			entries = append(entries, p[0].String()+","+p[1].String())
+		}
+	}
+	return replaceSet(set, typePair, entries)
+}
+
+// ReplaceSetPorts makes the port set contain exactly the TCP ports.
+func ReplaceSetPorts(set string, ports []netpolicy.EnginePort) error {
+	var entries []string
+	for _, p := range ports {
+		if p.IP != nil {
+			entries = append(entries, fmt.Sprintf("%s,tcp:%d", p.IP, p.Port))
+		}
+	}
+	return replaceSet(set, typePort, entries)
+}
+
+// replaceSet makes set contain exactly entries without ever emptying it.
 // Every isolation rule matches `--match-set <set>`, so a flush followed by
 // one add per IP left user jobs unmatched (unrestricted) until the last add.
 // One `ipset restore` fills a temporary set and swaps it with the live set;
 // the swap is a single kernel operation, so a packet sees either the old or
 // the new contents. On error the live set is left as it was.
-func ReplaceSetIPs(set string, addrs []net.IP) error {
+func replaceSet(set, typ string, entries []string) error {
 	unlock := lockSet(set)
 	defer unlock()
-	if err := EnsureSets(set); err != nil {
+	if err := ensureSets(typ, set); err != nil {
 		return err
 	}
 	tmp := tempSetName(set)
 	var b strings.Builder
-	fmt.Fprintf(&b, "create %s hash:ip family inet\n", tmp)
+	fmt.Fprintf(&b, "create %s %s family inet\n", tmp, typ)
 	fmt.Fprintf(&b, "flush %s\n", tmp)
-	for _, addr := range addrs {
-		if addr == nil {
-			continue
-		}
-		fmt.Fprintf(&b, "add %s %s\n", tmp, addr.String())
-	}
-	fmt.Fprintf(&b, "swap %s %s\n", tmp, set)
-	fmt.Fprintf(&b, "destroy %s\n", tmp)
-	out, err := ipsetExec([]byte(b.String()), "-exist", "restore")
-	if err != nil {
-		return fmt.Errorf("ipset restore %s: %s (%s)", set, bytesPreview(out), err)
-	}
-	return nil
-}
-
-// EnsurePairSets creates hash:net,net sets (matched as `src,dst`) if
-// missing.
-func EnsurePairSets(names ...string) error {
-	for _, name := range names {
-		if err := ipset("create", name, "hash:net,net", "family", "inet", "-exist"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ReplaceSetPairs makes the pair set contain exactly pairs (source,
-// destination), with the same fill-and-swap as ReplaceSetIPs so a pair kept
-// across the rebuild is never missing from the live set.
-func ReplaceSetPairs(set string, pairs [][2]net.IP) error {
-	unlock := lockSet(set)
-	defer unlock()
-	if err := EnsurePairSets(set); err != nil {
-		return err
-	}
-	tmp := tempSetName(set)
-	var b strings.Builder
-	fmt.Fprintf(&b, "create %s hash:net,net family inet\n", tmp)
-	fmt.Fprintf(&b, "flush %s\n", tmp)
-	for _, p := range pairs {
-		if p[0] == nil || p[1] == nil {
-			continue
-		}
-		fmt.Fprintf(&b, "add %s %s,%s\n", tmp, p[0].String(), p[1].String())
+	for _, e := range entries {
+		fmt.Fprintf(&b, "add %s %s\n", tmp, e)
 	}
 	fmt.Fprintf(&b, "swap %s %s\n", tmp, set)
 	fmt.Fprintf(&b, "destroy %s\n", tmp)

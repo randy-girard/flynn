@@ -482,13 +482,14 @@ func (s *S) TestRunJobDetached(c *C) {
 		delete(job.Metadata, host.MetaControllerName)
 		checkLaunchedAt(c, job, launching)
 		c.Assert(job.Metadata, DeepEquals, map[string]string{
-			"flynn-controller.app":             app.ID,
-			"flynn-controller.app_name":        app.Name,
-			"flynn-controller.release":         release.ID,
-			"flynn-controller.type":            "runner",
-			"flynn-controller.discoverd_allow": "",
-			"foo":                              "baz",
-			"gc.max_inactive_slug_releases":    "10",
+			"flynn-controller.app":               app.ID,
+			"flynn-controller.app_name":          app.Name,
+			"flynn-controller.release":           release.ID,
+			"flynn-controller.type":              "runner",
+			"flynn-controller.discoverd_allow":   "",
+			"flynn-controller.discoverd_engines": "",
+			"foo":                                "baz",
+			"gc.max_inactive_slug_releases":      "10",
 		})
 		c.Assert(job.Config.Args, DeepEquals, []string{"foo", "bar"})
 		c.Assert(job.Config.Env["FLYNN_JOB_NAME"], Equals, name)
@@ -633,13 +634,14 @@ func (s *S) TestRunJobAttached(c *C) {
 		delete(job.Metadata, host.MetaControllerName)
 		delete(job.Metadata, ct.MetaJobLaunchedAt)
 		c.Assert(job.Metadata, DeepEquals, map[string]string{
-			"flynn-controller.app":             app.ID,
-			"flynn-controller.app_name":        app.Name,
-			"flynn-controller.release":         release.ID,
-			"flynn-controller.type":            "console",
-			"flynn-controller.discoverd_allow": "",
-			"foo":                              "baz",
-			"gc.max_inactive_slug_releases":    "10",
+			"flynn-controller.app":               app.ID,
+			"flynn-controller.app_name":          app.Name,
+			"flynn-controller.release":           release.ID,
+			"flynn-controller.type":              "console",
+			"flynn-controller.discoverd_allow":   "",
+			"flynn-controller.discoverd_engines": "",
+			"foo":                                "baz",
+			"gc.max_inactive_slug_releases":      "10",
 		})
 		c.Assert(job.Config.Args, DeepEquals, []string{"foo", "bar"})
 		c.Assert(job.Config.Env["FLYNN_JOB_NAME"], Equals, name)

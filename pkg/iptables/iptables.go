@@ -193,6 +193,13 @@ func UserToDatastoreRules() [][]string {
 	return rules
 }
 
+// UserToEnginePortArgs allows user jobs to reach the client port of an engine
+// that UserDatastoreTCPPorts does not cover. The address must be in the
+// datastore set too: an entry can outlive its engine for a moment.
+func UserToEnginePortArgs() []string {
+	return []string{"FORWARD", "-m", "set", "--match-set", netpolicy.ServiceUser, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst", "-m", "set", "--match-set", DataPortSet, "dst,dst", "-p", "tcp", "-j", "ACCEPT"}
+}
+
 // LegacyUserToBridgeArgs is the pre-fix rule that accepted every protocol/port
 // on the overlay gateway, including host SSH and discoverd HTTP when those
 // sockets are bound on the bridge address.
@@ -381,12 +388,15 @@ func BuildToUserDropArgs() []string {
 // are filled by flynn-host from discoverd; they are not discoverd services.
 // DataPeerSet is a hash:net,net set of (source, destination) datastore
 // engine IPs of the same app. DataSystemSet holds the platform Postgres
-// engines (the controller, router and blobstore databases).
+// engines (the controller, router and blobstore databases). DataPortSet is a
+// hash:ip,port set of the client ports of engines that
+// netpolicy.UserDatastoreTCPPorts does not cover (netpolicy.EnginePorts).
 const (
 	BuildServiceSet  = "flynn-net-build-svc"
 	LogaggregatorSet = "flynn-net-logagg"
 	DataPeerSet      = "flynn-net-data-peer"
 	DataSystemSet    = "flynn-net-data-sys"
+	DataPortSet      = "flynn-net-data-port"
 	// ControllerServiceSet holds the controller's overlay IPs, which
 	// plugin API jobs may open (NEW-44). UserPluginAPISet holds the
 	// overlay IPs of those jobs, cluster-wide: flynn-host fills it from the
@@ -434,6 +444,11 @@ func JobIsolationPairSets() []string {
 	return []string{DataPeerSet}
 }
 
+// JobIsolationPortSets are the hash:ip,port sets the rules match as `dst,dst`.
+func JobIsolationPortSets() []string {
+	return []string{DataPortSet}
+}
+
 // legacyForwardRules are FORWARD rules earlier flynn-host versions
 // installed that the current list replaces.
 func legacyForwardRules() [][]string {
@@ -446,7 +461,8 @@ func legacyForwardRules() [][]string {
 
 // JobIsolationForwardRules is the FORWARD rule list EnableJobIsolation
 // inserts, each at the head of the chain, so the kernel order is the
-// reverse: datastore ACCEPTs (per port), DNS ACCEPT, build→services ACCEPT,
+// reverse: datastore ACCEPTs (per port, then the port set), DNS ACCEPT,
+// build→services ACCEPT,
 // the datastore engine rules (same-app peers, the platform Postgres drop,
 // authenticated datastore ports, discoverd on other nodes), then the drops, with the user, build
 // and datastore overlay drops last.
@@ -469,6 +485,7 @@ func JobIsolationForwardRules(overlay, bridgeAddr string) [][]string {
 		UserPluginAPIToControllerArgs(),
 		UserToBridgeDNSArgs(bridgeAddr, "tcp"),
 		UserToBridgeDNSArgs(bridgeAddr, "udp"),
+		UserToEnginePortArgs(),
 	)
 	return append(iso, UserToDatastoreRules()...)
 }
@@ -489,6 +506,9 @@ func EnableJobIsolation(overlay, bridgeAddr string, egressDeny []string) error {
 		return err
 	}
 	if err := EnsurePairSets(JobIsolationPairSets()...); err != nil {
+		return err
+	}
+	if err := EnsurePortSets(JobIsolationPortSets()...); err != nil {
 		return err
 	}
 	legacyDrop := LegacyUserOverlayDropArgs(overlay)

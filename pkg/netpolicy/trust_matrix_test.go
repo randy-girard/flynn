@@ -38,6 +38,12 @@ func TestClassifyDecisionTable(t *testing.T) {
 		"system postgres engine":                                    {Class: ClassDatastore, System: true, Datastore: true},
 		"datastore plugin one-off (maintenance)":                    {Class: ClassSystem, System: true, Datastore: true},
 		"datastore plugin web API":                                  system,
+		"engine of a plugin, own app":                               {Class: ClassDatastore, System: true, Datastore: true},
+		"engine of a plugin, shared by all add-ons":                 {Class: ClassDatastore, System: true, Datastore: true},
+		"one-off in the app of a plugin's engine":                   {Class: ClassSystem, System: true, Datastore: true},
+		"web API of a plugin with its own engine":                   system,
+		"tenant app with the name of a plugin's engine":             user,
+		"tenant app that claims to be an engine":                    user,
 		// CORE-13: a tenant build type is never system or host-trusted,
 		// whatever marker it carries (it was host-trusted, and the AddJob
 		// gate let it keep host network and host PID).

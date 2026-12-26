@@ -240,14 +240,19 @@ func (d dnsAPI) ServiceLookup(w dns.ResponseWriter, req *dns.Msg) {
 		return
 	}
 
+	// engineOnly: the name is an attached engine of a plugin that Flynn has no
+	// form for, so the leader must be an engine too (NEW-161).
+	engineOnly := false
 	if inst := d.userNetInstance(w.RemoteAddr()); inst != nil {
 		allowed, restrict := netpolicy.ParseDiscoverdAllow(inst.Meta)
 		if restrict {
 			// A plugin API job (NEW-44) may also resolve the controller,
 			// which proxies its plugin calls.
 			if !netpolicy.UserMayResolveAttached(leader, service, allowed) && !netpolicy.PluginAPIMayResolve(inst.Meta, leader, service) {
-				nxdomain()
-				return
+				if engineOnly = netpolicy.UserMayResolveEngine(leader, service, allowed); !engineOnly {
+					nxdomain()
+					return
+				}
 			}
 		} else if !d.userMayResolveDiscoverd(leader, service) {
 			nxdomain()
@@ -288,7 +293,7 @@ func (d dnsAPI) ServiceLookup(w dns.ResponseWriter, req *dns.Msg) {
 				}
 			}
 		}
-		if resInst == nil {
+		if resInst == nil || engineOnly && !d.isEngine(resInst) {
 			nxdomain()
 			return
 		}
@@ -483,6 +488,18 @@ func remoteIP(addr net.Addr) net.IP {
 		}
 		return net.ParseIP(host)
 	}
+}
+
+// isEngine reports whether inst has the address of a datastore engine that
+// flynn-host registered, other than the platform's own database. The metadata of
+// inst itself does not count: an engine that flynn-host registers has no mark.
+func (d dnsAPI) isEngine(inst *discoverd.Instance) bool {
+	ip := netpolicy.InstanceHost(inst.Addr)
+	if ip == nil {
+		return false
+	}
+	service, reg := d.netInstance(ip)
+	return service == netpolicy.ServiceData && !netpolicy.DatastoreSystemFromMeta(reg.Meta)
 }
 
 func (d dnsAPI) userMayResolveDiscoverd(leader bool, service string) bool {

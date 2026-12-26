@@ -14,6 +14,7 @@ import (
 type packet struct {
 	src, dst []string // ipsets the source and destination IPs are in
 	pairs    []string // pair sets (src,dst) the source/destination pair is in
+	ports    []string // "ip:port/set" entries of the port sets (dst,dst)
 	dstIP    string
 	proto    string
 	dport    string
@@ -79,6 +80,10 @@ func matchRule(t *testing.T, rule []string, p packet) (string, bool) {
 				}
 			case "src,dst":
 				if !in(p.pairs, name) {
+					return "", false
+				}
+			case "dst,dst":
+				if !in(p.ports, net.JoinHostPort(p.dstIP, p.dport)+"/"+name) {
 					return "", false
 				}
 			default:
@@ -219,6 +224,10 @@ func TestEnableJobIsolationInstallsListedRules(t *testing.T) {
 	for _, s := range JobIsolationPairSets() {
 		pairSets[s] = true
 	}
+	portSets := map[string]bool{}
+	for _, s := range JobIsolationPortSets() {
+		portSets[s] = true
+	}
 	for _, rule := range append(JobIsolationForwardRules(testOverlay, testBridge), HostIsolationInputRules()...) {
 		for i, a := range rule {
 			if a != "--match-set" {
@@ -231,12 +240,18 @@ func TestEnableJobIsolationInstallsListedRules(t *testing.T) {
 				}
 				continue
 			}
+			if dir == "dst,dst" {
+				if !portSets[name] {
+					t.Fatalf("rule %v matches port set %s that EnableJobIsolation does not create as a port set", rule, name)
+				}
+				continue
+			}
 			if !sets[name] {
 				t.Fatalf("rule %v references set %s that EnableJobIsolation does not create", rule, name)
 			}
 		}
 	}
-	for _, s := range []string{BuildServiceSet, LogaggregatorSet, DataPeerSet, DataSystemSet} {
+	for _, s := range []string{BuildServiceSet, LogaggregatorSet, DataPeerSet, DataSystemSet, DataPortSet} {
 		if len(s) > 31-len("-swap") {
 			t.Fatalf("ipset name %q too long for ReplaceSetIPs", s)
 		}

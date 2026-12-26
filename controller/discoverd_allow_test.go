@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"time"
 
 	. "github.com/flynn/go-check"
@@ -107,4 +108,179 @@ func (s *S) TestRunJobStampsDiscoverdAllowFromResources(c *C) {
 		checkLaunchedAt(c, j.Job, launching)
 		c.Assert(j.Job.Metadata[netpolicy.MetaJobDiscoverdAllow], Equals, "redis-lagoon-59415")
 	}
+}
+
+// attachNamed attaches an add-on of a made-up engine (frobdb) to app. The
+// plugin answers with the URL of service.
+func (s *S) attachNamed(c *C, app *ct.App, provider *ct.Provider, service string) {
+	c.Assert(s.c.PutResource(&ct.Resource{
+		ID:         random.UUID(),
+		ProviderID: provider.ID,
+		ExternalID: "/instances/" + random.String(12),
+		Env: map[string]string{
+			"FLYNN_FROBDB": service,
+			"FROBDB_URL":   "frob://u:p@leader." + service + ".discoverd:7654/db",
+		},
+		Apps: []string{app.ID},
+	}), IsNil)
+}
+
+func (s *S) frobProvider(c *C) *ct.Provider {
+	return s.createTestProvider(c, &ct.Provider{URL: "https://example.com/" + random.String(12), Name: "frobdb-" + random.String(8)})
+}
+
+// frobInstance is the app of an engine as its plugin creates it, with the
+// cluster key.
+func (s *S) frobInstance(c *C) *ct.App {
+	return s.createTestApp(c, &ct.App{Name: "frobdb-harbor-" + random.String(6), Meta: map[string]string{"flynn-system-app": "true", "flynn-datastore": "true"}})
+}
+
+// NEW-161: the controller alone knows which app is an engine. It stamps the name
+// of an attached instance of a plugin's engine, on formation jobs and on one-off
+// jobs. Any other name that a plugin answers is left out: only the operator's
+// credentials make an app an engine.
+func (s *S) TestDiscoverdEnginesOfPlugins(c *C) {
+	tag := random.String(6)
+	engine, gone := s.frobInstance(c), s.frobInstance(c)
+	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", gone.ID), IsNil)
+
+	// A tenant asks for the marks of an engine when it creates and when it
+	// updates an app.
+	tenant := s.createLoginUser(c, "n161-"+tag+"@flynn.test", "n161-"+tag, "pw-n161-"+tag, false)
+	tok := s.signUser(c, tenant.ID, nil)
+	cs := s.newCountingServer(c, 5)
+	defer cs.close()
+	marks := `"meta":{"flynn-system-app":"true","flynn-datastore":"true","flynn-plugin":"true","flynn-controller.discoverd_engines":"` + engine.Name + `"}`
+	claimed := "n161-claimed-" + tag
+	code, body, _ := cs.do(c, "POST", "/apps", tok, `{"name":"`+claimed+`",`+marks+`}`)
+	c.Assert(code, Equals, 200, Commentf(body))
+	code, body, _ = cs.do(c, "POST", "/apps/"+claimed, tok, `{`+marks+`}`)
+	c.Assert(code, Equals, 200, Commentf(body))
+
+	tenantApp := s.createTestApp(c, &ct.App{Name: "n161-other-" + tag})
+	api := s.createTestApp(c, &ct.App{Name: "n161-api-" + tag, Meta: map[string]string{"flynn-system-app": "true", "flynn-plugin": "true"}})
+	half := s.createTestApp(c, &ct.App{Name: "n161-half-" + tag, Meta: map[string]string{"flynn-datastore": "true"}})
+
+	app := s.createTestApp(c, &ct.App{Name: "n161-app-" + tag})
+	provider := s.frobProvider(c)
+	for _, service := range []string{
+		engine.Name, gone.Name, claimed, tenantApp.Name, api.Name, half.Name, "n161-no-such-app-" + tag,
+		"controller", "blobstore", "postgres", "postgres-api", "flynn-net-user", "discoverd",
+	} {
+		s.attachNamed(c, app, provider, service)
+	}
+	s.attachTestDatastore(c, app, "redis-lagoon-59415")
+	want, wantEngines := []string{"redis-lagoon-59415"}, []string{engine.Name}
+
+	artifact := s.createTestArtifact(c, &ct.Artifact{})
+	release := s.createTestRelease(c, app.ID, &ct.Release{
+		ArtifactIDs: []string{artifact.ID},
+		Processes:   map[string]ct.ProcessType{"web": {Args: []string{"run"}}},
+	})
+	defer s.deleteTestFormation(s.createTestFormation(c, &ct.Formation{AppID: app.ID, ReleaseID: release.ID, Processes: map[string]int{"web": 1}}))
+	check := func(f *ct.ExpandedFormation) {
+		c.Assert(f.DiscoverdAllow, DeepEquals, want)
+		c.Assert(f.DiscoverdEngines, DeepEquals, wantEngines)
+	}
+	ef, err := s.c.GetExpandedFormation(app.ID, release.ID)
+	c.Assert(err, IsNil)
+	check(ef)
+	active, err := s.api.formationRepo.ListActive()
+	c.Assert(err, IsNil)
+	since, err := s.api.formationRepo.ListSince(time.Now().Add(-time.Hour))
+	c.Assert(err, IsNil)
+	for _, list := range [][]*ct.ExpandedFormation{active, since} {
+		found := false
+		for _, f := range list {
+			if f.App.ID == app.ID {
+				found = true
+				check(f)
+			}
+		}
+		c.Assert(found, Equals, true)
+	}
+
+	hc := tu.NewFakeHostClient(fakeHostID(), false)
+	s.cc.AddHost(hc)
+	_, err = s.api.startDetachedJob(app, &ct.NewJob{
+		ReleaseID: release.ID,
+		Args:      []string{"true"},
+		Meta:      map[string]string{netpolicy.MetaJobDiscoverdEngines: "frobdb-victim-11111"},
+	})
+	c.Assert(err, IsNil)
+	jobs, err := hc.ListJobs()
+	c.Assert(err, IsNil)
+	c.Assert(jobs, HasLen, 1)
+	for _, j := range jobs {
+		c.Assert(j.Job.Metadata[netpolicy.MetaJobDiscoverdAllow], Equals, "redis-lagoon-59415")
+		c.Assert(j.Job.Metadata[netpolicy.MetaJobDiscoverdEngines], Equals, engine.Name)
+	}
+}
+
+// The platform's database has the name of an engine that Flynn knows. Only its
+// own provider may name it: an old add-on on it keeps its access.
+func (s *S) TestDiscoverdAllowPlatformPostgres(c *C) {
+	for _, t := range []struct {
+		name, url string
+		want      []string
+	}{
+		{"n161-" + random.String(8), "http://postgres-api.discoverd/databases?suite=" + random.String(8), []string{"postgres"}},
+		{"postgres", "https://example.com/" + random.String(12), []string{"postgres"}}, // the row of an old cluster
+		{"n161-" + random.String(8), "https://example.com/" + random.String(12), []string{}},
+	} {
+		app := s.createTestApp(c, &ct.App{Name: "n161-pg-" + random.String(6)})
+		provider := s.createTestProvider(c, &ct.Provider{URL: t.url, Name: t.name})
+		s.attachNamed(c, app, provider, "postgres")
+		allow, engines, err := s.api.resourceRepo.DiscoverdServices(app.ID)
+		c.Assert(err, IsNil)
+		c.Assert(allow, DeepEquals, t.want)
+		c.Assert(engines, HasLen, 0)
+	}
+}
+
+// The scheduler lists every active formation, so the names are read with one
+// query for all apps, and with none when no add-on has such an engine.
+func (s *S) TestDiscoverdEnginesQueryCount(c *C) {
+	cs := s.newCountingServer(c, 5)
+	defer cs.close()
+	provider := s.frobProvider(c)
+	var ids []string
+	count := func() int {
+		cs.counter.reset()
+		list, err := cs.api.formationRepo.ListActive()
+		c.Assert(err, IsNil)
+		for _, f := range list {
+			if len(f.DiscoverdEngines) > 0 {
+				ids = append(ids, f.App.ID)
+			}
+		}
+		return cs.counter.count()
+	}
+	add := func(instance string) {
+		app := s.createTestApp(c, &ct.App{Name: "n161-count-" + random.String(6)})
+		s.attachNamed(c, app, provider, instance)
+		release := s.createTestRelease(c, app.ID, &ct.Release{Processes: map[string]ct.ProcessType{"web": {Args: []string{"run"}}}})
+		s.createTestFormation(c, &ct.Formation{AppID: app.ID, ReleaseID: release.ID, Processes: map[string]int{"web": 1}})
+	}
+	defer func() {
+		list, err := s.api.formationRepo.ListActive()
+		c.Assert(err, IsNil)
+		for _, f := range list {
+			if strings.HasPrefix(f.App.Name, "n161-count-") {
+				s.deleteTestFormation(&ct.Formation{AppID: f.App.ID, ReleaseID: f.Release.ID})
+			}
+		}
+	}()
+	add("redis-lagoon-59415")
+	none := count()
+	c.Assert(ids, HasLen, 0)
+	add(s.frobInstance(c).Name)
+	one := count()
+	c.Assert(ids, HasLen, 1)
+	add(s.frobInstance(c).Name)
+	add(s.frobInstance(c).Name)
+	ids = nil
+	c.Assert(count(), Equals, one)
+	c.Assert(ids, HasLen, 3)
+	c.Assert(one, Equals, none+1)
 }
