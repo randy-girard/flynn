@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -309,6 +310,37 @@ func TestASightingOfAnOlderPluginCounts(t *testing.T) {
 	}
 	s := &Sightings{Store: meta}
 	if got := s.last("db"); got.Position != "100" || !got.Answered.Equal(noon) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A plugin can keep in the position what the primary does not say itself, for example
+// that it was started again. A process that is new has it from the stored one.
+func TestAPositionIsAmendedWithTheLastOne(t *testing.T) {
+	d := &pluginkittest.Discoverd{}
+	f := &lookFake{named: true, there: true, position: "a"}
+	amend := func(last, next string) string {
+		if last == "" || last[:1] == next {
+			return next + strings.TrimLeft(last, "ab")
+		}
+		return next + "<" + last
+	}
+	one := f.process(d.Meta("failover"))
+	one.Amend = amend
+	f.look(t, one, noon, upJob("1"))
+	save(t, one, noon)
+	two := f.process(d.Meta("failover"))
+	two.Amend = amend
+	f.position = "b"
+	for i, s := range []*Sightings{one, two, one, two} {
+		f.look(t, s, secs(5+i), upJob("2"))
+		if got, _ := s.Own("db"); got.Position != "b<a" {
+			t.Errorf("look %d: %q", i, got.Position)
+		}
+	}
+	// An answer without a position leaves the last one as it is.
+	one.Look("db", "leader.db.discoverd:5432", []*ct.Job{upJob("2")}, secs(20), func(string) (string, error) { return "", ErrNoPosition })
+	if got, _ := one.Own("db"); got.Position != "b<a" || !got.Answered.Equal(secs(20)) {
 		t.Errorf("%+v", got)
 	}
 }

@@ -96,6 +96,11 @@ type Sightings struct {
 	// two do not compare, for example because they are of two histories, it is false
 	// both ways.
 	Later func(a, b string) bool
+	// Amend gives the position to keep for next, which was read after last. It can add
+	// what the primary does not say itself, for example that it began another history
+	// since. With nil next stays as it is. last is "" when no process has seen the
+	// primary.
+	Amend func(last, next string) string
 	// Dial is a net.Dialer's DialContext. Tests replace it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Parallel is how many primaries are read at a time, and of how many the jobs are
@@ -417,6 +422,8 @@ func (s *Sightings) look(app, endpoint string, seen Sighting, listed bool, read 
 		seen.Position, seen.At = last.Position, last.At
 	case seen.Position == "":
 		return
+	case s.Amend != nil:
+		seen.Position = s.Amend(s.last(app).Position, seen.Position)
 	}
 	if !listed && seen.Job == "" {
 		return // Nobody can tell later which run this was.
