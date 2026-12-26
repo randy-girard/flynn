@@ -120,7 +120,8 @@ writes again); an auto-failover follower keeps `leader.<original>.discoverd`. Th
 restarted server clears its old replica configuration (`RESET SLAVE ALL`) and
 must be writable, with the final GTID, and accept a write from its own login
 within 3 minutes; otherwise the follower goes back to its previous release
-and the old primary serves writes again. Only a verified promote changes the
+and the old primary serves writes again. The follower then copies all data
+again, because it can have writes that the old primary does not have. Only a verified promote changes the
 roles the plugin reports. For a plain follower the plugin then rewrites the
 old primary's attachments (`DATABASE_URL` and the rest) to the promoted host
 with the leader's login and database, deploys each app and waits for it; the
@@ -156,7 +157,8 @@ seconds, at most the last 30. It can be up to about 4 minutes when the network o
 host fails first and the host is lost later: your apps can still reach the primary in
 that time, and the plugin cannot. With no such position, or a follower that is behind,
 nothing changes and the plugin logs why; `flynn mysql:promote --force` is the way
-out.
+out. The same goes for a follower that the primary refused before it stopped. Then
+`flynn mysql:wait` fails with error 1236.
 
 When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
 The failover follows about 30 seconds later, and not before the follower has noticed
