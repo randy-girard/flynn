@@ -938,7 +938,10 @@ framing).
   reads releases only for apps of the instance's owner account (plugin-created
   apps have none) or apps attached to a resource that points at the instance.
   Another account's env that merely names the instance does not hold its data
-  back. A lookup error refuses the delete.
+  back. An old primary that rejoined as a follower (`*_ROLE` `follower`) does not
+  count as used by the apps on its name while the primary that it follows serves
+  that name (`*_SERVICE_ALIAS`); another follower of it does. A retired one
+  (`deposed`) stays. A lookup error refuses the delete.
 - `pkg/pluginkit`: the rest of the plugin API code they share.
   - Maintenance targets: `MaintenanceAuto` (`MAINTENANCE_AUTO`),
     `ParseMaintenanceTargets` (`--all` or a comma-separated list; an empty

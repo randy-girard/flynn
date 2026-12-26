@@ -217,3 +217,61 @@ func TestReferencingAppUnknownTargetCountsEveryReference(t *testing.T) {
 		t.Fatalf("who=%q err=%v", who, err)
 	}
 }
+
+// NEW-126: an app that was attached before the failover keeps the old primary's
+// name in its URL, and the promoted primary answers there. The old primary only
+// follows, so the URL does not hold back its delete. Before, the app and the
+// volume of an old primary that was replaced stayed for good.
+func TestAnAppOnTheNameThatAnotherPrimaryServes(t *testing.T) {
+	const oldName, newName = "redis-lagoon-04896", "redis-estuary-39405"
+	attached := map[string]string{"FLYNN_REDIS": oldName, "REDIS_URL": "redis://:pw@leader." + oldName + ".discoverd:6379"}
+	shop := AppRef{ID: "shop", Name: "shop", OwnerAccount: "user:a", Env: attached, ResourceEnvs: []map[string]string{attached}}
+	for _, tc := range []struct {
+		name   string
+		change func(old, promoted *AppRef) *AppRef // may return one more app
+		who    string
+	}{
+		{"served by the primary that it follows", nil, ""},
+		{"another follower reads through that name", func(_, _ *AppRef) *AppRef {
+			return &AppRef{ID: "next", Name: "redis-next-1", Env: map[string]string{"FLYNN_REDIS": "redis-next-1", "FLYNN_REDIS_LEADER": newName, "REDIS_MASTER_HOST": "leader." + oldName + ".discoverd"}}
+		}, ""},
+		{"another follower still follows it", func(_, _ *AppRef) *AppRef {
+			return &AppRef{ID: "next", Name: "redis-next-1", Env: map[string]string{"FLYNN_REDIS": "redis-next-1", "FLYNN_REDIS_LEADER": oldName}}
+		}, "redis-next-1"},
+		{"a tenant's app is attached to a follower of it", func(_, _ *AppRef) *AppRef {
+			env := map[string]string{"FLYNN_REDIS": "redis-next-1", "FLYNN_REDIS_LEADER": oldName}
+			return &AppRef{ID: "blog", Name: "blog", OwnerAccount: "user:a", Env: env, ResourceEnvs: []map[string]string{env}}
+		}, ""},
+		{"nobody serves the name", func(_, promoted *AppRef) *AppRef { delete(promoted.Env, "FLYNN_REDIS_SERVICE_ALIAS"); return nil }, "shop"},
+		{"the promoted one serves another name", func(_, promoted *AppRef) *AppRef {
+			promoted.Env["FLYNN_REDIS_SERVICE_ALIAS"] = "redis-cove-1"
+			return nil
+		}, "shop"},
+		// Its last writes can be on it alone.
+		{"it is retired, not a follower", func(old, _ *AppRef) *AppRef { old.Env["FLYNN_REDIS_ROLE"] = "deposed"; return nil }, "shop"},
+		{"it is the primary", func(old, _ *AppRef) *AppRef { old.Env["FLYNN_REDIS_ROLE"] = "primary"; return nil }, "shop"},
+		{"it follows a third one", func(old, _ *AppRef) *AppRef { old.Env["FLYNN_REDIS_LEADER"] = "redis-cove-1"; return nil }, "shop"},
+		{"its release is not known", func(old, _ *AppRef) *AppRef { old.Env = nil; return nil }, "shop"},
+		// Release env is tenant input.
+		{"a tenant's app claims to serve it", func(_, promoted *AppRef) *AppRef { promoted.OwnerAccount = "user:a"; return nil }, "shop"},
+	} {
+		for _, source := range []string{"database", "controller"} {
+			t.Run(tc.name+", "+source, func(t *testing.T) {
+				refs := failedOverRedisPair().refs
+				if tc.change != nil {
+					if more := tc.change(&refs[0], &refs[1]); more != nil {
+						refs = append(refs, *more)
+					}
+				}
+				refs = append(refs, shop)
+				var src Source = &memRefs{refs: refs}
+				if source == "controller" {
+					src = NewControllerSource(controllerOf(refs))
+				}
+				if who, err := ReferencingApp(src, oldName); err != nil || who != tc.who {
+					t.Fatalf("who=%q err=%v, want %q", who, err, tc.who)
+				}
+			})
+		}
+	}
+}

@@ -32,6 +32,19 @@ func (f *fakeController) GetAppRelease(id string) (*ct.Release, error) {
 	return f.rel[id], nil
 }
 
+// controllerOf is a controller with these apps, releases and attachments.
+func controllerOf(refs []AppRef) *fakeController {
+	c := &fakeController{rel: map[string]*ct.Release{}}
+	for _, ref := range refs {
+		c.apps = append(c.apps, &ct.App{ID: ref.ID, Name: ref.Name, OwnerAccount: ref.OwnerAccount})
+		c.rel[ref.ID] = &ct.Release{Env: ref.Env}
+		for _, env := range ref.ResourceEnvs {
+			c.resources = append(c.resources, &ct.Resource{Env: env, Apps: []string{ref.ID}})
+		}
+	}
+	return c
+}
+
 const harbor = "redis-harbor-48291"
 
 // The redis plugin's upgrade view: the instance app (no owner, like every

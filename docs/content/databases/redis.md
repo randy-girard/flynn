@@ -206,7 +206,9 @@ promoted primary's claim on the old name (`FLYNN_REDIS_SERVICE_ALIAS`) does
 not stop the old primary's app from being deleted: the controller's delete
 guard counts an app that reads another app's data, not one that only answers
 on its discoverd name. Postgres and MySQL `*_SERVICE_ALIAS` keys are treated
-the same way.
+the same way. When the old primary rejoined as a follower and is replaced, its app
+and volume are deleted too. The apps on its name stay on the promoted primary and
+are not deployed again; their resource names the promoted primary from then on.
 
 ### Dumping and restoring
 

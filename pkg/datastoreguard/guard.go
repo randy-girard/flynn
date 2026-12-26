@@ -55,6 +55,9 @@ func RefuseIfReferenced(src Source, appName string) error {
 // hold back another account's delete by setting X=<datastore name>. When
 // appName is not in the snapshot its owner is unknown and every env match
 // counts, so the delete fails closed.
+//
+// While the primary that appName follows serves its name (servedByLeader), only
+// another follower of appName counts: the others reach that primary.
 func ReferencingApp(src Source, appName string) (string, error) {
 	appName = strings.TrimSpace(appName)
 	if src == nil || appName == "" {
@@ -77,11 +80,15 @@ func ReferencingApp(src Source, appName string) (string, error) {
 			break
 		}
 	}
+	served := target != nil && servedByLeader(*target, refs)
 	for _, ref := range refs {
 		if strings.EqualFold(ref.Name, appName) {
 			continue
 		}
 		if !References(ref.Env, appName) {
+			continue
+		}
+		if served && (ref.OwnerAccount != target.OwnerAccount || !hasValue(ref.Env, "_LEADER", appName)) {
 			continue
 		}
 		if target != nil && ref.OwnerAccount != target.OwnerAccount && !attachedTo(ref, appName) {
@@ -93,6 +100,37 @@ func ReferencingApp(src Source, appName string) (string, error) {
 		return ref.ID, nil
 	}
 	return "", nil
+}
+
+// servedByLeader reports whether ds only follows a primary that serves the name
+// of ds. That is an old primary that rejoined after a keep-service failover: the
+// apps keep its name in their URLs and reach the promoted primary there. A
+// retired one (role deposed) does not count, it can have the last writes. The
+// primary must have the owner of ds, because release env is tenant input.
+func servedByLeader(ds AppRef, refs []AppRef) bool {
+	if !hasValue(ds.Env, "_ROLE", "follower") {
+		return false
+	}
+	for _, ref := range refs {
+		if servesName(ref, ds.OwnerAccount, ds.Name) && hasValue(ds.Env, "_LEADER", ref.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func servesName(ref AppRef, owner, name string) bool {
+	return ref.OwnerAccount == owner && hasValue(ref.Env, serviceAliasSuffix, name)
+}
+
+// hasValue reports whether a key of env that ends in suffix is value.
+func hasValue(env map[string]string, suffix, value string) bool {
+	for k, v := range env {
+		if value != "" && strings.EqualFold(strings.TrimSpace(v), value) && hasSuffix(k, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // attachedTo reports whether one of the app's resources points at appName.
@@ -145,8 +183,12 @@ func References(env map[string]string, appName string) bool {
 
 // isServiceAlias is FLYNN_REDIS_SERVICE_ALIAS, FLYNN_POSTGRES_SERVICE_ALIAS,
 // FLYNN_MYSQL_SERVICE_ALIAS and the like.
-func isServiceAlias(key string) bool {
-	return strings.HasSuffix(strings.ToUpper(strings.TrimSpace(key)), "_SERVICE_ALIAS")
+func isServiceAlias(key string) bool { return hasSuffix(key, serviceAliasSuffix) }
+
+const serviceAliasSuffix = "_SERVICE_ALIAS"
+
+func hasSuffix(key, suffix string) bool {
+	return strings.HasSuffix(strings.ToUpper(strings.TrimSpace(key)), suffix)
 }
 
 func containsHost(value, host string) bool {
