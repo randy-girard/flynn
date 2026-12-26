@@ -164,8 +164,10 @@ The settings are computed when the instance release is created
 before keeps the engine's own defaults until the plugin's `maintenance`
 command adds them or it is replaced.
 
-`flynn -a <instance-app> limit:set <engine> memory=2GB` (or `limit:runtime`, or
-the dashboard) changes the limits of an instance and restarts it. The controller
+`flynn -a <instance-app> limit:runtime <engine> large` (or `limit:set <engine>
+memory=2GB`, or the dashboard) changes the limits of an instance and restarts it.
+`limit:set` is refused unless a cluster admin has enabled
+[custom limits](apps.md#limits); `limit:runtime` works without. The controller
 then computes the settings again for the new memory limit. A setting that you
 changed yourself in the instance's env stays as it is.
 

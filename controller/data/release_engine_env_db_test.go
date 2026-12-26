@@ -63,4 +63,16 @@ func TestReleaseOfADatastoreHasTheSettingsOfItsMemoryLimit(t *testing.T) {
 			t.Errorf("%s: env %v", tc.name, e)
 		}
 	}
+
+	// An app that does not exist: the error is that of any other release.
+	add := func(e map[string]string) string {
+		r := &ct.Release{AppID: random.UUID(), Env: e, Processes: map[string]ct.ProcessType{"redis": {Resources: memory(1024 * mib)}}}
+		if err := releases.Add(r); err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	if got, want := add(env()), add(map[string]string{"FOO": "bar"}); got != want || want == "" {
+		t.Errorf("no app: %q, want %q", got, want)
+	}
 }
