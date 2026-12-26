@@ -9,7 +9,7 @@ import (
 )
 
 // streamListTimeout bounds, on the server, each query that builds the first
-// list of a scheduler stream (formations, volumes). A list blocked on a lock
+// list of a stream (formations, volumes, sinks, certificates). A list blocked on a lock
 // fails with query_canceled (57014) instead of keeping the stream open with
 // keepalives; the stream then ends with that error and the client reconnects.
 var streamListTimeout = 30 * time.Second

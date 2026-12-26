@@ -94,8 +94,15 @@ func (r *SinkRepo) List() ([]*ct.Sink, error) {
 	return scanSinks(rows)
 }
 
+// ListSince is the first list of the sink stream, bounded on the server by
+// streamListTimeout.
 func (r *SinkRepo) ListSince(since time.Time) ([]*ct.Sink, error) {
-	rows, err := r.db.Query("sink_list_since", since)
+	tx, err := beginBoundedRead(r.db, streamListTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("sink_list_since", since)
 	if err != nil {
 		return nil, err
 	}

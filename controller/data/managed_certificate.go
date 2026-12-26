@@ -75,8 +75,15 @@ func (r *ManagedCertificateRepo) List() ([]*ct.ManagedCertificate, error) {
 	return scanManagedCertificates(rows)
 }
 
+// ListSince is the first list of the certificate stream, bounded on the server
+// by streamListTimeout.
 func (r *ManagedCertificateRepo) ListSince(since time.Time) ([]*ct.ManagedCertificate, error) {
-	rows, err := r.db.Query("managed_certificate_list_since", since)
+	tx, err := beginBoundedRead(r.db, streamListTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("managed_certificate_list_since", since)
 	if err != nil {
 		return nil, err
 	}

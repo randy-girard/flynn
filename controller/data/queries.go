@@ -1,6 +1,9 @@
 package data
 
 import (
+	"fmt"
+	"time"
+
 	"github.com/flynn/que-go"
 	"github.com/jackc/pgx"
 	"github.com/randy-girard/flynn/pkg/instanceport"
@@ -220,13 +223,27 @@ func PreparedSQL(name string) string {
 	return preparedStatements[name]
 }
 
+// prepareTimeout bounds each statement that a new connection prepares. That
+// waits for a lock on every table in it, and nothing else bounds it: the
+// AcquireTimeout of the pool counts only the wait for a free connection.
+var prepareTimeout = 30 * time.Second
+
+// PrepareStatements sets a new pool connection up. When a table is locked for
+// long it fails, the pool drops the connection, and the next query tries again.
 func PrepareStatements(conn *pgx.Conn) error {
+	if _, err := conn.Exec(fmt.Sprintf("SET statement_timeout = %d", prepareTimeout.Milliseconds())); err != nil {
+		return err
+	}
 	for name, sql := range preparedStatements {
 		if _, err := conn.Prepare(name, sql); err != nil {
 			return err
 		}
 	}
-	return que.PrepareStatements(conn)
+	if err := que.PrepareStatements(conn); err != nil {
+		return err
+	}
+	_, err := conn.Exec("RESET statement_timeout")
+	return err
 }
 
 const (
