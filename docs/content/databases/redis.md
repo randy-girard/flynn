@@ -188,7 +188,8 @@ its link long before, is not promoted. Promotion restarts the follower's job
 as a writable primary and the fenced old primary rejoins as its follower.
 The rejoined old primary registers in discoverd as `<old-name>-follower`, so
 `leader.<old-name>.discoverd` stays on the promoted primary when either job
-restarts.
+restarts. It starts on the plugin's current image when its own is an older one of
+the same engine line.
 Followers of a primary with no running job, and follower jobs younger than two
 minutes, are not replaced as broken. The replica avoids the primary's host when the
 controller's host stats show another host with room for the runtime; a user
