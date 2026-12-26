@@ -1,6 +1,7 @@
 package pluginkit
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -88,6 +89,15 @@ func TestInPlaceGoesBack(t *testing.T) {
 			}
 		},
 		"does not serve": func(c *cluster) { c.closed["rel-next-1"] = true },
+		"the stream of the start breaks, and it does not serve": func(c *cluster) {
+			c.closed["rel-next-1"] = true
+			c.after = func(op string) error {
+				if op == "scale old rel-next-1 1" {
+					return refused
+				}
+				return nil
+			}
+		},
 	} {
 		c := newCluster()
 		breaks(c)
@@ -172,6 +182,33 @@ func TestInPlaceSettlesAfterACrashAtEveryStep(t *testing.T) {
 	}
 }
 
+// diesAfterTheStart is a cluster whose primary was started on its new release by
+// a process that died before it asked whether the primary serves.
+func diesAfterTheStart(t *testing.T, restart func(*cluster) InPlace) *cluster {
+	t.Helper()
+	c := newCluster()
+	died := errors.New("died")
+	c.after = func(op string) error {
+		if op == "scale old rel-next-1 1" {
+			c.before = func(string) error { return died }
+			return died
+		}
+		return nil
+	}
+	p := restart(c)
+	p.Holding = func() error { // The lock is lost with the process.
+		if c.before != nil {
+			return died
+		}
+		return nil
+	}
+	if err := p.Restart(c, "orig-1"); !errors.Is(err, died) || c.up["old"]["rel-next-1"] != 1 || c.record(t) == nil {
+		t.Fatalf("%v, %s", err, c.state())
+	}
+	c.before, c.after = nil, nil
+	return c
+}
+
 // halfWay is a cluster whose primary was stopped for a restart that never came.
 func halfWay(t *testing.T) *cluster {
 	t.Helper()
@@ -195,6 +232,53 @@ func halfWay(t *testing.T) *cluster {
 	}
 	c.before = nil
 	return c
+}
+
+// The process dies while the instance starts on the new release. The next one asked
+// once, got no answer and went back to the old release, which is one more restart
+// of an instance that has no other copy. It has the time that Restart gives it.
+func TestInPlaceSettleWaitsForAStart(t *testing.T) {
+	fastSteps(t)
+	for name, tc := range map[string]struct {
+		age  time.Duration // of the restart, when somebody settles it
+		want string
+	}{
+		"it starts":              {time.Minute, ""},
+		"it does not start":      {2 * time.Hour, stateBefore},
+		"the clock was far away": {-2 * time.Hour, stateBefore},
+	} {
+		slow := func(c *cluster) InPlace {
+			c.closed["rel-next-1"] = true
+			p := inPlace(c)
+			p.Wait = time.Hour
+			return p
+		}
+		c := diesAfterTheStart(t, slow)
+		p := slow(c)
+		c.rewrite(t, func(s *Switch) { s.At = time.Now().Add(-tc.age) })
+		c.ops = nil
+		err := p.Settle(c, "orig-1")
+		if tc.want != "" {
+			if err != nil || c.state() != tc.want || c.record(t) != nil {
+				t.Errorf("%s: %v, %s, record %+v", name, err, c.state(), c.record(t))
+			}
+			continue
+		}
+		if !errors.Is(err, ErrUnsettled) || !strings.Contains(err.Error(), "no answer") || len(c.ops) != 0 || c.record(t) == nil {
+			t.Errorf("%s: %v, ops %q, record %+v", name, err, c.ops, c.record(t))
+		}
+		delete(c.closed, "rel-next-1")
+		if err := p.Settle(c, "orig-1"); err != nil || c.state() != stateRestarted || c.record(t) != nil {
+			t.Errorf("%s: later: %v, %s", name, err, c.state())
+		}
+	}
+	// Nothing starts, so there is nothing to wait for.
+	c := halfWay(t)
+	p := inPlace(c)
+	p.Wait = time.Hour
+	if err := p.Settle(c, "orig-1"); err != nil || c.state() != stateBefore || c.record(t) != nil {
+		t.Errorf("it was stopped only: %v, %s", err, c.state())
+	}
 }
 
 func TestInPlaceDoesNotStartADeposedPrimary(t *testing.T) {
@@ -239,5 +323,89 @@ func TestInPlaceSettlesOnlyItsOwnRecord(t *testing.T) {
 		if err := inPlace(c).Settle(c, app); err != nil {
 			t.Errorf("%s: %v", app, err)
 		}
+	}
+	for what, change := range map[string]func(*Switch){
+		"with an original":  func(s *Switch) { s.Original = "orig-1" },
+		"about another app": func(s *Switch) { s.New.App = "new" },
+	} {
+		c := halfWay(t)
+		c.rewrite(t, change)
+		c.ops = nil
+		if err := inPlace(c).Settle(c, "orig-1"); !errors.Is(err, ErrUnsettled) || len(c.ops) != 0 {
+			t.Errorf("a record %s: %v, ops %q", what, err, c.ops)
+		}
+	}
+}
+
+// rewrite changes the stored record of c.
+func (c *cluster) rewrite(t *testing.T, change func(*Switch)) {
+	t.Helper()
+	s := c.record(t)
+	change(s)
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.apps["old"].Meta[MetaSwitch] = string(raw)
+}
+
+// The process dies after the start, and the instance gets a newer release before
+// somebody settles the restart: a stamp of its role, which the job does not run
+// on, or a deploy, which it does. It serves, so nothing is stopped or started.
+func TestInPlaceSettleKeepsWhatServes(t *testing.T) {
+	fastSteps(t)
+	for name, deployed := range map[string]bool{"a stamp": false, "a deploy": true} {
+		c := diesAfterTheStart(t, inPlace)
+		now := *c.releases["rel-next-1"]
+		now.ID = "rel-now"
+		c.releases[now.ID], c.current["old"] = &now, now.ID
+		running := "rel-next-1"
+		if deployed {
+			running = now.ID
+			c.up["old"] = map[string]int{"rel-next-1": 0, now.ID: 1}
+		}
+		c.ops = nil
+		if err := inPlace(c).Settle(c, "orig-1"); err != nil || c.record(t) != nil {
+			t.Errorf("%s: %v, record %+v", name, err, c.record(t))
+		}
+		if c.up["old"][running] != 1 || strings.Contains(strings.Join(c.ops, "\n"), "scale") {
+			t.Errorf("%s: ops %q, %s", name, c.ops, c.state())
+		}
+	}
+}
+
+// Something answers for an instance that is stopped, for example a job that its
+// host still has to end. The instance has to start all the same.
+func TestInPlaceSettleStartsWhatIsStopped(t *testing.T) {
+	fastSteps(t)
+	c := halfWay(t)
+	p := inPlace(c)
+	p.Serves = func() error { return nil }
+	if err := p.Settle(c, "orig-1"); err != nil || c.state() != stateBefore || c.record(t) != nil {
+		t.Errorf("%v: %s", err, c.state())
+	}
+}
+
+// lastRelease does not answer after the first read of a release.
+type lastRelease struct {
+	*cluster
+	reads int
+}
+
+func (c *lastRelease) GetAppRelease(app string) (*ct.Release, error) {
+	if c.reads++; c.reads > 1 {
+		return nil, errors.New("503")
+	}
+	return c.cluster.GetAppRelease(app)
+}
+
+// Without its release nobody knows whether the instance serves. It may, so it is
+// not stopped.
+func TestInPlaceSettleNeedsTheRelease(t *testing.T) {
+	fastSteps(t)
+	c := diesAfterTheStart(t, inPlace)
+	c.ops = nil
+	if err := inPlace(c).Settle(&lastRelease{cluster: c}, "orig-1"); !errors.Is(err, ErrUnsettled) || len(c.ops) != 0 || c.record(t) == nil {
+		t.Errorf("%v, ops %q, record %+v", err, c.ops, c.record(t))
 	}
 }

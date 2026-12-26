@@ -28,7 +28,8 @@ type InPlace struct {
 	// leaves this one as it is.
 	Role func(rel *ct.Release) string
 	// Serves asks the instance once whether it works, a primary whether it
-	// takes writes. After the start it has Wait to do so.
+	// takes writes. After the start it has Wait to do so, also when the process
+	// that restarted it dies meanwhile.
 	Serves func() error
 	Wait   time.Duration
 }
@@ -42,7 +43,7 @@ func (p InPlace) Restart(c AppController, app string) error {
 	if err != nil || rel == nil {
 		return notFound(err, "app %s has no release", app)
 	}
-	ad := p.adoption(c)
+	ad := p.adoption(c, false)
 	ad.Note = map[string]string{noteRole: p.role(rel)}
 	ad.Prepare = func(rel *ct.Release, _ Identity) error { return p.Prepare(rel) }
 	ad.Verify = func(Identity) error { return p.waitServes() }
@@ -53,7 +54,8 @@ func (p InPlace) Restart(c AppController, app string) error {
 }
 
 // Settle ends a Restart of app that stopped half way, if there is one: when the
-// instance serves it stays, else its release from before runs again.
+// instance serves it stays, else its release from before runs again. While it
+// may still start, nothing changes, and the error is an ErrUnsettled.
 func (p InPlace) Settle(c AppController, app string) error {
 	ap, err := c.GetApp(app)
 	if errors.Is(err, ct.ErrNotFound) {
@@ -73,7 +75,7 @@ func (p InPlace) Settle(c AppController, app string) error {
 	if err != nil {
 		return err
 	}
-	ad := p.adoption(c)
+	ad := p.adoption(c, true)
 	if p.role(rel) != s.Note[noteRole] {
 		return ad.Done(c, ap.ID)
 	}
@@ -90,7 +92,9 @@ func (p InPlace) Settle(c AppController, app string) error {
 	return nil
 }
 
-func (p InPlace) adoption(c AppController) Adoption {
+// adoption is the Adoption of a restart. settles is whether that began in
+// another run: then nobody has waited for the instance.
+func (p InPlace) adoption(c AppController, settles bool) Adoption {
 	return Adoption{
 		ProcessName: p.ProcessName, DefaultScale: p.Scale, Resumable: true, Holding: p.Holding,
 		// The volume stays, so an undo loses no write. It is only a second
@@ -101,9 +105,18 @@ func (p InPlace) adoption(c AppController) Adoption {
 				return false, err
 			}
 			for _, id := range []string{rel.ID, s.Next} {
-				if !wantsNone(c, s.New.App, id) {
-					return p.Serves == nil || p.Serves() == nil, nil
+				if wantsNone(c, s.New.App, id) {
+					continue
 				}
+				if p.Serves == nil {
+					return true, nil
+				}
+				err := p.Serves()
+				// The clock of the process that began can be far from this one.
+				if err != nil && settles && time.Since(s.At).Abs() < p.Wait {
+					return false, fmt.Errorf("it may still start: %w", err)
+				}
+				return err == nil, nil
 			}
 			return false, nil
 		},
