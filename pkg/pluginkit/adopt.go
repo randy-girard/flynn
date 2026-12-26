@@ -1,6 +1,8 @@
 package pluginkit
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,7 +37,8 @@ type AdoptTLS struct {
 
 // Adoption moves a replacement instance app (started under a temporary
 // name by an upgrade, image refresh, follower replace or switchover) onto
-// the original resource name.
+// the original resource name (Adopt), or makes a replica the primary while both
+// apps keep their names (Promote).
 type Adoption struct {
 	// ProcessName is the instance process, scaled when a release lists none.
 	ProcessName string
@@ -52,24 +55,98 @@ type Adoption struct {
 	Prepare func(rel *ct.Release, to Identity) error
 	// Verify is a last check on the replacement under the original name
 	// (redis and mysql switchover: is it writable?). An error undoes every
-	// step.
+	// step, unless Served says that clients can have used the replacement.
 	Verify func(Identity) error
+
+	// Resumable stores the Switch in the meta of the original app (MetaSwitch)
+	// before the first step, and does not start when it cannot. It stays there
+	// after a success, until the caller has done the rest and calls Done, and
+	// after ErrUnsettled. Another job can then call Settle.
+	Resumable bool
+	// Note goes into Switch.Note.
+	Note map[string]string
+	// Holding runs before each step that changes a running app, for example
+	// Lock.Check. After an error nothing more is done, also no undo: another
+	// job may do that already.
+	Holding func() error
+	// Served tells whether clients can have used the replacement on s.Next. If
+	// not, it makes sure that they never will. Without it an undo throws away
+	// what clients wrote after the restart.
+	Served func(s *Switch) (bool, error)
+	// Back returns the release on which the replacement runs again after an
+	// undo. "" leaves it stopped. Without it that is the release from before.
+	Back func(s *Switch) (string, error)
 }
 
-// stopTimeout bounds each scale-down.
-const stopTimeout = 60 * time.Second
+// Switch is one run of an Adoption, with all that is needed to undo it.
+type Switch struct {
+	// Original is the name of the old app, and at the end that of the new one.
+	Original string `json:"original"`
+	// Retired is the name that the old app gets. Without it both keep theirs.
+	Retired string `json:"retired,omitempty"`
+	// Temp is the name of the new app before the switch.
+	Temp string     `json:"temp"`
+	Old  SwitchSide `json:"old"`
+	New  SwitchSide `json:"new"`
+	// Next is the release that the new app restarts on. It is empty until the
+	// release exists, and then nothing runs on it yet.
+	Next string            `json:"next,omitempty"`
+	Note map[string]string `json:"note,omitempty"`
+	At   time.Time         `json:"at"`
+
+	// What a run in this process has not touched needs no undo.
+	oldUntouched, newUntouched bool
+}
+
+// SwitchSide is an app as it was before the switch.
+type SwitchSide struct {
+	App string `json:"app,omitempty"`
+	// Release is the current release, Running the one that the job is on. They
+	// differ after a release that nothing was restarted for.
+	Release string                       `json:"release,omitempty"`
+	Running string                       `json:"running,omitempty"`
+	Procs   map[string]int               `json:"procs,omitempty"`
+	Tags    map[string]map[string]string `json:"tags,omitempty"`
+}
+
+// MetaSwitch has the Switch of a Resumable adoption. It is on the old app, or
+// on the new one when there is no old app.
+const MetaSwitch = "flynn-switch"
+
+var (
+	// ErrUnsettled says that a switch failed and is not undone. No app may be
+	// deleted: which one has the data is open until Settle succeeds.
+	ErrUnsettled = errors.New("the switch is not finished and not undone")
+	// ErrKept says that the check of the replacement failed after clients could
+	// use it. It stays in its new place, and the original stays stopped.
+	ErrKept = errors.New("clients may have written to the new instance, so it stays")
+	// errNotHolding wraps an error of Adoption.Holding.
+	errNotHolding = errors.New("stopped in the middle")
+)
+
+const (
+	// stopTimeout bounds each scale-down.
+	stopTimeout = 60 * time.Second
+	stepTries   = 3
+)
+
+var (
+	// goneTimeout is how long a job can take to end after the scale-down.
+	goneTimeout = 15 * time.Second
+	stepPause   = time.Second
+)
 
 // Adopt renames the original app aside (<name>-retired1), gives the
 // replacement the original name, and restarts it on a copy of its release
 // with the temporary name replaced by the original in env, service and args
 // (RES-08: with its original process counts and tags). On any error every
-// step is undone: the names go back, the rewritten release is stopped, and
-// both apps are scaled back to what they ran. It returns the retired name and
-// next's adopted identity; on error or when there is nothing to do (no
-// client, an empty or equal name) retired is "" and adopted is next. The
+// step is undone: the rewritten release is stopped, the names go back, and
+// both apps are scaled back to what they ran. The error says when that did not
+// work. Adopt returns the retired name and next's adopted identity; on error or
+// when there is nothing to do (no client, an empty or equal name) retired is ""
+// and adopted is next. ErrKept is the exception: it comes with both. The
 // retired app is stamped for RetiredReaper.
 func (a Adoption) Adopt(c AppController, previous, next Identity) (retired string, adopted Identity, err error) {
-	adopted = next
 	original := strings.TrimSpace(previous.App)
 	temp := strings.TrimSpace(next.App)
 	if c == nil || original == "" || temp == "" || original == temp {
@@ -79,114 +156,447 @@ func (a Adoption) Adopt(c AppController, previous, next Identity) (retired strin
 	if err != nil || oldApp == nil {
 		return "", next, notFound(err, "app %s not found", original)
 	}
-	tempApp, err := c.GetApp(temp)
-	if err != nil || tempApp == nil {
-		return "", next, notFound(err, "app %s not found", temp)
-	}
-	running, err := c.GetAppRelease(tempApp.ID)
-	if err != nil || running == nil {
-		return "", next, notFound(err, "app %s has no release", temp)
-	}
 	retired = original + retiredSuffix
 	if existing, lookupErr := c.GetApp(retired); lookupErr == nil && existing != nil {
 		retired = fmt.Sprintf("%s%s-%d", original, retiredSuffix, time.Now().Unix()%100000)
 	}
-	stop := stopTimeout
-	zeros := func(procs map[string]int) ct.ScaleOptions {
-		z := map[string]int{}
-		for name := range procs {
-			z[name] = 0
-		}
-		if len(z) == 0 {
-			z[a.ProcessName] = 0
-		}
-		return ct.ScaleOptions{Processes: z, Timeout: &stop}
+	adopted, err = a.run(c, &Switch{Original: original, Retired: retired, Temp: temp}, oldApp, next)
+	if err != nil && !errors.Is(err, ErrKept) {
+		return "", next, err
 	}
-	releaseProcs := func(rel *ct.Release) map[string]int {
-		p := map[string]int{}
-		for name := range rel.Processes {
-			p[name] = 0
-		}
-		return p
+	return retired, adopted, err
+}
+
+// Promote stops the app previous and restarts next, a replica, on a copy of
+// its release that Prepare turns into that of a primary. Both keep their names.
+// Without previous.App there is only the restart. Errors are those of Adopt.
+func (a Adoption) Promote(c AppController, previous, next Identity) error {
+	original, temp := strings.TrimSpace(previous.App), strings.TrimSpace(next.App)
+	if c == nil || temp == "" || original == temp {
+		return errors.New("nothing to promote")
 	}
-	// Remember how each side was scaled so a failure, or the switch itself,
-	// can bring it back. A replacement left at zero processes is an outage.
-	var restore []func()
-	defer func() {
-		if err == nil {
-			return
+	var oldApp *ct.App
+	if original != "" {
+		var err error
+		if oldApp, err = c.GetApp(original); err != nil || oldApp == nil {
+			return notFound(err, "app %s not found", original)
 		}
-		for i := len(restore) - 1; i >= 0; i-- {
-			restore[i]()
+	}
+	_, err := a.run(c, &Switch{Original: original, Temp: temp}, oldApp, next)
+	return err
+}
+
+func (a Adoption) run(c AppController, s *Switch, oldApp *ct.App, next Identity) (Identity, error) {
+	newApp, err := c.GetApp(s.Temp)
+	if err != nil || newApp == nil {
+		return next, notFound(err, "app %s not found", s.Temp)
+	}
+	replica, err := c.GetAppRelease(newApp.ID)
+	if err != nil || replica == nil {
+		return next, notFound(err, "app %s has no release", s.Temp)
+	}
+	if s.New, err = a.side(c, newApp.ID, replica); err != nil {
+		return next, err
+	}
+	if oldApp != nil {
+		s.Old.App = oldApp.ID
+		rel, relErr := c.GetAppRelease(oldApp.ID)
+		switch {
+		case relErr == nil && rel != nil && rel.ID != "":
+			if s.Old, err = a.side(c, oldApp.ID, rel); err != nil {
+				return next, err
+			}
+		case a.Resumable:
+			return next, notFound(relErr, "app %s has no release", s.Original)
 		}
-		retired, adopted = "", next
-	}()
-	if oldRel, relErr := c.GetAppRelease(oldApp.ID); relErr == nil && oldRel != nil && oldRel.ID != "" {
-		up := a.originalScale(c, oldApp.ID, oldRel.ID)
-		if err = c.ScaleAppRelease(oldApp.ID, oldRel.ID, zeros(releaseProcs(oldRel))); err != nil {
-			return
+	}
+	s.Note, s.At = a.Note, time.Now().UTC()
+	s.oldUntouched, s.newUntouched = true, true
+	if a.Resumable {
+		if err := a.save(c, s); err != nil {
+			return next, fmt.Errorf("nothing was changed: record the switch: %w", err)
 		}
-		restore = append(restore, func() { _ = c.ScaleAppRelease(oldApp.ID, oldRel.ID, up) })
+	}
+	adopted, err := a.forward(c, s, replica, next)
+	if err == nil {
+		return adopted, nil
+	}
+	if errors.Is(err, errNotHolding) {
+		return next, fmt.Errorf("%w: %w", ErrUnsettled, err)
+	}
+	kept, settleErr := a.Settle(c, s)
+	switch {
+	case settleErr != nil && a.Resumable:
+		return next, fmt.Errorf("%w: %w; %w", ErrUnsettled, err, settleErr)
+	case settleErr != nil:
+		return next, fmt.Errorf("%w; the undo failed too: %w", err, settleErr)
+	case kept:
+		return adopted, fmt.Errorf("%w: %w", ErrKept, err)
+	}
+	return next, err
+}
+
+// side is app before the switch. Its job can be on another release than rel,
+// the current one.
+func (a Adoption) side(c AppController, app string, rel *ct.Release) (SwitchSide, error) {
+	s := SwitchSide{App: app, Release: rel.ID, Running: rel.ID}
+	jobs, listed, err := occupyingJobs(c, app)
+	if err != nil {
+		return s, fmt.Errorf("list the jobs of %s: %w", app, err)
+	}
+	if listed && len(jobs) > 0 && jobs[0].ReleaseID != "" {
+		s.Running = jobs[0].ReleaseID
+	}
+	up := a.originalScale(c, app, s.Running)
+	s.Procs, s.Tags = up.Processes, up.Tags
+	return s, nil
+}
+
+func (a Adoption) scaleOf(s SwitchSide) ct.ScaleOptions {
+	opts := a.DefaultScale
+	if len(s.Procs) > 0 {
+		opts.Processes = s.Procs
+	}
+	if len(s.Tags) > 0 {
+		opts.Tags = s.Tags
+	}
+	return opts
+}
+
+func (a Adoption) holding() error {
+	if a.Holding == nil {
+		return nil
+	}
+	if err := a.Holding(); err != nil {
+		return fmt.Errorf("%w: %w", errNotHolding, err)
+	}
+	return nil
+}
+
+func (a Adoption) forward(c AppController, s *Switch, replica *ct.Release, next Identity) (Identity, error) {
+	if err := a.holding(); err != nil {
+		return next, err
+	}
+	if s.Old.Release != "" {
+		// From here on an error starts the original again, also when only the
+		// answer of the scale-down is missing (DATA-21).
+		s.oldUntouched = false
+		if err := a.stop(c, s.Old.App, s.Old.Running); err != nil {
+			return next, fmt.Errorf("stop %s: %w", s.Original, err)
+		}
 	}
 	if a.Stopped != nil {
-		if err = a.Stopped(); err != nil {
-			return
+		if err := a.Stopped(); err != nil {
+			return next, err
 		}
 	}
-	tempUp := a.originalScale(c, tempApp.ID, running.ID)
-	if err = c.ScaleAppRelease(tempApp.ID, running.ID, zeros(releaseProcs(running))); err != nil {
-		return
+	if err := a.holding(); err != nil {
+		return next, err
 	}
-	restore = append(restore, func() { _ = c.ScaleAppRelease(tempApp.ID, running.ID, tempUp) })
-	meta := oldApp.Meta
-	oldApp.Name, oldApp.Meta = retired, retiredMeta(meta, time.Now())
-	if err = c.UpdateApp(oldApp); err != nil {
-		oldApp.Name, oldApp.Meta = original, meta
-		return
+	s.newUntouched = false
+	if err := a.stop(c, s.New.App, s.New.Running); err != nil {
+		return next, fmt.Errorf("stop %s: %w", s.Temp, err)
 	}
-	restore = append(restore, func() {
-		oldApp.Name, oldApp.Meta = original, meta
-		_ = c.UpdateApp(oldApp)
-	})
-	rewritten, err := a.RewriteRelease(running, temp, original)
-	if err != nil {
-		return
+	rewritten, adopted := cloneRelease(replica), next
+	if s.Retired != "" {
+		if err := rename(c, s.Old.App, s.Retired, func(meta map[string]string) { stampRetired(meta, time.Now()) }); err != nil {
+			return next, fmt.Errorf("rename %s to %s: %w", s.Original, s.Retired, err)
+		}
+		var err error
+		if rewritten, err = a.RewriteRelease(replica, s.Temp, s.Original); err != nil {
+			return next, err
+		}
+		adopted = a.adopted(next, rewritten, s.Temp, s.Original)
 	}
-	adopted = a.adopted(next, rewritten, temp, original)
 	if a.Prepare != nil {
-		if err = a.Prepare(rewritten, adopted); err != nil {
-			return
+		if err := a.Prepare(rewritten, adopted); err != nil {
+			return next, err
 		}
 	}
-	if err = c.CreateRelease(tempApp.ID, rewritten); err != nil {
-		return
+	if err := c.CreateRelease(s.New.App, rewritten); err != nil {
+		return next, err
 	}
-	if err = c.SetAppRelease(tempApp.ID, rewritten.ID); err != nil {
-		return
+	s.Next = rewritten.ID
+	if a.Resumable {
+		// Whoever undoes this must know the release before it can run.
+		if err := again(func() error { return a.save(c, s) }); err != nil {
+			return next, fmt.Errorf("record the new release: %w", err)
+		}
 	}
-	restore = append(restore, func() { _ = c.SetAppRelease(tempApp.ID, running.ID) })
-	tempApp.Name = original
-	if err = c.UpdateApp(tempApp); err != nil {
-		tempApp.Name = temp
-		return
+	if err := c.SetAppRelease(s.New.App, rewritten.ID); err != nil {
+		return next, err
 	}
-	restore = append(restore, func() {
-		tempApp.Name = temp
-		_ = c.UpdateApp(tempApp)
-	})
-	// The replacement was stopped above and the new release has no formation
-	// yet, so bring it up on the rewritten release. On a later failure it
-	// must stop again: it registers under the original service name.
-	restore = append(restore, func() { _ = c.ScaleAppRelease(tempApp.ID, rewritten.ID, zeros(tempUp.Processes)) })
-	if err = c.ScaleAppRelease(tempApp.ID, rewritten.ID, tempUp); err != nil {
-		return
+	if s.Retired != "" {
+		if err := rename(c, s.New.App, s.Original, nil); err != nil {
+			return next, fmt.Errorf("rename %s to %s: %w", s.Temp, s.Original, err)
+		}
+	}
+	if err := a.holding(); err != nil {
+		return next, err
+	}
+	if err := c.ScaleAppRelease(s.New.App, rewritten.ID, a.scaleOf(s.New)); err != nil {
+		return adopted, err
 	}
 	if a.Verify != nil {
-		if err = a.Verify(adopted); err != nil {
-			return
+		if err := a.Verify(adopted); err != nil {
+			return adopted, err
 		}
 	}
-	return retired, adopted, nil
+	return adopted, nil
+}
+
+// Settle ends a switch that failed or whose job died. It undoes the switch,
+// except when clients can have used the new instance (Served): then every step
+// was done, kept is true, and the caller does what it does after a success.
+// Settle can run again after an error, in any job.
+func (a Adoption) Settle(c AppController, s *Switch) (kept bool, err error) {
+	if s.Next != "" && a.Served != nil {
+		served, err := a.Served(s)
+		if err != nil {
+			return false, fmt.Errorf("find out whether clients used %s: %w", s.Next, err)
+		}
+		if served {
+			return true, nil
+		}
+	}
+	return false, a.undo(c, s)
+}
+
+// undo puts both apps back. It tries every step, because the original can
+// serve also when, for example, a rename fails.
+func (a Adoption) undo(c AppController, s *Switch) error {
+	var errs []error
+	note := func(what string, err error) {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", what, err))
+		}
+	}
+	if err := a.holding(); err != nil {
+		return err
+	}
+	if s.Next != "" {
+		// Both may register under the same service name, so the new instance has
+		// to be gone before the original starts.
+		if err := again(func() error { return a.stop(c, s.New.App, s.Next) }); err != nil {
+			err = fmt.Errorf("stop the new instance: %w", err)
+			if a.Resumable {
+				return err
+			}
+			// Nobody comes back to this switch. An original that stays stopped is
+			// worse than an instance that the host may still have to stop.
+			errs = append(errs, err)
+		}
+	}
+	if s.Retired != "" && !s.newUntouched {
+		note("rename the new instance back", again(func() error {
+			app, err := c.GetApp(s.New.App)
+			if err != nil || app.Name != s.Original {
+				return err
+			}
+			return rename(c, s.New.App, s.Temp, nil)
+		}))
+		note("rename the original back", again(func() error {
+			return rename(c, s.Old.App, s.Original, func(meta map[string]string) { delete(meta, MetaRetiredAt) })
+		}))
+	}
+	if err := a.holding(); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	if !s.oldUntouched && s.Old.Release != "" {
+		note("set the release of the original", again(func() error { return c.SetAppRelease(s.Old.App, s.Old.Release) }))
+		note("start the original", again(func() error { return c.ScaleAppRelease(s.Old.App, s.Old.Release, a.scaleOf(s.Old)) }))
+	}
+	if !s.newUntouched {
+		note("start the new instance as before", again(func() error {
+			back := s.New.Release
+			if a.Back != nil {
+				var err error
+				if back, err = a.Back(s); err != nil {
+					return err
+				}
+			}
+			if err := c.SetAppRelease(s.New.App, firstOf(back, s.New.Release)); err != nil || back == "" {
+				return err
+			}
+			return c.ScaleAppRelease(s.New.App, back, a.scaleOf(s.New))
+		}))
+	}
+	if len(errs) == 0 && a.Resumable {
+		note("remove the record of the switch", a.Done(c, firstOf(s.Old.App, s.New.App)))
+	}
+	return errors.Join(errs...)
+}
+
+func firstOf(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// again repeats a step of an undo, which has nobody to fall back on.
+func again(step func() error) (err error) {
+	for try := range stepTries {
+		if try > 0 {
+			time.Sleep(stepPause)
+		}
+		if err = step(); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// stop scales release down and makes sure that the app has no job left, on any
+// release. The formation and the jobs count, not the answer of the scale-down:
+// it fails for example when the event stream breaks, after the controller did
+// its part.
+func (a Adoption) stop(c AppController, app, release string) error {
+	err := a.scaleDown(c, app, release)
+	for deadline := time.Now().Add(goneTimeout); ; time.Sleep(stepPause) {
+		jobs, listed, listErr := occupyingJobs(c, app)
+		if !listed {
+			return err
+		}
+		if listErr == nil && len(jobs) == 0 {
+			if err == nil {
+				return nil
+			}
+			// The scheduler starts another job when the formation wants one.
+			if f, ferr := c.GetFormation(app, release); ferr == nil && f != nil && processes(f) == 0 {
+				return nil
+			}
+			err = a.scaleDown(c, app, release)
+		}
+		left := listErr
+		if len(jobs) > 0 {
+			left = fmt.Errorf("job %s of release %s is %s", jobs[0].ID, jobs[0].ReleaseID, jobs[0].State)
+			if other := jobs[0].ReleaseID; listErr == nil && other != "" && other != release {
+				release = other
+				err = a.scaleDown(c, app, release)
+			}
+		}
+		if time.Now().After(deadline) {
+			return errors.Join(err, left)
+		}
+	}
+}
+
+func processes(f *ct.Formation) (n int) {
+	for _, count := range f.Processes {
+		n += count
+	}
+	return n
+}
+
+func (a Adoption) scaleDown(c AppController, app, release string) error {
+	f, err := c.GetFormation(app, release)
+	procs := map[string]int{a.ProcessName: 0}
+	if err == nil && f != nil && len(f.Processes) > 0 {
+		procs = map[string]int{}
+		for name := range f.Processes {
+			procs[name] = 0
+		}
+	}
+	timeout := stopTimeout
+	return c.ScaleAppRelease(app, release, ct.ScaleOptions{Processes: procs, Timeout: &timeout})
+}
+
+// occupyingJobs are the jobs of app that run or can still run. listed is false
+// for a controller that has no JobList.
+func occupyingJobs(c AppController, app string) (jobs []*ct.Job, listed bool, err error) {
+	lister, ok := c.(interface {
+		JobList(string) ([]*ct.Job, error)
+	})
+	if !ok {
+		return nil, false, nil
+	}
+	all, err := lister.JobList(app)
+	for _, j := range all {
+		if j != nil && occupies(j.State) {
+			jobs = append(jobs, j)
+		}
+	}
+	return jobs, true, err
+}
+
+func occupies(state ct.JobState) bool {
+	switch state {
+	case ct.JobStatePending, ct.JobStateStarting, ct.JobStateUp, ct.JobStateStopping:
+		return true
+	}
+	return false
+}
+
+// rename gives app a name and changes its meta in the same update.
+func rename(c AppController, app, name string, change func(map[string]string)) error {
+	return updateApp(c, app, func(a *ct.App) error {
+		a.Name = name
+		if change != nil {
+			change(a.Meta)
+		}
+		return nil
+	})
+}
+
+func updateApp(c AppController, id string, change func(*ct.App) error) error {
+	app, err := c.GetApp(id)
+	if err != nil || app == nil {
+		return notFound(err, "app %s not found", id)
+	}
+	before := *app
+	app.Meta = make(map[string]string, len(before.Meta)+1)
+	for k, v := range before.Meta {
+		app.Meta[k] = v
+	}
+	if err = change(app); err == nil {
+		err = c.UpdateApp(app)
+	}
+	if err != nil {
+		*app = before
+	}
+	return err
+}
+
+func (a Adoption) save(c AppController, s *Switch) error {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return updateApp(c, firstOf(s.Old.App, s.New.App), func(app *ct.App) error {
+		other, err := SwitchOf(app)
+		if err != nil {
+			return err
+		}
+		if other != nil && !other.At.Equal(s.At) {
+			return fmt.Errorf("a switch of %s from %s is not settled yet", app.Name, other.At.Format(time.RFC3339))
+		}
+		app.Meta[MetaSwitch] = string(data)
+		return nil
+	})
+}
+
+// Done removes the record of a Resumable switch from app: the retired app, the
+// stopped primary of Promote, or its replica when there was no primary.
+func (a Adoption) Done(c AppController, app string) error {
+	return again(func() error {
+		return updateApp(c, app, func(app *ct.App) error {
+			delete(app.Meta, MetaSwitch)
+			return nil
+		})
+	})
+}
+
+// SwitchOf returns the switch that is recorded on app, or nil.
+func SwitchOf(app *ct.App) (*Switch, error) {
+	if app == nil || app.Meta[MetaSwitch] == "" {
+		return nil, nil
+	}
+	s := &Switch{}
+	if err := json.Unmarshal([]byte(app.Meta[MetaSwitch]), s); err != nil {
+		return nil, fmt.Errorf("%s of app %s: %w", MetaSwitch, app.Name, err)
+	}
+	return s, nil
 }
 
 // adopted is next's identity once it runs on rel under the original name.
@@ -221,14 +631,12 @@ func (a Adoption) originalScale(c AppController, appID, releaseID string) ct.Sca
 	if err != nil || f == nil {
 		return opts
 	}
+	if processes(f) == 0 {
+		return opts
+	}
 	procs := make(map[string]int, len(f.Processes))
-	total := 0
 	for name, n := range f.Processes {
 		procs[name] = n
-		total += n
-	}
-	if total == 0 {
-		return opts
 	}
 	opts.Processes = procs
 	if len(f.Tags) > 0 {
@@ -243,14 +651,11 @@ func (a Adoption) originalScale(c AppController, appID, releaseID string) ct.Sca
 // key issued for to: the old certificate names the temporary app and the
 // plugin verifies the host it dials (leader.<to>.discoverd).
 func (a Adoption) RewriteRelease(rel *ct.Release, from, to string) (*ct.Release, error) {
-	next := *rel
-	next.ID = ""
-	next.Env = make(map[string]string, len(rel.Env))
-	for k, v := range rel.Env {
+	next := cloneRelease(rel)
+	for k, v := range next.Env {
 		next.Env[k] = strings.ReplaceAll(v, from, to)
 	}
-	next.Processes = make(map[string]ct.ProcessType, len(rel.Processes))
-	for name, proc := range rel.Processes {
+	for name, proc := range next.Processes {
 		if proc.Service == from {
 			proc.Service = to
 		}
@@ -272,5 +677,20 @@ func (a Adoption) RewriteRelease(rel *ct.Release, from, to string) (*ct.Release,
 		next.Env[a.TLS.CertEnv] = cert
 		next.Env[a.TLS.KeyEnv] = key
 	}
-	return &next, nil
+	return next, nil
+}
+
+// cloneRelease returns a copy without ID whose env and processes can change.
+func cloneRelease(rel *ct.Release) *ct.Release {
+	next := *rel
+	next.ID = ""
+	next.Env = make(map[string]string, len(rel.Env))
+	for k, v := range rel.Env {
+		next.Env[k] = v
+	}
+	next.Processes = make(map[string]ct.ProcessType, len(rel.Processes))
+	for name, proc := range rel.Processes {
+		next.Processes[name] = proc
+	}
+	return &next
 }

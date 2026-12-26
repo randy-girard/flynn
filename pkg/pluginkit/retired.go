@@ -32,13 +32,8 @@ func RetiredFrom(app *ct.App, isolated func(string) bool) (original string, ok b
 	return original, true
 }
 
-func retiredMeta(meta map[string]string, at time.Time) map[string]string {
-	out := make(map[string]string, len(meta)+1)
-	for k, v := range meta {
-		out[k] = v
-	}
-	out[MetaRetiredAt] = at.UTC().Format(time.RFC3339)
-	return out
+func stampRetired(meta map[string]string, at time.Time) {
+	meta[MetaRetiredAt] = at.UTC().Format(time.RFC3339)
 }
 
 // RetiredController is the controller subset RetiredReaper needs.
@@ -81,7 +76,7 @@ func (r RetiredReaper) Reap(c RetiredController) (deleted []string, err error) {
 		}
 		at, perr := time.Parse(time.RFC3339, app.Meta[MetaRetiredAt])
 		if perr != nil {
-			app.Meta = retiredMeta(app.Meta, now())
+			stampRetired(app.Meta, now())
 			if e := c.UpdateAppMeta(app); e != nil {
 				note(e)
 			}
