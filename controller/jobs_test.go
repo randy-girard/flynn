@@ -22,6 +22,7 @@ import (
 	"github.com/randy-girard/flynn/controller/tenancy"
 	tu "github.com/randy-girard/flynn/controller/testutils"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/host/resource"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/cluster"
@@ -433,6 +434,15 @@ func (s *S) TestKillJobEmptyBody(c *C) {
 	c.Assert(hc.IsStopped(jobID), Equals, true)
 }
 
+// checkLaunchedAt checks the time that the scheduler stores with a job. The
+// receiver orders deploys by it, so a caller cannot set it.
+func checkLaunchedAt(c *C, job *host.Job, since time.Time) {
+	at, err := time.Parse(time.RFC3339Nano, utils.JobMetaFromMetadata(job.Metadata)[ct.MetaJobLaunchedAt])
+	c.Assert(err, IsNil)
+	c.Assert(at.Before(since) || at.After(time.Now()), Equals, false)
+	delete(job.Metadata, ct.MetaJobLaunchedAt)
+}
+
 func (s *S) TestRunJobDetached(c *C) {
 	app := s.createTestApp(c, &ct.App{Name: "run-detached"})
 	artifact := s.createTestArtifact(c, &ct.Artifact{})
@@ -451,8 +461,9 @@ func (s *S) TestRunJobDetached(c *C) {
 		ReleaseEnv: true,
 		Args:       args,
 		Env:        map[string]string{"JOB": "true", "FOO": "baz"},
-		Meta:       map[string]string{"foo": "baz"},
+		Meta:       map[string]string{"foo": "baz", ct.MetaJobLaunchedAt: "2099-01-01T00:00:00Z"},
 	}
+	launching := time.Now()
 	res, err := s.c.RunJobDetached(app.ID, req)
 	c.Assert(err, IsNil)
 	c.Assert(res.ID, Not(Equals), "")
@@ -468,6 +479,7 @@ func (s *S) TestRunJobDetached(c *C) {
 		name := job.Metadata[host.MetaControllerName]
 		c.Assert(ct.IsJobName(name), Equals, true)
 		delete(job.Metadata, host.MetaControllerName)
+		checkLaunchedAt(c, job, launching)
 		c.Assert(job.Metadata, DeepEquals, map[string]string{
 			"flynn-controller.app":             app.ID,
 			"flynn-controller.app_name":        app.Name,
@@ -618,6 +630,7 @@ func (s *S) TestRunJobAttached(c *C) {
 		name := job.Metadata[host.MetaControllerName]
 		c.Assert(ct.IsJobName(name), Equals, true)
 		delete(job.Metadata, host.MetaControllerName)
+		delete(job.Metadata, ct.MetaJobLaunchedAt)
 		c.Assert(job.Metadata, DeepEquals, map[string]string{
 			"flynn-controller.app":             app.ID,
 			"flynn-controller.app_name":        app.Name,

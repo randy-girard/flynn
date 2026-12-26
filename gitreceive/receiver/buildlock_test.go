@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +41,13 @@ func (s *lockingStore) GetJob(app, id string) (*ct.Job, error) {
 	if app != "taffy" || !ok {
 		return nil, ct.ErrNotFound
 	}
-	return &ct.Job{ID: id, CreatedAt: &at}, nil
+	// The rows of jobs are not inserted in the order the jobs were started.
+	row := time.Unix(-at.Unix(), 0)
+	job := &ct.Job{ID: id, CreatedAt: &row}
+	if !at.IsZero() {
+		job.Meta = map[string]string{ct.MetaJobLaunchedAt: at.Format(time.RFC3339Nano)}
+	}
+	return job, nil
 }
 
 func (s *lockingStore) UpdateAppMeta(app *ct.App) error {
@@ -193,11 +201,10 @@ func TestGitHubDeployEndsAfterANewerOne(t *testing.T) {
 	defer func(d time.Duration) { buildLockPoll = d }(buildLockPoll)
 	buildLockPoll = time.Millisecond
 	at := func(m int) time.Time { return time.Date(2026, 12, 25, 12, m, 0, 0, time.UTC) }
-	jobs := map[string]time.Time{"before": at(1), "mine": at(2), "after": at(3)}
-	meta := map[string]string{"taffy_job": "mine", "branch": "main"}
+	jobs := map[string]time.Time{"before": at(1), "mine": at(2), "twin": at(2), "after": at(3), "old controller": {}}
 	for name, tc := range map[string]struct {
 		live     map[string]string
-		noWait   bool
+		mine     string
 		overtake bool
 	}{
 		"newer deploy":        {live: map[string]string{"taffy_job": "after", "branch": "main"}, overtake: true},
@@ -206,26 +213,34 @@ func TestGitHubDeployEndsAfterANewerOne(t *testing.T) {
 		"its job is gone":     {live: map[string]string{"taffy_job": "unknown", "branch": "main"}},
 		"git push":            {live: map[string]string{"git": "true"}},
 		"no release":          {},
-		"nothing to wait for": {live: map[string]string{"taffy_job": "after", "branch": "main"}, noWait: true},
+		"at the same time":    {live: map[string]string{"taffy_job": "twin", "branch": "main"}},
+		"no time on its job":  {live: map[string]string{"taffy_job": "old controller", "branch": "main"}},
+		"no time on this job": {live: map[string]string{"taffy_job": "after", "branch": "main"}, mine: "old controller"},
 	} {
-		app := &ct.App{ID: "app-1", Name: "myapp"}
-		store := &lockingStore{fakeBuildingStore: fakeBuildingStore{app: app}, refusals: 2, jobs: jobs}
-		if !tc.noWait {
-			store.held = &ct.BuildLock{Holder: "other", Description: "a GitHub deploy"}
+		for _, wait := range []bool{true, false} {
+			testOvertaken(t, fmt.Sprintf("%s, wait %v", name, wait), jobs, tc.live, cmp.Or(tc.mine, "mine"), wait, tc.overtake)
 		}
-		if tc.live != nil {
-			store.release = &ct.Release{Meta: tc.live}
-		}
-		finish, err := beginBuild(store, app, meta)
-		if errors.Is(err, errOvertaken) != tc.overtake || (err != nil && !tc.overtake) {
-			t.Errorf("%s: %v", name, err)
-		}
-		if tc.overtake && (store.held != nil || store.metaWrites != 0) {
-			t.Errorf("%s: lease %+v, wrote meta %d times", name, store.held, store.metaWrites)
-		}
-		if err == nil {
-			finish(false)
-		}
+	}
+}
+
+func testOvertaken(t *testing.T, name string, jobs map[string]time.Time, live map[string]string, mine string, wait, overtake bool) {
+	app := &ct.App{ID: "app-1", Name: "myapp"}
+	store := &lockingStore{fakeBuildingStore: fakeBuildingStore{app: app}, refusals: 2, jobs: jobs}
+	if wait {
+		store.held = &ct.BuildLock{Holder: "other", Description: "a GitHub deploy"}
+	}
+	if live != nil {
+		store.release = &ct.Release{Meta: live}
+	}
+	finish, err := beginBuild(store, app, map[string]string{"taffy_job": mine, "branch": "main"})
+	if errors.Is(err, errOvertaken) != overtake || (err != nil && !overtake) {
+		t.Errorf("%s: %v", name, err)
+	}
+	if overtake && (store.held != nil || store.metaWrites != 0) {
+		t.Errorf("%s: lease %+v, wrote meta %d times", name, store.held, store.metaWrites)
+	}
+	if err == nil {
+		finish(false)
 	}
 }
 

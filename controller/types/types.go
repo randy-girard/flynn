@@ -132,6 +132,11 @@ func NormalizeBuildLimits(cluster, account int) (int, int) {
 // when that push finishes (success or fail). Value is RFC3339 start time.
 const MetaAppBuilding = "flynn-controller.building"
 
+// MetaJobLaunchedAt is when the controller started a one-off job (RFC3339 with
+// nanoseconds). created_at is when the scheduler stored the job, and it does not
+// store jobs in the order they were started.
+const MetaJobLaunchedAt = "flynn-launched-at"
+
 // AppMetaDeletionError is set by the app deletion worker when an attempt
 // fails. The app row stays until a retry succeeds, and `flynn apps:info`
 // shows the value. It is a reserved key, so a tenant cannot clear it.

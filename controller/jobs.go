@@ -407,6 +407,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	metadata[host.MetaControllerAppName] = app.Name
 	metadata["flynn-controller.release"] = release.ID
 	metadata["flynn-controller.type"] = procType
+	metadata[ct.MetaJobLaunchedAt] = time.Now().UTC().Format(time.RFC3339Nano)
 	if name != "" {
 		metadata[host.MetaControllerName] = name
 	}
@@ -697,6 +698,7 @@ func (c *controllerAPI) startDetachedJob(app *ct.App, newJob *ct.NewJob) (*ct.Jo
 	metadata[host.MetaControllerAppName] = app.Name
 	metadata["flynn-controller.release"] = release.ID
 	metadata["flynn-controller.type"] = procType
+	metadata[ct.MetaJobLaunchedAt] = time.Now().UTC().Format(time.RFC3339Nano)
 	if err := c.stampDiscoverdAllow(app, newJob.Meta, metadata); err != nil {
 		return nil, err
 	}

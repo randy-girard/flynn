@@ -91,18 +91,20 @@ func (s *S) TestRunJobStampsDiscoverdAllowFromResources(c *C) {
 		Env:         map[string]string{"X": "leader.redis-victim-11111.discoverd"},
 	})
 
+	launching := time.Now()
 	_, err := s.api.startDetachedJob(app, &ct.NewJob{
 		ReleaseID:  release.ID,
 		ReleaseEnv: true,
 		Args:       []string{"true"},
 		Env:        map[string]string{"Y": "leader.redis-victim-22222.discoverd"},
-		Meta:       map[string]string{netpolicy.MetaJobDiscoverdAllow: "redis-victim-33333"},
+		Meta:       map[string]string{netpolicy.MetaJobDiscoverdAllow: "redis-victim-33333", ct.MetaJobLaunchedAt: "2099-01-01T00:00:00Z"},
 	})
 	c.Assert(err, IsNil)
 	jobs, err := hc.ListJobs()
 	c.Assert(err, IsNil)
 	c.Assert(jobs, HasLen, 1)
 	for _, j := range jobs {
+		checkLaunchedAt(c, j.Job, launching)
 		c.Assert(j.Job.Metadata[netpolicy.MetaJobDiscoverdAllow], Equals, "redis-lagoon-59415")
 	}
 }

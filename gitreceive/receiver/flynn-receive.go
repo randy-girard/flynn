@@ -98,7 +98,7 @@ type buildStore interface {
 	GetJob(appID, jobID string) (*ct.Job, error)
 }
 
-// errOvertaken ends a GitHub deploy that waited while a newer one was deployed.
+// errOvertaken ends a GitHub deploy when a newer one was deployed before it.
 var errOvertaken = errors.New("a newer commit is deployed already")
 
 // beginBuild takes the app's build lease, unless gitreceive holds it for
@@ -115,13 +115,13 @@ func beginBuild(store buildStore, app *ct.App, meta map[string]string) (finish f
 		if errors.As(err, &held) && isGitHubDeploy(meta) {
 			fmt.Printf("-----> Waiting: %s\n", held)
 			lease, err = waitForLease(store, app, meta)
-			if err == nil && overtaken(store, app, meta) {
-				lease.Release()
-				return nil, errOvertaken
-			}
 		}
 		switch {
 		case err == nil:
+			if isGitHubDeploy(meta) && overtaken(store, app, meta) {
+				lease.Release()
+				return nil, errOvertaken
+			}
 		case errors.As(err, &held):
 			return nil, fmt.Errorf("%s. Wait for it to finish, then deploy again", held)
 		case noLeaseHere(err):
@@ -164,18 +164,29 @@ func waitForLease(store buildStore, app *ct.App, meta map[string]string) (*build
 }
 
 // overtaken says whether the app runs a deploy of the same branch that was
-// started after this one. Builds do not get the lease in the order they came.
+// started after this one. Jobs do not get the lease in the order they were
+// started. When that order is not known (a job of an older controller), a deploy
+// goes on: an old commit is better than a new one that is lost.
 func overtaken(store buildStore, app *ct.App, meta map[string]string) bool {
 	release, err := store.GetAppRelease(app.ID)
 	if err != nil || release.Meta["taffy_job"] == "" || release.Meta["branch"] != meta["branch"] {
 		return false
 	}
-	live, err := store.GetJob("taffy", release.Meta["taffy_job"])
-	if err != nil || live.CreatedAt == nil {
+	live, ok := launchedAt(store, release.Meta["taffy_job"])
+	if !ok {
 		return false
 	}
-	mine, err := store.GetJob("taffy", meta["taffy_job"])
-	return err == nil && mine.CreatedAt != nil && mine.CreatedAt.Before(*live.CreatedAt)
+	mine, ok := launchedAt(store, meta["taffy_job"])
+	return ok && mine.Before(live)
+}
+
+func launchedAt(store buildStore, taffyJob string) (time.Time, bool) {
+	job, err := store.GetJob("taffy", taffyJob)
+	if err != nil {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, job.Meta[ct.MetaJobLaunchedAt])
+	return at, err == nil
 }
 
 // buildLockWait is how long a GitHub deploy waits for another build of the app:
