@@ -118,10 +118,15 @@ roles the plugin reports. For a plain follower the plugin then rewrites the
 old primary's attachments (`DATABASE_URL` and the rest) to the promoted host
 with the leader's login and database, deploys each app and waits for it; the
 result's `Rewritten` lists them and the CLI prints the apps and keys. Apps
-cannot write between the stop and their deploy. If a step fails after the new
-primary takes writes, the promote says what is left; run it again to finish. If
-the plugin process itself died in between, promote again asks for `--force`. The old primary stays stopped with its data;
-destroying its resource deletes it. `flynn mysql:unfollow <follower>` restarts the follower
+cannot write between the stop and their deploy. If a step fails after the old
+primary is stopped, or the plugin process dies, run the promote again to finish
+it; it asks for `--force` only when the old primary was stopped but not yet
+marked deposed. One promote, failover or unfollow runs per primary at a time,
+also across the two plugin processes, and a promote or unfollow is refused while
+`mysql:upgrade` runs. If the controller does not answer, `mysql:info`,
+`mysql:follow`, `mysql:upgrade` and `addons:destroy` fail and can be run again;
+they change nothing. The old primary stays stopped with its data; destroying its
+resource, or the promoted instance, deletes it. `flynn mysql:unfollow <follower>` restarts the follower
 the same way as a standalone copy and leaves the old primary untouched.
 
 `--auto-failover` places the replica on another host. If the primary job
@@ -135,8 +140,10 @@ count. With no such sighting, or a follower that is behind, nothing changes
 and the plugin logs why; `flynn mysql:promote --force` is the way out. The
 promote is the verified `mysql:promote` sequence: the old primary is stopped
 and stamped `deposed` (it refuses to start) before the follower restarts as
-the primary, which must be writable with that GTID and accept a write. The
-replacement replica is owned by the tenant that owns the resource;
+the primary, which must be writable with that GTID and accept a write. A
+failover that stops half way, because a step failed or the plugin process died,
+is finished by the next check; nothing takes writes until the old primary is
+stopped and marked deposed. The replacement replica is owned by the tenant that owns the resource;
 destroying it turns auto-failover off for the primary. One node, with no follower, does
 not fail over. The dashboard Followers tab can remove a follower while it is
 still replicating. Remove stops replication and deletes the replica.

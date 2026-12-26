@@ -111,7 +111,11 @@ them. If a step fails after the old primary is stopped, the promote says what is
 left, and running it again finishes it. An auto-failover follower keeps the old primary's name instead.
 `flynn redis:unfollow` restarts the follower standalone and checks a write.
 `redis:info` reads roles from the releases, so it is right on either plugin
-process.
+process. One promote, failover or unfollow runs per primary at a time, also
+across the two plugin processes, and a promote or unfollow is refused while
+`redis:upgrade` runs. If the controller does not answer, `redis:info`,
+`redis:follow`, `redis:upgrade` and `addons:destroy` fail and can be run again;
+they change nothing.
 
 ```text
 flynn redis:follow
@@ -181,7 +185,11 @@ follower otherwise starts on any host. When an upgrade replaces a follower, the 
 the old follower's name and is scaled back up to its original process count; a
 failed switch restores both apps. A primary cannot be deleted while it still has
 followers. After a failover the fenced old primary is the follower, so
-`flynn addons:destroy` takes it first and then the promoted primary. The
+`flynn addons:destroy` takes it first and then the promoted primary. Destroying
+an instance also deletes the primaries that were retired when it was promoted.
+A failover that stops half way, because a step failed or the plugin process
+died, is finished by the next check; until the old primary is stopped and
+marked retired nothing takes writes. The
 promoted primary's claim on the old name (`FLYNN_REDIS_SERVICE_ALIAS`) does
 not stop the old primary's app from being deleted: the controller's delete
 guard counts an app that reads another app's data, not one that only answers
