@@ -35,6 +35,7 @@ var preparedStatements = map[string]string{
 	"release_list_page":                        releaseListPageQuery,
 	"release_select":                           releaseSelectQuery,
 	"release_insert":                           releaseInsertQuery,
+	"release_list_processes_by_app_names":      releaseListProcessesByAppNamesQuery,
 	"release_update_processes":                 releaseUpdateProcessesQuery,
 	"release_mark_blob_reaped":                 releaseMarkBlobReapedQuery,
 	"release_app_list":                         releaseAppListQuery,
@@ -464,6 +465,10 @@ FROM releases r WHERE r.release_id = $1 AND r.deleted_at IS NULL`
 	releaseInsertQuery = `
 INSERT INTO releases (release_id, app_id, env, processes, meta)
 VALUES ($1, $2, $3, $4, $5) RETURNING created_at`
+	releaseListProcessesByAppNamesQuery = `
+SELECT DISTINCT r.processes FROM apps a JOIN releases r USING (app_id)
+WHERE a.name = ANY($1) AND a.deleted_at IS NULL AND r.deleted_at IS NULL
+  AND a.meta->>'flynn-system-app' IS DISTINCT FROM 'true'`
 	releaseUpdateProcessesQuery = `
 UPDATE releases SET processes = $1 WHERE release_id = $2 AND deleted_at IS NULL`
 	releaseMarkBlobReapedQuery = `

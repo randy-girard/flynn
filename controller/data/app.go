@@ -76,6 +76,9 @@ func (r *AppRepo) Add(data interface{}) error {
 	if app.CreatedBy != "" {
 		createdBy = &app.CreatedBy
 	}
+	if err := lockSystemName(tx, app); err != nil {
+		return err
+	}
 	if err := tx.QueryRow("app_insert", app.ID, app.Name, app.Meta, app.Strategy, app.DeployTimeout, owner, createdBy).Scan(&app.CreatedAt, &app.UpdatedAt); err != nil {
 		tx.Rollback()
 		if postgres.IsUniquenessError(err, "apps_name_idx") {
@@ -165,6 +168,7 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 		return nil, err
 	}
 
+	prev := *app
 	for k, v := range data {
 		switch k {
 		case "name":
@@ -254,6 +258,12 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 				tx.Rollback()
 				return nil, err
 			}
+		}
+	}
+	if app.Name != prev.Name || app.System() != prev.System() {
+		if err := lockSystemName(tx, app); err != nil {
+			tx.Rollback()
+			return nil, err
 		}
 	}
 
