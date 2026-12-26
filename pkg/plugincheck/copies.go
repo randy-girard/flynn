@@ -20,8 +20,9 @@ import (
 // datastore delete guard in pkg/datastoreguard) and REF-PLUGINKIT (the
 // attached-env guard and the instance topology log in pkg/pluginkit) and
 // REF-BACKUP (the tenant backup core, catalog/blobstore client and schedule
-// loop in pkg/tenantbackup).
-var SharedHelperFiles = []string{"adminauth.go", "keepdata.go", "envguard.go", "instance_log.go", "backup_client.go", "backup_schedule.go"}
+// loop in pkg/tenantbackup), and the add-on actions of the dashboard
+// (pkg/pluginkit/dashres, NEW-105).
+var SharedHelperFiles = []string{"adminauth.go", "keepdata.go", "envguard.go", "instance_log.go", "backup_client.go", "backup_schedule.go", "dashres.go"}
 
 // SharedHelperFuncs are the top-level function names of those copies.
 var SharedHelperFuncs = []string{
@@ -44,6 +45,9 @@ var SharedHelperFuncs = []string{
 	"sendResourceSyslog", "runningRedisJob", "runningPostgresJob",
 	"runningMysqlJob", "runningMongoJob", "runningKafkaJob",
 	"runningClickHouseJob", "redisJob", "postgresJob", "mysqlJob",
+	// pluginkit/dashres
+	"dashCanManage", "dashCanAdmin", "dashAppRef", "dashUnsetAttachment",
+	"dashConfirmed", "dashApplyEnv",
 	// tenantbackup: core
 	"RunBackup", "RunRestore", "BackupMiss", "BackupDue", "BackupDueFor",
 	"BackupPhase", "NextBackupSlot", "BackupRetryDelay", "BackupTimestamp",
@@ -60,7 +64,7 @@ var SharedHelperFuncs = []string{
 // SharedHelperTypes are type names of those copies.
 var SharedHelperTypes = []string{
 	"applianceAuthTransport", "ReleaseSource", "nameAdopter", "resourceLogTarget",
-	"releaseOnce", "instanceReleases",
+	"releaseOnce", "instanceReleases", "dashResourceClient",
 	// tenantbackup
 	"BackupStatus", "BackupDump", "BackupTarget", "BackupInput", "BackupResult",
 	"BackupDestination", "BackupCandidate", "BlobStore", "StatusStore", "DumpClient",
