@@ -12,7 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/flynn/go-docopt"
 	"github.com/inconshreveable/log15"
@@ -135,6 +137,18 @@ func saveGitHubToken(token string) error {
 		tmp.Close()
 		return err
 	}
+	// Under sudo HOME is often still the invoking user's: keep the file
+	// theirs, as the directory is, so a later run without sudo can read it.
+	if os.Geteuid() == 0 {
+		if fi, err := os.Stat(dir); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
+				if err := tmp.Chown(int(st.Uid), int(st.Gid)); err != nil {
+					tmp.Close()
+					return err
+				}
+			}
+		}
+	}
 	if _, err := tmp.WriteString(token); err != nil {
 		tmp.Close()
 		return err
@@ -146,15 +160,40 @@ func saveGitHubToken(token string) error {
 }
 
 func loadGitHubToken() string {
+	token, _ := readStoredGitHubToken()
+	return token
+}
+
+// readStoredGitHubToken returns the stored token, "" when none is stored,
+// and an error when the file is there but cannot be read.
+func readStoredGitHubToken() (string, error) {
 	path := githubTokenPath()
 	if path == "" {
-		return ""
+		return "", nil
 	}
 	data, err := ioutil.ReadFile(path)
-	if err != nil {
-		return ""
+	if os.IsNotExist(err) {
+		return "", nil
 	}
-	return strings.TrimSpace(string(data))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+// checkGitHubTokenText refuses input that cannot be a token (more than one
+// word or line, control characters), so that the wrong file piped in does
+// not replace a stored token that works.
+func checkGitHubTokenText(token string) error {
+	if token == "" {
+		return errors.New("no token given")
+	}
+	for _, r := range token {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errors.New("that is not a token: it has spaces, more than one line or control characters")
+		}
+	}
+	return nil
 }
 
 // resolveGitHubToken returns the GitHub token for this run (EDGE-55).
@@ -183,8 +222,9 @@ func resolveGitHubToken(flag string, fromStdin bool, readStdin func() (string, e
 		if err != nil {
 			return "", fmt.Errorf("--github-token-stdin: %s", err)
 		}
-		if token = strings.TrimSpace(token); token == "" {
-			return "", errors.New("--github-token-stdin: no token on stdin")
+		token = strings.TrimSpace(token)
+		if err := checkGitHubTokenText(token); err != nil {
+			return "", fmt.Errorf("--github-token-stdin: %s", err)
 		}
 		save(token)
 		return token, nil
@@ -199,9 +239,17 @@ func resolveGitHubToken(flag string, fromStdin bool, readStdin func() (string, e
 		fmt.Fprintln(out, "using the GitHub token in FLYNN_GITHUB_TOKEN")
 		return token, nil
 	}
-	if token := loadGitHubToken(); token != "" {
-		fmt.Fprintln(out, "using stored GitHub token")
-		return token, nil
+	stored, err := readStoredGitHubToken()
+	if err != nil {
+		return "", fmt.Errorf("cannot read the stored GitHub token: %s (fix the file, or give a token with --github-token-stdin)", err)
+	}
+	if stored != "" {
+		if strings.TrimSpace(getenv("GITHUB_TOKEN")) != "" {
+			fmt.Fprintln(out, "using stored GitHub token (GITHUB_TOKEN is set but not used while a token is stored; set FLYNN_GITHUB_TOKEN to use another one for this run)")
+		} else {
+			fmt.Fprintln(out, "using stored GitHub token")
+		}
+		return stored, nil
 	}
 	if token := strings.TrimSpace(getenv("GITHUB_TOKEN")); token != "" {
 		fmt.Fprintln(out, "using the GitHub token in GITHUB_TOKEN")
@@ -213,10 +261,17 @@ func resolveGitHubToken(flag string, fromStdin bool, readStdin func() (string, e
 // readGitHubTokenStdin reads the token from a pipe, or asks for it at a
 // terminal without echo.
 func readGitHubTokenStdin() (string, error) {
-	token, err := readCredentialTokenFrom("", defaultCredentialIO())
+	return readGitHubTokenFrom(defaultCredentialIO())
+}
+
+func readGitHubTokenFrom(in credentialIO) (string, error) {
+	if stdinHasStream(in.stdin) {
+		fmt.Fprintln(in.stderr, "reading the GitHub token from stdin")
+	}
+	token, err := readCredentialTokenFrom("", in)
 	if err != nil && err.Error() == credentialTokenMissing {
 		// that message names a flag of plugin:credentials:set
-		return "", errors.New("no token on stdin: pipe one in, or run at a terminal to be asked for it")
+		return "", errors.New("no token given")
 	}
 	return token, err
 }

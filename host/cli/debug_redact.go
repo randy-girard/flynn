@@ -137,7 +137,9 @@ var redactPatterns = []struct {
 	// https://token@host
 	{regexp.MustCompile(`(?i)(https?://)([^/\s:@'"]+)@`), "${1}" + redactedMarker + "@"},
 	// --admin-password=x, --github-token x, --secret-key=x
-	{regexp.MustCompile(`(?i)(\s--?[a-z0-9-]*(?:password|passwd|secret|token|api-key|auth-key|access-key)[a-z0-9-]*)(=|\s+)([^\s"']+)`), "${1}${2}" + redactedMarker},
+	// A separate word that starts with "--" is the next option, not a
+	// value (--github-token-stdin --upload).
+	{regexp.MustCompile(`(?i)(\s--?[a-z0-9-]*(?:password|passwd|secret|token|api-key|auth-key|access-key)[a-z0-9-]*)(?:(=)[^\s"']+|(\s+)(?:[^\s"'-]|-[^\s"'-])[^\s"']*)`), "${1}${2}${3}" + redactedMarker},
 	// NAME=value / "NAME": "value" with a secret-like name
 	{regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|secret|token|credential|private_key|_key)[a-z0-9_.-]*"?\s*[=:]\s*"?)([^\s"',;&]+)`), "${1}" + redactedMarker},
 	// redis-cli -a password

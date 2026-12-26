@@ -1522,12 +1522,15 @@ token, saved to `~/.flynn/github_token`, and lists the files and destination
 before sending. Give the token with `--github-token-stdin`: at a terminal it
 is asked for without echo, or pipe it in
 (`cat token | sudo flynn-host collect-debug-info --upload --github-token-stdin`).
-`FLYNN_GITHUB_TOKEN`, or `GITHUB_TOKEN` when no token is stored, is used for
-one run and not saved; `sudo` drops them unless you pass
-`--preserve-env=FLYNN_GITHUB_TOKEN`. `--github-token=TOKEN` and
-`sudo GITHUB_TOKEN=... flynn-host ...` also work, but the token is then
-readable in `ps` on the host while the collection runs and stays in the
-shell history.
+`FLYNN_GITHUB_TOKEN` is used for one run and not saved, ahead of the stored
+token; `GITHUB_TOKEN` is used only when no token is stored. Set the variable
+without typing the token into a command
+(`read -rs FLYNN_GITHUB_TOKEN; export FLYNN_GITHUB_TOKEN`); `sudo` drops it
+unless you pass `--preserve-env=FLYNN_GITHUB_TOKEN`. `--github-token=TOKEN`
+still works and `sudo FLYNN_GITHUB_TOKEN=... flynn-host ...` does too, but
+the token is then readable in `ps` on the host while the collection runs and
+stays in the shell history. Under `sudo` the saved file keeps the owner of
+`~/.flynn`.
 
 ### Internal Databases
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/inconshreveable/log15"
@@ -337,8 +338,8 @@ func TestDebugInfoUploadNeedsToken(t *testing.T) {
 	gistAPIURL = srv.URL
 
 	err := finishDebugInfo(log15.New(), newDebugGist(), newDebugRedactor(), debugInfoOptions{Upload: true, Out: &out})
-	if err == nil || !strings.Contains(err.Error(), "--github-token") {
-		t.Fatalf("err = %v, want a --github-token hint", err)
+	if err == nil || !strings.Contains(err.Error(), "--github-token-stdin") {
+		t.Fatalf("err = %v, want a --github-token-stdin hint", err)
 	}
 	if stub.requests != 0 {
 		t.Fatalf("anonymous upload attempted")
@@ -497,6 +498,107 @@ func TestGitHubTokenReadFromEnvOrStdin(t *testing.T) {
 	}
 	if _, err := resolveGitHubToken("", true, stdin(" \n"), env(nil), true, &out); err == nil {
 		t.Fatal("an empty stdin token was accepted")
+	}
+}
+
+// The wrong file piped in must not replace a stored token that works, a
+// GITHUB_TOKEN that is passed over is named, and a stored token that
+// cannot be read is an error, not a silent switch to another token.
+func TestGitHubTokenBadInputAndUnreadableStore(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	stdin := func(s string) func() (string, error) { return func() (string, error) { return s, nil } }
+	var out bytes.Buffer
+	if _, err := resolveGitHubToken("", true, stdin("good"), env(nil), true, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"tok # my token\n", "line1\nline2\n", "a\tb", "a\x00b"} {
+		if _, err := resolveGitHubToken("", true, stdin(bad), env(nil), true, &out); err == nil {
+			t.Fatalf("%q was accepted as a token", bad)
+		}
+		if got := loadGitHubToken(); got != "good" {
+			t.Fatalf("%q replaced the stored token: %q", bad, got)
+		}
+	}
+
+	out.Reset()
+	tok, err := resolveGitHubToken("", false, nil, env(map[string]string{"GITHUB_TOKEN": "other"}), true, &out)
+	if err != nil || tok != "good" || !strings.Contains(out.String(), "GITHUB_TOKEN is set but not used") {
+		t.Fatalf("token %q err %v out %q", tok, err, out.String())
+	}
+
+	// a directory in the token's place: unreadable for every uid
+	if err := os.Remove(githubTokenPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(githubTokenPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	tok, err = resolveGitHubToken("", false, nil, env(map[string]string{"GITHUB_TOKEN": "other"}), true, &out)
+	if err == nil || tok != "" || !strings.Contains(err.Error(), "stored GitHub token") {
+		t.Fatalf("unreadable store: token %q err %v", tok, err)
+	}
+}
+
+// --github-token-stdin reads a pipe, and says so when nothing is there.
+func TestGitHubTokenStdinPipe(t *testing.T) {
+	read := func(content string) (string, error) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		w.WriteString(content)
+		w.Close()
+		return readGitHubTokenFrom(credentialIO{stdin: r, stderr: ioutil.Discard})
+	}
+	if tok, err := read("piped-token\n"); err != nil || tok != "piped-token" {
+		t.Fatalf("pipe: %q %v", tok, err)
+	}
+	_, err := read("")
+	if err == nil || strings.Contains(err.Error(), "--token-file") {
+		t.Fatalf("empty pipe: err = %v, want an error that does not name another command's flag", err)
+	}
+}
+
+// A saved token stays with the owner of ~/.flynn when root writes it
+// (sudo keeps HOME on many hosts).
+func TestGitHubTokenSavedForDirectoryOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to chown")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Dir(githubTokenPath())
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(dir, 1000, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveGitHubToken("tok"); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(githubTokenPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := fi.Sys().(*syscall.Stat_t); st.Uid != 1000 || fi.Mode().Perm() != 0600 {
+		t.Fatalf("saved token uid %d mode %o, want uid 1000 mode 600", st.Uid, fi.Mode().Perm())
+	}
+}
+
+// The option after --github-token-stdin is not its value.
+func TestRedactKeepsOptionAfterTokenStdinFlag(t *testing.T) {
+	r := newDebugRedactor()
+	got := r.Redact("root 1 flynn-host collect-debug-info --github-token-stdin --upload --include-env")
+	if !strings.Contains(got, "--github-token-stdin --upload --include-env") {
+		t.Fatalf("redacted an option: %q", got)
+	}
+	for _, in := range []string{"x --github-token sekrit1 --upload", "x --admin-password=sekrit1 y", "x --secret-key -sekrit1"} {
+		if got := r.Redact(in); strings.Contains(got, "sekrit1") {
+			t.Fatalf("%q kept its secret: %q", in, got)
+		}
 	}
 }
 
