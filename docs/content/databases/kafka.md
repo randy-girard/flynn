@@ -318,7 +318,9 @@ are posted once per UTC minute per resource per attached app. See
 Maintenance rolls the cluster one broker at a time. Each step waits until all
 brokers are live with zero under-replicated partitions. The brokers of a cluster
 without a key of its own do not answer that: its first broker moves when all are
-registered, and the ones that moved answer for the rest. A plugin update does
+registered, and the ones that moved answer for the rest. If a run stops while a
+broker is down, the resource needs maintenance, and the next run starts that
+broker first. A plugin update does
 not roll existing clusters by itself unless `MAINTENANCE_AUTO=true` is set on
 `kafka-plugin`; run maintenance as below.
 
