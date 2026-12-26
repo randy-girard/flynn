@@ -46,9 +46,9 @@ var RetryClient = &http.Client{
 	},
 }
 
-// ProvisionHeaderTimeout is how long a resource provision may run before
-// response headers. RetryClient's 10s header timeout would abort the caller
-// and start another database while the first one is still booting.
+// ProvisionHeaderTimeout is how long a provision or removal of a resource may
+// run before response headers. RetryClient's 10s header timeout would abort the
+// caller and start another database while the first one is still booting.
 const ProvisionHeaderTimeout = 15 * time.Minute
 
 // ClientForProvision keeps base's dialer (flynn-host resolves *.discoverd
@@ -73,7 +73,7 @@ func ClientForProvision(base *http.Client) *http.Client {
 	return &out
 }
 
-// ProvisionClient is for provider provision calls only. It has no total
+// ProvisionClient is for the provision and deprovision calls to a provider. It has no total
 // Timeout, same as RetryClient, but it waits long enough for one database
 // to start instead of retrying the POST.
 var ProvisionClient = &http.Client{

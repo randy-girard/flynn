@@ -378,7 +378,9 @@ func (c *Client) PutResource(resource *ct.Resource) error {
 // DeleteResource deprovisions and deletes the resource identified by resourceID under providerID.
 func (c *Client) DeleteResource(providerID, resourceID string) (*ct.Resource, error) {
 	res := &ct.Resource{}
-	err := c.Delete(fmt.Sprintf("/providers/%s/resources/%s", providerID, resourceID), res)
+	_, err := c.RawReqWithHTTP("DELETE", fmt.Sprintf("/providers/%s/resources/%s", providerID, resourceID), http.Header{
+		"Accept": []string{"application/json"},
+	}, nil, res, httphelper.ClientForProvision(c.HTTP))
 	return res, err
 }
 

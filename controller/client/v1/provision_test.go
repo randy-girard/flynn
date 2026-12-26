@@ -1,9 +1,14 @@
 package v1controller
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/randy-girard/flynn/pkg/httpclient"
 )
 
 func TestProvisionResourceKeepsCallerDialer(t *testing.T) {
@@ -17,5 +22,22 @@ func TestProvisionResourceKeepsCallerDialer(t *testing.T) {
 	}
 	if strings.Contains(src, "httphelper.ProvisionClient)") {
 		t.Fatal("ProvisionClient uses system DNS and breaks plugin install on the host")
+	}
+}
+
+// The controller answers when the plugin has removed the add-on (NEW-144).
+func TestDeleteResourceWaitsForThePlugin(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/providers/p/resources/r" {
+			t.Errorf("%s %s", r.Method, r.URL)
+		}
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"id":"r"}`))
+	}))
+	defer srv.Close()
+	c := &Client{Client: &httpclient.Client{URL: srv.URL, HTTP: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 50 * time.Millisecond}}}}
+	res, err := c.DeleteResource("p", "r")
+	if err != nil || res.ID != "r" {
+		t.Fatalf("%+v %v", res, err)
 	}
 }

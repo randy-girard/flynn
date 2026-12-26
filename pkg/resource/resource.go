@@ -80,7 +80,9 @@ func Deprovision(uri, id string) error {
 		return err
 	}
 	appliancehttp.SetAuth(req, appliancehttp.Key())
-	res, err := hh.RetryClient.Do(req)
+	// The provider answers when the resource is out of use, which can take
+	// longer than RetryClient waits (NEW-144).
+	res, err := hh.ProvisionClient.Do(req)
 	if err != nil {
 		return err
 	}

@@ -33,6 +33,23 @@ func TestProvisionWaitsPastTheRetryHeaderTimeout(t *testing.T) {
 	}
 }
 
+// A plugin that removed an add-on in 30 seconds was cut off after 10. The user
+// saw "Something went wrong" and the add-on stayed on the list (NEW-144).
+func TestDeprovisionWaitsPastTheRetryHeaderTimeout(t *testing.T) {
+	was := hh.RetryClient.Transport.(*http.Transport)
+	short := was.Clone()
+	short.ResponseHeaderTimeout = 50 * time.Millisecond
+	hh.RetryClient.Transport = short
+	defer func() { hh.RetryClient.Transport = was }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+	}))
+	defer srv.Close()
+	if err := Deprovision(srv.URL+"/databases", "db"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProvisionParsesProviderJSONError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
