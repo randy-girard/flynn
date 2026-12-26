@@ -30,8 +30,10 @@ that leader. It has its own read-only login (`ro_<id>`), which the plugin
 creates on the leader and replication copies to the follower, so the
 follower's `DATABASE_URL` never carries the leader's password. It does not
 follow another follower. You can only follow a resource of the same app;
-another tenant's resource is refused as not found. `--auto-failover` requires
-`--follow`. After the
+another tenant's resource is refused as not found. A leader that you created a
+moment ago may not answer yet: the follow waits up to 60 seconds for it, and then
+asks you to run `flynn mysql:wait <leader>` and try again. `--auto-failover`
+requires `--follow`. After the
 primary job has been down for 30 seconds, that follower is promoted, the old
 primary is fenced, and a replacement replica is started. Replication is
 asynchronous, so the latest writes can be lost. There is no synchronous
