@@ -13,11 +13,11 @@ import (
 
 var notMarkup = regexp.MustCompile(`(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->|<!doctype[^>]*>`)
 
-// element is one element of a page. Only the controls keep their text.
+// element is one element of a page.
 type element struct {
 	tag     string
 	attrs   map[string]string
-	text    string   // of a control, or directly in another element
+	text    string   // all of a button, a link or a heading; of others what is directly in it
 	in      *element // the element around it
 	form    *element // the form that a browser gives a control without the attribute form
 	foot    *element // the foot of a side panel that it is in
@@ -32,15 +32,16 @@ func (e *element) has(class string) bool {
 
 func (e *element) attr(name string) bool { _, ok := e.attrs[name]; return ok }
 
-// inside reports whether an element around e has the class.
-func (e *element) inside(class string) bool {
-	for in := e.in; in != nil; in = in.in {
-		if in.has(class) {
-			return true
-		}
+// up is the nearest element around e with the class, or nil.
+func (e *element) up(class string) *element {
+	in := e.in
+	for in != nil && !in.has(class) {
+		in = in.in
 	}
-	return false
+	return in
 }
+
+func (e *element) inside(class string) bool { return e.up(class) != nil }
 
 // around names the classes of the elements around e, the nearest first.
 func (e *element) around() (classes []string) {
@@ -81,8 +82,9 @@ func (e *element) label() string {
 // document is what the checks need of a page.
 type document struct {
 	controls []*element // buttons, links and fields
+	headings []*element
 	forms    []*element
-	panels   int
+	panels   []*element
 	feet     []*element
 	ids      map[string][]*element
 	faults   []string
@@ -142,7 +144,7 @@ func parse(page string) (*document, error) {
 				doc.feet = append(doc.feet, e)
 			}
 			if e.has("side-panel") {
-				doc.panels++
+				doc.panels = append(doc.panels, e)
 			}
 			if id := e.attrs["id"]; id != "" {
 				doc.ids[id] = append(doc.ids[id], e)
@@ -158,6 +160,8 @@ func parse(page string) (*document, error) {
 			case "a", "button", "input", "select", "textarea":
 				e.form = form
 				doc.controls = append(doc.controls, e)
+			case "h1", "h2", "h3", "h4":
+				doc.headings = append(doc.headings, e)
 			case "option":
 				for in := at; in != nil; in = in.in {
 					if in.tag == "select" {
@@ -178,7 +182,8 @@ func parse(page string) (*document, error) {
 			}
 			to := at
 			for in := at; in != nil; in = in.in {
-				if in.tag == "a" || in.tag == "button" {
+				switch in.tag {
+				case "a", "button", "h1", "h2", "h3", "h4":
 					to = in
 				}
 			}

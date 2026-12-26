@@ -13,6 +13,8 @@ const primaryClass = "btn btn-primary btn-sm"
 
 var (
 	adds = regexp.MustCompile(`(?i)^(add|create|new|invite|provision)(\s|$)`)
+	// otherVerbs are other names for "Add ...", which one action must not have.
+	otherVerbs = regexp.MustCompile(`(?i)^(create|new)(\s|$)`)
 	// asks is a question that is one text, or texts with a + between them.
 	asks = regexp.MustCompile(`^\s*return confirm\(\s*` + jsText + `(\s*\+\s*` + jsText + `)*\s*\)\s*;?\s*$`)
 )
@@ -40,6 +42,9 @@ func inSentence(b *element) bool {
 //     section. So is each button of the page whose label is in primary. Three are left
 //     out: a link in a sentence, the rows that a side panel adds to its own form, and
 //     the value that a rich select adds to its list.
+//   - It is called "Add ..." on the button that opens a side panel, in the title of the
+//     panel and on its submit button, not "Create ..." or "New ...". Two other actions
+//     have a name of their own: "Invite ..." and "Provision ...".
 //   - A side panel has a foot, and there its submit button is btn btn-primary btn-sm.
 //     One that removes something is btn-danger.
 //   - A link that looks like a button has an address.
@@ -58,6 +63,7 @@ func CheckButtons(t testing.TB, page string, primary ...string) {
 	}
 	found := map[string]bool{}
 	saves := map[*element]bool{}
+	sends := map[*element][]string{} // the submit buttons of a side panel
 	for _, b := range doc.controls {
 		label := b.label()
 		add := adds.MatchString(label) && !inSentence(b)
@@ -77,6 +83,9 @@ func CheckButtons(t testing.TB, page string, primary ...string) {
 		if href := b.attrs["href"]; b.tag == "a" && (href == "" || href == "#") {
 			t.Errorf("%q leads nowhere", label)
 		}
+		if add && otherVerbs.MatchString(label) {
+			t.Errorf(`%q is not called "Add ..."`, label)
+		}
 		if add && !b.inside("side-panel-body") && !b.inside("rich-select") || slices.Contains(primary, label) {
 			if b.class() != primaryClass {
 				t.Errorf("%q has the class %q, not %q", label, b.class(), primaryClass)
@@ -91,9 +100,20 @@ func CheckButtons(t testing.TB, page string, primary ...string) {
 				t.Errorf("%q sends the side panel and has the class %q, not %q", label, b.class(), primaryClass)
 			}
 			saves[b.foot] = true
+			panel := b.foot.up("side-panel")
+			sends[panel] = append(sends[panel], label)
 		}
 	}
-	if doc.panels > len(doc.feet) {
+	for _, h := range doc.headings {
+		title := h.label()
+		if (h.inside("tab-toolbar") || h.inside("side-panel-head")) && otherVerbs.MatchString(title) {
+			t.Errorf(`%q is not called "Add ..."`, title)
+		}
+		if panel := h.up("side-panel"); h.inside("side-panel-head") && adds.MatchString(title) && !slices.Contains(sends[panel], title) {
+			t.Errorf("the panel %q has no submit button with this name: %q", title, sends[panel])
+		}
+	}
+	if len(doc.panels) > len(doc.feet) {
 		t.Errorf("a side panel has no foot")
 	}
 	if len(saves) < len(doc.feet) {

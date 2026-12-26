@@ -29,18 +29,25 @@ const foot = `<div class="side-panel-foot"><a class="btn btn-ghost btn-sm" href=
 func TestCheckButtonsAcceptsTheSharedLook(t *testing.T) {
 	page := `<!doctype html><html><head><meta charset="utf-8"><style>a < b {}</style></head><body>
 <script>if (a < b && c) { x("</div>"); }</script><!-- <button> -->
-` + pluginui.Toolbar(`<h2>Topics &nbsp; &middot; all</h2>`, pluginui.AddLink("Create topic", "new")) + `
+` + pluginui.Toolbar(`<h2>Topics &nbsp; &middot; all</h2>`, pluginui.AddLink("Add topic", "new")) + `
 <div class="card-head-row"><h2>Users</h2><div class="table-actions">` + pluginui.SubmitButton("Add user", "f") + `</div></div>
 <form id="f" onsubmit="return confirm('a > b')"><input name="user" required><select><option selected>a<option>b</select><br>
 <button type="submit" class="btn btn-danger btn-sm" disabled>Drop</button></form>
 <div class="segmented"><button type="button" class="active">Cron</button><button type="button" class="">Interval</button></div>
 <p>No license. <a class="table-link" href="license">Add a license</a>.</p><a class="table-link" href="apps/new-shop">new-shop</a>
 <input type="search" aria-label="Filter"><input type="submit" class="btn btn-sm" form="f" value="Test">
-<div class="side-panel"><div class="rich-select"><button type="button" class="input rich-select-trigger">Pick</button>
+<h3>Create the GitHub App</h3><div class="side-panel"><div class="side-panel-head"><h2>Add scheduled  job</h2></div><div class="rich-select"><button type="button" class="input rich-select-trigger">Pick</button>
 <div class="rich-select-create"><button type="button" class="rich-select-create-toggle">Add a new one</button><button type="button" class="btn btn-sm">Add</button></div></div>
 <div class="side-panel-body"><form id="g"><input name="cmd"><button type="button" class="btn btn-ghost btn-sm">Add env var</button></form></div>` +
-		fmt.Sprintf(foot, `<button type="submit" form="g" class="btn btn-sm" name="preview" value="1">Preview</button>`+pluginui.SubmitButton("Save job", "g")) + `</div></body></html>`
-	if got := check(page, "Create topic", "Add user", "Save job"); got != "" {
+		fmt.Sprintf(foot, `<button type="submit" form="g" class="btn btn-sm" name="preview" value="1">Preview</button>`+pluginui.SubmitButton("Add scheduled job", "g")) + `</div></body></html>`
+	if got := check(page, "Add topic", "Add user", "Add scheduled job"); got != "" {
+		t.Error(got)
+	}
+	two := ""
+	for _, name := range []string{"Add app", "Invite user"} {
+		two += `<form class="side-panel"><div class="side-panel-head"><h2>` + name + `</h2></div>` + fmt.Sprintf(foot, pluginui.SubmitButton(name, "")) + `</form>`
+	}
+	if got := check(two); got != "" {
 		t.Error(got)
 	}
 	for _, ask := range []string{pluginui.Confirm(`Delete bob's "group"\?`), `onsubmit="return confirm('Drop it?');"`, `onsubmit="return confirm('Remove ' + &#34;bob's&#34; + '?')"`} {
@@ -68,16 +75,16 @@ func TestCheckButtonsRefuses(t *testing.T) {
 		"the classes of the old pages":      {page: form(`<button class="danger">Drop</button>`), want: `"Drop" has the class "danger"`},
 		"an old class next to btn":          {page: form(`<button class="btn btn-sm primary">Save</button>`), want: `"Save" has the class`},
 		"a plain add button":                {page: top(`<a class="btn btn-sm" href="x">Add app</a>`), want: `"Add app" has the class`},
-		"a full-size add button":            {page: top(`<a class="btn btn-primary" href="x">New app</a>`), want: `"New app" has the class`},
-		"an add button in the text":         {page: form(`<p><button class="btn btn-primary btn-sm">Create user</button></p>`), want: `"Create user" is not`},
-		"an add button in a card":           {page: form(`<div class="card"><button class="btn btn-primary btn-sm">Create user</button></div>`), want: `"Create user" is not`},
-		"table actions in a row":            {page: form(`<table><tr><td class="table-actions"><button class="btn btn-primary btn-sm">Create user</button></td></tr></table>`), want: `"Create user" is not`},
-		"actions without a toolbar":         {page: form(`<div class="tab-toolbar-actions"><button class="btn btn-primary btn-sm">Create user</button></div>`), want: `"Create user" is not`},
+		"a full-size add button":            {page: top(`<a class="btn btn-primary" href="x">Add app</a>`), want: `"Add app" has the class`},
+		"an add button in the text":         {page: form(`<p><button class="btn btn-primary btn-sm">Add user</button></p>`), want: `"Add user" is not`},
+		"an add button in a card":           {page: form(`<div class="card"><button class="btn btn-primary btn-sm">Add user</button></div>`), want: `"Add user" is not`},
+		"table actions in a row":            {page: form(`<table><tr><td class="table-actions"><button class="btn btn-primary btn-sm">Add user</button></td></tr></table>`), want: `"Add user" is not`},
+		"actions without a toolbar":         {page: form(`<div class="tab-toolbar-actions"><button class="btn btn-primary btn-sm">Add user</button></div>`), want: `"Add user" is not`},
 		"a provision button":                {page: form(`<button class="btn btn-sm">Provision</button>`), want: `"Provision" has the class`},
 		"an invite button":                  {page: form(`<button class="btn btn-sm">Invite user</button>`), want: `"Invite user" has the class`},
 		"an add link without btn":           {page: `<div class="card"><a href="new">Add app</a></div>`, want: `"Add app" has the class ""`},
 		"an add button in small case":       {page: top(`<a class="btn btn-sm" href="x">add app</a>`), want: `"add app" has the class`},
-		"an input that submits":             {page: form(`<input type="submit" value="Create user">`), want: `"Create user" has no class`},
+		"an input that submits":             {page: form(`<input type="submit" value="Add user">`), want: `"Add user" has no class`},
 		"a full-size input":                 {page: form(`<input type="submit" class="btn btn-primary" value="Save">`), want: `"Save" is not small`},
 		"a full-size primary button":        {page: form(`<button class="btn btn-primary">Save app</button>`), want: `"Save app" is not small`},
 		"a full-size danger button":         {page: form(`<button class="btn btn-danger">Drop app</button>`), want: `"Drop app" is not small`},
@@ -87,22 +94,28 @@ func TestCheckButtonsRefuses(t *testing.T) {
 		"a panel that sends nothing":        {page: panel(""), want: "no submit button"},
 		"a panel without a foot":            {page: form(`<div class="side-panel"><input name="a">` + pluginui.SubmitButton("Save", "") + `</div>`), want: "no foot"},
 		"an add button after a panel":       {page: panel(pluginui.SubmitButton("Save", "")) + form(pluginui.SubmitButton("Add app", "")), want: `"Add app" is not`},
-		"a wanted button that is not there": {page: `<p>no access</p>`, primary: []string{"Create topic"}, want: `no button "Create topic"`},
+		"a wanted button that is not there": {page: `<p>no access</p>`, primary: []string{"Add topic"}, want: `no button "Add topic"`},
 		"a wanted button with another look": {page: top(`<a class="btn btn-sm" href="x">Connect</a>`), primary: []string{"Connect"}, want: `"Connect" has the class`},
 		"a name that ends the question": {page: `<form onsubmit="return confirm('Delete bob&#39;s group?')">` + pluginui.Button{Label: "Delete"}.HTML() + `</form>`,
 			want: "confirm('Delete bob's group?')"},
 		"a second question, which a browser ignores": {page: `<form onsubmit="return confirm('Delete bob&#39;s group?')" ` + pluginui.Confirm("Delete it?") + `>` + pluginui.Button{Label: "Delete"}.HTML() + `</form>`,
 			want: "confirm('Delete bob's group?')"},
 		"a question of a button":     {page: form(`<button class="btn btn-sm" onclick="return confirm('Drop bob&#39;s?')">Drop</button>`), want: "confirm('Drop bob's?')"},
+		"a button that says create":  {page: top(`<a class="btn btn-primary btn-sm" href="x">Create app</a>`), want: `"Create app" is not called "Add ..."`},
+		"a button that says new":     {page: top(`<a class="btn btn-primary btn-sm" href="x">new app</a>`), want: `"new app" is not called "Add ..."`},
+		"a section that says create": {page: `<form id="f"></form>` + pluginui.Toolbar(`<h2>Create topic</h2>`, pluginui.SubmitButton("Add topic", "f")), want: `"Create topic" is not called "Add ..."`},
+		"a panel that says new":      {page: form(`<div class="side-panel"><div class="side-panel-head"><h2>New job</h2></div>` + fmt.Sprintf(foot, pluginui.SubmitButton("Add job", "")) + `</div>`), want: `"New job" is not called "Add ..."`},
+		"a panel with two names":     {page: form(`<div class="side-panel"><div class="side-panel-head"><h2>Add job</h2></div>` + fmt.Sprintf(foot, pluginui.SubmitButton("Save job", "")) + `</div>`), want: `the panel "Add job" has no submit button with this name`},
+		"two panels":                 {page: panel(pluginui.SubmitButton("Add job", "")) + `<form><div class="side-panel"><div class="side-panel-head"><h2>Add job</h2></div>` + fmt.Sprintf(foot, pluginui.SubmitButton("Save", "")) + `</div></form>`, want: `the panel "Add job" has no submit button with this name`},
 		"a page that cannot be read": {page: form(`<button class="btn btn-sm" onclick="return confirm("Drop?")">Drop</button>`), want: "cannot read the page"},
 
 		// The forms. A browser hides each of these faults.
 		"a submit without a form":              {page: `<button class="btn btn-sm">Drop</button>`, want: `"Drop" sends no form`},
 		"an input without a form":              {page: `<input type="submit" class="btn btn-sm" value="Drop">`, want: `"Drop" sends no form`},
-		"a form that is not there":             {page: form(`<input name="user">`) + top(pluginui.SubmitButton("Create user", "user-form")), want: `"Create user" is for the form "user-form", and the page has 0`},
-		"a form that is there twice":           {page: form("") + form("") + top(pluginui.SubmitButton("Create user", "f")), want: `2 elements have the id "f"`},
-		"another element with the id":          {page: `<div id="f"></div>` + form("") + top(pluginui.SubmitButton("Create user", "f")), want: `2 elements have the id "f"`},
-		"an id that is not of a form":          {page: `<div id="g"></div>` + top(pluginui.SubmitButton("Create user", "g")), want: `"Create user" is for the form "g", and the page has 0`},
+		"a form that is not there":             {page: form(`<input name="user">`) + top(pluginui.SubmitButton("Add user", "user-form")), want: `"Add user" is for the form "user-form", and the page has 0`},
+		"a form that is there twice":           {page: form("") + form("") + top(pluginui.SubmitButton("Add user", "f")), want: `2 elements have the id "f"`},
+		"another element with the id":          {page: `<div id="f"></div>` + form("") + top(pluginui.SubmitButton("Add user", "f")), want: `2 elements have the id "f"`},
+		"an id that is not of a form":          {page: `<div id="g"></div>` + top(pluginui.SubmitButton("Add user", "g")), want: `"Add user" is for the form "g", and the page has 0`},
 		"a form in a form":                     {page: form(`<form class="x"><input></form>`), want: "a form is inside of another one"},
 		"a field after a form in it":           {page: form(`<div><form class="x"><input></form></div><input type="hidden" name="images">`), want: `the field "images" is in no form`},
 		"a field without a form":               {page: `<select name="size"><option>1</select>` + form(""), want: `the field "size" is in no form`},
