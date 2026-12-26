@@ -2,6 +2,7 @@ package pluginkit_test
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -230,4 +231,37 @@ func TestLockWaitsForAServerThatLags(t *testing.T) {
 	}
 	d.Lag(0)
 	acquire(t, b, "db2").Release()
+}
+
+func TestAcquireAllTakesAllOrNone(t *testing.T) {
+	a, b, d := twoJobs()
+	k := acquire(t, b, "new")
+	if _, _, err := a.AcquireAll("old", "new"); !errors.Is(err, pluginkit.ErrLocked) || !strings.Contains(err.Error(), "new") {
+		t.Fatalf("one is taken: %v", err)
+	}
+	k.Release()
+	check, release, err := a.AcquireAll("old", "new", "old", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := b.Held(); err != nil || len(held) != 2 || !held["old"] || !held["new"] {
+		t.Fatalf("held %v %v", held, err)
+	}
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	d.Expire(lockService, jobA)
+	if err := check(); !errors.Is(err, pluginkit.ErrLockLost) {
+		t.Fatalf("after both expired: %v", err)
+	}
+	release()
+	release()
+	check, release, err = b.AcquireAll("new")
+	if err != nil || check() != nil {
+		t.Fatal(err)
+	}
+	release()
+	if held, err := a.Held(); err != nil || len(held) != 0 {
+		t.Fatalf("held %v %v", held, err)
+	}
 }

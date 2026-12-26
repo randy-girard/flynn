@@ -868,10 +868,17 @@ framing).
   - Resource locks (`NewLocks`): the jobs of a plugin API exclude each other
     when they scale, upgrade, fail over or repair a resource. `Acquire`
     registers a discoverd instance for the resource; the oldest one holds the
-    lock, and it goes with the job. A job that cannot reach discoverd for 10
-    seconds loses the lock while it still works, so call `Check` before each
+    lock, and it goes with the job. `AcquireAll` takes several, for example the
+    primary and the replica of a promote. A job that cannot reach discoverd for
+    10 seconds loses the lock while it still works, so call `Check` before each
     step that must not run twice (delete a job, change a formation). Tests use
     `pluginkittest.Discoverd`.
+  - Instance releases (`Releases`): each API process has its own memory, and
+    what another one did to an instance (promote, unfollow, failover) is only in
+    the instance's release. `Reader` lists the apps and reads only the releases
+    that are new since the last pass, so a request or a watch can look at every
+    instance. Do not trust a release while `Locks.Held` names its app: that
+    change can still be undone.
   - Retired apps (`RetiredReaper`): Adopt stamps the app it puts aside
     (`flynn-retired-at`). `Reap` deletes it after 7 days, unless it runs, an
     attached app still points at it, or `Serving` does not say that the app

@@ -60,6 +60,7 @@ var SharedHelperFuncs = []string{
 // SharedHelperTypes are type names of those copies.
 var SharedHelperTypes = []string{
 	"applianceAuthTransport", "ReleaseSource", "nameAdopter", "resourceLogTarget",
+	"releaseOnce", "instanceReleases",
 	// tenantbackup
 	"BackupStatus", "BackupDump", "BackupTarget", "BackupInput", "BackupResult",
 	"BackupDestination", "BackupCandidate", "BlobStore", "StatusStore", "DumpClient",

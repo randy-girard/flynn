@@ -91,6 +91,10 @@ func rewriteReleaseIdentity() {}
 func originalScale() {}
 func topologyResourceApps() {}
 `)
+	write(t, root, "cmd/flynn-kafka-api/fresh.go", `package main
+type instanceReleases struct{}
+type releaseOnce struct{}
+`)
 	got, err := SharedHelperCopies(root)
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +121,8 @@ func topologyResourceApps() {}
 		filepath.Join(api, "maintenance.go") + ":7: func rewriteReleaseIdentity",
 		filepath.Join(api, "maintenance.go") + ":8: func originalScale",
 		filepath.Join(api, "maintenance.go") + ":9: func topologyResourceApps",
+		filepath.Join(api, "fresh.go") + ":2: type instanceReleases",
+		filepath.Join(api, "fresh.go") + ":3: type releaseOnce",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in:\n%s", want, joined)

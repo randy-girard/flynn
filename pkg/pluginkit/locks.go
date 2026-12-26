@@ -140,6 +140,40 @@ func (l *Locks) Acquire(resource string) (*Lock, error) {
 	return k, nil
 }
 
+// AcquireAll takes the locks of all resources, or none of them. An empty name
+// and a repeated one are skipped. check is Check for each lock, release can be
+// called more than once.
+func (l *Locks) AcquireAll(resources ...string) (check func() error, release func(), err error) {
+	held := map[string]*Lock{}
+	release = func() {
+		for _, k := range held {
+			k.Release()
+		}
+	}
+	for _, resource := range resources {
+		if resource == "" || held[resource] != nil {
+			continue
+		}
+		k, err := l.Acquire(resource)
+		if err != nil {
+			release()
+			if errors.Is(err, ErrLocked) {
+				err = fmt.Errorf("%s: %w", resource, err)
+			}
+			return nil, nil, err
+		}
+		held[resource] = k
+	}
+	return func() error {
+		for _, k := range held {
+			if err := k.Check(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, release, nil
+}
+
 // Check tells whether this job still holds the lock. After a nil answer no other
 // job can get it for about 10 seconds, so the next step should start at once.
 // Check fails when discoverd does not answer. A job that was gone from discoverd
