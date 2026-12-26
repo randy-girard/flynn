@@ -1505,7 +1505,7 @@ func logBroadcast(event *discoverd.Event) {
 		}...)
 	}
 	if event.ServiceMeta != nil {
-		ctx = append(ctx, []interface{}{"service_meta.index", event.ServiceMeta.Index, "service_meta.data", string(event.ServiceMeta.Data)}...)
+		ctx = append(ctx, []interface{}{"service_meta.index", event.ServiceMeta.Index, "service_meta.size", len(event.ServiceMeta.Data)}...)
 	}
 	log.Info(fmt.Sprintf("broadcasting %s event", event.Kind), ctx...)
 }
