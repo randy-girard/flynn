@@ -21,7 +21,8 @@ import (
 // attached-env guard and the instance topology log in pkg/pluginkit) and
 // REF-BACKUP (the tenant backup core, catalog/blobstore client and schedule
 // loop in pkg/tenantbackup), and the add-on actions of the dashboard
-// (pkg/pluginkit/dashres, NEW-105).
+// (pkg/pluginkit/dashres) and the caller check of the plugin API
+// (pkg/pluginkit/pluginapi, NEW-105).
 var SharedHelperFiles = []string{"adminauth.go", "keepdata.go", "envguard.go", "instance_log.go", "backup_client.go", "backup_schedule.go", "dashres.go"}
 
 // SharedHelperFuncs are the top-level function names of those copies.
@@ -48,6 +49,9 @@ var SharedHelperFuncs = []string{
 	// pluginkit/dashres
 	"dashCanManage", "dashCanAdmin", "dashAppRef", "dashUnsetAttachment",
 	"dashConfirmed", "dashApplyEnv",
+	// pluginkit/pluginapi
+	"pluginAPIPublic", "peekJSON", "pluginAPIRequest", "pluginAPIRequestWith",
+	"pluginAPIDo", "runMaintenanceTask", "runMaintenanceCommand",
 	// tenantbackup: core
 	"RunBackup", "RunRestore", "BackupMiss", "BackupDue", "BackupDueFor",
 	"BackupPhase", "NextBackupSlot", "BackupRetryDelay", "BackupTimestamp",

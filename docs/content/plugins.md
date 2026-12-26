@@ -909,6 +909,15 @@ framing).
     own log as Flynn system lines (HOSTNAME `<plugin>-plugin`, never a host
     ID) on every logaggregator. Outside a Flynn job (no `DISCOVERD`) nothing
     is looked up.
+- `pkg/pluginkit/pluginapi`: who may call the plugin API. `Reject` lets through
+  the plugin's key and a plugin CLI job whose user has `app:resources:read` on
+  the app, or `app:resources:write` for anything but a `GET` or a wait. The
+  plugin's own function then checks the route and that the resource is attached
+  to the app (`MaintenanceAllowed` for `POST /cluster/maintenance`). `PeekJSON`
+  reads a small body and puts it back. `Do` is a task's call to that API, and
+  `Maintenance` the `<plugin>:maintenance` task.
+- `pkg/pluginkit/dashres`: Provision, Detach and Destroy of the plugin's
+  dashboard, with the token of the user.
 - `pkg/tenantbackup`: the scheduled tenant backups of postgres, mongodb,
   kafka, clickhouse, redis and mysql. An engine supplies a `Policy` (which names may be an
   object key segment: `IdentPolicy` with its reserved names) and a
