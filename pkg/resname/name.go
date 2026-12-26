@@ -949,7 +949,30 @@ func unsetAttachment(release, resource map[string]string, remaining []map[string
 			}
 		}
 	}
+	// A promote can leave another value than the resource has, for example the
+	// ROLE of a follower that is gone. Without a resource of the engine these
+	// describe nothing (NEW-145).
+	for _, prefix := range attachmentEnvPrefixes {
+		if !describes(resource, prefix) || slices.ContainsFunc(remaining, func(r map[string]string) bool { return describes(r, prefix) }) {
+			continue
+		}
+		for k := range release {
+			if strings.HasPrefix(k, prefix) && !strings.HasSuffix(k, "_URL") {
+				env[k] = nil
+			}
+		}
+	}
 	return env
+}
+
+// describes is whether env has FLYNN_<ENGINE> or FLYNN_<ENGINE>_*.
+func describes(env map[string]string, prefix string) bool {
+	for k := range env {
+		if strings.HasPrefix(k+"_", prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasValue(env map[string]string, value string) bool {

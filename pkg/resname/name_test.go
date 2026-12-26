@@ -916,3 +916,21 @@ func TestAttachmentURLKeys(t *testing.T) {
 		t.Errorf("without the alias: %s", got)
 	}
 }
+
+// After promotes the app's ROLE and LEADER are not those of the add-on that is
+// destroyed last (seen live, NEW-145).
+func TestUnsetTheLastOfAnEngineLeavesNoMetadata(t *testing.T) {
+	last := map[string]string{"FLYNN_POSTGRES": "postgresql-island-54155", "FLYNN_POSTGRES_ROLE": "primary", "DATABASE_URL": "postgres://u:p@leader.postgresql-island-54155.discoverd:5432/d"}
+	release := map[string]string{"FLYNN_POSTGRES_ROLE": "follower", "FLYNN_POSTGRES_LEADER": "postgresql-marsh-86823", "FLYNN_REDIS_ROLE": "primary",
+		"DATABASE_URL": last["DATABASE_URL"], "FLYNN_POSTGRESQL_BLUE_URL": "postgres://u:p@db.example.com/d", "OWN": "1"}
+	keys := func(remaining ...map[string]string) []string {
+		return slices.Sorted(maps.Keys(UnsetAttachmentKeeping(release, last, remaining)))
+	}
+	if got, want := keys(map[string]string{"FLYNN_REDIS": "redis-amber-10001", "FLYNN_REDIS_ROLE": "primary"}), []string{"DATABASE_URL", "FLYNN_POSTGRES_LEADER", "FLYNN_POSTGRES_ROLE"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	// Another postgres add-on may still need them.
+	if got, want := keys(map[string]string{"FLYNN_POSTGRES": "postgresql-blue-10002", "FLYNN_POSTGRESQL_BLUE_URL": "x"}), []string{"DATABASE_URL"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
