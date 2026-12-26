@@ -460,6 +460,12 @@ func (j *Job) spreadsAcrossHosts() bool {
 	return f.ExpandedFormation != nil && f.Release.IsSirenia() && !f.Release.IsSireniaSingleton()
 }
 
+// isSireniaReplica reports whether this job is one of several peers that
+// sirenia keeps equal.
+func (j *Job) isSireniaReplica() bool {
+	return j.spreadsAcrossHosts() && j.Formation.ExpandedFormation != nil && j.Formation.Release.IsSirenia()
+}
+
 // formationHasPeerOnHost reports whether another running job of the same
 // formation and type is on hostID.
 func (s *Scheduler) formationHasPeerOnHost(job *Job, hostID string) bool {

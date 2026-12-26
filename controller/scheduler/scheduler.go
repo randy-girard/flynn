@@ -1263,12 +1263,15 @@ func (s *Scheduler) HandleSinkChange(sink *ct.Sink) {
 // release ID) reuses the existing data instead of allocating a fresh dataset.
 // When several volumes match, the most recently used one is returned so a
 // replacement job gets the newest data rather than an older leftover dataset.
+// Of volumes that were freed together, one on a host that is up and has no peer
+// wins.
 func (s *Scheduler) findVolume(job *Job, req *ct.VolumeReq) *Volume {
 	// a scratch volume is always a new, empty one
 	if req.DeleteOnStop {
 		return nil
 	}
-	var best *Volume
+	var free []*Volume
+	var newest time.Time
 	for _, vol := range s.volumes {
 		// skip destroyed or decommissioned volumes
 		if vol.GetState() == ct.VolumeStateDestroyed || vol.DecommissionedAt != nil {
@@ -1333,17 +1336,49 @@ func (s *Scheduler) findVolume(job *Job, req *ct.VolumeReq) *Volume {
 		}
 
 		// skip free volumes on a host that already runs a peer of this
-		// formation: adopting one pins a second HA peer to that host
-		if job.spreadsAcrossHosts() && vol.HostID != "" && s.formationHasPeerOnHost(job, vol.HostID) {
+		// formation: adopting one pins a second HA peer to that host.
+		// Only a sirenia replica can start empty, because it copies the
+		// primary. Any other job (a Kafka broker) has its data nowhere
+		// else, so its own volume wins over the spread.
+		if job.isSireniaReplica() && vol.HostID != "" && s.formationHasPeerOnHost(job, vol.HostID) {
 			continue
 		}
 
-		if best == nil || vol.usedAt().After(best.usedAt()) {
+		free = append(free, vol)
+		if vol.usedAt().After(newest) {
+			newest = vol.usedAt()
+		}
+	}
+	// Of equal ones, a host that can start the job goes first, then one without a
+	// peer, then the last use. A single process has no equal ones: only the last
+	// volume has its data.
+	rank := func(vol *Volume) int {
+		switch {
+		case vol.HostID == "" || !job.spreadsAcrossHosts():
+			return 0
+		case !hostCanPlace(s.hosts[vol.HostID]):
+			return 2
+		case s.formationHasPeerOnHost(job, vol.HostID):
+			return 1
+		}
+		return 0
+	}
+	var best *Volume
+	for _, vol := range free {
+		if newest.Sub(vol.usedAt()) > volumesFreedTogether {
+			continue
+		}
+		if best == nil || rank(vol) < rank(best) || rank(vol) == rank(best) && vol.usedAt().After(best.usedAt()) {
 			best = vol
 		}
 	}
 	return best
 }
+
+// volumesFreedTogether is how far apart the last uses of two volumes can be when
+// neither has newer data than the other. The use of a running job is noted every
+// 30 seconds.
+const volumesFreedTogether = time.Minute
 
 // shouldDeferVolumeAllocation reports whether placing this job would create a
 // second persistent volume while a singleton sirenia peer still holds the

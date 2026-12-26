@@ -230,7 +230,13 @@ and type; stopped and stopping jobs do not count. Among those hosts the one
 running the fewest jobs in total wins, and equal hosts are picked at random.
 A host that is unhealthy or shutting down is not used. Two replicas share a
 host only when no other eligible host can take one, for example while a host
-is down. Once another healthy eligible host runs none of them, the leader
+is down, or when they have volumes: a job goes to the host of a free volume
+that its process type used before, and starts with that data. Of volumes that
+were freed within a minute of each other, one on a host that is up and has no
+replica is taken first. So after a `one-by-one` or `in-batches` deploy, which starts a job
+before it stops one, two replicas with volumes can be on one host although
+another is free, and they stay there. Database (sirenia) replicas copy their
+primary, so they never take a volume on a host that runs another one. Once another healthy eligible host runs none of them, the leader
 moves one: it starts a new job on that host and stops the stacked one
 (deregistered and drained, like a scale down) only when the new job is
 running, which for a routed service means up in the routers. One move runs at

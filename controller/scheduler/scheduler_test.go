@@ -1406,6 +1406,89 @@ func (TestSuite) TestFindVolumeCrossRelease(c *C) {
 	c.Assert(got.ID, Equals, "vol-stale")
 }
 
+// TestSharedHostKeepsVolumes: a sirenia replica copies its data from the primary,
+// a Kafka broker does not. With more brokers than hosts, one that is replaced by a
+// new release, or stopped and started again, must come back on its own volume.
+func (TestSuite) TestSharedHostKeepsVolumes(c *C) {
+	for _, size := range []struct{ jobs, hosts int }{{3, 3}, {2, 1}, {3, 1}, {5, 3}} {
+		comment := Commentf("%d jobs on %d hosts", size.jobs, size.hosts)
+		hosts := map[string]utils.HostClient{}
+		for i := 1; i <= size.hosts; i++ {
+			id := fmt.Sprintf("host%d", i)
+			hosts[id] = NewFakeHostClient(id, false)
+		}
+		s := newTestScheduler(c, newTestCluster(hosts), true, map[string]int{"web": 1})
+		done := make(chan struct{})
+		go func() { // the scheduler stops when nobody takes its events
+			for {
+				select {
+				case <-s.events:
+				case <-done:
+					return
+				}
+			}
+		}()
+		withVolume := func(id string) {
+			rel, err := s.GetRelease(id)
+			c.Assert(err, IsNil)
+			web := rel.Processes["web"]
+			web.Volumes = []ct.VolumeReq{{Path: "/data"}}
+			rel.Processes["web"] = web
+		}
+		scale := func(release string, n int) {
+			s.PutFormation(&ct.Formation{AppID: testAppID, ReleaseID: release, Processes: map[string]int{"web": n}})
+		}
+		// volumes waits until n jobs run, and returns what they have.
+		volumes := func(n int) map[string]bool {
+			for end := time.Now().Add(10 * time.Second); len(s.RunningJobs()) != n; time.Sleep(10 * time.Millisecond) {
+				c.Assert(time.Now().Before(end), Equals, true, Commentf("%s: %d jobs run, want %d", comment.CheckCommentString(), len(s.RunningJobs()), n))
+			}
+			out := map[string]bool{}
+			for _, j := range s.RunningJobs() {
+				out[j.Volumes[0].ID] = true
+			}
+			return out
+		}
+		withVolume(testReleaseID)
+		go s.Run()
+		volumes(1)
+		for i := 2; i <= size.jobs; i++ {
+			scale(testReleaseID, i)
+			volumes(i)
+		}
+		before := volumes(size.jobs)
+		c.Assert(before, HasLen, size.jobs, comment)
+
+		// The newest one stops, the formation shrinks and grows again.
+		var last *Job
+		for _, j := range s.RunningJobs() {
+			if last == nil || j.StartedAt.After(last.StartedAt) {
+				last = j
+			}
+		}
+		c.Assert(hosts[last.HostID].StopJob(last.JobID), IsNil)
+		scale(testReleaseID, size.jobs-1)
+		volumes(size.jobs - 1)
+		scale(testReleaseID, size.jobs)
+		c.Assert(volumes(size.jobs), DeepEquals, before, comment)
+
+		// A new release takes them over one by one.
+		art := &ct.Artifact{ID: "artifact-2"}
+		s.CreateArtifact(art)
+		s.CreateRelease(testAppID, NewRelease("release-2", art, map[string]int{"web": 1}))
+		withVolume("release-2")
+		for i := 1; i <= size.jobs; i++ {
+			scale(testReleaseID, size.jobs-i)
+			volumes(size.jobs - 1)
+			scale("release-2", i)
+			volumes(size.jobs)
+		}
+		c.Assert(volumes(size.jobs), DeepEquals, before, comment)
+		s.Stop()
+		close(done)
+	}
+}
+
 // TestFindVolumeSkipsHostWithFormationPeer covers a sirenia rolling deploy:
 // a free volume left by an earlier peer must not pin a second new-release
 // peer onto a host that already runs one.
@@ -1436,6 +1519,73 @@ func (TestSuite) TestFindVolumeSkipsHostWithFormationPeer(c *C) {
 	got := s.findVolume(next, &ct.VolumeReq{Path: "/data"})
 	c.Assert(got, NotNil)
 	c.Assert(got.ID, Equals, "vol-h1")
+}
+
+// TestFindVolumePrefersHostWithoutPeer: volumes that were freed together, by a
+// scale to 1 and back, are equally good, so the jobs spread. A volume that was used
+// later has newer data (the broker that just stopped), also on a shared host. On
+// a host that is gone a job only blocks, so its volume is the last of the equal ones.
+func (TestSuite) TestFindVolumePrefersHostWithoutPeer(c *C) {
+	now := time.Now()
+	up := &Host{ID: "h2", Healthy: true}
+	for _, t := range []struct {
+		later time.Duration // how much later the one on the shared host was used
+		host  *Host         // the host without a peer
+		want  string
+	}{
+		{0, up, "vol-free"},
+		{20 * time.Second, up, "vol-free"},
+		{40 * time.Second, up, "vol-free"}, // a use is noted every 30 seconds
+		{-20 * time.Second, up, "vol-free"},
+		{5 * time.Minute, up, "vol-shared"},
+		{-5 * time.Minute, up, "vol-free"},
+		{-20 * time.Second, nil, "vol-shared"},
+		{-20 * time.Second, &Host{ID: "h2", Healthy: true, Shutdown: true}, "vol-shared"},
+		{-20 * time.Second, &Host{ID: "h2"}, "vol-shared"},
+		{-5 * time.Minute, nil, "vol-free"}, // it waits for its data
+	} {
+		f := NewFormation(&ct.ExpandedFormation{
+			App: &ct.App{ID: testAppID}, Release: &ct.Release{ID: "r"}, Processes: map[string]int{"kafka": 3},
+		})
+		s := &Scheduler{
+			volumes: make(map[string]*Volume), formations: make(Formations), jobs: make(Jobs), logger: log15.New(),
+			hosts: map[string]*Host{"h1": {ID: "h1", Healthy: true}},
+		}
+		if t.host != nil {
+			s.hosts[t.host.ID] = t.host
+		}
+		s.formations.Add(f)
+		for id, host := range map[string]string{"vol-shared": "h1", "vol-free": "h2"} {
+			s.volumes[id] = &Volume{lastUsedAt: now, Volume: ct.Volume{
+				VolumeReq: ct.VolumeReq{Path: "/data"}, ID: id, AppID: testAppID, ReleaseID: "r", JobType: "kafka", HostID: host, State: ct.VolumeStateCreated,
+			}}
+		}
+		s.volumes["vol-shared"].lastUsedAt = now.Add(t.later)
+		s.jobs["peer"] = &Job{ID: "peer", AppID: testAppID, ReleaseID: "r", Type: "kafka", HostID: "h1", State: JobStateRunning, Formation: f}
+		next := &Job{ID: "next", AppID: testAppID, ReleaseID: "r", Type: "kafka", Formation: f}
+		got := s.findVolume(next, &ct.VolumeReq{Path: "/data"})
+		c.Assert(got, NotNil)
+		c.Assert(got.ID, Equals, t.want, Commentf("used %s later, host without a peer: %+v", t.later, t.host))
+
+		// Without a peer the last one used wins.
+		delete(s.jobs, "peer")
+		want := "vol-free"
+		if t.later > 0 || t.later > -time.Minute && t.host != up {
+			want = "vol-shared"
+		}
+		if t.later != 0 {
+			c.Assert(s.findVolume(next, &ct.VolumeReq{Path: "/data"}).ID, Equals, want, Commentf("no peer, used %s later, host %+v", t.later, t.host))
+		}
+		// A single process has one set of data: the last one, also when it must
+		// wait for its host.
+		f.OriginalProcesses["kafka"] = 1
+		if want = "vol-free"; t.later > 0 {
+			want = "vol-shared"
+		}
+		if t.later != 0 {
+			c.Assert(s.findVolume(next, &ct.VolumeReq{Path: "/data"}).ID, Equals, want, Commentf("single, used %s later, host %+v", t.later, t.host))
+		}
+	}
 }
 
 // TestFindVolumeRedisHeldByRunningJob is the redis all-at-once data-loss
