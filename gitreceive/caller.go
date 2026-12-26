@@ -95,11 +95,15 @@ func (h *gitHandler) authorizeCaller(r *http.Request) (*authorizer.Token, error)
 	tok, err := h.auth.AuthorizeRequest(r)
 	if err != nil {
 		if h.callers == nil || !presentsPAT(r) {
+			// git asks without a credential first.
+			if r.Header.Get("Authorization") != "" {
+				log.Printf("gitreceive: refused the credential for %q: %v", r.URL.Path, err)
+			}
 			return nil, errCallerUnauthorized
 		}
 		g, err := h.callers.CallerGrants(r)
 		if err != nil {
-			return nil, callerError(err)
+			return nil, callerError(r, err)
 		}
 		if g.UserID == "" {
 			return nil, errCallerUnauthorized
@@ -114,7 +118,7 @@ func (h *gitHandler) authorizeCaller(r *http.Request) (*authorizer.Token, error)
 	g, err := h.callers.CallerGrants(r)
 	if err != nil {
 		if errors.Is(err, errCallerForbidden) || errors.Is(err, errCallerUnauthorized) {
-			return nil, err
+			return nil, callerError(r, err)
 		}
 		// Controller unreachable: keep the token's own grants. That fails
 		// closed for a tenant, whose login token has none.
@@ -129,12 +133,10 @@ func (h *gitHandler) authorizeCaller(r *http.Request) (*authorizer.Token, error)
 	return tok, nil
 }
 
-func callerError(err error) error {
+func callerError(r *http.Request, err error) error {
+	log.Printf("gitreceive: the controller refused the credential for %q: %v", r.URL.Path, err)
 	if errors.Is(err, errCallerForbidden) {
 		return err
-	}
-	if !errors.Is(err, errCallerUnauthorized) {
-		log.Printf("gitreceive: caller grants: %v", err)
 	}
 	return errCallerUnauthorized
 }

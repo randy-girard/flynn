@@ -47,10 +47,14 @@ func WriteGlobalGitConfig(gitURL, caFile string) error {
 		return err
 	}
 
-	if err := gitConfig(fmt.Sprintf("credential.%s.helper", gitURL), self+" git-credentials"); err != nil {
+	// An empty helper makes git forget the helpers of the system, and those the
+	// user has for every host. macOS would ask its keychain first, which keeps
+	// the login token of the last push and answers with it after it expired.
+	key := fmt.Sprintf("credential.%s.helper", gitURL)
+	if err := gitConfig("--replace-all", key, ""); err != nil {
 		return err
 	}
-	return nil
+	return gitConfig("--add", key, self+" git-credentials")
 }
 
 // gitCredentialHelperPath is a Flynn CLI git can exec on this machine.

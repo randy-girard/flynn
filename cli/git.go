@@ -13,6 +13,7 @@ import (
 	"github.com/flynn/go-docopt"
 	cfg "github.com/randy-girard/flynn/cli/config"
 	"github.com/randy-girard/flynn/cli/login/tokensource"
+	"golang.org/x/oauth2"
 )
 
 var gitRepo *bool
@@ -227,11 +228,8 @@ func runGitCredentials(args *docopt.Args) error {
 	if cluster == nil {
 		return nil
 	}
-	user := "user"
-	password := cluster.Key
-	if cfg.IsPersonalAccessToken(cluster.Key) {
-		password = cluster.Key
-	} else {
+	t := &oauth2.Token{TokenType: "user", AccessToken: cluster.Key}
+	if !cfg.IsPersonalAccessToken(cluster.Key) {
 		issuer := cluster.OAuthURL
 		if issuer == "" {
 			issuer = cluster.ControllerURL
@@ -247,17 +245,24 @@ func runGitCredentials(args *docopt.Args) error {
 		if err != nil {
 			return fmt.Errorf("error getting access token source: %s", err)
 		}
-		t, err := ts.Token()
-		if err != nil {
+		if t, err = ts.Token(); err != nil {
 			return fmt.Errorf("error getting access token: %s", err)
 		}
-		user = t.TokenType
-		if user == "" || strings.EqualFold(user, "bearer") {
-			user = "Bearer"
-		}
-		password = t.AccessToken
 	}
-
-	fmt.Printf("protocol=https\nusername=%s\nhost=%s\npassword=%s\n", user, details["host"], password)
+	fmt.Print(gitCredential(details["host"], t))
 	return nil
+}
+
+// gitCredential is the answer to git's "get". It says when a login token
+// expires, so that a helper which stores the answer does not replay it later.
+func gitCredential(host string, t *oauth2.Token) string {
+	user := t.TokenType
+	if user == "" || strings.EqualFold(user, "bearer") {
+		user = "Bearer"
+	}
+	out := fmt.Sprintf("protocol=https\nusername=%s\nhost=%s\npassword=%s\n", user, host, t.AccessToken)
+	if !t.Expiry.IsZero() {
+		out += fmt.Sprintf("password_expiry_utc=%d\n", t.Expiry.Unix())
+	}
+	return out
 }

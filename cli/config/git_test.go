@@ -2,8 +2,11 @@ package config
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +67,53 @@ func TestGitCredentialHelperPrefersSiblingNativeCLI(t *testing.T) {
 	}
 	if !nativeCLI(native) {
 		t.Fatal("sibling native CLI must be accepted")
+	}
+}
+
+// EDGE-104: macOS puts its keychain before the Flynn helper. After an hour the
+// keychain answers with the login token of the last push, which has expired.
+func TestGitAsksOnlyTheFlynnHelperForTheCluster(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir) // git stops in a worktree whose repository is not there
+	system := filepath.Join(dir, "system")
+	stale := "[credential]\n\thelper = \"!printf 'username=Bearer\\\\npassword=stale\\\\n' #\"\n"
+	if err := os.WriteFile(system, []byte(stale), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("GIT_CONFIG_SYSTEM", system)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "global"))
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	const url = "https://git.flynn.example"
+	git := func(stdin string, args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Stdin = dir, strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	if out := git("url="+url+"\n\n", "credential", "fill"); !strings.Contains(out, "password=stale") {
+		t.Fatalf("the system helper of this test does not answer: %s", out)
+	}
+	for range 2 { // cluster:add --force and a domain migration write it again
+		if err := WriteGlobalGitConfig(url, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := "credential." + url + ".helper"
+	helpers := strings.Split(strings.TrimSuffix(git("", "config", "--global", "--get-all", key), "\n"), "\n")
+	if len(helpers) != 2 || helpers[0] != "" || !strings.HasSuffix(helpers[1], " git-credentials") {
+		t.Fatalf("helpers %q", helpers)
+	}
+	git("", "config", "--global", "--replace-all", key, "!printf 'username=Bearer\\npassword=fresh\\n' #", "git-credentials$")
+	if out := git("url="+url+"\n\n", "credential", "fill"); !slices.Contains(strings.Split(out, "\n"), "password=fresh") {
+		t.Fatalf("git used another helper: %s", out)
+	}
+	RemoveGlobalGitConfig(url)
+	if raw, _ := os.ReadFile(filepath.Join(dir, "global")); strings.Contains(string(raw), url) {
+		t.Fatalf("left %s", raw)
 	}
 }
