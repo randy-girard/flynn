@@ -488,6 +488,12 @@ Those commands appear only after `flynn-host plugin:install` stamps
   own usage lines and the matching declaration
 - `actions` — how each subcommand runs
 - `actions[].args` — cluster job argv in the plugin/resource image
+- `actions[].append` — an argument or an option of the usage, such as `<database>`
+  or `--runtime`. The job gets its value after `args`, without the name of the
+  option. `--auto-failover` and `--force` need none: the CLI always passes them on.
+  The `follow` action of a database plugin needs `"append": "--runtime"`. Without
+  it `flynn` refuses the option, because the follower would get the size of its
+  leader
 - `actions[].flynn` — built-in laptop command scoped to the plugin app
   (`flynn redis` job CLIs stay on the user CLI; HTTP plugins that need
   Flynn’s route CLI on a cluster host use

@@ -94,7 +94,7 @@ There is no in-place resize or upgrade. Create a follower, wait until it is
 caught up, then promote:
 
 ```text
-flynn pg:follow
+flynn pg:follow <primary> --runtime <name>
 flynn pg:wait <follower>
 flynn pg:promote <follower>
 ```
@@ -258,7 +258,8 @@ original process count; a failed switch restores both apps. An old follower that
 you unfollow or destroy while its replacement still copies is not replaced. If
 you promote it, the upgrade ends with an error, and `flynn pg:upgrade` of that
 instance is the next step. A
-follower may use a different `--runtime` name.
+follower may use a different `--runtime` name; without one it gets the runtime of
+its primary.
 
 `flynn pg:info` shows the role, who follows whom, auto-failover, replica
 pending, host, and lag. `flynn pg:create`

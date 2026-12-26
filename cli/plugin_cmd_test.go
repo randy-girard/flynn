@@ -1401,6 +1401,67 @@ func TestPluginPromoteForwardsForce(t *testing.T) {
 	}
 }
 
+// NEW-192: --runtime of redis:follow, pg:follow and mysql:follow was dropped,
+// and the follower had the size of its leader. An action that takes the option
+// has it in append, which every CLI since v20260918.0 sends as an argument of
+// the job. An older plugin does not take it: then the CLI refuses.
+func TestPluginFollowForwardsRuntime(t *testing.T) {
+	old := flagApp
+	t.Cleanup(func() { flagApp = old })
+	flagApp = "shop"
+	const instance = "redis-kelp-20218"
+	client := fakeRedisReleaseClient{
+		releases: map[string]*ct.Release{
+			"shop":         {Env: map[string]string{"FLYNN_REDIS": instance}},
+			instance:       {ID: "inst-rel", Env: map[string]string{"FLYNN_REDIS": instance}},
+			"redis-plugin": {ID: "plugin-rel"},
+		},
+		resources: map[string][]*ct.Resource{"shop": {{Env: map[string]string{"FLYNN_REDIS": instance}}}},
+	}
+	const task = "/bin/flynn-redis-api task follow " + instance + " shop"
+	for _, jobToken := range []bool{true, false} {
+		for _, tc := range []struct {
+			append, line, want, refused string
+		}{
+			{"--runtime", "redis:follow", task, ""},
+			{"--runtime", "redis:follow --auto-failover", task + " --auto-failover", ""},
+			{"--runtime", "redis:follow --runtime perf-l", task + " perf-l", ""},
+			{"--runtime", "redis:follow --runtime=perf-l --auto-failover", task + " perf-l --auto-failover", ""},
+			{"--runtime", "redis follow --auto-failover --runtime perf-l", task + " perf-l --auto-failover", ""},
+			{"", "redis:follow --auto-failover", task + " --auto-failover", ""},
+			{"", "redis:follow --runtime perf-l", "", "flynn addons:create redis --follow " + instance + " --runtime perf-l"},
+			{"<argument>", "redis:follow --runtime perf-l", "", "flynn-host plugin:update redis"},
+		} {
+			spec := &plugin.CLI{
+				Command: "redis", App: "redis-plugin", ResourceEnv: "FLYNN_REDIS", JobToken: jobToken,
+				Actions: []plugin.CLIAction{{
+					Name: "follow", Append: tc.append,
+					Args: []string{"/bin/flynn-redis-api", "task", "follow", "${resource}", "${app}"},
+				}},
+			}
+			usage := "usage: flynn redis:follow [--runtime <name>] [--auto-failover]\n       flynn redis follow [--runtime <name>] [--auto-failover]\n\nOptions:\n\t--runtime=<name>   database runtime\n\t--auto-failover    fail over\n"
+			parsed, err := docopt.Parse(usage, strings.Fields(tc.line), true, "", false)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.line, err)
+			}
+			cfg, err := pluginJobConfig(client, spec, spec.Action("follow"), parsed)
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), "--runtime") || !strings.Contains(err.Error(), tc.refused) {
+					t.Errorf("job token %v, append %q, %s: error %v, want %q", jobToken, tc.append, tc.line, err, tc.refused)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("job token %v, %s: %v", jobToken, tc.line, err)
+				continue
+			}
+			if got := strings.Join(cfg.Args, " "); got != tc.want {
+				t.Errorf("job token %v, %s: args %q, want %q", jobToken, tc.line, got, tc.want)
+			}
+		}
+	}
+}
+
 // A caller who cannot read the plugin release (no cluster admin login) or a
 // plugin release without a key gets a message naming the operator command.
 func TestOwnedMaintenanceWithoutPluginKeyNamesFlynnHost(t *testing.T) {

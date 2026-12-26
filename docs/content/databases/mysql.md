@@ -87,11 +87,14 @@ temporary tables. Run an app that needs these on the leader.
 ```text
 flynn addons:create mysql --follow <resource>
 flynn mysql:follow <resource>
+flynn mysql:follow <resource> --runtime <name>
 flynn mysql:follow <resource> --auto-failover
 flynn mysql:wait <follower>
 flynn mysql:promote [--force] <follower>
 flynn mysql:unfollow <follower>
 ```
+
+A follower without `--runtime` gets the runtime of its primary.
 
 `mysql:wait` reads the follower itself. A follower still restoring its
 backup is not ready; it is ready when both replica threads run with no error,

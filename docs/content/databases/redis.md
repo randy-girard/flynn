@@ -130,12 +130,16 @@ across the two plugin processes, and a promote or unfollow is refused while
 be run again; they change nothing.
 
 ```text
-flynn redis:follow
+flynn redis:follow <primary>
+flynn redis:follow <primary> --runtime <name>
 flynn redis:wait <follower>
 flynn redis:promote [--force] <follower>
 flynn redis:unfollow <follower>
 flynn addons:create redis --follow <primary> --auto-failover
 ```
+
+A follower without `--runtime` gets the runtime of its primary. One with a smaller
+runtime still gets the memory and the disk of its primary.
 
 `redis:wait` prints live copy progress (full resync, then streaming catch-up).
 The dashboard Followers tab has **Add follower**, the same progress, and

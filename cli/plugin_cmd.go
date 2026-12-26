@@ -757,13 +757,19 @@ func actionUsesResourceEnv(action *plugin.CLIAction) bool {
 	return false
 }
 
-// pluginJobArgsEnv interpolates an action's argv and env for one job.
-func pluginJobArgsEnv(spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args, in plugin.Interp) ([]string, map[string]string, error) {
-	jobArgs, err := plugin.InterpolateAll(action.Args, in)
-	if err != nil {
-		return nil, nil, err
+// appendPluginOptions adds what the user gave to the arguments of a job: the
+// action's append, --auto-failover and --force.
+//
+// A follow action takes --runtime with "append": "--runtime" (NEW-192). An older
+// plugin has it in its usage and gives the follower the size of its leader, so
+// that the option is refused here.
+func appendPluginOptions(jobArgs []string, spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args, resource string) ([]string, error) {
+	const runtimeOption = "--runtime"
+	if name := cliutil.String(args, runtimeOption); name != "" && action.Name == "follow" && action.Append != runtimeOption {
+		typ := strings.TrimSuffix(spec.App, "-plugin")
+		return nil, fmt.Errorf("%s ignores --runtime in the installed version of the %s plugin: the follower would get the size of %s. Use flynn addons:create %s --follow %s --runtime %s, or ask an operator to run flynn-host plugin:update %s",
+			pluginActionName(spec, action), typ, resource, typ, resource, name, typ)
 	}
-	jobArgs = compactPluginArgs(jobArgs)
 	if action.Append != "" {
 		jobArgs = append(jobArgs, cliutil.List(args, action.Append)...)
 	}
@@ -774,6 +780,19 @@ func pluginJobArgsEnv(spec *plugin.CLI, action *plugin.CLIAction, args *docopt.A
 	// cannot be read. The plugin task warns and decides.
 	if args != nil && args.Bool["--force"] {
 		jobArgs = append(jobArgs, "--force")
+	}
+	return jobArgs, nil
+}
+
+// pluginJobArgsEnv interpolates an action's argv and env for one job.
+func pluginJobArgsEnv(spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args, in plugin.Interp) ([]string, map[string]string, error) {
+	jobArgs, err := plugin.InterpolateAll(action.Args, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	jobArgs, err = appendPluginOptions(compactPluginArgs(jobArgs), spec, action, args, in.Resource)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	env := make(map[string]string, len(action.Env)+6)
@@ -897,17 +916,9 @@ func legacyPluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plu
 	if err != nil {
 		return nil, err
 	}
-	jobArgs = compactPluginArgs(jobArgs)
-	if action.Append != "" {
-		jobArgs = append(jobArgs, cliutil.List(args, action.Append)...)
-	}
-	if args != nil && args.Bool["--auto-failover"] {
-		jobArgs = append(jobArgs, "--auto-failover")
-	}
-	// pg:promote / mysql:promote --force: promote although the primary
-	// cannot be read. The plugin task warns and decides.
-	if args != nil && args.Bool["--force"] {
-		jobArgs = append(jobArgs, "--force")
+	jobArgs, err = appendPluginOptions(compactPluginArgs(jobArgs), spec, action, args, in.Resource)
+	if err != nil {
+		return nil, err
 	}
 
 	env := make(map[string]string, len(action.Env)+6)

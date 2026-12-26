@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/flynn/go-docopt"
@@ -126,6 +127,38 @@ func TestCreateUsageMysqlFollowReachesProviderWithoutRuntime(t *testing.T) {
 		}
 		if err := json.Unmarshal(raw, &body); err != nil || body["runtime"] != spec.Runtimes.Default {
 			t.Fatalf("%s: explicit runtime dropped: %s", typ, raw)
+		}
+	}
+}
+
+// NEW-192: the runtime of "addons:create redis --follow <instance> --runtime
+// <name>", which is how a tenant gets a larger instance, reaches the provider.
+func TestCreateUsageFollowRuntimeReachesProvider(t *testing.T) {
+	for typ, engine := range map[string]string{"redis": dbruntime.EngineRedis, "postgres": dbruntime.EnginePostgres, "mysql": dbruntime.EngineMySQL} {
+		spec := OfficialAddon(typ)
+		cat := dbruntime.Catalog{}
+		if err := cat.EnsureEngine(engine); err != nil {
+			t.Fatal(err)
+		}
+		config := func(argv ...string) (map[string]any, error) {
+			args, err := docopt.Parse(spec.CreateUsage(), append([]string{"addons:create", typ}, argv...), true, "", false)
+			if err != nil {
+				t.Fatalf("%s: %v", typ, err)
+			}
+			raw, err := spec.ProvisionConfig(CreateInput{Follow: args.String["--follow"], Runtime: args.String["--runtime"]}, cat)
+			if err != nil {
+				return nil, err
+			}
+			var body map[string]any
+			return body, json.Unmarshal(raw, &body)
+		}
+		leader := typ + "-gorge-85967"
+		body, err := config("--follow", leader, "--runtime", "large")
+		if err != nil || body["follow"] != leader || body["runtime"] != "large" {
+			t.Errorf("%s: provider config %v, %v", typ, body, err)
+		}
+		if body, err = config("--follow", leader, "--runtime", "larg"); err == nil || !strings.Contains(err.Error(), `"larg"`) {
+			t.Errorf("%s: an unknown runtime: %v, %v", typ, body, err)
 		}
 	}
 }
