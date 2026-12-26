@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/controller/pluginjobtoken"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
@@ -341,6 +343,73 @@ func (c *controllerAPI) pluginAPIProxy(ctx context.Context, w http.ResponseWrite
 	if req.URL.RawQuery != "" {
 		uri += "?" + req.URL.RawQuery
 	}
+	// NEW-89: the grant on this app also carries the permissions the job's
+	// starter held on it, so a plugin API applies that user's own rights
+	// (caller.Can). They name this app only.
+	perms := append([]string{authz.PermPluginJob}, claims.Starter.Permissions...)
+	c.forwardToPlugin(w, req, pluginApp, leader, uri, plugincaller.Caller{
+		AppGrants: []plugincaller.AppGrant{{AppID: app.ID, Permissions: perms}},
+		PluginJob: &plugincaller.PluginJob{
+			AppID:          app.ID,
+			AppName:        app.Name,
+			OwnerAccount:   app.OwnerAccount,
+			JobID:          claims.JobID,
+			Plugin:         pluginApp.ID,
+			UserID:         claims.Starter.UserID,
+			StartedByAdmin: claims.Starter.Admin,
+		},
+	})
+}
+
+// maxPluginCommand bounds the body of an account command.
+const maxPluginCommand = 64 << 10
+
+// RunPluginAccountCommand is POST /plugin-api/:plugin/cli: a plugin that sets
+// cli.account_api runs one of its account commands for the caller (NEW-92).
+// The route requirement refuses every token that is not a user's own login or
+// a cluster admin's. The plugin gets the caller's identity from their token as
+// expandToken left it, no key, and nothing else that the client sent.
+func (c *controllerAPI) RunPluginAccountCommand(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	caller := plugincaller.FromToken(authz.TokenFromContext(ctx))
+	if caller == nil {
+		httphelper.Forbidden(w, "a user login is required")
+		return
+	}
+	if !caller.Admin {
+		// The token of a user who was deleted is good until it expires, and
+		// what they had in the plugin still has their name on it.
+		if _, err := c.tenancy.GetUser(caller.UserID); err == data.ErrNotFound {
+			httphelper.Forbidden(w, "the user of this login does not exist")
+			return
+		} else if err != nil {
+			respondWithError(w, err)
+			return
+		}
+	}
+	params, _ := ctxhelper.ParamsFromContext(ctx)
+	pluginApp, err := c.lookupApp(params.ByName("plugins_id"))
+	if err == nil && pluginApp.Meta[metaPlugin] == "true" {
+		if cli := plugin.CLIFromApp(pluginApp); cli != nil && cli.AccountAPI {
+			body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxPluginCommand))
+			if err != nil {
+				httphelper.ValidationError(w, "args", err.Error())
+				return
+			}
+			req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			c.forwardToPlugin(w, req, pluginApp, false, "/cli", *caller)
+			return
+		}
+	}
+	if err != nil && err != data.ErrNotFound {
+		respondWithError(w, err)
+		return
+	}
+	httphelper.ObjectNotFoundError(w, "no installed plugin of this name runs account commands")
+}
+
+// forwardToPlugin sends req to uri of the plugin's API as caller. The plugin
+// gets the signed identity instead of the client's credential.
+func (c *controllerAPI) forwardToPlugin(w http.ResponseWriter, req *http.Request, pluginApp *ct.App, leader bool, uri string, caller plugincaller.Caller) {
 	out, err := http.NewRequest(req.Method, c.pluginAPIBase(pluginApp, leader)+uri, req.Body)
 	if err != nil {
 		respondWithError(w, err)
@@ -353,24 +422,7 @@ func (c *controllerAPI) pluginAPIProxy(ctx context.Context, w http.ResponseWrite
 			out.Header.Set(h, v)
 		}
 	}
-	key := c.pluginCallerKey()
-	// NEW-89: the grant on this app also carries the permissions the job's
-	// starter held on it, so a plugin API applies that user's own rights
-	// (caller.Can). They name this app only.
-	perms := append([]string{authz.PermPluginJob}, claims.Starter.Permissions...)
-	caller := plugincaller.Caller{
-		AppGrants: []plugincaller.AppGrant{{AppID: app.ID, Permissions: perms}},
-		PluginJob: &plugincaller.PluginJob{
-			AppID:          app.ID,
-			AppName:        app.Name,
-			OwnerAccount:   app.OwnerAccount,
-			JobID:          claims.JobID,
-			Plugin:         pluginApp.ID,
-			UserID:         claims.Starter.UserID,
-			StartedByAdmin: claims.Starter.Admin,
-		},
-	}
-	v, err := plugincaller.Sign(key, caller, out.Method, uri, time.Now())
+	v, err := plugincaller.Sign(c.pluginCallerKey(), caller, out.Method, uri, time.Now())
 	if err != nil {
 		respondWithError(w, err)
 		return

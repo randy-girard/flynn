@@ -458,6 +458,9 @@ Those commands appear only after `flynn-host plugin:install` stamps
   without `resource_env` (scheduler, autoscale, github, `pipeline:promote`),
   keep the operator path: the CLI reads the plugin release and copies its key
   (and its env for `release_env`), which a tenant cannot do
+- `account_api` (on `cli`) — the plugin's API runs the `account` actions itself,
+  for the user who calls (see [Account commands](#account-commands)). Without it
+  they run as a job on the plugin's own app and need a cluster admin
 - `image_version` (top level, an integer) — the version of what this plugin's
   image offers to the actions that run in a resource's image. The installer
   stamps it on the image artifact as `flynn.plugin.image_version`. Bump it
@@ -825,9 +828,42 @@ name), and checks the permission the route needs with the caller's grant
 perm)`). Set `job_token` only once the plugin's API
 does this: a CLI sends job tokens to any plugin that declares it.
 
-Account-wide actions (`scope: account`, such as `pipeline:list`) have no user
-app to run on, so they keep running on the plugin's own app with its key and
-need a cluster admin; a tenant is told to use the plugin's dashboard page.
+### Account commands
+
+An account action (`scope: account`, such as `pipeline:create`) has no user app
+to run a job on. For a plugin whose manifest sets `cli.account_api: true` the CLI
+starts no job. It sends the command's arguments to `POST /plugin-api/<plugin>/cli`
+on the controller (`ct.PluginCommand`: `{"args": ["create", "shop"]}`) and prints
+what the plugin answers (`ct.PluginCommandResult`: `output`, and `error` when the
+command failed). The controller:
+
+- takes a user's login token or personal access token, or a cluster admin's
+  credential. It refuses every other token: that of a plugin job, a build or a
+  service, one with app grants and no user, and one of a user who was deleted;
+- answers 404 for an app that is not an installed plugin with `account_api`;
+- forwards the arguments, at most 64 KiB, to `POST /cli` of the plugin's API with
+  a signed `X-Flynn-Caller` and nothing else of the request. The caller is
+  `plugincaller.FromToken`: `user_id`, `account` and the app grants of that user,
+  or `admin`. No other path of the plugin's API can be reached this way.
+
+The plugin has to check the caller itself:
+
+```go
+c, err := plugincaller.FromRequest(r, controllerKey)
+if err != nil {
+	// 401. The key alone or an access token does not open /cli.
+}
+if c.PluginJob != nil || (!c.Admin && c.UserID == "") {
+	// 403: not a user.
+}
+// Run the command with c.Account, c.Can(appID, perm) and c.Admin.
+```
+
+Set `account_api` only once the plugin's API does this. The pipeline plugin does.
+For a plugin without it (blueprint, enterprise) account actions keep running as a
+job on the plugin's own app with its key. They need a cluster admin; a tenant is
+told to use the plugin's dashboard page. A `flynn` CLI from before `account_api`
+does the same for every plugin.
 
 ## Shared datastore helpers
 

@@ -350,6 +350,9 @@ func executePluginCLI(client controller.Client, spec *plugin.CLI, args *docopt.A
 	if strings.TrimSpace(action.Flynn) != "" {
 		return runPluginFlynnCommand(client, spec, action, extra)
 	}
+	if spec.RunsInAPI(action) {
+		return runPluginAccountCommand(client, spec, extra)
+	}
 
 	config, err := pluginJobConfig(client, spec, action, args)
 	if err != nil {
@@ -366,6 +369,26 @@ func executePluginCLI(client controller.Client, spec *plugin.CLI, args *docopt.A
 	}
 	defer cleanup()
 	return explainImageTooOld(spec, action, config.App, runJob(client, *config))
+}
+
+// runPluginAccountCommand has the plugin's API run an account command as the
+// caller (NEW-92). No app is involved, so there is none to run a job on.
+func runPluginAccountCommand(client controller.Client, spec *plugin.CLI, argv []string) error {
+	c, ok := client.(interface {
+		RunPluginCommand(plugin string, cmd *ct.PluginCommand) (*ct.PluginCommandResult, error)
+	})
+	if !ok {
+		return fmt.Errorf("%s: this controller client cannot run account commands", spec.Command)
+	}
+	res, err := c.RunPluginCommand(spec.App, &ct.PluginCommand{Args: argv})
+	if err != nil {
+		return err
+	}
+	fmt.Print(res.Output)
+	if res.Error != "" {
+		return errors.New(res.Error)
+	}
+	return nil
 }
 
 // checkPluginActionScope enforces global -a / -r against the action's scope.

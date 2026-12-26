@@ -62,6 +62,8 @@ func auditHTTPAction(method, path string) (action, appRef string, ok bool) {
 			action = "volume.decommission"
 		}
 		return action, ref, action != ""
+	case "plugin-api":
+		return "plugin.command", "", method == http.MethodPost
 	case "releases":
 		return "release.create", "", n == 1 && method == http.MethodPost
 	case "providers":

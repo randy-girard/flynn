@@ -580,6 +580,8 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 		// The same proxy aimed at the plugin API's discoverd leader (NEW-88).
 		rt.handle(m, "/apps/:apps_id/plugin-api-leader/*path", authz.PluginJob(), httphelper.WrapHandler(api.appLookup(api.PluginAPILeaderProxy)))
 	}
+	// An account command of a plugin, for the user who calls (NEW-92).
+	rt.POST("/plugin-api/:plugins_id/cli", authz.UserSession(), httphelper.WrapHandler(api.RunPluginAccountCommand))
 	// The cluster key, or a gitreceive:build token for that app. A
 	// cluster:admin JWT may not create compiles.
 	rt.POST("/apps/:apps_id/builds", authz.GitreceiveBuild(), httphelper.WrapHandler(api.appLookup(api.CreateBuild)))

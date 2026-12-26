@@ -1192,6 +1192,13 @@ func (c *Client) RunJobDetached(appID string, req *ct.NewJob) (*ct.Job, error) {
 	return job, c.Post(fmt.Sprintf(path, appID), req, job)
 }
 
+// RunPluginCommand has a plugin run one of its account commands for the
+// caller (NEW-92).
+func (c *Client) RunPluginCommand(plugin string, cmd *ct.PluginCommand) (*ct.PluginCommandResult, error) {
+	res := &ct.PluginCommandResult{}
+	return res, c.Post("/plugin-api/"+url.PathEscape(plugin)+"/cli", cmd, res)
+}
+
 // CreateBuild enqueues a compile. The scheduler places it. A full cap is a 429.
 func (c *Client) CreateBuild(appID string, req *ct.BuildRequest) (*ct.Job, error) {
 	job := &ct.Job{}

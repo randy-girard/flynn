@@ -113,3 +113,23 @@ func TestCLIActionByName(t *testing.T) {
 		t.Fatal("nil")
 	}
 }
+
+// NEW-92: only the account actions, and only of a plugin that asks for it.
+func TestRunsInAPI(t *testing.T) {
+	account := &CLIAction{Name: "create", Scope: CLIScopeAccount}
+	for _, tc := range []struct {
+		api    bool
+		action *CLIAction
+		want   bool
+	}{
+		{true, account, true},
+		{false, account, false},
+		{true, &CLIAction{Name: "promote"}, false},
+		{true, &CLIAction{Name: "license", Scope: CLIScopeCluster}, false},
+		{true, nil, false},
+	} {
+		if got := (&CLI{AccountAPI: tc.api}).RunsInAPI(tc.action); got != tc.want {
+			t.Errorf("api %v, %+v: %v", tc.api, tc.action, got)
+		}
+	}
+}

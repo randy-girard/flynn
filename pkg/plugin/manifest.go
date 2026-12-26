@@ -192,6 +192,13 @@ type CLI struct {
 	// needs an operator login.
 	JobToken bool `json:"job_token,omitempty"`
 
+	// AccountAPI says the plugin's API runs the account actions itself, for
+	// the user the controller names in the signed caller identity: the CLI
+	// sends the argv to POST /plugin-api/<plugin>/cli and starts no job
+	// (NEW-92). Without it they run as a job on the plugin's app, which needs
+	// a cluster admin login.
+	AccountAPI bool `json:"account_api,omitempty"`
+
 	Actions []CLIAction `json:"actions,omitempty"`
 }
 

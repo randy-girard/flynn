@@ -993,6 +993,19 @@ const PluginJobURLEnv = "FLYNN_PLUGIN_URL"
 // serves on its leader (kafka, clickhouse and mongodb maintenance and scale).
 const PluginJobLeaderURLEnv = "FLYNN_PLUGIN_LEADER_URL"
 
+// PluginCommand is an account command of a plugin that the plugin's API runs
+// for the caller (POST /plugin-api/:plugin/cli, NEW-92): `flynn
+// pipeline:create shop` sends create and shop.
+type PluginCommand struct {
+	Args []string `json:"args"`
+}
+
+// PluginCommandResult is what the command printed, and why it failed.
+type PluginCommandResult struct {
+	Output string `json:"output"`
+	Error  string `json:"error,omitempty"`
+}
+
 // NewJobProcessType is the process type stored on a one-off job. An explicit
 // Type wins; otherwise attached/TTY jobs are "console" and detached jobs are
 // "runner".

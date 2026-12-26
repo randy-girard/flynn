@@ -476,6 +476,7 @@ POST /github/webhook: public
 POST /handles: allow=cluster-key,cluster-admin-jwt
 POST /oauth/authorize: public
 POST /oauth/token: public
+POST /plugin-api/x-plugins-id/cli: allow=cluster-key,cluster-admin-jwt,user,user-app-admin
 POST /providers/x-providers-id/resources: allow=cluster-key,cluster-admin-jwt,user,user-app-admin,grant-app-admin,grant-app-write,grant-controller-write,receive,build
 POST /providers: allow=cluster-key,cluster-admin-jwt
 POST /releases: allow=cluster-key,cluster-admin-jwt,user-app-admin,grant-app-admin,grant-app-write,grant-controller-write,receive,build,grant-app-env-write

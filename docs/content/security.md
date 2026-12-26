@@ -281,10 +281,23 @@ the plugin's `CONTROLLER_KEY`, and the job runs on a user's app. A plugin that
 does not set `job_token` keeps the operator path for its API tasks (the CLI
 reads the plugin release and copies its key and, with `release_env`, its whole
 env into a job on the user's app), which a tenant's credential cannot do; the
-CLI then says so. Account-wide plugin commands (`pipeline:list`,
-`pipeline:create`) have no user app to run on: they run on the plugin's own
-app and stay cluster-admin commands; a tenant uses the plugin's dashboard
-page.
+CLI then says so.
+
+Account-wide plugin commands (`pipeline:create`) have no user app to run on. For
+a plugin that sets `cli.account_api` the CLI starts no job: it calls `POST
+/plugin-api/<plugin>/cli` on the controller with the user's own credential. That
+is a user-session route: it takes a user's login token or personal access token,
+or a cluster admin's credential, and refuses the token of a plugin job, a build, an
+event stream or a service, a token with app grants and no user, and a token whose
+user was deleted. The
+controller forwards the arguments to that one path of the plugin, with a signed
+caller identity that holds what the token may do and no more, and without the
+token or a controller key. An app that is not an installed plugin is never
+called; only a cluster admin can mark an app as one. The plugin decides what the
+caller may see and change. The controller's audit log has these calls as
+`plugin.command`, with the plugin's name and without the arguments. For a plugin
+without `account_api` these commands run on the plugin's own app and stay
+cluster-admin commands; a tenant uses the plugin's dashboard page.
 
 ## Browser login (OAuth authorize)
 
@@ -1145,7 +1158,7 @@ The controller records privileged actions in its `core_audit` table: who
 (`cluster-key`, `user:<id>`, or the token's user), what (for example
 `app.create`, `app.delete`, `release.create`, `app.release.set`,
 `deployment.create`, `formation.set`, `scale.request`, `job.run`,
-`job.kill`, `route.create`, `resource.create`, `token.create`,
+`job.kill`, `plugin.command`, `route.create`, `resource.create`, `token.create`,
 `cluster.runtime_settings.set`, `policy.set`, `collaborator.add`,
 `tenancy.update`, `tenancy.force_self_hosted`, `tenancy.force_hosted`), the
 app it touched, and when. Only successful requests are recorded, from

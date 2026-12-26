@@ -97,6 +97,11 @@ func (c *CLI) HasClusterActions() bool {
 	return false
 }
 
+// RunsInAPI reports whether the plugin's API runs a itself (AccountAPI).
+func (c *CLI) RunsInAPI(a *CLIAction) bool {
+	return c != nil && a != nil && c.AccountAPI && a.EffectiveScope() == CLIScopeAccount
+}
+
 // ActionByName finds the action whose Name matches, or whose tokens match.
 func (c *CLI) ActionByName(name string) *CLIAction {
 	name = strings.TrimSpace(name)
