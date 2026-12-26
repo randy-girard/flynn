@@ -367,7 +367,7 @@ func (a Adoption) forward(c AppController, s *Switch, replica *ct.Release, next 
 // was done, kept is true, and the caller does what it does after a success.
 // Settle can run again after an error, in any job.
 func (a Adoption) Settle(c AppController, s *Switch) (kept bool, err error) {
-	if s.Next != "" && a.Served != nil {
+	if s.Next != "" && a.Served != nil && !deleted(c, s.New.App) {
 		served, err := a.Served(s)
 		if err != nil {
 			return false, fmt.Errorf("find out whether clients used %s: %w", s.Next, err)
@@ -380,9 +380,18 @@ func (a Adoption) Settle(c AppController, s *Switch) (kept bool, err error) {
 }
 
 // undo puts both apps back. It tries every step, because the original can
-// serve also when, for example, a rename fails.
+// serve also when, for example, a rename fails. When the new app was deleted,
+// the original is the only copy left, and there is nothing else to put back.
 func (a Adoption) undo(c AppController, s *Switch) error {
 	var errs []error
+	onNew := func(step func() error) error {
+		return again(func() error {
+			if deleted(c, s.New.App) {
+				return nil
+			}
+			return step()
+		})
+	}
 	note := func(what string, err error) {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", what, err))
@@ -394,7 +403,7 @@ func (a Adoption) undo(c AppController, s *Switch) error {
 	if s.Next != "" {
 		// Both may register under the same service name, so the new instance has
 		// to be gone before the original starts.
-		if err := again(func() error { return a.stop(c, s.New.App, s.Next) }); err != nil {
+		if err := onNew(func() error { return a.stop(c, s.New.App, s.Next) }); err != nil {
 			err = fmt.Errorf("stop the new instance: %w", err)
 			if a.Resumable {
 				return err
@@ -405,7 +414,7 @@ func (a Adoption) undo(c AppController, s *Switch) error {
 		}
 	}
 	if s.Retired != "" && !s.newUntouched {
-		note("rename the new instance back", again(func() error {
+		note("rename the new instance back", onNew(func() error {
 			app, err := c.GetApp(s.New.App)
 			if err != nil || app.Name != s.Original {
 				return err
@@ -416,15 +425,35 @@ func (a Adoption) undo(c AppController, s *Switch) error {
 			return rename(c, s.Old.App, s.Original, func(meta map[string]string) { delete(meta, MetaRetiredAt) })
 		}))
 	}
+	// The next steps start the current releases. A job that is still on the
+	// release from before would run next to them, under the same name.
+	startOld, startNew := !s.oldUntouched && s.Old.Release != "", !s.newUntouched
+	for _, side := range []struct {
+		SwitchSide
+		what  string
+		start *bool
+		try   func(func() error) error
+	}{{s.Old, "the original", &startOld, again}, {s.New, "the new instance", &startNew, onNew}} {
+		if !*side.start {
+			continue
+		}
+		if err := a.holding(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if err := side.try(func() error { return a.leave(c, side.SwitchSide) }); err != nil {
+			note("stop "+side.what+" on its old release", err)
+			*side.start = false
+		}
+	}
 	if err := a.holding(); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	if !s.oldUntouched && s.Old.Release != "" {
+	if startOld {
 		note("set the release of the original", again(func() error { return c.SetAppRelease(s.Old.App, s.Old.Release) }))
 		note("start the original", again(func() error { return c.ScaleAppRelease(s.Old.App, s.Old.Release, a.scaleOf(s.Old)) }))
 	}
-	if !s.newUntouched {
-		note("start the new instance as before", again(func() error {
+	if startNew {
+		note("start the new instance as before", onNew(func() error {
 			back := s.New.Release
 			if a.Back != nil {
 				var err error
@@ -442,6 +471,26 @@ func (a Adoption) undo(c AppController, s *Switch) error {
 		note("remove the record of the switch", a.Done(c, firstOf(s.Old.App, s.New.App)))
 	}
 	return errors.Join(errs...)
+}
+
+// leave stops the job on side.Running when the undo starts another release.
+func (a Adoption) leave(c AppController, side SwitchSide) error {
+	if side.Running == "" || side.Running == side.Release {
+		return nil
+	}
+	err := a.stop(c, side.App, side.Running)
+	if err != nil && !a.Resumable && wantsNone(c, side.App, side.Running) {
+		// Only the host still has to end the job. Nobody comes back to this
+		// switch, and an app that stays stopped is worse.
+		return nil
+	}
+	return err
+}
+
+// deleted tells whether app is gone, and with it its jobs.
+func deleted(c AppController, app string) bool {
+	_, err := c.GetApp(app)
+	return errors.Is(err, ct.ErrNotFound)
 }
 
 func firstOf(a, b string) string {
@@ -465,38 +514,58 @@ func again(step func() error) (err error) {
 }
 
 // stop scales release down and makes sure that the app has no job left, on any
-// release. The formation and the jobs count, not the answer of the scale-down:
+// release. The formations and the jobs count, not the answer of the scale-down:
 // it fails for example when the event stream breaks, after the controller did
 // its part.
 func (a Adoption) stop(c AppController, app, release string) error {
-	err := a.scaleDown(c, app, release)
+	// down has the last error of each release that the scheduler may still run.
+	down := map[string]error{}
+	if err := a.scaleDown(c, app, release); err != nil {
+		down[release] = err
+	}
+	seen := map[string]bool{release: true}
 	for deadline := time.Now().Add(goneTimeout); ; time.Sleep(stepPause) {
-		jobs, listed, listErr := occupyingJobs(c, app)
+		jobs, listed, left := occupyingJobs(c, app)
 		if !listed {
-			return err
+			return down[release]
 		}
-		if listErr == nil && len(jobs) == 0 {
-			if err == nil {
-				return nil
+		for _, j := range jobs {
+			if j.ReleaseID != "" && !seen[j.ReleaseID] {
+				seen[j.ReleaseID], down[j.ReleaseID] = true, a.scaleDown(c, app, j.ReleaseID)
 			}
-			// The scheduler starts another job when the formation wants one.
-			if f, ferr := c.GetFormation(app, release); ferr == nil && f != nil && processes(f) == 0 {
-				return nil
-			}
-			err = a.scaleDown(c, app, release)
 		}
-		left := listErr
-		if len(jobs) > 0 {
+		for id, err := range down {
+			if err == nil || wantsNone(c, app, id) {
+				delete(down, id)
+			}
+		}
+		if left == nil && len(jobs) > 0 {
 			left = fmt.Errorf("job %s of release %s is %s", jobs[0].ID, jobs[0].ReleaseID, jobs[0].State)
-			if other := jobs[0].ReleaseID; listErr == nil && other != "" && other != release {
-				release = other
-				err = a.scaleDown(c, app, release)
-			}
+		}
+		if left == nil && len(down) == 0 {
+			return nil
 		}
 		if time.Now().After(deadline) {
-			return errors.Join(err, left)
+			errs := make([]error, 0, len(down)+1)
+			for _, err := range down {
+				errs = append(errs, err)
+			}
+			return errors.Join(append(errs, left)...)
+		}
+		for id := range down {
+			down[id] = a.scaleDown(c, app, id)
 		}
 	}
+}
+
+// wantsNone tells whether the scheduler has no reason to start a job of
+// release. A release without a formation never had one.
+func wantsNone(c AppController, app, release string) bool {
+	f, err := c.GetFormation(app, release)
+	if err != nil {
+		return errors.Is(err, ct.ErrNotFound)
+	}
+	return f != nil && processes(f) == 0
 }
 
 func processes(f *ct.Formation) (n int) {
@@ -594,13 +663,18 @@ func (a Adoption) save(c AppController, s *Switch) error {
 }
 
 // Done removes the record of a Resumable switch from app: the retired app, the
-// stopped primary of Promote, or its replica when there was no primary.
+// stopped primary of Promote, or its replica when there was no primary. When
+// the app was deleted, its record is gone too.
 func (a Adoption) Done(c AppController, app string) error {
 	return again(func() error {
-		return updateApp(c, app, func(app *ct.App) error {
+		err := updateApp(c, app, func(app *ct.App) error {
 			delete(app.Meta, MetaSwitch)
 			return nil
 		})
+		if errors.Is(err, ct.ErrNotFound) {
+			return nil
+		}
+		return err
 	})
 }
 
