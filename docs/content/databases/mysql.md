@@ -81,6 +81,8 @@ not the leader's. Deleting the follower drops that login from the leader.
 A follower created before per-follower logins has the leader's login until you
 run `flynn mysql:maintenance <follower>`: it gives the follower a login of its
 own and deploys the apps attached to it. Apps on the leader do not change.
+A follower's login can only read: it cannot call stored routines or create
+temporary tables. Run an app that needs these on the leader.
 
 ```text
 flynn addons:create mysql --follow <resource>
