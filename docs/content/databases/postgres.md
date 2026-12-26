@@ -148,7 +148,10 @@ the promote says what is left; run it again to finish. That also ends a promote
 whose plugin process died. The old primary stays stopped with its data;
 destroying its resource, or the promoted instance, deletes it. The promoted
 instance stays until both resources that need it are destroyed: its own, and the
-one of the old primary. With it go the primaries that were retired when it was
+one of the old primary. Until then both have the promoted instance's name.
+The add-on commands refuse that name and print both IDs, with the variables of
+each; pass the ID. Destroying one of the two leaves the app's env as it is.
+With the instance go the primaries that were retired when it was
 promoted, and the old instances that upgrades put aside. Running the promote
 again afterwards changes nothing.
 

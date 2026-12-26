@@ -1323,7 +1323,12 @@ func resolvePluginInstance(spec *plugin.CLI, env map[string]string, resources []
 		}
 	}
 	if len(matched) > 1 {
-		return "", nil, pluginMultipleInstances(spec, pluginInstanceNames(spec, nil, matched))
+		all := pluginInstanceNames(spec, nil, matched)
+		if len(all) != 1 {
+			return "", nil, pluginMultipleInstances(spec, all)
+		}
+		// After a promote two add-ons are on the promoted instance (NEW-65).
+		return all[0], matched[0], nil
 	}
 	if len(names) == 1 {
 		return names[0], lookupPluginResource(matched, names[0], ""), nil

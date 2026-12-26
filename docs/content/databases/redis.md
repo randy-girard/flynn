@@ -192,7 +192,10 @@ failed switch restores both apps. A primary cannot be deleted while it still has
 followers. After a failover the fenced old primary is the follower, so
 `flynn addons:destroy` takes it first and then the promoted primary. After a
 promote or failover the promoted instance stays until both resources that need it
-are destroyed: its own, and the one of the old primary. With it go the primaries
+are destroyed: its own, and the one of the old primary. Until then both have the promoted instance's name.
+The add-on commands refuse that name and print both IDs, with the variables of
+each; pass the ID. Destroying one of the two leaves the app's env as it is.
+With the instance go the primaries
 that were retired when it was promoted, and the old instances that upgrades put
 aside. Those last ones also go a week after the upgrade.
 A failover that stops half way, because a step failed or the plugin process

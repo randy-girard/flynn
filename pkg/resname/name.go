@@ -10,6 +10,7 @@ package resname
 
 import (
 	"crypto/rand"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -865,35 +866,49 @@ func splitAppName(resourceApp string) (prefix, word, suffix string, ok bool) {
 // stays when a remaining resource provides the value the app has, and is set
 // to a remaining resource's value when one provides the key with another
 // value (a primary's ROLE after its follower goes). Otherwise it is unset.
+//
+// A promote moves the old primary's resource to the promoted instance, which
+// has a resource of its own. While a remaining resource names the same
+// instance, that instance still serves the app, so nothing else is unset
+// (NEW-65).
 func UnsetAttachmentKeeping(release, resource map[string]string, remaining []map[string]string) map[string]*string {
 	env := UnsetAttachment(release, resource)
+	shared := slices.ContainsFunc(remaining, func(r map[string]string) bool { return SameInstance(r, resource) })
 	for k, v := range env {
-		if v != nil || strings.HasSuffix(k, "_URL") || !isAttachmentEnvKey(k) {
+		if v != nil {
 			continue
 		}
-		cur := strings.TrimSpace(release[k])
 		replacement := ""
-		kept := false
-		for _, r := range remaining {
-			rv := strings.TrimSpace(r[k])
-			if rv == "" {
-				continue
-			}
-			if rv == cur {
-				kept = true
-				break
-			}
-			if replacement == "" {
-				replacement = rv
+		kept := shared
+		if !strings.HasSuffix(k, "_URL") && isAttachmentEnvKey(k) {
+			cur := strings.TrimSpace(release[k])
+			for _, r := range remaining {
+				rv := strings.TrimSpace(r[k])
+				if rv == "" {
+					continue
+				}
+				if rv == cur {
+					kept, replacement = true, ""
+					break
+				}
+				if replacement == "" {
+					replacement = rv
+				}
 			}
 		}
 		switch {
+		case replacement != "":
+			env[k] = &replacement
 		case kept:
 			delete(env, k)
-		case replacement != "":
-			r := replacement
-			env[k] = &r
 		}
 	}
 	return env
+}
+
+// SameInstance is whether two resources' env name the same instance.
+func SameInstance(a, b map[string]string) bool {
+	name, _ := Identity(a)
+	other, _ := Identity(b)
+	return name != "" && strings.EqualFold(name, other)
 }

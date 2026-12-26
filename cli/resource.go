@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -132,13 +133,10 @@ func lookupProviderResource(client controller.Client, app, provider, ref string)
 	if err != nil {
 		return nil, err
 	}
-	match := func(list []*ct.Resource) []*ct.Resource {
+	ofProvider := func(list []*ct.Resource) []*ct.Resource {
 		var out []*ct.Resource
 		for _, r := range list {
-			if r == nil || r.ProviderID != p.ID {
-				continue
-			}
-			if resourceMatchesRef(r, ref) {
+			if r != nil && r.ProviderID == p.ID {
 				out = append(out, r)
 			}
 		}
@@ -149,24 +147,19 @@ func lookupProviderResource(client controller.Client, app, provider, ref string)
 		if err != nil {
 			return nil, err
 		}
-		if got := match(list); len(got) == 1 {
-			return got[0], nil
-		} else if len(got) > 1 {
-			return nil, fmt.Errorf("multiple resources match %q; use the ID from flynn resource", ref)
+		if res, err := pickResource(client, ofProvider(list), ref); res != nil || err != nil {
+			return res, err
 		}
 	}
 	list, err := client.ResourceList(p.ID)
 	if err != nil {
 		return nil, err
 	}
-	got := match(list)
-	if len(got) == 1 {
-		return got[0], nil
+	res, err := pickResource(client, ofProvider(list), ref)
+	if res == nil && err == nil {
+		err = fmt.Errorf("resource %q not found for %s; see flynn resource", ref, provider)
 	}
-	if len(got) > 1 {
-		return nil, fmt.Errorf("multiple resources match %q; use the ID from flynn resource", ref)
-	}
-	return nil, fmt.Errorf("resource %q not found for %s; see flynn resource", ref, provider)
+	return res, err
 }
 
 func alreadyAttachedError(err error) bool {
@@ -247,73 +240,110 @@ func normalizeResourceArgs(provider, resource string) (string, string, error) {
 }
 
 func lookupResourceByRef(client controller.Client, ref string) (*ct.Resource, error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return nil, fmt.Errorf("resource is required")
-	}
 	list, err := client.ResourceListAll()
 	if err != nil {
 		return nil, err
 	}
-	var got []*ct.Resource
-	for _, r := range list {
-		if resourceMatchesRef(r, ref) {
-			got = append(got, r)
-		}
-	}
-	if len(got) == 1 {
-		return got[0], nil
-	}
-	if len(got) > 1 {
-		return nil, fmt.Errorf("multiple resources match %q; pass the provider and the ID from flynn resource", ref)
-	}
-	return nil, fmt.Errorf("resource %q not found; see flynn resource", ref)
-}
-
-// ambiguousResourceError is more than one of the app's resources answering
-// to one name (a switchover can leave the retired row with the promoted name).
-type ambiguousResourceError struct {
-	ref string
-	ids []string
-}
-
-func (e *ambiguousResourceError) Error() string {
-	return fmt.Sprintf("multiple resources match %q (%s); pass the ID from flynn resource", e.ref, strings.Join(e.ids, ", "))
+	return pickResourceOrErr(client, list, ref)
 }
 
 // lookupAppResourceStrict finds one of the app's resources by NAME or ID.
 func lookupAppResourceStrict(client controller.Client, app, ref string) (*ct.Resource, error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return nil, fmt.Errorf("resource is required")
-	}
 	list, err := client.AppResourceList(app)
 	if err != nil {
 		return nil, err
 	}
+	return pickResourceOrErr(client, list, ref)
+}
+
+func pickResourceOrErr(client controller.Client, list []*ct.Resource, ref string) (*ct.Resource, error) {
+	if strings.TrimSpace(ref) == "" {
+		return nil, fmt.Errorf("resource is required")
+	}
+	res, err := pickResource(client, list, ref)
+	if res == nil && err == nil {
+		err = fmt.Errorf("resource %q not found; see flynn resource", strings.TrimSpace(ref))
+	}
+	return res, err
+}
+
+// pickResource is the resource in list with this ID or NAME, or nil. A NAME is
+// the instance's: a promote moves the old primary's resource to the promoted
+// instance, which has its own, and then both have that name (NEW-65). The
+// error is an ambiguousResourceError then. An ID is never ambiguous.
+func pickResource(client controller.Client, list []*ct.Resource, ref string) (*ct.Resource, error) {
+	ref = strings.TrimSpace(ref)
 	var got []*ct.Resource
 	for _, r := range list {
-		if resourceMatchesRef(r, ref) {
-			got = append(got, r)
+		if !resourceMatchesRef(r, ref) {
+			continue
 		}
-	}
-	switch len(got) {
-	case 1:
-		return got[0], nil
-	case 0:
-		return nil, fmt.Errorf("resource %q not found; see flynn resource", ref)
-	}
-	// An exact ID match is never ambiguous.
-	for _, r := range got {
 		if strings.EqualFold(r.ID, ref) {
 			return r, nil
 		}
+		got = append(got, r)
 	}
+	switch len(got) {
+	case 0:
+		return nil, nil
+	case 1:
+		return got[0], nil
+	}
+	return nil, newAmbiguousResourceError(client, ref, got)
+}
+
+// ambiguousResourceError is more than one resource answering to one name. It
+// names each ID, with what tells the resources apart.
+type ambiguousResourceError struct {
+	ref   string
+	lines []string
+}
+
+func newAmbiguousResourceError(client controller.Client, ref string, got []*ct.Resource) *ambiguousResourceError {
 	e := &ambiguousResourceError{ref: ref}
 	for _, r := range got {
-		e.ids = append(e.ids, r.ID)
+		app := "no app"
+		if owner := resourceOwnerApp(r); owner != "" {
+			if a, err := client.GetApp(owner); err == nil && a != nil && a.Name != "" {
+				owner = a.Name
+			}
+			app = "app " + owner
+		}
+		line := fmt.Sprintf("%s  on %s", r.ID, app)
+		if keys := resourceURLKeys(r); len(keys) > 0 {
+			line += ", " + strings.Join(keys, " ")
+		}
+		if r.CreatedAt != nil {
+			line += ", created " + r.CreatedAt.UTC().Format("2006-01-02 15:04 MST")
+		}
+		e.lines = append(e.lines, line)
 	}
-	return nil, e
+	return e
+}
+
+func (e *ambiguousResourceError) Error() string {
+	return fmt.Sprintf("%d add-ons match %q; pass the ID of the one you mean:\n  %s", len(e.lines), e.ref, strings.Join(e.lines, "\n  "))
+}
+
+// resourceOwnerApp is the app that may destroy res (ct.Resource.OwnedByApp).
+func resourceOwnerApp(res *ct.Resource) string {
+	owner := strings.TrimSpace(res.OwnerApp)
+	if owner == "" && len(res.Apps) > 0 {
+		owner = strings.TrimSpace(res.Apps[len(res.Apps)-1])
+	}
+	return owner
+}
+
+// resourceURLKeys are the variables that res gave its app.
+func resourceURLKeys(res *ct.Resource) []string {
+	var keys []string
+	for k, v := range res.Env {
+		if strings.HasSuffix(k, "_URL") && v != "" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func resourceFollowerNames(leader *ct.Resource, list []*ct.Resource, keys []string) []string {
@@ -359,19 +389,11 @@ func lookupAttachedResource(client controller.Client, app, ref string) (*ct.Reso
 	if err != nil {
 		return nil, err
 	}
-	var matched []*ct.Resource
-	for _, r := range list {
-		if resourceMatchesRef(r, ref) {
-			matched = append(matched, r)
-		}
+	res, err := pickResource(client, list, ref)
+	if res == nil && err == nil {
+		err = fmt.Errorf("resource %q not found on this app; use the NAME or ID from flynn resource, not the provider", ref)
 	}
-	if len(matched) == 1 {
-		return matched[0], nil
-	}
-	if len(matched) > 1 {
-		return nil, fmt.Errorf("multiple resources match %q; use the ID from flynn resource", ref)
-	}
-	return nil, fmt.Errorf("resource %q not found on this app; use the NAME or ID from flynn resource, not the provider", ref)
+	return res, err
 }
 
 func runResourceExpose(args *docopt.Args, client controller.Client) error {

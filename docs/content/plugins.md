@@ -101,7 +101,11 @@ attachment of it from the app), not the env var. `addons:destroy` takes the
 add-on name and is owner-only. It asks the provider first; only after the
 provider accepted does it unset the attachment env, on the owning app and on
 every other attached app. Shared keys that another resource on the same app
-still provides stay. With no app selected it removes a resource no app uses
+still provides stay. A promote leaves two resources with the promoted
+instance's name. Every command then refuses the name and prints both IDs with
+what tells them apart, and takes the ID. While one of the two stays on an app,
+destroying the other unsets nothing that the instance serves (a shared key such
+as the ROLE takes the remaining resource's value). With no app selected it removes a resource no app uses
 (`addons:create --unattached`).
 
 Space form (`flynn addons create postgres`) stays an alias. `resource:*` is

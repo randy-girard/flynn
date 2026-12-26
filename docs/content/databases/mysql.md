@@ -130,7 +130,10 @@ also across the two plugin processes, and a promote or unfollow is refused while
 be run again; they change nothing. The old primary stays stopped with its data;
 destroying its resource, or the promoted instance, deletes it. The promoted
 instance stays until both resources that need it are destroyed: its own, and the
-one of the old primary. With it go the primaries that were retired when it was
+one of the old primary. Until then both have the promoted instance's name.
+The add-on commands refuse that name and print both IDs, with the variables of
+each; pass the ID. Destroying one of the two leaves the app's env as it is.
+With the instance go the primaries that were retired when it was
 promoted, and the old instances that upgrades put aside. Those last ones also go
 a week after the upgrade. `flynn mysql:unfollow <follower>` restarts the follower
 the same way as a standalone copy and leaves the old primary untouched.

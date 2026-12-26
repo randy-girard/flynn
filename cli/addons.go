@@ -106,9 +106,10 @@ Examples:
 usage: flynn addons:destroy [<provider>] [<addon>] [--yes]
 
 Delete an add-on this app owns. <addon> is the NAME from addons:list
-(postgresql-concave-48291, or scheduler). flynn resource remove postgres
-<name> passes the provider and the NAME or ID. An app that is only attached
-uses addons:detach. With no app selected (no -a and no flynn git remote),
+(postgresql-concave-48291, or scheduler). If two add-ons have that name, as
+after a promote, the command prints their IDs; pass the ID. flynn resource
+remove postgres <name> passes the provider and the NAME or ID. An app that is
+only attached uses addons:detach. With no app selected (no -a and no flynn git remote),
 <addon> names a resource that no app uses, such as one made with
 addons:create --unattached.
 
@@ -116,8 +117,9 @@ The provider is asked first and can refuse: a database leader cannot be
 removed while followers are still linked. The app's env is changed only
 after the provider accepted. The attachment env is then removed from this
 app and from every other attached app; shared keys that another attached
-resource still provides (FLYNN_MYSQL_TLS_ENABLED, its ROLE) stay. An isolated
-instance is destroyed in the background.
+resource still provides (FLYNN_MYSQL_TLS_ENABLED, its ROLE) stay, and all of
+them if that resource is on the same instance. An isolated instance is
+destroyed in the background with its last add-on.
 
 Destroying scheduler, after confirmation, stops and deletes that app's
 scheduled jobs.
@@ -515,10 +517,7 @@ func destroyUnattachedAddon(client controller.Client, cat *plugin.Catalog, provi
 		return spec.VerbError(plugin.VerbDestroy)
 	}
 	if len(res.Apps) > 0 {
-		owner := strings.TrimSpace(res.OwnerApp)
-		if owner == "" {
-			owner = res.Apps[len(res.Apps)-1]
-		}
+		owner := resourceOwnerApp(res)
 		if app, err := client.GetApp(owner); err == nil && app != nil && app.Name != "" {
 			owner = app.Name
 		}
@@ -566,7 +565,7 @@ func runAddonsExpose(args *docopt.Args, client controller.Client) error {
 	if !spec.TLSModeAllowed(mode) {
 		return fmt.Errorf("%s addons do not support tls mode %q", spec.Type, mode)
 	}
-	args.String["<resource>"] = resourceDisplayName(res)
+	args.String["<resource>"] = res.ID
 	return runResourceExpose(args, client)
 }
 
@@ -585,7 +584,7 @@ func runAddonsUnexpose(args *docopt.Args, client controller.Client) error {
 		}
 		return fmt.Errorf("%s addons cannot be exposed", args.String["<addon>"])
 	}
-	args.String["<resource>"] = resourceDisplayName(res)
+	args.String["<resource>"] = res.ID
 	return runResourceUnexpose(args, client)
 }
 
@@ -593,7 +592,9 @@ func runAddonsUnexpose(args *docopt.Args, client controller.Client) error {
 // can refuse (a leader with followers, a datastore guard), and the tenant's
 // env must then stay as it was. Only after the delete is accepted is the
 // attachment env removed, from the owning app and from every other attached
-// app, keeping shared keys a remaining resource still provides.
+// app, keeping shared keys a remaining resource still provides. If another
+// resource names the same instance (after a promote), the instance stays with
+// what follows it, and so does the env it serves (NEW-65).
 func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.Resource, spec *plugin.AddonSpec) error {
 	if spec != nil && !spec.Supports(plugin.VerbDestroy) {
 		return spec.VerbError(plugin.VerbDestroy)
@@ -602,7 +603,14 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.R
 	if spec != nil && spec.Destroy != nil {
 		keys = spec.Destroy.FollowerEnv
 	}
-	if names := resourceFollowerNames(res, appResourcesOrNil(client, mustApp()), keys); len(names) > 0 {
+	list := appResourcesOrNil(client, mustApp())
+	var shared *ct.Resource
+	for _, r := range list {
+		if r != nil && r.ID != res.ID && resname.SameInstance(r.Env, res.Env) {
+			shared = r
+		}
+	}
+	if names := resourceFollowerNames(res, list, keys); shared == nil && len(names) > 0 {
 		return fmt.Errorf("cannot remove %s while followers are still linked (%s); unfollow or remove those add-ons first", resourceDisplayName(res), strings.Join(names, ", "))
 	}
 	app, err := client.GetApp(mustApp())
@@ -639,6 +647,10 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.R
 		return ownerErr
 	}
 	log.Printf("Deleted add-on %s.", resourceDisplayName(deleted))
+	if shared != nil {
+		log.Printf("Add-on %s is on the same instance, so the instance and its env stay.", shared.ID)
+		return nil
+	}
 	log.Println("The instance is being removed in the background.")
 	return nil
 }
@@ -652,12 +664,15 @@ func removeAttachmentFromApp(client controller.Client, appRef string, res *ct.Re
 		return err
 	}
 	if release != nil {
+		// Without the list nothing says what the others still provide.
+		list, err := client.AppResourceList(appRef)
+		if err != nil {
+			return err
+		}
 		var remaining []map[string]string
-		if list, err := client.AppResourceList(appRef); err == nil {
-			for _, r := range list {
-				if r != nil && r.ID != res.ID {
-					remaining = append(remaining, r.Env)
-				}
+		for _, r := range list {
+			if r != nil && r.ID != res.ID {
+				remaining = append(remaining, r.Env)
 			}
 		}
 		if env := resname.UnsetAttachmentKeeping(release.Env, res.Env, remaining); len(env) > 0 {
@@ -819,7 +834,7 @@ func attachmentNamesFor(stored map[string]addonAttachment, res *ct.Resource, rel
 	}
 	if res != nil {
 		for name, rec := range stored {
-			if rec.ResourceID == res.ID || rec.Addon == resourceDisplayName(res) {
+			if rec.ResourceID == res.ID || rec.ResourceID == "" && rec.Addon == resourceDisplayName(res) {
 				add(name)
 			}
 		}
@@ -876,7 +891,12 @@ func detachStoredAttachment(client controller.Client, cat *plugin.Catalog, name 
 			remaining++
 		}
 	}
-	res, spec, resErr := lookupAppAddonByName(client, cat, firstNonEmpty(rec.Addon, rec.ResourceID))
+	// The record's name can be an old one, or by now that of two add-ons.
+	res, spec, resErr := lookupAppAddonByName(client, cat, firstNonEmpty(rec.ResourceID, rec.Addon))
+	var ambiguous *ambiguousResourceError
+	if errors.As(resErr, &ambiguous) {
+		return resErr
+	}
 	if remaining == 0 && resErr == nil && res != nil {
 		var others []map[string]string
 		for _, r := range appResourcesOrNil(client, mustApp()) {
@@ -931,6 +951,8 @@ func detachInferredAttachment(client controller.Client, cat *plugin.Catalog, nam
 	if release != nil {
 		envMap = release.Env
 	}
+	var got []*ct.Resource
+	var rec addonAttachment
 	for _, res := range resources {
 		spec := specForResource(client, cat, res)
 		prefix, conventional := "", ""
@@ -942,16 +964,29 @@ func detachInferredAttachment(client controller.Client, cat *plugin.Catalog, nam
 			if !envMatchesResource(res.Env, v) {
 				continue
 			}
-			got, _ := attachmentIdentity(map[string]*string{k: &v}, prefix, conventional)
-			if !strings.EqualFold(got, name) {
+			key, _ := attachmentIdentity(map[string]*string{k: &v}, prefix, conventional)
+			if !strings.EqualFold(key, name) {
 				continue
 			}
-			rec := addonAttachment{Addon: resourceDisplayName(res), ResourceID: res.ID, EnvKey: k}
+			found := addonAttachment{Addon: resourceDisplayName(res), ResourceID: res.ID, EnvKey: k}
 			if spec != nil {
-				rec.Type = spec.Type
+				found.Type = spec.Type
 			}
-			return detachStoredAttachment(client, cat, canonicalAttachmentName(name), rec)
+			if _, own := res.Env[k]; own {
+				// Two add-ons on one instance can have the same URL. The
+				// variable is of the one that has its key.
+				return detachStoredAttachment(client, cat, canonicalAttachmentName(name), found)
+			}
+			got, rec = append(got, res), found
+			break
 		}
+	}
+	switch len(got) {
+	case 0:
+	case 1:
+		return detachStoredAttachment(client, cat, canonicalAttachmentName(name), rec)
+	default:
+		return newAmbiguousResourceError(client, name, got)
 	}
 	return errAttachmentNotFound
 }

@@ -783,3 +783,46 @@ func TestUnsetAttachmentKeepingSharedKeysOfRemainingResources(t *testing.T) {
 		t.Fatalf("with no remaining resource TLS_ENABLED goes: %#v", all)
 	}
 }
+
+// NEW-65: a promote moves the old primary's resource to the promoted instance,
+// which has its own resource. While one of the two is attached, the instance
+// serves the app, so removing the other unsets nothing that points at it.
+func TestUnsetAttachmentKeepingEnvOfASharedInstance(t *testing.T) {
+	const oldURL, newURL = "postgres://a:p@leader.postgresql-basin-15891.discoverd:5432/db", "postgres://b:q@leader.postgresql-basin-15891.discoverd:5432/db"
+	old := map[string]string{
+		"FLYNN_POSTGRES":              "postgresql-basin-15891",
+		"FLYNN_POSTGRES_ROLE":         "primary",
+		"FLYNN_POSTGRES_PLAN":         "small",
+		"FLYNN_POSTGRESQL_BLUE_URL":   oldURL,
+		"DATABASE_URL":                oldURL,
+		"PGHOST":                      "leader.postgresql-basin-15891.discoverd",
+		"FLYNN_POSTGRES_AUTOFAILOVER": "true",
+	}
+	promoted := map[string]string{
+		"FLYNN_POSTGRES":            "POSTGRESQL-basin-15891 ",
+		"FLYNN_POSTGRES_ROLE":       "follower",
+		"FLYNN_POSTGRESQL_FOLX_URL": newURL,
+	}
+	release := map[string]string{"KEEP": "yes", "REPORTS_URL": oldURL}
+	for k, v := range old {
+		release[k] = v
+	}
+	release["FLYNN_POSTGRESQL_FOLX_URL"] = newURL
+
+	got := UnsetAttachmentKeeping(release, old, []map[string]string{nil, promoted})
+	if v := got["FLYNN_POSTGRES_ROLE"]; len(got) != 1 || v == nil || *v != "follower" {
+		t.Fatalf("only the role changes, to the remaining resource's: %v", got)
+	}
+	// The same resource next to one of another instance: its env goes.
+	promoted["FLYNN_POSTGRES"] = "postgresql-reef-11111"
+	got = UnsetAttachmentKeeping(release, old, []map[string]string{promoted})
+	for _, k := range []string{"DATABASE_URL", "FLYNN_POSTGRESQL_BLUE_URL", "REPORTS_URL", "PGHOST", "FLYNN_POSTGRES"} {
+		if v, ok := got[k]; !ok || v != nil {
+			t.Errorf("%s must be unset: %v", k, got)
+		}
+	}
+	// Two resources that name no instance are not the same one.
+	if got := UnsetAttachmentKeeping(map[string]string{"X_URL": "http://x"}, map[string]string{"X_URL": "http://x"}, []map[string]string{{"Y": "1"}}); len(got) != 1 {
+		t.Errorf("no instance: %v", got)
+	}
+}

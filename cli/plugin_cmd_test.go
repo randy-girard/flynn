@@ -1489,3 +1489,23 @@ func TestPeelResourceNameKeepsFollowOperand(t *testing.T) {
 		t.Fatalf("examples must not count as usage: %q", name)
 	}
 }
+
+// NEW-65: after a promote two add-ons name the promoted instance. That is one
+// instance: a plugin command needs no name, and takes that name.
+func TestPluginInstanceOfTwoAddonsWithOneName(t *testing.T) {
+	spec := pgPluginCLI()
+	list := []*ct.Resource{
+		{ID: "res-old", Env: map[string]string{"FLYNN_POSTGRES": "postgresql-basin-15891"}},
+		{ID: "res-new", Env: map[string]string{"FLYNN_POSTGRES": "postgresql-basin-15891"}},
+	}
+	for _, ref := range []string{"", "postgresql-basin-15891", "res-new"} {
+		name, res, err := resolvePluginInstance(spec, nil, list, ref)
+		if err != nil || name != "postgresql-basin-15891" || res == nil {
+			t.Errorf("%q: %s %v %v", ref, name, res, err)
+		}
+	}
+	list[1].Env["FLYNN_POSTGRES"] = "postgresql-reef-11111"
+	if _, _, err := resolvePluginInstance(spec, nil, list, ""); err == nil || !strings.Contains(err.Error(), "postgresql-reef-11111") {
+		t.Errorf("two instances: %v", err)
+	}
+}
