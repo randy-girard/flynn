@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -59,7 +60,9 @@ Options:
   --include-env          Include job environment variables (secret values stay redacted)
   --log-dir=DIR          Path to the log directory [default: /var/log/flynn]
   --filename=PATH        Path to write the tarball (not valid with --upload)
-  --github-token=TOKEN   GitHub personal access token for --upload (stored for future use)
+  --github-token-stdin   Read the GitHub personal access token for --upload from stdin (stored for future use)
+  --github-token=TOKEN   The token on the command line: visible in ps and the shell history; prefer
+                         --github-token-stdin or the GITHUB_TOKEN environment variable
 
 Collect logs and host state for a bug report. By default this writes an
 owner-only (0600) tarball on this host and sends nothing over the network.
@@ -72,8 +75,9 @@ output before sharing it: redaction cannot find every secret.
 
 --upload sends the redacted files to a secret gist on GitHub. It lists the
 files and the destination before sending. GitHub requires a personal access
-token with the gist scope: pass --github-token on first use; the token is saved
-to ~/.flynn/github_token for later runs.`)
+token with the gist scope. Give it on first use, on stdin
+(--github-token-stdin) or in the environment (FLYNN_GITHUB_TOKEN or
+GITHUB_TOKEN); it is saved to ~/.flynn/github_token (0600) for later runs.`)
 }
 
 // debugInfoOptions says where collect-debug-info output goes.
@@ -116,7 +120,11 @@ func saveGitHubToken(token string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	return ioutil.WriteFile(path, []byte(token), 0600)
+	if err := ioutil.WriteFile(path, []byte(token), 0600); err != nil {
+		return err
+	}
+	// WriteFile keeps the mode of a file that was already there
+	return os.Chmod(path, 0600)
 }
 
 func loadGitHubToken() string {
@@ -129,6 +137,44 @@ func loadGitHubToken() string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
+}
+
+// resolveGitHubToken returns the token given for this run and saves it for
+// later ones: from stdin with --github-token-stdin (its first line), else
+// from --github-token, else (for an upload) from FLYNN_GITHUB_TOKEN or
+// GITHUB_TOKEN. The
+// flag puts the token in ps output for the whole collection and in the
+// shell history (EDGE-55), so it warns. Empty means none was given.
+func resolveGitHubToken(flag string, fromStdin bool, stdin io.Reader, getenv func(string) string, upload bool, warn io.Writer) (string, error) {
+	var token string
+	switch {
+	case fromStdin && flag != "":
+		return "", errors.New("--github-token and --github-token-stdin cannot be used together")
+	case fromStdin:
+		line, err := bufio.NewReader(io.LimitReader(stdin, 4096)).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", fmt.Errorf("error reading the GitHub token from stdin: %s", err)
+		}
+		if token = strings.TrimSpace(line); token == "" {
+			return "", errors.New("--github-token-stdin: no token on stdin")
+		}
+	case flag != "":
+		token = flag
+		fmt.Fprintln(warn, "WARNING: --github-token puts the token on the command line, where every local user can read it in ps while this runs, and in the shell history. Use --github-token-stdin or the GITHUB_TOKEN environment variable next time; the token is saved now, so later runs need neither.")
+	case upload:
+		// only for an upload: a GITHUB_TOKEN set on the host for other
+		// tools is not copied into ~/.flynn by a plain tarball run
+		if token = strings.TrimSpace(getenv("FLYNN_GITHUB_TOKEN")); token == "" {
+			token = strings.TrimSpace(getenv("GITHUB_TOKEN"))
+		}
+	}
+	if token == "" {
+		return "", nil
+	}
+	if err := saveGitHubToken(token); err != nil {
+		fmt.Fprintf(warn, "WARNING: the GitHub token was not saved for later runs: %s\n", err)
+	}
+	return token, nil
 }
 
 func runCollectDebugInfo(args *docopt.Args) error {
@@ -144,16 +190,15 @@ func runCollectDebugInfo(args *docopt.Args) error {
 	}
 	log.Info("this may take a while depending on the size of your logs")
 
-	// Resolve GitHub token: flag takes precedence, then stored token. It is
-	// only needed (and only loaded) for --upload, but a token passed on the
-	// command line is always redacted from the ps output.
-	token := args.String["--github-token"]
+	// A token given now (stdin, environment or flag) is saved and always
+	// redacted from the collected output; the stored one is only loaded
+	// for --upload.
+	token, err := resolveGitHubToken(args.String["--github-token"], args.Bool["--github-token-stdin"], os.Stdin, os.Getenv, opts.Upload, os.Stderr)
+	if err != nil {
+		return err
+	}
 	if token != "" {
-		if err := saveGitHubToken(token); err != nil {
-			log.Error("failed to save GitHub token", "err", err)
-		} else {
-			log.Info(fmt.Sprintf("GitHub token saved to %s", githubTokenPath()))
-		}
+		log.Info(fmt.Sprintf("GitHub token saved to %s", githubTokenPath()))
 	} else if opts.Upload {
 		token = loadGitHubToken()
 		if token != "" {
@@ -255,7 +300,7 @@ func finishDebugInfo(log log15.Logger, gist *Gist, redactor *debugRedactor, opts
 	}
 
 	if opts.Token == "" {
-		return errors.New("GitHub requires a token to create a gist: pass --github-token=TOKEN (gist scope), or omit --upload to write a local tarball")
+		return errors.New("GitHub requires a token to create a gist: give one with --github-token-stdin or GITHUB_TOKEN (gist scope; --github-token=TOKEN also works but shows in ps), or omit --upload to write a local tarball")
 	}
 
 	fmt.Fprintf(opts.Out, "Uploading %d redacted files (%d bytes) to a secret gist at %s:\n", len(gist.Files), gist.Size, gistAPIURL)

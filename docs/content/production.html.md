@@ -1518,8 +1518,11 @@ secret names, URL passwords, `Authorization` headers, password flags such as
 `redis-cli -a`) with `[REDACTED]`. Redaction is best effort, so read the
 archive before you share it. `--upload` sends the redacted files to a secret
 [GitHub Gist](https://gist.github.com) instead; it needs a personal access
-token (`--github-token`, saved to `~/.flynn/github_token`) and lists the files
-and destination before sending.
+token, saved to `~/.flynn/github_token`, and lists the files and destination
+before sending. Give the token on stdin (`--github-token-stdin`) or in
+`GITHUB_TOKEN`; `--github-token=TOKEN` also works, but the token is then
+readable in `ps` on the host while the collection runs and stays in the
+shell history.
 
 ### Internal Databases
 
