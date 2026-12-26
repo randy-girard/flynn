@@ -129,7 +129,9 @@ flynn addons:create redis --follow <primary> --auto-failover
 ```
 
 `redis:wait` prints live copy progress (full resync, then streaming catch-up).
-The dashboard Followers tab has **Add follower** and the same progress. A
+The dashboard Followers tab has **Add follower**, the same progress, and
+**Remove**, which needs Admin on the app that owns the follower and the name of
+the follower typed to confirm, as a destroy does. A
 follower is ready only when its own `INFO` was read and shows the link up, no
 sync in progress, the dataset loaded, and a replication offset that has
 reached the primary's. A follower whose `INFO` cannot be read (connection

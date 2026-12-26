@@ -168,7 +168,9 @@ scale the apps by hand in the meantime.
 copy, checks that it accepts a write, and only then reports it standalone; if
 the check fails it stays a follower. The old leader is not touched. The
 dashboard Followers tab can also remove a follower while it is still
-replicating. Remove stops replication and deletes the replica.
+replicating. Remove needs Admin on the app that owns the follower and the name
+of the follower typed to confirm, as a destroy does. It stops replication and
+deletes the replica.
 
 `flynn-host postgres:availability` is `manual` or `system` for the whole
 cluster. Hosted and self-hosted use the same values. `manual` is the

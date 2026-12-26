@@ -150,7 +150,9 @@ is finished by the next check; nothing takes writes until the old primary is
 stopped and marked deposed. The replacement replica is owned by the tenant that owns the resource;
 destroying it turns auto-failover off for the primary. One node, with no follower, does
 not fail over. The dashboard Followers tab can remove a follower while it is
-still replicating. Remove stops replication and deletes the replica.
+still replicating. Remove needs Admin on the app that owns the follower and the name
+of the follower typed to confirm, as a destroy does. It stops replication and
+deletes the replica.
 
 `flynn-host mysql:availability` is `manual` or `system` for the whole cluster.
 Hosted and self-hosted use the same values. `manual` is the self-hosted
