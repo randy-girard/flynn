@@ -1,6 +1,7 @@
 package dashres
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -280,5 +281,105 @@ func TestTeamRolesAsTheDashboardSendsThem(t *testing.T) {
 		if !CanManage([]string{all}) || !CanAdmin([]string{all}) {
 			t.Errorf("%s", all)
 		}
+	}
+}
+
+// catalogUser is a cluster with a datastore plugin that flynn has no rules for.
+type catalogUser struct {
+	*fakeUser
+	catalog string
+	err     error
+	reads   int
+}
+
+func (f *catalogUser) GetPluginCatalog(out interface{}) error {
+	f.reads++
+	if f.err != nil {
+		return f.err
+	}
+	return json.Unmarshal([]byte(f.catalog), out)
+}
+
+const rabbitCatalog = `{"commands":[],"addons":[{"type":"rabbitmq","backend":"resource","env":
+	{"prefix":"FLYNN_RABBITMQ_","conventional":"RABBITMQ_URL","client":["FLYNN_RABBITMQ_TRUSTED_CERT"]}}]}`
+
+func rabbits(app string) (*catalogUser, *ct.Resource, *ct.Resource) {
+	res := func(id, color string) *ct.Resource {
+		return &ct.Resource{ID: id, OwnerApp: "shop", Apps: []string{"shop"}, Env: map[string]string{
+			"FLYNN_RABBITMQ": "rabbitmq-" + id + "-11111", "FLYNN_RABBITMQ_" + color + "_URL": "amqps://" + id, "FLYNN_RABBITMQ_TRUSTED_CERT": pem,
+		}}
+	}
+	a, b := res("a", "AMBER"), res("b", "BLUE")
+	return &catalogUser{catalog: rabbitCatalog, fakeUser: &fakeUser{
+		releases: map[string]*ct.Release{app: {Env: map[string]string{
+			"OWN": "kept", "FLYNN_RABBITMQ_AMBER_URL": "amqps://a", "FLYNN_RABBITMQ_BLUE_URL": "amqps://b", "FLYNN_RABBITMQ_TRUSTED_CERT": pem,
+		}}},
+		resources: map[string][]*ct.Resource{app: {a, b}},
+	}}, a, b
+}
+
+// NEW-148: the dashboard of a new datastore plugin set nothing on the app and
+// gave no error, and a detach took the CA that the other add-on needs.
+func TestEngineFromAManifest(t *testing.T) {
+	f := &catalogUser{catalog: rabbitCatalog, fakeUser: &fakeUser{
+		releases: map[string]*ct.Release{"shop": {Env: map[string]string{"OWN": "kept"}}},
+		prov: &ct.Resource{ID: "a", Env: map[string]string{
+			"FLYNN_RABBITMQ": "rabbitmq-a-11111", "RABBITMQ_URL": "amqps://a", "FLYNN_RABBITMQ_AMBER_URL": "amqps://a", "FLYNN_RABBITMQ_TRUSTED_CERT": pem,
+		}},
+	}}
+	if _, err := Provision(f, "rabbitmq", "shop"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"OWN": "kept", "RABBITMQ_URL": "amqps://a", "FLYNN_RABBITMQ_AMBER_URL": "amqps://a", "FLYNN_RABBITMQ_TRUSTED_CERT": pem}
+	if got := f.releases["shop"].Env; !reflect.DeepEqual(got, want) {
+		t.Errorf("provision: %v", got)
+	}
+
+	want = map[string]string{"OWN": "kept", "FLYNN_RABBITMQ_AMBER_URL": "amqps://a", "FLYNN_RABBITMQ_TRUSTED_CERT": pem}
+	f, _, b := rabbits("report")
+	if err := Detach(f, "rabbitmq", b, App("report", "")); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.releases["report"].Env; !reflect.DeepEqual(got, want) {
+		t.Errorf("detach: %v", got)
+	}
+	f, _, b = rabbits("shop")
+	if err := Destroy(f, "rabbitmq", b, App("shop", ""), "b"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.releases["shop"].Env; !reflect.DeepEqual(got, want) {
+		t.Errorf("destroy: %v", got)
+	}
+}
+
+// Without the names nothing is changed. After a provision the error says that
+// the resource is there.
+func TestEngineFromAManifestNeedsTheCatalog(t *testing.T) {
+	down := errors.New("controller is down")
+	f, _, b := rabbits("report")
+	f.err = down
+	if err := Detach(f, "rabbitmq", b, App("report", "")); !errors.Is(err, down) || len(f.calls) != 0 {
+		t.Errorf("detach: %v, calls %q", err, f.calls)
+	}
+	f, _, b = rabbits("shop")
+	f.err = down
+	if err := Destroy(f, "rabbitmq", b, App("shop", ""), "b"); !errors.Is(err, down) || len(f.calls) != 0 {
+		t.Errorf("destroy: %v, calls %q", err, f.calls)
+	}
+	f.prov = b
+	if _, err := Provision(f, "rabbitmq", "shop"); !errors.Is(err, down) || !strings.Contains(err.Error(), "created resource b") {
+		t.Errorf("provision: %v", err)
+	}
+	// A controller from before the catalog.
+	f, _, b = rabbits("report")
+	f.err = controller.ErrNotFound
+	if err := Detach(f, "rabbitmq", b, App("report", "")); err != nil {
+		t.Errorf("no catalog: %v", err)
+	}
+	// flynn knows the names of its own engines.
+	p, _, follower := pair()
+	known := &catalogUser{fakeUser: p, err: down}
+	if err := Detach(known, "postgres", follower, App("report", "")); err != nil || known.reads != 0 {
+		t.Errorf("postgres: %v, %d reads", err, known.reads)
 	}
 }

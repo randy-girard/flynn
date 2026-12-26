@@ -10,7 +10,7 @@ import (
 	"github.com/randy-girard/flynn/controller/authz"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
-	"github.com/randy-girard/flynn/pkg/resname"
+	"github.com/randy-girard/flynn/pkg/plugin"
 )
 
 // Provision, Detach and Destroy go through the controller like flynn
@@ -30,7 +30,9 @@ import (
 //   - Detach only unbinds an app attached to another app's resource; the
 //     owning app cannot detach, it can only destroy.
 
-// Client is the controller client these functions use.
+// Client is the controller client these functions use. For a datastore that
+// flynn has no rules for they also ask it for the plugin catalog, which the
+// client of UserController has (see plugin.EnginesFor).
 type Client interface {
 	ProvisionResource(req *ct.ResourceReq) (*ct.Resource, error)
 	DeleteResource(providerID, resourceID string) (*ct.Resource, error)
@@ -99,14 +101,16 @@ func Provision(c Client, provider, appID string) (*ct.Resource, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = applyEnv(c, appID, func(cur map[string]string) map[string]*string {
-		out := map[string]*string{}
-		for k, v := range resname.MergeAttachment(cur, res.Env, "", true) {
-			v := v
-			out[k] = &v
-		}
-		return out
-	})
+	engines, err := plugin.EnginesFor(c, res.Env)
+	if err == nil {
+		err = applyEnv(c, appID, func(cur map[string]string) map[string]*string {
+			out := map[string]*string{}
+			for k, v := range engines.MergeAttachment(cur, res.Env, "", true) {
+				out[k] = &v
+			}
+			return out
+		})
+	}
 	if err != nil {
 		return res, fmt.Errorf("created resource %s, but setting its env on the app failed: %w", res.ID, err)
 	}
@@ -122,10 +126,14 @@ func Detach(c Client, provider string, res *ct.Resource, app *ct.App) error {
 	if res.OwnedByApp(app) {
 		return ErrOwnerDetach
 	}
+	engines, err := plugin.EnginesFor(c, res.Env)
+	if err != nil {
+		return err
+	}
 	if _, err := c.DeleteResourceApp(provider, res.ID, appRef(app)); err != nil {
 		return err
 	}
-	return removeEnv(c, appRef(app), res, resname.UnsetAttachmentDetaching)
+	return removeEnv(c, appRef(app), res, engines.UnsetAttachmentDetaching)
 }
 
 // Destroy deletes the resource app owns through the controller (which
@@ -142,6 +150,10 @@ func Destroy(c Client, provider string, res *ct.Resource, app *ct.App, confirm s
 	if !Confirmed(confirm, append([]string{res.ID}, names...)...) {
 		return ErrConfirm
 	}
+	engines, err := plugin.EnginesFor(c, res.Env)
+	if err != nil {
+		return err
+	}
 	if _, err := c.DeleteResource(provider, res.ID); err != nil {
 		return err
 	}
@@ -150,7 +162,7 @@ func Destroy(c Client, provider string, res *ct.Resource, app *ct.App, confirm s
 		if i > 0 && (id == "" || strings.EqualFold(id, app.ID) || strings.EqualFold(id, app.Name)) {
 			continue
 		}
-		if err := removeEnv(c, id, res, resname.UnsetAttachmentKeeping); err != nil {
+		if err := removeEnv(c, id, res, engines.UnsetAttachmentKeeping); err != nil {
 			errs = append(errs, fmt.Errorf("%w %s: %w", ErrEnvLeft, id, err))
 		}
 	}

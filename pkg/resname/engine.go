@@ -148,6 +148,20 @@ func overlaps(prefix string, others []string) bool {
 	})
 }
 
+// NeedsEngines is whether env can be of an engine from a manifest: it has a
+// FLYNN_ name and no instance of an engine that this package has rules for.
+func NeedsEngines(env map[string]string) bool {
+	if name, _ := Identity(env); name != "" {
+		return false
+	}
+	for k := range env {
+		if strings.HasPrefix(k, "FLYNN_") {
+			return true
+		}
+	}
+	return false
+}
+
 // of is the engine from a manifest that env is of, with the name of the
 // instance. It is nil for a built-in engine.
 func (es Engines) of(env map[string]string) (*Engine, string) {

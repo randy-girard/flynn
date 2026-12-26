@@ -3,12 +3,14 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // catalogSource is the controller surface LoadCatalog needs. The full
@@ -105,6 +107,8 @@ type userCatalogSource interface {
 	GetPluginCatalog(out interface{}) error
 }
 
+var _ userCatalogSource = controller.Client(nil)
+
 // LoadCatalog is the plugin commands and add-on types the caller may use on
 // the laptop flynn CLI (UserVisible plugins). It asks the controller for
 // GET /plugin-catalog: a tenant's GET /apps lists only its own apps, never
@@ -112,16 +116,39 @@ type userCatalogSource interface {
 // such route (404, or 403 for a user token) gets the old app-list catalog.
 func LoadCatalog(client catalogSource) (*Catalog, error) {
 	if src, ok := client.(userCatalogSource); ok {
-		var cat Catalog
-		err := src.GetPluginCatalog(&cat)
-		if err == nil {
-			return &cat, nil
-		}
-		if !catalogRouteMissing(err) {
-			return nil, err
+		if cat, err := userCatalog(src); cat != nil || err != nil {
+			return cat, err
 		}
 	}
 	return loadCatalog(client, false)
+}
+
+// userCatalog is nil without an error when the controller has no such route.
+func userCatalog(src userCatalogSource) (*Catalog, error) {
+	var cat Catalog
+	err := src.GetPluginCatalog(&cat)
+	if err == nil {
+		return &cat, nil
+	}
+	if catalogRouteMissing(err) {
+		return nil, nil
+	}
+	return nil, err
+}
+
+// EnginesFor are the engines of the installed plugins, for a resource with this
+// env. It asks the controller only when flynn does not know the engine by
+// itself. A client or a controller without the catalog gives none.
+func EnginesFor(client any, env map[string]string) (resname.Engines, error) {
+	src, ok := client.(userCatalogSource)
+	if !ok || !resname.NeedsEngines(env) {
+		return nil, nil
+	}
+	cat, err := userCatalog(src)
+	if err != nil {
+		return nil, fmt.Errorf("read the plugin catalog: %w", err)
+	}
+	return cat.Engines(), nil
 }
 
 func catalogRouteMissing(err error) bool {

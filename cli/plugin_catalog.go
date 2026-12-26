@@ -43,7 +43,7 @@ func fetchClusterPluginCatalog() (*plugin.Catalog, error) {
 // them by itself.
 func enginesOf(envs ...map[string]string) (resname.Engines, error) {
 	for _, env := range envs {
-		if name, _ := resname.Identity(env); name != "" || !namesAnInstance(env) {
+		if !resname.NeedsEngines(env) {
 			continue
 		}
 		cat, err := clusterPluginCatalog()
@@ -67,15 +67,6 @@ func instanceByManifest(command string) bool {
 	return slices.ContainsFunc(cat.Addons, func(a plugin.AddonSpec) bool {
 		return (a.MatchesType(command) || spec != nil && spec.App != "" && spec.App == a.App) && len(plugin.Engines(a)) > 0
 	})
-}
-
-func namesAnInstance(env map[string]string) bool {
-	for k := range env {
-		if strings.HasPrefix(k, "FLYNN_") {
-			return true
-		}
-	}
-	return false
 }
 
 // fetchPluginCatalog is the live cluster catalog. CLI tests replace it so
