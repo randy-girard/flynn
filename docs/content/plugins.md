@@ -594,6 +594,15 @@ compiled-in list.
   cluster-wide users get `*` in permissions, so admin-only pages must check
   for `*`, not just app id `cluster`. `cluster.settings` is already limited
   to cluster-wide users by the dashboard.
+- The dashboard takes markup out of a plugin page and shows it with its own
+  styles. It keeps structure, tables, form fields, simple SVG, and `class`,
+  `style`, `data-*` and `aria-*` attributes. Scripts, style sheets, event-handler
+  attributes, frames, `javascript:` links and pictures from other sites are
+  dropped. For a question before a form is sent, use
+  `data-confirm="Delete this role?"` on the form or its button (an inline
+  `onsubmit="return confirm('…')"` is read as the same). Forms, `data-name-check`
+  and `data-provision-advance` may only name paths of the plugin itself; use
+  relative ones.
 - Uninstalled plugins do not appear as a broken iframe; the dashboard shows
   an install hint (`sudo flynn-host plugin:install <name>`).
 - Datastore plugins emit **per-app resource metrics as events** (app id,
