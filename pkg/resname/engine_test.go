@@ -479,3 +479,25 @@ func TestEnginesTakeOnlyAColorForAnAttachment(t *testing.T) {
 		t.Errorf("redis: %v", redis)
 	}
 }
+
+func TestNeedsEngines(t *testing.T) {
+	for want, envs := range map[bool][]map[string]string{
+		true: {
+			{"FLYNN_FROBDB": "frobdb-harbor-48291"},
+			{"FLYNN_FROBDB_TRUSTED_CERT": "PEM", "FLYNN_KAFKA_TOPIC_PREFIX": "x"},
+		},
+		false: {
+			nil,
+			{"FROBDB_URL": "frob://own"},
+			{"FLYNN_REDIS": "redis-harbor-48291", "FLYNN_FROBDB": "x"},
+			// A built-in engine, also in a record without its instance.
+			{"FLYNN_KAFKA_TRUSTED_CERT": "PEM"},
+		},
+	} {
+		for _, env := range envs {
+			if NeedsEngines(env) != want {
+				t.Errorf("%v: want %v", env, want)
+			}
+		}
+	}
+}

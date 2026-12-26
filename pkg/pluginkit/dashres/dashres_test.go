@@ -10,6 +10,8 @@ import (
 	"github.com/randy-girard/flynn/controller/authz"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/plugin"
 )
 
 // fakeUser is the controller as the dashboard user. It has one release per app.
@@ -370,16 +372,56 @@ func TestEngineFromAManifestNeedsTheCatalog(t *testing.T) {
 	if _, err := Provision(f, "rabbitmq", "shop"); !errors.Is(err, down) || !strings.Contains(err.Error(), "created resource b") {
 		t.Errorf("provision: %v", err)
 	}
-	// A controller from before the catalog.
-	f, _, b = rabbits("report")
-	f.err = controller.ErrNotFound
-	if err := Detach(f, "rabbitmq", b, App("report", "")); err != nil {
-		t.Errorf("no catalog: %v", err)
-	}
 	// flynn knows the names of its own engines.
 	p, _, follower := pair()
 	known := &catalogUser{fakeUser: p, err: down}
 	if err := Detach(known, "postgres", follower, App("report", "")); err != nil || known.reads != 0 {
 		t.Errorf("postgres: %v, %d reads", err, known.reads)
+	}
+}
+
+// NEW-172: without the names Provision set nothing and gave no error, and a
+// detach took the CA that the other add-on needs.
+func TestEngineThatTheCatalogDoesNotHave(t *testing.T) {
+	for what, tc := range map[string]struct {
+		catalog string
+		err     error
+	}{
+		"no catalog":                {rabbitCatalog, controller.ErrNotFound},
+		"no access":                 {rabbitCatalog, httphelper.JSONError{Code: httphelper.ForbiddenErrorCode}},
+		"no names in the manifest":  {`{"commands":[],"addons":[{"type":"rabbitmq","backend":"resource"}]}`, nil},
+		"plugin not in the catalog": {`{"commands":[]}`, nil},
+	} {
+		check := func(call string, f *catalogUser, app string, err error, want ...string) {
+			t.Helper()
+			if !errors.Is(err, plugin.ErrNoEngine) {
+				t.Errorf("%s: %s: %v", what, call, err)
+			}
+			if !reflect.DeepEqual(f.calls, want) {
+				t.Errorf("%s: %s: calls %q", what, call, f.calls)
+			}
+			if f.releases[app].Env["OWN"] != "kept" || len(f.created) != 0 {
+				t.Errorf("%s: %s: changed %v", what, call, f.releases[app])
+			}
+		}
+		f, _, b := rabbits("report")
+		f.catalog, f.err = tc.catalog, tc.err
+		check("detach", f, "report", Detach(f, "rabbitmq", b, App("report", "")))
+
+		f, _, b = rabbits("shop")
+		f.catalog, f.err = tc.catalog, tc.err
+		check("destroy", f, "shop", Destroy(f, "rabbitmq", b, App("shop", ""), "b"))
+
+		f.prov = b
+		_, err := Provision(f, "rabbitmq", "shop")
+		check("provision", f, "shop", err, "provision rabbitmq shop")
+		if err != nil && !strings.Contains(err.Error(), "created resource b") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	// A client that cannot ask for the catalog.
+	f, _, b := rabbits("report")
+	if err := Detach(f.fakeUser, "rabbitmq", b, App("report", "")); !errors.Is(err, plugin.ErrNoEngine) {
+		t.Errorf("no client for the catalog: %v", err)
 	}
 }

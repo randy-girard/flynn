@@ -1344,7 +1344,8 @@ framing).
 - `pkg/pluginkit/dashres`: Provision, Detach and Destroy of the plugin's
   dashboard, with the token of the user. For a new engine they take the names of
   the variables from the installed manifest (`addon.env`), so the plugin passes
-  none.
+  none. Without them each returns an error, and Detach and Destroy change
+  nothing.
 - `pkg/tenantbackup`: the scheduled tenant backups of postgres, mongodb,
   kafka, clickhouse, redis and mysql. An engine supplies a `Policy` (which names may be an
   object key segment: `IdentPolicy` with its reserved names) and a

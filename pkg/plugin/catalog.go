@@ -130,19 +130,31 @@ func userCatalog(src userCatalogSource) (*Catalog, error) {
 	return nil, err
 }
 
+// ErrNoEngine is that no installed plugin names the variables of an add-on.
+var ErrNoEngine = errors.New("no installed plugin names the variables of this add-on (addon.env in its manifest)")
+
 // EnginesFor are the engines of the installed plugins, for a resource with this
 // env. It asks the controller only when flynn does not know the engine by
-// itself. A client or a controller without the catalog gives none.
+// itself. Then one of the engines is that of the resource, or the error is
+// ErrNoEngine: without the names an app would get nothing, and a detach would
+// take what another add-on needs.
 func EnginesFor(client any, env map[string]string) (resname.Engines, error) {
-	src, ok := client.(userCatalogSource)
-	if !ok || !resname.NeedsEngines(env) {
+	if !resname.NeedsEngines(env) {
 		return nil, nil
+	}
+	src, ok := client.(userCatalogSource)
+	if !ok {
+		return nil, ErrNoEngine
 	}
 	cat, err := userCatalog(src)
 	if err != nil {
 		return nil, fmt.Errorf("read the plugin catalog: %w", err)
 	}
-	return cat.Engines(), nil
+	engines := cat.Engines() // none from a controller without the catalog
+	if name, _ := engines.Identity(env); name == "" {
+		return nil, ErrNoEngine
+	}
+	return engines, nil
 }
 
 func catalogRouteMissing(err error) bool {
