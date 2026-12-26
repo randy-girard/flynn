@@ -251,6 +251,8 @@ on its discoverd name. Postgres and MySQL `*_SERVICE_ALIAS` keys are treated
 the same way. When the old primary rejoined as a follower and is replaced, its app
 and volume are deleted too. The apps on its name stay on the promoted primary and
 are not deployed again; their resource names the promoted primary from then on.
+Until then it names the old primary: `flynn redis:info` shows that one, and as
+`served_by` the primary that serves its name now. That is the one to upgrade.
 
 ### Dumping and restoring
 
