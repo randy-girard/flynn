@@ -350,11 +350,19 @@ func SyncReplaceTopologyReady(oldSync, firstAsync, newPeer *discoverd.Instance, 
 	}
 }
 
+// maxReplayLag is how far a replica may be behind to count as synced: one WAL
+// segment, because a busy upstream writes on while it is asked.
+const maxReplayLag = 16 << 20
+
 // replSyncCaughtUp reports whether upstream names expected as its synced
 // replica and that peer is actually running. An upstream can report
 // SyncedDownstream from a stale pg_stat_replication row while the replacement
 // job is still waiting for a basebackup; requiring Database.Running on both
 // sides prevents the sirenia deploy from stopping the next peer too early.
+//
+// SyncedDownstream says that the replica has written the WAL. It must have
+// replayed it too: the deploy makes the replica the sync next, which restarts
+// it, and until it has replayed the rest every commit waits.
 func replSyncCaughtUp(up *Status, downstreamClient *Client, expected *discoverd.Instance, idKey string) bool {
 	if up == nil || up.Database == nil || !up.Database.Running {
 		return false
@@ -370,7 +378,8 @@ func replSyncCaughtUp(up *Status, downstreamClient *Client, expected *discoverd.
 		return false
 	}
 	if up.Database.SyncedDownstream != nil && SamePeer(idKey, expected, up.Database.SyncedDownstream) {
-		return true
+		lag, ok := LagBytes(up.Database.XLog, down.Database.XLog)
+		return !ok || lag <= maxReplayLag
 	}
 	// The upstream appliance's waitForSync can expire during pg_basebackup
 	// (the replica is invisible in pg_stat_replication until streaming

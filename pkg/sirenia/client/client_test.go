@@ -158,6 +158,37 @@ func TestWaitForReplSyncRequiresDownstreamRunning(t *testing.T) {
 	}
 }
 
+// pg_stat_replication counts WAL that a replica has written, not what it has
+// replayed. The deploy stops the old sync next, and the replica restarts to
+// follow the primary. With gigabytes to replay it does not answer for more than
+// a minute, and every commit on the primary waits for it (NEW-141).
+func TestReplSyncWaitsForTheReplay(t *testing.T) {
+	const id = "POSTGRES_ID"
+	for _, tc := range []struct {
+		name, up, down string
+		want           bool
+	}{
+		{"2.5 GB to replay", "4/EFC94120", "4/527DF7A0", false},
+		{"17 MB to replay", "4/02100000", "4/01000000", false},
+		{"some new writes", "4/EFC94120", "4/EFC00000", true},
+		{"equal", "4/EFC94120", "4/EFC94120", true},
+		{"the upstream answered first", "4/EFC94120", "4/EFD00000", true},
+		{"nothing replayed yet", "4/EFC94120", "0/00000000", false},
+		{"an engine without WAL positions", "gtid-1", "gtid-2", true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(Status{Database: &DatabaseInfo{Running: true, XLog: tc.down,
+				Config: &state.Config{Upstream: &discoverd.Instance{Meta: map[string]string{id: "primary-1"}}}}})
+		}))
+		peer := mkInst("127.0.0.1:1", "new-async")
+		up := &Status{Peer: &state.PeerInfo{ID: "primary-1"}, Database: &DatabaseInfo{Running: true, SyncedDownstream: peer, XLog: tc.up}}
+		if got := replSyncCaughtUp(up, sireniaTestClient(t, srv), peer, id); got != tc.want {
+			t.Errorf("%s: synced %v, want %v", tc.name, got, tc.want)
+		}
+		srv.Close()
+	}
+}
+
 func TestWaitForReplSyncSucceedsWhenXLogMatchesWithoutSyncedDownstream(t *testing.T) {
 	downSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(Status{
