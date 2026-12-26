@@ -48,14 +48,20 @@ type RetiredController interface {
 type RetiredReaper struct {
 	// Isolated tells whether an app name is one of the plugin's instances.
 	Isolated func(string) bool
+	// Serving tells whether current, the app that has the name of retired now,
+	// took its place: for a primary, that it is the primary and accepts writes.
+	// Reap asks when current runs. Without Serving it deletes nothing.
+	Serving func(current, retired *ct.App) (bool, error)
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 }
 
-// Reap deletes the retired apps whose RetiredGrace is over. It keeps one that
-// runs or that an attached app still points at. One without a readable stamp
-// (retired by an older plugin) gets its stamp now. An error with one app does
-// not stop the others; the first error is returned.
+// Reap deletes the retired apps whose RetiredGrace is over. A retired app can
+// be the last copy of the data (DATA-21), so it goes only when another app has
+// its name, runs and serves (Serving). Reap also keeps one that runs, that an
+// attached app still points at, or that is part of an unsettled switch. One
+// without a readable stamp (retired by an older plugin) gets its stamp now. An
+// error with one app does not stop the others; the first error is returned.
 func (r RetiredReaper) Reap(c RetiredController) (deleted []string, err error) {
 	now := time.Now
 	if r.Now != nil {
@@ -65,45 +71,53 @@ func (r RetiredReaper) Reap(c RetiredController) (deleted []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	note := func(e error) {
+	byName := make(map[string]*ct.App, len(apps))
+	for _, app := range apps {
+		if app != nil {
+			byName[app.Name] = app
+		}
+	}
+	for _, app := range apps {
+		original, ok := RetiredFrom(app, r.Isolated)
+		if !ok || app.Meta[MetaSwitch] != "" {
+			continue
+		}
+		at, perr := time.Parse(time.RFC3339, app.Meta[MetaRetiredAt])
+		var e error
+		switch {
+		case perr != nil:
+			stampRetired(app.Meta, now())
+			e = c.UpdateAppMeta(app)
+		case now().Sub(at) < RetiredGrace:
+		default:
+			if ok, e = r.replaced(c, byName[original], app); ok && e == nil {
+				if _, e = c.DeleteApp(app.ID); e == nil {
+					deleted = append(deleted, app.Name)
+				}
+			}
+		}
 		if err == nil {
 			err = e
 		}
 	}
-	for _, app := range apps {
-		if _, ok := RetiredFrom(app, r.Isolated); !ok {
-			continue
-		}
-		at, perr := time.Parse(time.RFC3339, app.Meta[MetaRetiredAt])
-		if perr != nil {
-			stampRetired(app.Meta, now())
-			if e := c.UpdateAppMeta(app); e != nil {
-				note(e)
-			}
-			continue
-		}
-		if now().Sub(at) < RetiredGrace {
-			continue
-		}
-		if running, e := appRuns(c, app.ID); e != nil || running {
-			if e != nil {
-				note(e)
-			}
-			continue
-		}
-		if who, e := datastoreguard.ReferencingApp(datastoreguard.NewControllerSource(c), app.Name); e != nil || who != "" {
-			if e != nil {
-				note(e)
-			}
-			continue
-		}
-		if _, e := c.DeleteApp(app.ID); e != nil {
-			note(e)
-			continue
-		}
-		deleted = append(deleted, app.Name)
-	}
 	return deleted, err
+}
+
+// replaced tells whether nobody needs retired any more. Every doubt is a no.
+func (r RetiredReaper) replaced(c RetiredController, current, retired *ct.App) (bool, error) {
+	if r.Serving == nil || current == nil || current.ID == retired.ID || current.Meta[MetaSwitch] != "" {
+		return false, nil
+	}
+	if runs, err := appRuns(c, retired.ID, occupies); err != nil || runs {
+		return false, err
+	}
+	if up, err := appRuns(c, current.ID, func(s ct.JobState) bool { return s == ct.JobStateUp }); err != nil || !up {
+		return false, err
+	}
+	if who, err := datastoreguard.ReferencingApp(datastoreguard.NewControllerSource(c), retired.Name); err != nil || who != "" {
+		return false, err
+	}
+	return r.Serving(current, retired)
 }
 
 // Of returns the retired apps of the instance named original. They go when
@@ -122,19 +136,12 @@ func (r RetiredReaper) Of(c interface{ AppList() ([]*ct.App, error) }, original 
 	return out, nil
 }
 
-func appRuns(c RetiredController, appID string) (bool, error) {
+func appRuns(c RetiredController, appID string, counts func(ct.JobState) bool) (bool, error) {
 	jobs, err := c.JobList(appID)
-	if err != nil {
-		return false, err
-	}
 	for _, j := range jobs {
-		if j == nil {
-			continue
-		}
-		switch j.State {
-		case ct.JobStatePending, ct.JobStateStarting, ct.JobStateUp, ct.JobStateStopping:
-			return true, nil
+		if j != nil && counts(j.State) {
+			return true, err
 		}
 	}
-	return false, nil
+	return false, err
 }

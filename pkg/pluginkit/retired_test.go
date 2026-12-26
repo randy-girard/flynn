@@ -56,9 +56,21 @@ func retiredApp(name string, age time.Duration) *ct.App {
 
 func testReaper() RetiredReaper {
 	return RetiredReaper{
+		Serving:  func(current, _ *ct.App) (bool, error) { return current.Meta["role"] == "primary", nil },
 		Isolated: func(n string) bool { return strings.HasPrefix(n, "db-") && strings.Count(n, "-") == 2 },
 		Now:      func() time.Time { return retiredNow },
 	}
+}
+
+// live is the instance that has the name now, with a job.
+func (f *fakeRetired) live(name string) {
+	app := retiredApp(name, 0)
+	app.Meta["role"] = "primary"
+	f.apps = append(f.apps, app)
+	if f.jobs == nil {
+		f.jobs = map[string][]*ct.Job{}
+	}
+	f.jobs[app.ID] = []*ct.Job{{State: ct.JobStateDown}, {State: ct.JobStateUp}}
 }
 
 func TestReaperDeletesRetiredAppAfterGrace(t *testing.T) {
@@ -71,7 +83,6 @@ func TestReaperDeletesRetiredAppAfterGrace(t *testing.T) {
 		apps: []*ct.App{
 			retiredApp("db-gone-11111-retired1", old),
 			retiredApp("db-gone-11111-retired1-52345", old),
-			retiredApp("db-gone-11111", old), // the live instance after a rollback
 			retiredApp("db-young-11111-retired1", RetiredGrace-time.Hour),
 			retiredApp("db-runs-11111-retired1", old),
 			retiredApp("db-unknown-11111-retired1", old),
@@ -88,6 +99,10 @@ func TestReaperDeletesRetiredAppAfterGrace(t *testing.T) {
 		resources: []*ct.Resource{{ID: "r", Apps: []string{"shop"}, Env: map[string]string{"DATABASE_URL": "postgres://leader.db-used-11111-retired1.discoverd/x"}}},
 		releases:  map[string]*ct.Release{"shop": {Env: map[string]string{"DATABASE_URL": "postgres://leader.db-used-11111-retired1.discoverd/x"}}},
 	}
+	stamped := f.apps[6]
+	for _, name := range []string{"db-gone-11111", "db-young-11111", "db-runs-11111", "db-unknown-11111", "db-used-11111", "db-older-11111", "db-bad-11111", "db-other-11111", "db-tenant-11111"} {
+		f.live(name)
+	}
 	deleted, err := testReaper().Reap(f)
 	if err == nil || !strings.Contains(err.Error(), "controller down") {
 		t.Fatalf("err %v", err)
@@ -102,8 +117,56 @@ func TestReaperDeletesRetiredAppAfterGrace(t *testing.T) {
 	if len(f.stamped) != 2 || f.stamped["db-older-11111-retired1"] != want || f.stamped["db-bad-11111-retired1"] != want {
 		t.Fatalf("stamped %v", f.stamped)
 	}
-	if f.apps[7].Meta["keep"] != "me" {
-		t.Fatalf("meta %v", f.apps[7].Meta)
+	if stamped.Name != "db-older-11111-retired1" || stamped.Meta["keep"] != "me" {
+		t.Fatalf("%s meta %v", stamped.Name, stamped.Meta)
+	}
+}
+
+// DATA-21 (B3): a retired app can be the last copy of the data. The reaper
+// deleted it by its age alone.
+func TestReaperKeepsTheLastCopy(t *testing.T) {
+	const name, retired = "db-one-11111", "id-db-one-11111-retired1"
+	down := func(states ...ct.JobState) func(*fakeRetired, *RetiredReaper) {
+		return func(f *fakeRetired, _ *RetiredReaper) {
+			f.jobs["id-"+name] = nil
+			for _, s := range states {
+				f.jobs["id-"+name] = append(f.jobs["id-"+name], &ct.Job{State: s})
+			}
+		}
+	}
+	retiredRuns := func(s ct.JobState) func(*fakeRetired, *RetiredReaper) {
+		return func(f *fakeRetired, _ *RetiredReaper) { f.jobs[retired] = []*ct.Job{{State: s}} }
+	}
+	for why, setup := range map[string]func(*fakeRetired, *RetiredReaper){
+		"":                           func(*fakeRetired, *RetiredReaper) {},
+		"nobody has the name":        func(f *fakeRetired, _ *RetiredReaper) { f.apps = f.apps[:1] },
+		"no job":                     down(),
+		"the job is down":            down(ct.JobStateDown, ct.JobStateFailed),
+		"the job only starts":        down(ct.JobStatePending, ct.JobStateStarting),
+		"the job stops":              down(ct.JobStateStopping),
+		"not the primary":            func(f *fakeRetired, _ *RetiredReaper) { f.apps[1].Meta["role"] = "follower" },
+		"unsettled":                  func(f *fakeRetired, _ *RetiredReaper) { f.apps[0].Meta[MetaSwitch] = "{}" },
+		"unsettled promote":          func(f *fakeRetired, _ *RetiredReaper) { f.apps[1].Meta[MetaSwitch] = "{}" },
+		"nobody asks for the role":   func(_ *fakeRetired, r *RetiredReaper) { r.Serving = nil },
+		"the retired app is pending": retiredRuns(ct.JobStatePending),
+		"the retired app starts":     retiredRuns(ct.JobStateStarting),
+		"the retired app stops":      retiredRuns(ct.JobStateStopping),
+		"unknown jobs":               func(f *fakeRetired, _ *RetiredReaper) { f.jobErr = map[string]error{"id-" + name: errors.New("no")} },
+		"unknown role": func(_ *fakeRetired, r *RetiredReaper) {
+			r.Serving = func(*ct.App, *ct.App) (bool, error) { return true, errors.New("no") }
+		},
+	} {
+		f := &fakeRetired{apps: []*ct.App{retiredApp(name+"-retired1", RetiredGrace+time.Hour)}}
+		f.live(name)
+		r := testReaper()
+		setup(f, &r)
+		deleted, err := r.Reap(f)
+		if strings.HasPrefix(why, "unknown") != (err != nil) {
+			t.Errorf("%s: err %v", why, err)
+		}
+		if want := why == ""; want != (len(deleted) == 1) || want != (len(f.deleted) == 1) {
+			t.Errorf("%q: deleted %v", why, f.deleted)
+		}
 	}
 }
 
