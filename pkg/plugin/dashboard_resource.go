@@ -13,7 +13,11 @@ import (
 // the attachment URLs are not repeated here: they come from `addon`, and the
 // title comes from `dashboard.card`.
 //
-// All of it is plain text for a page. The dashboard checks it again.
+// All of it is plain text for a page. The dashboard checks it again
+// (internal/engine/check.go there), because the plugin may come from an older
+// flynn. A block that passes here must pass there: the dashboard ignores one that
+// does not, and only its log says so. What only the dashboard can check is
+// whether another plugin has the same names.
 type DashboardResource struct {
 	// Noun follows the title: "database" gives "Delete Postgres database".
 	Noun        string `json:"noun"`
@@ -129,6 +133,9 @@ var (
 	dashboardFlynnEnvName = regexp.MustCompile(`^FLYNN_[A-Z][A-Z0-9_]*$`)
 	dashboardEnvPrefix    = regexp.MustCompile(`^[A-Z][A-Z0-9_]*_$`)
 	dashboardURLName      = regexp.MustCompile(`^[A-Z][A-Z0-9_]*_URL$`)
+	dashboardFlynnPrefix  = regexp.MustCompile(`^FLYNN_[A-Z][A-Z0-9_]*_$`)
+	// The value of such a variable is not for a page: an address has the password in it.
+	dashboardSecretName = regexp.MustCompile(`PASS|SECRET|TOKEN|CREDENTIAL|APIKEY|(^|_)(URL|URI|DSN|KEY|CERT|AUTH)(_|$)`)
 	// A user copies the command into a shell, so nothing a shell acts on.
 	dashboardCommand = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._:/-]*( \{instance\})?$`)
 	dashboardFile    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -145,7 +152,9 @@ func dashboardText(s string) bool {
 	})
 }
 
-func (r *DashboardResource) validate(addon *AddonSpec) error {
+// validate checks the block, and the names that the dashboard takes for it from
+// the rest of the manifest: the plugin's name, the title of the card and addon.
+func (r *DashboardResource) validate(name, title string, addon *AddonSpec) error {
 	if r == nil {
 		return nil
 	}
@@ -153,19 +162,37 @@ func (r *DashboardResource) validate(addon *AddonSpec) error {
 		return fmt.Errorf("%s: dashboard.resource needs addon.env.prefix", ManifestName)
 	}
 	var err error
-	check := func(field, value string, required bool, ok func(string) bool, want string) {
+	// around is a field outside of the block.
+	around := func(field, value string, required bool, ok func(string) bool, want string) {
 		if err != nil || (value == "" && !required) {
 			return
 		}
 		if value == "" {
-			err = fmt.Errorf("%s: dashboard.resource.%s is required", ManifestName, field)
+			err = fmt.Errorf("%s: %s is required", ManifestName, field)
 		} else if !ok(value) {
-			err = fmt.Errorf("%s: dashboard.resource.%s must be %s", ManifestName, field, want)
+			err = fmt.Errorf("%s: %s must be %s", ManifestName, field, want)
 		}
+	}
+	check := func(field, value string, required bool, ok func(string) bool, want string) {
+		around("dashboard.resource."+field, value, required, ok, want)
 	}
 	text := func(field, value string, required bool) {
 		check(field, value, required, dashboardText, fmt.Sprintf("one line of at most %d bytes", maxDashboardText))
 	}
+	const slug = "lower-case letters, digits and - when the plugin has a dashboard.resource"
+	around("name", strings.ToLower(strings.TrimSpace(name)), true, dashboardSection.MatchString, slug)
+	around("addon.type", addon.Type, false, dashboardSection.MatchString, slug)
+	around("addon.provider", addon.Provider, false, dashboardSection.MatchString, slug)
+	for _, alias := range addon.Aliases {
+		around("addon.aliases", alias, true, dashboardSection.MatchString, slug)
+	}
+	// The dashboard counts the type and the provider too.
+	if err == nil && len(addon.Aliases) > maxDashboardList-2 {
+		err = fmt.Errorf("%s: addon.aliases has more than %d entries", ManifestName, maxDashboardList-2)
+	}
+	around("dashboard.card.title", title, false, dashboardText, fmt.Sprintf("one line of at most %d bytes", maxDashboardText))
+	around("addon.env.prefix", addon.Env.Prefix, true, dashboardFlynnPrefix.MatchString, "a prefix such as FLYNN_FOO_")
+	around("addon.env.conventional", addon.Env.Conventional, true, dashboardURLName.MatchString, "a name that ends with _URL")
 	short := func(field string, n int) {
 		if err == nil && n > maxDashboardList {
 			err = fmt.Errorf("%s: dashboard.resource.%s has more than %d entries", ManifestName, field, maxDashboardList)
@@ -192,10 +219,11 @@ func (r *DashboardResource) validate(addon *AddonSpec) error {
 		check("env.instance", name, true, dashboardFlynnEnvName.MatchString, "FLYNN_ names")
 		own = append(own, name+"_")
 	}
-	const envName = "an environment name"
-	check("env.database", r.Env.Database, false, dashboardEnvName.MatchString, envName)
-	check("env.user", r.Env.User, false, dashboardEnvName.MatchString, envName)
-	check("env.host", r.Env.Host, false, dashboardEnvName.MatchString, envName)
+	const shown = "the name of a variable without an address or a secret, because the pages show its value"
+	isShown := func(s string) bool { return dashboardEnvName.MatchString(s) && !dashboardSecretName.MatchString(s) }
+	check("env.database", r.Env.Database, false, isShown, shown)
+	check("env.user", r.Env.User, false, isShown, shown)
+	check("env.host", r.Env.Host, false, isShown, shown)
 	for _, name := range r.Env.Client {
 		check("env.client", name, true, func(s string) bool {
 			for _, p := range own {

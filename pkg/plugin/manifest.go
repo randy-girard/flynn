@@ -119,6 +119,13 @@ type DashboardSpec struct {
 	Resource *DashboardResource `json:"resource,omitempty"`
 }
 
+func (d *DashboardSpec) title() string {
+	if d.Card == nil {
+		return ""
+	}
+	return d.Card.Title
+}
+
 // DashboardCard is the Resources-tab overview tile.
 type DashboardCard struct {
 	Title       string `json:"title"`
@@ -524,7 +531,7 @@ func (m *Manifest) Validate() error {
 		}
 	}
 	if m.Dashboard != nil {
-		if err := m.Dashboard.Resource.validate(m.Addon); err != nil {
+		if err := m.Dashboard.Resource.validate(m.Name, m.Dashboard.title(), m.Addon); err != nil {
 			return err
 		}
 	}

@@ -698,9 +698,15 @@ compiled-in list.
 The dashboard draws the pages of a datastore itself: Overview, Databases, Users,
 Followers or Scale, Backup, Metrics, Settings. What it says and offers there
 comes from the `resource` block, so a new datastore plugin needs no change in
-the dashboard. The names come from the rest of the manifest: the engine and its
-aliases from `addon.provider` and `addon.aliases`, the title from
-`dashboard.card`, and the attachment URLs from `addon.env` (`prefix` is required).
+the dashboard. The names come from the rest of the manifest. With a `resource`
+block these fields have rules of their own:
+
+| Field | Rule |
+|---|---|
+| `name` | The name of the engine. Lower-case letters, digits and `-`, as for `addon.type`, `addon.provider` and `addon.aliases`, which are other names for it. |
+| `dashboard.card.title` | The title on the pages. One line, and not the title of another engine. |
+| `addon.env.prefix` | Required. `FLYNN_<NAME>_`, the start of the plugin's own variables. |
+| `addon.env.conventional` | Required. The variable with the URL, which ends with `_URL`. |
 
 ```json
 {
@@ -740,7 +746,7 @@ aliases from `addon.provider` and `addon.aliases`, the title from
 | `noun`, `description` | Required. The noun follows the title, as in "Delete RabbitMQ queue server". |
 | `sizes` | One line for this engine on the cluster's database runtimes page. An engine without it is not on that page. |
 | `env.instance` | Required. Names of variables with the instance name, all with `FLYNN_`, the current one first. |
-| `env.database`, `user`, `host` | Variables with the database, the user and the host. |
+| `env.database`, `user`, `host` | Variables with the database, the user and the host. The pages show their values. So a name for an address or a secret is refused (`..._URL`, `..._PASSWORD`, `..._KEY` and the like). |
 | `env.client` | Variables that are copied to the app with the URL, such as certificates. Each must start with `addon.env.prefix` or an `env.instance` name. |
 | `env.legacy_prefix` | Old start of the variable names, when it is not `prefix` without `FLYNN_`. |
 | `env.overview` | URL variables on the Overview page. Without it the page shows all of them. |
@@ -763,9 +769,22 @@ The block is optional, and the order of updates does not matter. The dashboard
 has its own copy for the six older engines (PostgreSQL, Redis, MySQL, MongoDB,
 Kafka, ClickHouse) and uses it for an installed plugin without the block. A new
 engine needs the block, a Flynn version that knows it (an older one drops it at
-install) and a dashboard version that reads it. The dashboard ignores a block
-that is not valid, or that claims names or variables of another plugin, and
-writes the reason to its log.
+install) and a dashboard version that reads it.
+
+The dashboard checks a block again, against the other engines on the cluster and
+the six it knows. It does not use a block that has
+
+- the name, an alias or the title of another engine,
+- a prefix that starts with another engine's prefix, or the other way round,
+- a variable of another engine in `env.database`, `user`, `host`, `client`,
+  `overview` or `legacy_prefix`, such as `REDIS_HOST`. Only
+  `addon.env.conventional` may be the same, as `DATABASE_URL` is for three engines.
+
+Of two new plugins that claim the same, the first by name keeps its pages. The
+other one shows only the pages it draws itself, and no page says why. The log of
+the dashboard does (`flynn -a dashboard log`):
+`plugin "zoo": dashboard.resource is not used: variables FLYNN_FOO_* belong to foo`.
+A page reads the variables of a resource only for the resource's own engine.
 
 #### Scale (`dashboard.resource.scale`)
 

@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -32,29 +33,48 @@ const fooResource = `{
 
 func fooManifest(t *testing.T, resource string, change func(map[string]any)) (*Manifest, error) {
 	t.Helper()
+	return changedFoo(t, resource, func(m map[string]any) {
+		if change != nil {
+			change(m["dashboard"].(map[string]any)["resource"].(map[string]any))
+		}
+	})
+}
+
+// setIn changes one value, "addon.env.prefix" for example.
+func setIn(path string, v any) func(map[string]any) {
+	return func(m map[string]any) {
+		keys := strings.Split(path, ".")
+		for _, k := range keys[:len(keys)-1] {
+			m = m[k].(map[string]any)
+		}
+		m[keys[len(keys)-1]] = v
+	}
+}
+
+func changedFoo(t *testing.T, resource string, change func(map[string]any)) (*Manifest, error) {
+	t.Helper()
 	var block map[string]any
 	if err := json.Unmarshal([]byte(resource), &block); err != nil {
 		t.Fatal(err)
 	}
-	if change != nil {
-		change(block)
-	}
 	dir := t.TempDir()
-	writeJSON(t, filepath.Join(dir, ManifestName), map[string]any{
+	manifest := map[string]any{
 		"name":     "foo",
 		"kind":     "resource-provider",
-		"provider": map[string]string{"name": "foo", "url": "http://foo-plugin.discoverd/clusters"},
+		"provider": map[string]any{"name": "foo", "url": "http://foo-plugin.discoverd/clusters"},
 		"app":      map[string]any{"processes": map[string]any{"web": map[string]any{"args": []string{"/bin/api"}}}},
 		"addon": map[string]any{
 			"type": "foo", "verbs": []string{"create", "destroy", "attach"}, "backend": "resource",
-			"env": map[string]string{"prefix": "FLYNN_FOO_", "conventional": "FOO_URL"},
+			"env": map[string]any{"prefix": "FLYNN_FOO_", "conventional": "FOO_URL"},
 		},
 		"dashboard": map[string]any{
 			"base_url": "http://foo-plugin.discoverd/dashboard",
-			"card":     map[string]string{"title": "Foo"},
+			"card":     map[string]any{"title": "Foo"},
 			"resource": block,
 		},
-	})
+	}
+	change(manifest)
+	writeJSON(t, filepath.Join(dir, ManifestName), manifest)
 	return LoadManifest(dir)
 }
 
@@ -114,22 +134,14 @@ func TestManifestDashboardResourceIsOptional(t *testing.T) {
 	// Without the prefix nothing says which variables are the plugin's own.
 	for _, spec := range []*AddonSpec{nil, {}, {Env: &AddonEnv{Conventional: "FOO_URL"}}} {
 		r := &DashboardResource{}
-		if err := r.validate(spec); err == nil || !strings.Contains(err.Error(), "addon.env.prefix") {
+		if err := r.validate("foo", "Foo", spec); err == nil || !strings.Contains(err.Error(), "addon.env.prefix") {
 			t.Fatalf("addon %+v: %v", spec, err)
 		}
 	}
 }
 
 func TestManifestDashboardResourceIsChecked(t *testing.T) {
-	set := func(path string, v any) func(map[string]any) {
-		return func(m map[string]any) {
-			keys := strings.Split(path, ".")
-			for _, k := range keys[:len(keys)-1] {
-				m = m[k].(map[string]any)
-			}
-			m[keys[len(keys)-1]] = v
-		}
-	}
+	set := setIn
 	many := strings.Split(strings.Repeat("users ", 65), " ")[:65]
 	for _, tc := range []struct {
 		field string
@@ -138,8 +150,9 @@ func TestManifestDashboardResourceIsChecked(t *testing.T) {
 		{"noun", []any{"", "data\nbase", strings.Repeat("x", 501), "data\u202ebase"}},
 		{"description", []any{"", "\x1b[31m", "a\u2028b"}},
 		{"env.instance", []any{[]string{}, []string{"DATABASE_URL"}, []string{"FLYNN_"}, []string{"FLYNN_FOO "}}},
-		{"env.database", []any{"foo", "A B", "<b>"}},
-		{"env.host", []any{"1A"}},
+		{"env.database", []any{"foo", "A B", "<b>", "REDIS_URL", "DATABASE_URL", "FOO_URI", "FOO_DSN", "FOO_PASSWORD", "FOOPASS", "FOO_SECRET_NAME", "FOO_KEY", "FOO_APIKEY", "FOO_TOKEN", "FOO_CERT"}},
+		{"env.user", []any{"a", "FOO_PASSWORD"}},
+		{"env.host", []any{"1A", "DATABASE_URL"}},
 		{"env.client", []any{[]string{"SECRET_KEY"}, []string{"FLYNN_REDIS_ROLE"}}},
 		{"env.legacy_prefix", []any{"FOO", "foo_"}},
 		{"env.overview", []any{[]string{"FOO"}}},
@@ -172,4 +185,53 @@ func TestManifestDashboardResourceIsChecked(t *testing.T) {
 	if _, err := fooManifest(t, fooResource, set("sections", []string{"users", "exchanges"})); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The dashboard takes the names of a datastore from the rest of the manifest, and
+// ignores the block when one of them is wrong. So the install says it.
+func TestManifestDashboardResourceChecksTheNamesOfThePlugin(t *testing.T) {
+	for path, bad := range map[string][]any{
+		"name":                   {"foo_mq", "foo.mq"},
+		"dashboard.card.title":   {"Foo\u202egnp", strings.Repeat("x", 501)},
+		"addon.type":             {"foo mq", "foo_mq"},
+		"provider.name":          {"foo_mq"},
+		"addon.aliases":          {[]string{"foo_mq"}, []string{"foomq", "a/b"}, strings.Fields(manyNames(65))},
+		"addon.env.prefix":       {"FOO_", "FLYNN_", "FLYNN_FOO", "flynn_foo_"},
+		"addon.env.conventional": {"", "FOO", "foo_url", "FOO_PASSWORD"},
+	} {
+		for _, v := range bad {
+			if _, err := changedFoo(t, fooResource, setIn(path, v)); err == nil {
+				t.Errorf("%s = %q passed", path, v)
+			} else if want := strings.Replace(path, "provider.name", "addon.provider", 1); !strings.Contains(err.Error(), want) {
+				t.Errorf("%s = %q: the error does not name the field: %v", path, v, err)
+			}
+		}
+		// A plugin without the block keeps what it has: nothing reads these for a page.
+		if path == "dashboard.card.title" {
+			continue
+		}
+		for _, v := range bad {
+			if _, err := changedFoo(t, fooResource, func(m map[string]any) {
+				setIn(path, v)(m)
+				delete(m["dashboard"].(map[string]any), "resource")
+			}); err != nil {
+				t.Errorf("%s = %q without the block: %v", path, v, err)
+			}
+		}
+	}
+	for path, good := range map[string]any{
+		"addon.env.conventional": "DATABASE_URL", "addon.aliases": []string{"FooMQ", "foo-2"}, "addon.type": "foomq", "dashboard.card.title": "Foo",
+	} {
+		if _, err := changedFoo(t, fooResource, setIn(path, good)); err != nil {
+			t.Errorf("%s = %q: %v", path, good, err)
+		}
+	}
+}
+
+func manyNames(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "a%d ", i)
+	}
+	return b.String()
 }
