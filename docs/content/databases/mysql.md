@@ -150,7 +150,11 @@ and stamped `deposed` (it refuses to start) before the follower restarts as
 the primary, which must be writable with that GTID and accept a write. A
 failover that stops half way, because a step failed or the plugin process died,
 is finished by the next check; nothing takes writes until the old primary is
-stopped and marked deposed. The replacement replica is owned by the tenant that owns the resource;
+stopped and marked deposed. It stays stopped with its data, which can include
+writes that the follower never got. The new primary serves both names, so you can
+destroy the add-on of either one and the URLs of the other keep working. The old
+data goes with the old primary's add-on or with the new primary, whichever you
+destroy first. The replacement replica is owned by the tenant that owns the resource;
 destroying it turns auto-failover off for the primary. One node, with no follower, does
 not fail over. The dashboard Followers tab can remove a follower while it is
 still replicating. Remove needs Admin on the app that owns the follower and the name

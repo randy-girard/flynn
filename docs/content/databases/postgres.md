@@ -220,7 +220,11 @@ sequence as `pg:promote`: the old primary is stopped and stamped `deposed` (it
 refuses to start writable)
 before the follower is restarted as the primary. A failure before that restart
 puts both back. A follower that has started as the primary stays the primary,
-because the old one is gone. A replacement replica is
+because the old one is gone. The old primary stays stopped with its data, which
+can include writes that the follower never got. The new primary serves both
+names, so you can destroy the add-on of either one and the URLs of the other keep
+working. The old data goes with the old primary's add-on or with the new primary,
+whichever you destroy first. A replacement replica is
 then created for the tenant that owns the resource, on another host when one
 fits. Destroying that replacement turns auto-failover off for the primary,
 so no other one is created. When availability is `system`, add follower still
