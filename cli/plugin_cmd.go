@@ -653,7 +653,9 @@ func pluginJobConfig(client pluginJobClient, spec *plugin.CLI, action *plugin.CL
 	} else {
 		req.Resource = in.Resource
 		// NEW-54: the controller refuses an image older than the action
-		// needs; the CLI cannot read a tenant's resource image.
+		// needs; the CLI cannot read a tenant's resource image. The name
+		// tells it which action of the stored manifest this is (NEW-97).
+		req.Action = action.Name
 		req.MinImageVersion = action.MinImageVersion
 	}
 	return &runConfig{

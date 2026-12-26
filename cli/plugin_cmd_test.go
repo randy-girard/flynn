@@ -209,7 +209,7 @@ func TestPluginJobConfigAndIO(t *testing.T) {
 	}
 	// NEW-44: the controller runs it in the resource's release; the CLI
 	// names the plugin and the resource instead of reading the release.
-	if cfg.App != "demo" || cfg.Release != "" || cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "redis-plugin", Resource: redisApp}) || !cfg.DisableLog || !cfg.Exit {
+	if cfg.App != "demo" || cfg.Release != "" || cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "redis-plugin", Resource: redisApp, Action: "redis-cli"}) || !cfg.DisableLog || !cfg.Exit {
 		t.Fatalf("%+v", cfg)
 	}
 	if cfg.App == redisApp {
@@ -1078,7 +1078,7 @@ func TestPluginJobConfigNoTenantReleaseNamesTheResource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.App != "demo" || cfg.Release != "" || cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "postgres-plugin", Resource: leader}) {
+	if cfg.App != "demo" || cfg.Release != "" || cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "postgres-plugin", Resource: leader, Action: "psql"}) {
 		t.Fatalf("%+v", cfg)
 	}
 	// The URL is on argv without its password, which is in PGPASSWORD (NEW-67).

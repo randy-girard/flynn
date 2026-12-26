@@ -968,10 +968,16 @@ type PluginJobRequest struct {
 	Plugin   string `json:"plugin"`
 	Resource string `json:"resource,omitempty"`
 	API      bool   `json:"api,omitempty"`
+	// Action is the name of the manifest's CLI action this job runs
+	// (NEW-97). The controller reads that action's min_image_version in the
+	// plugin's stored manifest. A CLI built before that sends none, and the
+	// controller compares the argv with the manifest instead.
+	Action string `json:"action,omitempty"`
 	// MinImageVersion is the action's min_image_version (NEW-54): the
 	// controller refuses a Resource job with 412 precondition_failed when
 	// the resource's current image records an older plugin image_version,
-	// or none. Zero runs on any image.
+	// or none. The higher of this and the stored manifest's minimum counts.
+	// Zero in both runs on any image.
 	MinImageVersion int `json:"min_image_version,omitempty"`
 }
 

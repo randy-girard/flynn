@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,8 +78,16 @@ func (c *controllerAPI) resolvePluginJob(app *ct.App, newJob *ct.NewJob, tok *au
 	if req.MinImageVersion < 0 {
 		return nil, nil, ct.ValidationError{Field: "plugin.min_image_version", Message: "must not be negative"}
 	}
-	if releaseApp != pluginApp && req.MinImageVersion > 0 {
-		if err := c.checkResourceImage(releaseApp, release, req.MinImageVersion); err != nil {
+	if releaseApp != pluginApp {
+		// The stored manifest decides (NEW-97): an older CLI sends no
+		// minimum, and no CLI can lower it.
+		cli := plugin.CLIFromApp(pluginApp)
+		need := max(req.MinImageVersion, cli.ResourceImageMinimum(req.Action, newJob.Args))
+		hint := ""
+		if req.Action == "" && req.MinImageVersion == 0 {
+			hint = maintenanceHint(cli, app, releaseApp)
+		}
+		if err := c.checkResourceImage(releaseApp, release, need, hint); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -100,8 +109,12 @@ func (c *controllerAPI) resolvePluginJob(app *ct.App, newJob *ct.NewJob, tok *au
 // image it was created or last maintained with, while the action comes from
 // the plugin's current manifest, so an older image may not have what the
 // action runs. The 412 names the resource and both versions; the CLI adds
-// how to roll the resource forward (<plugin>:maintenance).
-func (c *controllerAPI) checkResourceImage(resApp *ct.App, release *ct.Release, need int) error {
+// how to roll the resource forward (<plugin>:maintenance). A CLI that is too
+// old to know this 412 prints its message as it is, so hint says it there.
+func (c *controllerAPI) checkResourceImage(resApp *ct.App, release *ct.Release, need int, hint string) error {
+	if need <= 0 {
+		return nil
+	}
 	var art *ct.Artifact
 	if len(release.ArtifactIDs) > 0 {
 		if data, err := c.artifactRepo.Get(release.ArtifactIDs[0]); err == nil {
@@ -122,7 +135,43 @@ func (c *controllerAPI) checkResourceImage(resApp *ct.App, release *ct.Release, 
 		detail["image_version"] = tooOld.Have
 	}
 	raw, _ := json.Marshal(detail)
-	return httphelper.JSONError{Code: httphelper.PreconditionFailedErrorCode, Message: tooOld.Error(), Detail: raw}
+	return httphelper.JSONError{Code: httphelper.PreconditionFailedErrorCode, Message: tooOld.Error() + hint, Detail: raw}
+}
+
+// maintenanceHint is what an older CLI has to add to the refusal.
+func maintenanceHint(cli *plugin.CLI, app, resApp *ct.App) string {
+	if cli == nil {
+		return ""
+	}
+	maintenance := plugin.ColonName(cli.Command, "maintenance")
+	if cli.HasOwnedMaintenance() {
+		return fmt.Sprintf(". Run `flynn -a %s %s %s` to upgrade it, then try again", app.Name, maintenance, resApp.Name)
+	}
+	return fmt.Sprintf(". Ask an operator to run `flynn-host %s %s`, then try again", maintenance, resApp.Name)
+}
+
+// checkForeignReleaseImage is the same check for a job that names the release
+// of an attached resource itself, as a CLI built before NEW-44 does and as an
+// operator's CLI still does for an action that reads the resource's env.
+// Only the argv tells which action it is. A job that brings its own artifacts
+// does not run the resource's image.
+func (c *controllerAPI) checkForeignReleaseImage(app *ct.App, release *ct.Release, newJob *ct.NewJob) error {
+	if len(newJob.ArtifactIDs) > 0 {
+		return nil
+	}
+	resApp, err := c.lookupApp(release.AppID)
+	if err != nil {
+		return nil
+	}
+	for _, p := range c.resourceProviders(app, resApp) {
+		pluginApp, err := c.lookupApp(providerPluginName(p))
+		if err != nil || pluginApp.Meta[metaPlugin] != "true" {
+			continue
+		}
+		cli := plugin.CLIFromApp(pluginApp)
+		return c.checkResourceImage(resApp, release, cli.ResourceImageMinimum("", newJob.Args), maintenanceHint(cli, app, resApp))
+	}
+	return nil
 }
 
 // pluginJobStarter is who starts a plugin job on app, for the job token
@@ -144,26 +193,31 @@ func pluginJobStarter(tok *authorizer.Token, app *ct.App) pluginjobtoken.Starter
 // and whose env names resApp (FLYNN_REDIS=redis-..., FLYNN_POSTGRES=...).
 // Resource rows are written only by providers and the cluster key.
 func (c *controllerAPI) pluginResourceAttached(app, pluginApp, resApp *ct.App) bool {
+	return slices.ContainsFunc(c.resourceProviders(app, resApp), func(p *ct.Provider) bool {
+		return providerServesPlugin(p, pluginApp)
+	})
+}
+
+// resourceProviders are the providers of the resource rows of app whose env
+// names resApp.
+func (c *controllerAPI) resourceProviders(app, resApp *ct.App) []*ct.Provider {
 	if c.resourceRepo == nil || c.providerRepo == nil || resApp == nil || !resApp.System() {
-		return false
+		return nil
 	}
 	list, err := c.resourceRepo.AppList(app.ID)
 	if err != nil {
-		return false
+		return nil
 	}
+	var out []*ct.Provider
 	for _, r := range list {
 		if r == nil || !envNames(r.Env, resApp.Name) {
 			continue
 		}
-		data, err := c.providerRepo.Get(r.ProviderID)
-		if err != nil {
-			continue
-		}
-		if providerServesPlugin(data.(*ct.Provider), pluginApp) {
-			return true
+		if data, err := c.providerRepo.Get(r.ProviderID); err == nil {
+			out = append(out, data.(*ct.Provider))
 		}
 	}
-	return false
+	return out
 }
 
 func envNames(env map[string]string, name string) bool {
@@ -178,14 +232,24 @@ func envNames(env map[string]string, name string) bool {
 // providerServesPlugin is true when the provider URL is the plugin app's
 // discoverd service (http://redis-plugin.discoverd/clusters).
 func providerServesPlugin(p *ct.Provider, pluginApp *ct.App) bool {
-	if p == nil || pluginApp == nil {
-		return false
+	name := providerPluginName(p)
+	return name != "" && pluginApp != nil && strings.EqualFold(name, pluginApp.Name)
+}
+
+// providerPluginName is the plugin app a provider's URL names, or "".
+func providerPluginName(p *ct.Provider) string {
+	if p == nil {
+		return ""
 	}
 	u, err := url.Parse(p.URL)
 	if err != nil {
-		return false
+		return ""
 	}
-	return strings.EqualFold(u.Hostname(), pluginApp.Name+".discoverd")
+	name, ok := strings.CutSuffix(strings.ToLower(u.Hostname()), ".discoverd")
+	if !ok {
+		return ""
+	}
+	return name
 }
 
 // pluginAPIBase is where the controller sends a proxied plugin API call:

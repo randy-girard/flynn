@@ -17,6 +17,7 @@ import (
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/netpolicy"
+	"github.com/randy-girard/flynn/pkg/plugin"
 	"github.com/randy-girard/flynn/pkg/plugincaller"
 	"github.com/randy-girard/flynn/pkg/random"
 )
@@ -414,4 +415,82 @@ func (s *S) TestRunJobPluginJobRejectsANegativeMinImageVersion(c *C) {
 		Args:   []string{"true"},
 	})
 	c.Assert(rec.Code, Equals, 400, Commentf("%s", rec.Body.String()))
+}
+
+// setPluginCLI stores cli as the fixture plugin's manifest CLI, as the
+// installer does (app meta flynn-plugin-cli).
+func (s *S) setPluginCLI(c *C, f *pluginJobFixture, cli *plugin.CLI) {
+	raw, err := json.Marshal(cli)
+	c.Assert(err, IsNil)
+	f.plugin.Meta[plugin.MetaPluginCLI] = string(raw)
+	c.Assert(s.c.UpdateApp(f.plugin), IsNil)
+}
+
+// NEW-97: a flynn CLI built before NEW-54 sends no min_image_version, and one
+// built before NEW-44 names the resource's release instead of the plugin.
+// Both take the argv from the stored manifest, so the controller finds the
+// action's minimum there and refuses the older image all the same.
+func (s *S) TestRunJobResourceImageMinimumComesFromTheStoredManifest(c *C) {
+	f := s.newPluginJobFixture(c)
+	s.setPluginCLI(c, f, &plugin.CLI{Command: "cache", ResourceEnv: "FLYNN_REDIS", Actions: []plugin.CLIAction{
+		{Name: "client", Args: []string{"/bin/cache-cli"}, Passthrough: true, MinImageVersion: 2},
+		{Name: "dump", Args: []string{"/bin/dump-cache"}},
+		{Name: "maintenance", Args: []string{"/bin/flynn-cache-api", "task", "maintenance"}, Owned: true},
+	}})
+	s.setResourceImage(c, f, map[string]string{"flynn.plugin.image_version": "1"})
+	admin := &authorizer.Token{ClusterKey: true}
+	bySpec := func(action string, min int) *ct.NewJob {
+		return &ct.NewJob{Plugin: &ct.PluginJobRequest{Plugin: f.plugin.Name, Resource: f.resource.Name, Action: action, MinImageVersion: min}}
+	}
+	byRelease := func() *ct.NewJob { return &ct.NewJob{ReleaseID: f.resourceRel.ID} }
+	ownImage := byRelease()
+	ownImage.ArtifactIDs = []string{s.createTestArtifact(c, &ct.Artifact{}).ID}
+
+	for _, tc := range []struct {
+		name string
+		job  *ct.NewJob
+		tok  *authorizer.Token
+		args []string
+		code int
+		need float64
+		hint bool
+	}{
+		{"old CLI, no minimum", bySpec("", 0), f.tok, []string{"/bin/cache-cli", "client"}, 412, 2, true},
+		{"current CLI", bySpec("client", 2), f.tok, []string{"/bin/cache-cli", "client"}, 412, 2, false},
+		{"the manifest is higher than the request", bySpec("client", 1), f.tok, []string{"/bin/cache-cli", "client"}, 412, 2, false},
+		{"the request is higher than the manifest", bySpec("client", 3), f.tok, []string{"/bin/cache-cli", "client"}, 412, 3, false},
+		{"older CLI, the release by id", byRelease(), admin, []string{"/bin/cache-cli", "client"}, 412, 2, true},
+		{"an action without a minimum", bySpec("", 0), f.tok, []string{"/bin/dump-cache"}, 200, 0, false},
+		{"an action without a minimum by release", byRelease(), admin, []string{"/bin/dump-cache"}, 200, 0, false},
+		{"its own artifacts", ownImage, admin, []string{"/bin/cache-cli", "client"}, 200, 0, false},
+		{"a command that is no action", bySpec("", 0), f.tok, []string{"sh", "-c", "/bin/cache-cli"}, 200, 0, false},
+	} {
+		tc.job.Args = tc.args
+		rec := s.runJobWithToken(c, f.tenant, tc.tok, tc.job)
+		c.Assert(rec.Code, Equals, tc.code, Commentf("%s: %s", tc.name, rec.Body.String()))
+		if tc.code != 412 {
+			continue
+		}
+		var body struct {
+			Message string                 `json:"message"`
+			Detail  map[string]interface{} `json:"detail"`
+		}
+		c.Assert(json.Unmarshal(rec.Body.Bytes(), &body), IsNil)
+		c.Assert(body.Detail["field"], Equals, "plugin.min_image_version", Commentf(tc.name))
+		c.Assert(body.Detail["min_image_version"], Equals, tc.need, Commentf(tc.name))
+		// An old CLI prints this message as it is, so it says what to run.
+		// A current one adds that itself.
+		c.Assert(strings.Contains(body.Message, "flynn -a "+f.tenant.Name+" cache:maintenance "+f.resource.Name), Equals, tc.hint, Commentf("%s: %s", tc.name, body.Message))
+	}
+	jobs, err := f.hc.ListJobs()
+	c.Assert(err, IsNil)
+	c.Assert(jobs, HasLen, 4)
+
+	// The image is new enough: the old CLI runs as before.
+	s.setResourceImage(c, f, map[string]string{"flynn.plugin.image_version": "2"})
+	for _, job := range []*ct.NewJob{bySpec("", 0), byRelease()} {
+		job.Args = []string{"/bin/cache-cli", "client"}
+		rec := s.runJobWithToken(c, f.tenant, admin, job)
+		c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
+	}
 }

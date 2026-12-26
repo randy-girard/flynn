@@ -118,6 +118,68 @@ func TestCheckImageVersion(t *testing.T) {
 	}
 }
 
+// NEW-97: the controller finds the minimum of a resource-image job in the
+// stored manifest: by the action name a current CLI sends, else by the argv,
+// which every CLI builds from that same manifest.
+func TestResourceImageMinimum(t *testing.T) {
+	c := &CLI{Command: "cache", ResourceEnv: "FLYNN_CACHE", JobToken: true, Actions: []CLIAction{
+		{Name: "client", Args: []string{"/bin/cache-cli"}, Passthrough: true, MinImageVersion: 2},
+		{Name: "topics", Args: []string{"/bin/multi-cli"}, Passthrough: true, MinImageVersion: 3},
+		{Name: "groups", Args: []string{"/bin/multi-cli"}, Passthrough: true},
+		{Name: "console", Args: []string{"sql", "-h", "${app.HOST|leader.${resource}.discoverd}", "-D", "${app.DB}"}, Append: "<argument>", MinImageVersion: 4},
+		{Name: "dump", Args: []string{"sqldump", "-a", "${app.PW}", "--all"}, MinImageVersion: 1},
+		{Name: "script", Args: []string{"/bin/bash", "-c", "exec one", "cache:cli"}, MinImageVersion: 5},
+		{Name: "tool check", Args: []string{"/bin/tool", "check"}},
+		{Name: "tool", Args: []string{"/bin/tool"}, Append: "<argument>", MinImageVersion: 6},
+		{Name: "info", Args: []string{"/bin/flynn-cache-api", "task", "info", "${resource}"}, MinImageVersion: 7},
+		{Name: "maintenance", Args: []string{"/bin/flynn-cache-api", "maintenance"}, Owned: true, MinImageVersion: 7},
+		{Name: "admin", Args: []string{"/bin/admin"}, Scope: CLIScopeAccount, MinImageVersion: 7},
+	}}
+	for name, tc := range map[string]struct {
+		action string
+		argv   string
+		want   int
+	}{
+		"by name":                           {"client", "/bin/cache-cli client", 2},
+		"by argv":                           {"", "/bin/cache-cli client --query x", 2},
+		"argv without the passthrough word": {"", "/bin/cache-cli", 2},
+		"an unknown name falls back":        {"gone", "/bin/cache-cli client", 2},
+		"the name decides":                  {"groups", "/bin/multi-cli topics", 0},
+		"the passthrough word decides":      {"", "/bin/multi-cli groups list", 0},
+		"the other passthrough word":        {"", "/bin/multi-cli topics create groups", 3},
+		"ambiguous takes the highest":       {"", "/bin/multi-cli --help", 3},
+		"templates":                         {"", "sql -h db.example -D app1 -e select", 4},
+		"a template that was empty":         {"", "sql -h db.example -D", 4},
+		"a missing literal":                 {"", "sql -h db.example", 0},
+		"-a moved into the env":             {"", "sqldump --all", 1},
+		"-a still on the argv":              {"", "sqldump -a pw --all", 1},
+		"a script":                          {"", "/bin/bash|-c|exec one|cache:cli|--eval|1", 5},
+		"another script":                    {"", "/bin/bash|-c|exec two|cache:cli", 0},
+		"the longer argv":                   {"", "/bin/tool check", 0},
+		"the shorter argv":                  {"", "/bin/tool run", 6},
+		"another program":                   {"", "/bin/sh -c /bin/cache-cli", 0},
+		"an API task in the resource image": {"", "/bin/flynn-cache-api task info cache-1", 7},
+		"an owned action by name":           {"maintenance", "/bin/flynn-cache-api maintenance", 0},
+		"an account action":                 {"admin", "/bin/admin", 0},
+		"no argv":                           {"", "", 0},
+	} {
+		sep := " "
+		if strings.Contains(tc.argv, "|") {
+			sep = "|"
+		}
+		var argv []string
+		if tc.argv != "" {
+			argv = strings.Split(tc.argv, sep)
+		}
+		if got := c.ResourceImageMinimum(tc.action, argv); got != tc.want {
+			t.Errorf("%s: got %d, want %d", name, got, tc.want)
+		}
+	}
+	if got := (*CLI)(nil).ResourceImageMinimum("client", []string{"/bin/cache-cli"}); got != 0 {
+		t.Errorf("no manifest: got %d", got)
+	}
+}
+
 // The installer stamps the manifest's image_version on the artifact it
 // creates, so the controller can tell which image a resource runs.
 func TestUploadArtifactStampsImageVersion(t *testing.T) {

@@ -73,8 +73,8 @@ func TestTenantPluginJobsDoNotReadSystemReleases(t *testing.T) {
 		{"info", &docopt.Args{Bool: map[string]bool{"info": true}, String: map[string]string{}}, ct.PluginJobRequest{Plugin: "redis-plugin", API: true}},
 		{"wait", &docopt.Args{Bool: map[string]bool{"wait": true}, String: map[string]string{"<name>": instance}}, ct.PluginJobRequest{Plugin: "redis-plugin", API: true}},
 		{"maintenance", &docopt.Args{Bool: map[string]bool{"maintenance": true}, String: map[string]string{}}, ct.PluginJobRequest{Plugin: "redis-plugin", API: true}},
-		{"redis-cli", &docopt.Args{Bool: map[string]bool{"redis-cli": true}, String: map[string]string{}, All: map[string]interface{}{"<argument>": []string{"PING"}}}, ct.PluginJobRequest{Plugin: "redis-plugin", Resource: instance}},
-		{"dump", &docopt.Args{Bool: map[string]bool{"dump": true}, String: map[string]string{}}, ct.PluginJobRequest{Plugin: "redis-plugin", Resource: instance}},
+		{"redis-cli", &docopt.Args{Bool: map[string]bool{"redis-cli": true}, String: map[string]string{}, All: map[string]interface{}{"<argument>": []string{"PING"}}}, ct.PluginJobRequest{Plugin: "redis-plugin", Resource: instance, Action: "redis-cli"}},
+		{"dump", &docopt.Args{Bool: map[string]bool{"dump": true}, String: map[string]string{}}, ct.PluginJobRequest{Plugin: "redis-plugin", Resource: instance, Action: "dump"}},
 	} {
 		client, spec := tenantRedisFixture()
 		action := spec.Action(tc.action)

@@ -56,7 +56,9 @@ func (f imageFakeClient) GetArtifact(id string) (*ct.Artifact, error) {
 
 // NEW-54: a resource-image action sends its min_image_version with the
 // plugin job, so the controller (which can read the resource's image even
-// for a tenant) refuses an older image before the job starts.
+// for a tenant) refuses an older image before the job starts. It also names
+// the action, so the controller reads the minimum in the stored manifest
+// (NEW-97).
 func TestResourceImageJobSendsMinImageVersion(t *testing.T) {
 	old := flagApp
 	t.Cleanup(func() { flagApp = old })
@@ -66,7 +68,7 @@ func TestResourceImageJobSendsMinImageVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "clickhouse-plugin", Resource: chInstance, MinImageVersion: 1}) {
+	if cfg.Plugin == nil || *cfg.Plugin != (ct.PluginJobRequest{Plugin: "clickhouse-plugin", Resource: chInstance, Action: "client", MinImageVersion: 1}) {
 		t.Fatalf("plugin job %+v", cfg.Plugin)
 	}
 	// An action without a minimum sends none (any image).
@@ -75,7 +77,7 @@ func TestResourceImageJobSendsMinImageVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Plugin.MinImageVersion != 0 {
+	if cfg.Plugin.MinImageVersion != 0 || cfg.Plugin.Action != "client" {
 		t.Fatalf("plugin job %+v", cfg.Plugin)
 	}
 }

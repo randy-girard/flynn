@@ -500,8 +500,10 @@ plugin's current manifest. A client tool or script that runs in the
 resource's image can therefore be newer than that image (NEW-54: an older
 `flynn-mongodb-api` started its server on an unknown console subcommand and
 the job hung; an older `flynn-clickhouse-cli` still put the password on the
-argv). Such an action sets `min_image_version`, and the CLI sends it with the
-job (`"plugin": {"plugin": ..., "resource": ..., "min_image_version": 1}`).
+argv). Such an action sets `min_image_version`. The CLI sends the action's name
+with the job (`"plugin": {"plugin": ..., "resource": ..., "action": "client",
+"min_image_version": 1}`), and the controller takes the minimum from the
+plugin's stored manifest (or the one in the request, if that is higher).
 The controller reads the image the resource runs now (its current release's
 first artifact) and, when that image's `flynn.plugin.image_version` is lower
 or missing (installed before image versions), refuses the job with `412
@@ -518,6 +520,18 @@ An action without `min_image_version` runs on any image, whatever it records.
 Plugin API tasks are not affected: they run in the plugin's current image.
 The legacy operator path (an action that reads `${resource.ENV}`) makes the
 same check in the CLI. An older controller ignores the field and runs the job.
+
+An older `flynn` CLI sends no action name (before NEW-97), no minimum (before
+NEW-54), or the resource's release id instead of the plugin (before NEW-44).
+The controller then compares the job's argv with the `args` in the stored
+manifest: every CLI builds its argv from them. For a passthrough action it also
+looks at the action's name after them. If two actions fit equally, the higher
+minimum counts, so give actions with different minimums different `args`. The
+refusal then also says which `maintenance` command to run, because an older CLI
+does not add it. The controller cannot recognize an action in a command of the
+user's own (`sh -c "/bin/flynn-clickhouse-cli ..."`). By release id it checks
+only an instance that is attached to the app, and not a job that brings its own
+artifacts.
 
 Every resource-provider plugin (Postgres, Redis, MariaDB, MongoDB, Kafka,
 ClickHouse) publishes the same `doc`/`actions` contract. Those commands stay

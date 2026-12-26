@@ -46,19 +46,10 @@ func explainImageTooOld(spec *plugin.CLI, action *plugin.CLIAction, app string, 
 	maintenance := plugin.ColonName(spec.Command, "maintenance")
 	host := fmt.Sprintf("`flynn-host %s %s`", maintenance, resource)
 	how := "ask an operator to run " + host
-	if ownedMaintenance(spec) {
+	if spec.HasOwnedMaintenance() {
 		how = fmt.Sprintf("run `flynn -a %s %s %s` to move it to the plugin's current image, then try again (an operator can also run %s)", app, maintenance, resource, host)
 	}
 	return fmt.Errorf("%s needs a newer %s image: %s.\nTo upgrade the resource, %s", pluginActionName(spec, action), spec.Command, reason, how)
-}
-
-func ownedMaintenance(spec *plugin.CLI) bool {
-	for i := range spec.Actions {
-		if spec.Actions[i].Name == "maintenance" && spec.Actions[i].Owned {
-			return true
-		}
-	}
-	return false
 }
 
 type artifactGetter interface {
