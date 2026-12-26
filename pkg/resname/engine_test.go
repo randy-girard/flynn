@@ -414,5 +414,10 @@ func TestAttachPicksTheColorURL(t *testing.T) {
 		if got = MergeAttachment(nil, rec, "blue", false); len(got) != 0 {
 			t.Fatalf("only the primary's URL: %v", got)
 		}
+		// Two colors: every attach gives the same one.
+		rec["FLYNN_POSTGRESQL_RED_URL"], rec["FLYNN_POSTGRESQL_AMBER_URL"] = "postgres://red", "postgres://amber"
+		if got = MergeAttachment(nil, rec, "blue", false); got["FLYNN_POSTGRESQL_BLUE_URL"] != "postgres://amber" {
+			t.Fatalf("two colors: %v", got)
+		}
 	}
 }
