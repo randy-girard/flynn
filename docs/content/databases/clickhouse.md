@@ -154,7 +154,8 @@ with `SYSTEM DROP REPLICA` once the remaining nodes have a leader again. When a
 scale-down stops after the first of them changed its voters, the node stays out
 of service: run the same scale again, and it finishes that removal first. A
 scale to the size that the cluster had puts the node back in service, if every
-other node still knows it. The
+other node still knows it. A node that is not up is only given up with `--force`,
+and only while more than half of the nodes are up. The
 removed node's volume is marked retired, so a later scale-up that reuses it
 starts a new node with an empty volume. A
 resource whose nodes predate this behaviour needs `clickhouse:maintenance`
@@ -166,7 +167,8 @@ more than one node on a host.
 The plugin reconciles every 30 seconds and removes Keeper voters that stay
 missing. When the node behind `leader.<resource app>.discoverd` (the host in
 `CLICKHOUSE_URL`) is gone, a live node that has fetched everything gets that
-name within about a minute. The dashboard records topology changes as events `P19` (node added),
+name within about a minute. A node that was away takes it again when it has
+caught up; a new node does not. The dashboard records topology changes as events `P19` (node added),
 `P20` (node removed), and `P21` (node rejoined).
 
 ### Connecting to a console
