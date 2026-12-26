@@ -64,3 +64,12 @@ func TestPlaces(t *testing.T) {
 		t.Error("a successor of nothing")
 	}
 }
+
+func TestPlacesLeader(t *testing.T) {
+	at := Places{{App: "a", ID: "1", Leader: "2"}, {App: "b", ID: "2", Leader: "a"}, {App: "c", Leader: "gone"}, {App: "d"}}
+	for app, want := range map[string]string{"a": "b", "1": "b", "b": "a", "c": "", "d": "", "e": ""} {
+		if got := at.Leader(app); got != want {
+			t.Errorf("Leader(%s) = %q, want %q", app, got, want)
+		}
+	}
+}

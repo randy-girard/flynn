@@ -31,6 +31,20 @@ func (all Places) Find(name string) (Place, bool) {
 	return all[i], true
 }
 
+// Leader is the app of the instance that name follows, or that has its place
+// when it is retired. It is "" when that one is not in the list. A plugin's own
+// copy of an instance can name its leader by an ID that is not in the list.
+func (all Places) Leader(name string) string {
+	p, _ := all.Find(name)
+	if p.Leader == "" {
+		return ""
+	}
+	if leader, ok := all.Find(p.Leader); ok {
+		return leader.App
+	}
+	return ""
+}
+
 // Replaced is the retired instances whose place one of apps has now, directly
 // or through others that were replaced since, the oldest first. The controller
 // does not delete an instance that another one's release still points at, so
