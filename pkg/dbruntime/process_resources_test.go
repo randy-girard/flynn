@@ -2,6 +2,7 @@ package dbruntime
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -197,5 +198,54 @@ func TestApplyEngineMemoryEnvReplacesStaleKeys(t *testing.T) {
 	ApplyEngineMemoryEnv(env, EngineRedis, r)
 	if env[EnvRedisMaxMemory] != "201326592" || env[EnvMemoryLimit] != "268435456" {
 		t.Fatalf("env %v", env)
+	}
+}
+
+// NEW-153: the limits of an instance can change after it was made.
+func TestRefitEngineMemoryEnv(t *testing.T) {
+	limit := func(n int64) resource.Resources {
+		return resource.Resources{resource.TypeMemory: resource.Spec{Limit: &n}}
+	}
+	for _, e := range Engines {
+		env := EngineMemoryEnv(e, 2*gib)
+		env["OTHER"] = "x"
+		got := RefitEngineMemoryEnv(env, e, limit(4*gib))
+		want := EngineMemoryEnv(e, 4*gib)
+		want["OTHER"] = "x"
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", e, got, want)
+		}
+		if env[EnvMemoryLimit] != "2147483648" {
+			t.Errorf("%s: the env that was given changed: %v", e, env)
+		}
+	}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		r    resource.Resources
+		want map[string]string
+	}{
+		"a setting of an operator stays": {
+			map[string]string{EnvMemoryLimit: "536870912", EnvSharedBuffers: "300MB", EnvEffectiveCacheSize: "384MB"}, limit(gib),
+			map[string]string{EnvMemoryLimit: "1073741824", EnvSharedBuffers: "300MB", EnvEffectiveCacheSize: "768MB"},
+		},
+		"a setting that is not there is not added": {
+			map[string]string{EnvMemoryLimit: "536870912"}, limit(gib),
+			map[string]string{EnvMemoryLimit: "1073741824"},
+		},
+		"the limit is the same": {
+			map[string]string{EnvMemoryLimit: "1073741824", EnvSharedBuffers: "1MB"}, limit(gib),
+			map[string]string{EnvMemoryLimit: "1073741824", EnvSharedBuffers: "1MB"},
+		},
+		"no limit":                     {map[string]string{EnvMemoryLimit: "1"}, nil, map[string]string{EnvMemoryLimit: "1"}},
+		"an instance without settings": {map[string]string{"A": "1"}, limit(gib), map[string]string{"A": "1"}},
+		"a limit that is not a number": {map[string]string{EnvMemoryLimit: "1GB"}, limit(gib), map[string]string{EnvMemoryLimit: "1GB"}},
+	} {
+		if got := RefitEngineMemoryEnv(tc.env, EnginePostgres, tc.r); !maps.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	env := map[string]string{EnvMemoryLimit: "536870912"}
+	if got := RefitEngineMemoryEnv(env, "web", limit(gib)); !maps.Equal(got, env) {
+		t.Errorf("a process that is no engine: %v", got)
 	}
 }

@@ -3,6 +3,7 @@ package data
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/host/resource"
+	"github.com/randy-girard/flynn/pkg/dbruntime"
 	"github.com/randy-girard/flynn/pkg/githubapp"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
@@ -96,6 +98,9 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 			Message: "is required: every release belongs to an app",
 		}
 	}
+	if err := r.refitEngineSettings(release); err != nil {
+		return err
+	}
 	if release.ID == "" {
 		release.ID = random.UUID()
 	}
@@ -150,6 +155,34 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 	}
 
 	return tx.Commit()
+}
+
+// refitEngineSettings gives the release of a datastore the engine settings for
+// its memory limit. The plugin put them in the env for the limit of that time
+// (dbruntime.EngineMemoryEnv), and whoever changes the limit later changes only
+// the process (NEW-153). It needs the final limits of the processes.
+func (r *ReleaseRepo) refitEngineSettings(release *ct.Release) error {
+	env := release.Env
+	if env[dbruntime.EnvMemoryLimit] == "" {
+		return nil
+	}
+	for typ, proc := range release.Processes {
+		env = dbruntime.RefitEngineMemoryEnv(env, typ, proc.Resources)
+	}
+	if maps.Equal(env, release.Env) {
+		return nil
+	}
+	app, err := selectApp(r.db, release.AppID, false)
+	if err == ErrNotFound {
+		return nil // The insert says so.
+	}
+	if err != nil {
+		return err
+	}
+	if app.Datastore() {
+		release.Env = env
+	}
+	return nil
 }
 
 // UpdateProcesses persists process types on an existing release. Used to

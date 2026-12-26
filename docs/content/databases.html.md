@@ -139,7 +139,8 @@ that host (for example after `flynn-host update`). A legacy volume created
 without a refquota stays at 0 and prints `-`.
 
 Changing a definition does not resize instances already created from it.
-There is no in-place resize; provision a new resource to get a new size.
+Provision a new resource to get a new size: the disk of an instance cannot
+change. A cluster admin can change its CPU and memory (below).
 Volumes that already exist keep their size, including instances created
 before the plugins applied the runtime's disk (those have 20 GiB).
 
@@ -160,7 +161,13 @@ limit, so a larger limit is used and a smaller one still starts:
 
 The settings are computed when the instance release is created
 (`FLYNN_DB_*` and `KAFKA_HEAP_OPTS` on that release); an instance created
-before keeps the engine's own defaults until it is replaced.
+before keeps the engine's own defaults until the plugin's `maintenance`
+command adds them or it is replaced.
+
+`flynn -a <instance-app> limit:set <engine> memory=2GB` (or `limit:runtime`, or
+the dashboard) changes the limits of an instance and restarts it. The controller
+then computes the settings again for the new memory limit. A setting that you
+changed yourself in the instance's env stays as it is.
 
 Tenants cannot set raw `--cpu`, `--memory`, or `--disk`, and they cannot
 request a runtime name that is not published. A cluster admin allows raw

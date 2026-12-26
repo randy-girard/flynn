@@ -3,6 +3,7 @@ package dbruntime
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 
 	units "github.com/docker/go-units"
@@ -214,6 +215,30 @@ func ApplyEngineMemoryEnv(env map[string]string, engine string, r resource.Resou
 	for k, v := range EngineMemoryEnv(engine, MemoryLimitOf(r)) {
 		env[k] = v
 	}
+}
+
+// RefitEngineMemoryEnv is env with the settings for the memory limit in r, when
+// EngineMemoryEnv made them for another limit (EnvMemoryLimit in env). It adds
+// no setting that is missing, and one with another value than EngineMemoryEnv
+// gave it was set by an operator and stays. It returns env itself when there is
+// nothing to change, and a changed copy otherwise.
+func RefitEngineMemoryEnv(env map[string]string, engine string, r resource.Resources) map[string]string {
+	old, err := strconv.ParseInt(env[EnvMemoryLimit], 10, 64)
+	memory := MemoryLimitOf(r)
+	if err != nil || old <= 0 || memory <= 0 || old == memory {
+		return env
+	}
+	was, now := EngineMemoryEnv(engine, old), EngineMemoryEnv(engine, memory)
+	if len(now) == 0 {
+		return env
+	}
+	next := maps.Clone(env)
+	for k, v := range now {
+		if have, ok := next[k]; ok && have == was[k] {
+			next[k] = v
+		}
+	}
+	return next
 }
 
 func max64(a, b int64) int64 {
