@@ -87,6 +87,9 @@ type Sightings struct {
 	// Resolve finds the address of a primary, as net.DefaultResolver.LookupHost
 	// does. With nil Look asks only by name.
 	Resolve func(ctx context.Context, host string) ([]string, error)
+	// Later is whether position a is after b, both of one run of a primary. With nil
+	// the time of the reads decides, and the clocks of two hosts can differ.
+	Later func(a, b string) bool
 	// Dial is a net.Dialer's DialContext. Tests replace it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
@@ -143,24 +146,68 @@ const lookTimeout = 2 * time.Second
 // its position, for example because the tenants use every connection.
 var ErrNoPosition = errors.New("the primary runs, but does not say its position")
 
+// Read asks the primary for its position, at addr (ip:port) or, when that is empty,
+// by its name. An empty position is the answer of a server that is no primary now, and
+// proves nothing. ErrNoPosition is the one of a primary that runs but does not say its
+// position. Any other error is no answer, but see Look for a timeout.
+type Read func(addr string) (position string, err error)
+
+// listWait is how long Watch waits for the jobs of a primary.
+var listWait = 5 * time.Second
+
+// Watch is the Look of a failover watch. list gives the jobs of app, and clock the
+// time. When the controller does not list them in time, the primary is asked all the
+// same: the host that stopped can have run the database of the controller too, and
+// what the watch knows would be too old once the controller is back.
+func (s *Sightings) Watch(app, endpoint string, list func() ([]*ct.Job, error), clock func() time.Time, read Read) {
+	type answer struct {
+		jobs []*ct.Job
+		err  error
+	}
+	now, listed := clock(), make(chan answer, 1)
+	go func() {
+		jobs, err := list()
+		listed <- answer{jobs, err}
+	}()
+	timer := time.NewTimer(listWait)
+	defer timer.Stop()
+	select {
+	case a := <-listed:
+		if a.err == nil {
+			s.Look(app, endpoint, a.jobs, now, read)
+			return
+		}
+	case <-timer.C:
+	}
+	// The job that was seen last still counts.
+	last := s.last(app)
+	now = clock()
+	s.look(app, endpoint, Sighting{At: now, Answered: now, Job: last.Job, RunsOn: last.RunsOn}, false, read)
+}
+
 // Look is one look at the primary app, which has jobs and serves at endpoint
-// (host:port, a discoverd name). now is from before jobs was read. read asks the
-// primary for its position, at addr or, when that is empty, by its name. An empty
-// position is the answer of a server that is no primary now, and proves nothing.
-// ErrNoPosition is the one of a primary that runs but does not say its position. Any
-// other error is no answer.
+// (host:port, a discoverd name). now is from before jobs was read.
 //
 // When the controller lists no job of the primary, Look asks too, and also at the
 // address that the primary had: discoverd drops it after ten seconds without a
-// heartbeat.
-func (s *Sightings) Look(app, endpoint string, jobs []*ct.Job, now time.Time, read func(addr string) (position string, err error)) {
-	seen := NewSighting("", now, jobs)
+// heartbeat. A primary that takes the connection there and then does not answer in
+// time (an error with a timeout) runs too: at least its host does.
+func (s *Sightings) Look(app, endpoint string, jobs []*ct.Job, now time.Time, read Read) {
+	s.look(app, endpoint, NewSighting("", now, jobs), true, read)
+}
+
+// look is the Look for seen, which has no position yet. listed is whether the
+// controller gave the jobs.
+func (s *Sightings) look(app, endpoint string, seen Sighting, listed bool, read Read) {
+	now := seen.Answered
 	var err error
 	if seen.Position, err = read(""); answered(err) {
 		seen.Addr = s.addrOf(endpoint)
-	} else if seen.RunsOn {
-		if seen.Addr = s.lastAddr(app); s.listens(seen.Addr) {
-			seen.Position, err = read(seen.Addr)
+	} else if seen.RunsOn || !listed {
+		if seen.Addr = s.last(app).Addr; s.listens(seen.Addr) {
+			if seen.Position, err = read(seen.Addr); timedOut(err) {
+				err = fmt.Errorf("%w: %w", ErrNoPosition, err)
+			}
 		}
 	}
 	switch {
@@ -173,13 +220,21 @@ func (s *Sightings) Look(app, endpoint string, jobs []*ct.Job, now time.Time, re
 	case seen.Position == "":
 		return
 	}
+	if !listed && seen.Job == "" {
+		return // Nobody can tell later which run this was.
+	}
 	if seen.Addr == "" {
-		seen.Addr = s.lastAddr(app)
+		seen.Addr = s.last(app).Addr
 	}
 	s.Record(app, seen)
 }
 
 func answered(err error) bool { return err == nil || errors.Is(err, ErrNoPosition) }
+
+func timedOut(err error) bool {
+	var t interface{ Timeout() bool }
+	return errors.As(err, &t) && t.Timeout()
+}
 
 func (s *Sightings) addrOf(endpoint string) string {
 	host, port, err := net.SplitHostPort(endpoint)
@@ -195,14 +250,14 @@ func (s *Sightings) addrOf(endpoint string) string {
 	return net.JoinHostPort(ips[0], port)
 }
 
-// lastAddr is where the primary app was when it was last seen, here or in the
-// process that stored it.
-func (s *Sightings) lastAddr(app string) string {
+// last is the last sighting of the primary app, in this process or in the one that
+// stored it.
+func (s *Sightings) last(app string) Sighting {
 	if seen, ok := s.Own(app); ok || s.Store == nil {
-		return seen.Addr
+		return seen
 	}
 	stored, _, _ := s.stored()
-	return stored[app].Addr
+	return stored[app]
 }
 
 func (s *Sightings) listens(addr string) bool {
@@ -273,7 +328,12 @@ func (s *Sightings) Save(now time.Time) error {
 	if !due {
 		return nil
 	}
-	maps.Copy(stored, own)
+	for app, seen := range own {
+		if have, ok := stored[app]; ok && have.Job == seen.Job && !fromTheFuture(have, now) {
+			seen = s.latest(have, seen)
+		}
+		stored[app] = seen
+	}
 	maps.DeleteFunc(stored, old)
 	data, err := json.Marshal(storedSightings{stored})
 	if err != nil {
@@ -393,7 +453,7 @@ func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, max
 			if seen.RunsOn && seen.Quiet.IsZero() && now.Sub(seen.Answered) < lastWord {
 				return Sighting{}, ErrRunsOn
 			}
-			last = latest(last, seen)
+			last = s.latest(seen, last)
 		}
 	}
 	if last.At.IsZero() {
@@ -409,13 +469,21 @@ func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, max
 	return last, nil
 }
 
-// latest has the later position of a and b and the later answer.
-func latest(a, b Sighting) Sighting {
-	if b.At.After(a.At) {
+// latest has the later position of a and b and the later answer. Of two positions of
+// one instant it takes the one of b.
+func (s *Sightings) latest(a, b Sighting) Sighting {
+	later := !b.At.Before(a.At)
+	if s.Later != nil && a.Job == b.Job && a.Position != "" && b.Position != "" && a.Position != b.Position {
+		later = s.Later(b.Position, a.Position)
+	}
+	if later {
 		a, b = b, a
 	}
 	if b.adds(a) {
 		a.Answered, a.Quiet, a.RunsOn = b.Answered, b.Quiet, b.RunsOn
+	}
+	if a.Addr == "" {
+		a.Addr = b.Addr
 	}
 	return a
 }
@@ -436,6 +504,8 @@ func (seen Sighting) lost(quiet, stopped, now time.Time, maxAge time.Duration) e
 	switch {
 	case quiet.IsZero() || quiet.Sub(seen.At) > limit:
 		return ErrNoSighting
+	case seen.Answered.Sub(seen.At) > maxAge:
+		return ErrNoSighting // it answered without its position for longer
 	case stopped.Sub(quiet) > hostGivenUp:
 		return ErrNoSighting // the scheduler reached its host for longer
 	case seen.RunsOn && now.Sub(quiet) < maxAge:

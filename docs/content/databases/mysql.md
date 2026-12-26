@@ -147,7 +147,9 @@ after the plugin itself restarted. The follower is promoted only when it has app
 the last one, read no more than 30 seconds before the primary stopped. Its IO
 thread cannot connect to a stopped primary, so its connect errors do not count.
 What the primary acknowledged after that position can be lost: normally the last
-seconds, at most the last 30. With no such position, or a follower that is behind,
+seconds, at most the last 30. It can be up to about 4 minutes when the network of the
+host fails first and the host is lost later: your apps can still reach the primary in
+that time, and the plugin cannot. With no such position, or a follower that is behind,
 nothing changes and the plugin logs why; `flynn mysql:promote --force` is the way
 out.
 

@@ -215,7 +215,9 @@ position the primary had when a plugin process last read it, no more than
 30 seconds before the primary stopped (both processes read it every 5 seconds, and
 store it, so a failover also works after the plugin itself restarted). What the
 primary acknowledged after that position can be lost: normally the last seconds, at
-most the last 30. With neither position, or with a follower that is behind,
+most the last 30. It can be up to about 4 minutes when the network of the host fails
+first and the host is lost later: your apps can still reach the primary in that time,
+and the plugin cannot. With neither position, or with a follower that is behind,
 nothing changes and the plugin logs why once;
 `flynn pg:promote --force` is the way out.
 
