@@ -451,7 +451,7 @@ func (s *S) TestRefreshTokenSingleUse(c *C) {
 // tells the user to log in again on invalid_grant, and the login has to work
 // again when the database is back (NEW-142).
 func (s *S) TestLoginSurvivesADatabaseError(c *C) {
-	s.createLoginUser(c, "new142@example.com", "new142", "new142-pw", false)
+	u := s.createLoginUser(c, "new142@example.com", "new142", "new142-pw", false)
 	code, _, first := passwordGrantStatus(c, s.srv.URL, "", "new142@example.com", "new142-pw")
 	c.Assert(code, Equals, http.StatusOK)
 	refresh := first["refresh_token"].(string)
@@ -469,6 +469,8 @@ func (s *S) TestLoginSurvivesADatabaseError(c *C) {
 	for _, t := range []struct{ broken, repair string }{
 		{`ALTER TABLE oauth_refresh_tokens RENAME COLUMN token_hash TO gone`, `ALTER TABLE oauth_refresh_tokens RENAME COLUMN gone TO token_hash`},
 		{`ALTER TABLE users RENAME COLUMN email_verified TO gone`, `ALTER TABLE users RENAME COLUMN gone TO email_verified`},
+		{`ALTER TABLE cluster_settings RENAME COLUMN signup_enabled TO gone`, `ALTER TABLE cluster_settings RENAME COLUMN gone TO signup_enabled`},
+		{`ALTER TABLE oauth_codes RENAME COLUMN code_hash TO gone`, `ALTER TABLE oauth_codes RENAME COLUMN gone TO code_hash`},
 		// The old token is read and the new one cannot be stored.
 		{`ALTER TABLE oauth_refresh_tokens ADD CONSTRAINT new142 CHECK (client_id = '') NOT VALID`, `ALTER TABLE oauth_refresh_tokens DROP CONSTRAINT new142`},
 	} {
@@ -480,7 +482,15 @@ func (s *S) TestLoginSurvivesADatabaseError(c *C) {
 		for i := 0; i < 12; i++ {
 			pwStatus, pwBody = try(url.Values{"grant_type": {"password"}, "username": {"new142@example.com"}, "password": {"new142-pw"}, "client_id": {"flynn-cli"}})
 		}
+		codeStatus, codeBody := try(url.Values{"grant_type": {"authorization_code"}, "code": {"unknown"}, "client_id": {"flynn-cli"}})
 		c.Assert(s.hc.db.Exec(t.repair), IsNil)
+		if strings.Contains(t.broken, "oauth_codes") {
+			c.Check(codeStatus, Equals, http.StatusServiceUnavailable, Commentf("%v", codeBody))
+			c.Assert(status, Equals, http.StatusOK)
+			refresh = body["refresh_token"].(string)
+			continue
+		}
+		c.Check(codeStatus, Equals, http.StatusBadRequest, Commentf("%v", codeBody))
 		c.Check(status, Equals, http.StatusServiceUnavailable, Commentf("%s: refresh: %v", t.broken, body))
 		c.Check(body["error"], Equals, "temporarily_unavailable")
 		c.Check(pwStatus, Equals, http.StatusServiceUnavailable, Commentf("%s: password: %v", t.broken, pwBody))
@@ -489,6 +499,18 @@ func (s *S) TestLoginSurvivesADatabaseError(c *C) {
 		c.Assert(status, Equals, http.StatusOK, Commentf("after %s: %v", t.repair, body))
 		refresh = body["refresh_token"].(string)
 	}
+
+	// A refresh token that is refused does not stay.
+	stored := func() (n int) {
+		c.Assert(s.hc.db.QueryRow(`SELECT count(*) FROM oauth_refresh_tokens WHERE user_id = $1`, u.ID).Scan(&n), IsNil)
+		return n
+	}
+	before := stored()
+	c.Assert(s.hc.db.Exec(`UPDATE oauth_refresh_tokens SET expires_at = now() - interval '1 second' WHERE user_id = $1`, u.ID), IsNil)
+	status, body := try(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {"flynn-cli"}})
+	c.Assert(status, Equals, http.StatusBadRequest, Commentf("%v", body))
+	c.Assert(body["error"], Equals, "invalid_grant")
+	c.Assert(stored(), Equals, before-1)
 }
 
 // Concurrent uses of one authorization code: exactly one may succeed.

@@ -111,16 +111,25 @@ func (s *S) TestTenantCannotTakeAPluginsService(c *C) {
 	c.Assert(code, Equals, 200, Commentf("%s", body))
 	c.Assert(asked.Load(), Equals, int32(1))
 
-	// An app of that name that never served it does not stop the plugin.
-	idle := &ct.App{Name: service}
-	c.Assert(operator.CreateApp(idle), IsNil)
-	idleRel := webRelease(service + "-web")
-	idleRel.AppID = idle.ID
-	c.Assert(operator.CreateRelease(idle.ID, idleRel), IsNil)
-	c.Assert(operator.SetAppRelease(idle.ID, idleRel.ID), IsNil)
-	code, body = command()
-	c.Assert(code, Equals, 200, Commentf("%s", body))
-	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", idle.ID), IsNil)
+	// An app of that name that never served it does not stop the plugin, and
+	// neither does a system app that does.
+	for name, t := range map[string]struct {
+		meta    map[string]string
+		service string
+	}{
+		"idle":   {nil, service + "-web"},
+		"system": {map[string]string{"flynn-system-app": "true"}, service},
+	} {
+		app := &ct.App{Name: service, Meta: t.meta}
+		c.Assert(operator.CreateApp(app), IsNil)
+		appRel := webRelease(t.service)
+		appRel.AppID = app.ID
+		c.Assert(operator.CreateRelease(app.ID, appRel), IsNil)
+		c.Assert(operator.SetAppRelease(app.ID, appRel.ID), IsNil)
+		code, body = command()
+		c.Assert(code, Equals, 200, Commentf("%s: %s", name, body))
+		c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", app.ID), IsNil)
+	}
 
 	// Only the current release counts.
 	next := s.createTestRelease(c, plugin.ID, webRelease("px-"+suffix))
