@@ -18,10 +18,11 @@ func (c *copiesCtl) AppList() (apps []*ct.App, err error) {
 	if c.fail == "apps" {
 		return nil, errors.New("no answer")
 	}
+	system := map[string]string{"flynn-system-app": "true"}
 	for name := range c.rels {
-		apps = append(apps, &ct.App{ID: "app-" + name, Name: name})
+		apps = append(apps, &ct.App{ID: "app-" + name, Name: name, Meta: system})
 	}
-	return append(apps, nil, &ct.App{ID: "new", Name: "redis-new"}), nil
+	return append(apps, nil, &ct.App{ID: "new", Name: "redis-new", Meta: system}, &ct.App{ID: "app-redis-b", Name: "redis-evil"}), nil
 }
 
 func (c *copiesCtl) GetAppRelease(app string) (*ct.Release, error) {

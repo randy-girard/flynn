@@ -45,7 +45,7 @@ func (q SwapCopy) Of(c interface {
 	}
 	var resources []*ct.Resource
 	for _, app := range apps {
-		if app == nil || app.Name == leader || !q.Instance(app.Name) {
+		if !IsInstance(app, q.Instance) || app.Name == leader {
 			continue
 		}
 		rel, err := c.GetAppRelease(app.ID)
