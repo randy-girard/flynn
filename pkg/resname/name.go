@@ -860,6 +860,24 @@ func splitAppName(resourceApp string) (prefix, word, suffix string, ok bool) {
 	return prefix, word, suffix, true
 }
 
+// AttachmentURLKeys are the *_URL names of release that lead to resource, in
+// order, with alias (DATABASE_URL, REDIS_URL) last: the first one is the name
+// of the attachment.
+func AttachmentURLKeys(release, resource map[string]string, alias string) []string {
+	var keys []string
+	env := UnsetAttachment(release, resource)
+	for k := range env {
+		if strings.HasSuffix(k, "_URL") && k != alias {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	if _, ok := env[alias]; ok {
+		keys = append(keys, alias)
+	}
+	return keys
+}
+
 // UnsetAttachmentKeeping is UnsetAttachment for an app that keeps other
 // resources (remaining, their resource env). A shared attachment key that is
 // not a URL (FLYNN_MYSQL_TLS_ENABLED, FLYNN_MYSQL_ROLE, FLYNN_REDIS_LEADER)

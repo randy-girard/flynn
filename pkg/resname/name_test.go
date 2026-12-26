@@ -901,3 +901,18 @@ func TestUnsetAttachmentDetaching(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachmentURLKeys(t *testing.T) {
+	resource := map[string]string{"FLYNN_REDIS": "redis-cliff-1", "REDIS_URL": "redis://:a@one:6379", "FLYNN_REDIS_AMBER_URL": "redis://:a@one:6379"}
+	release := map[string]string{
+		"REDIS_URL": "redis://:a@one:6379", "FLYNN_REDIS_AMBER_URL": "redis://:a@one:6379", "Z_URL": "redis://:a@one:6379",
+		"FLYNN_REDIS": "redis-cliff-1", "DATABASE_URL": "postgres://u:p@pg:5432/db", "SITE_URL": "https://shop.example.com",
+	}
+	if got := strings.Join(AttachmentURLKeys(release, resource, "REDIS_URL"), " "); got != "FLYNN_REDIS_AMBER_URL Z_URL REDIS_URL" {
+		t.Errorf("keys %s", got)
+	}
+	delete(release, "REDIS_URL")
+	if got := strings.Join(AttachmentURLKeys(release, resource, "REDIS_URL"), " "); got != "FLYNN_REDIS_AMBER_URL Z_URL" {
+		t.Errorf("without the alias: %s", got)
+	}
+}
