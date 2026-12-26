@@ -902,6 +902,14 @@ framing).
     order and before the instance: the controller does not delete an app that
     another release still names. `Successor` is the instance that has the place of
     an old one now, also when its promote stopped before it moved the resource.
+  - Last sightings of the primaries (`Sightings`): a failover watch promotes a
+    follower only when it has the position that the primary had when it was last
+    seen. `Record` keeps it in memory at each check; `Save` stores it in the
+    metadata of the plugin's failover service in discoverd when the primary does
+    not answer any more, so that an API process that starts later has it. `Last`
+    gives the newest one that counts for a given stop of the primary. What the
+    primary acknowledged after it can be lost, so give `Last` a small maximum age.
+    Postgres and MySQL use it.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
     Detach frees them. `flynn env:set`/`env:unset` and every datastore

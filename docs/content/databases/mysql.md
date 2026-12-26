@@ -140,7 +140,10 @@ primary's GTID position every 5 seconds while it runs; the follower is
 promoted only when it has applied the position the primary had when it was
 last seen running (no more than 30 seconds before its job stopped). Its IO
 thread cannot connect to a stopped primary, so that thread's state does not
-count. With no such sighting, or a follower that is behind, nothing changes
+count. The processes store the last position when the primary stops answering, so
+a failover also works after the plugin itself restarted. What the primary
+acknowledged after that position can be lost: normally the last seconds, at most
+the last 30. With no such sighting, or a follower that is behind, nothing changes
 and the plugin logs why; `flynn mysql:promote --force` is the way out. The
 promote is the verified `mysql:promote` sequence: the old primary is stopped
 and stamped `deposed` (it refuses to start) before the follower restarts as

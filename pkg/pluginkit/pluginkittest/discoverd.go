@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	discoverd "github.com/randy-girard/flynn/discoverd/client"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 // Discoverd is a pluginkit.LockBackend. Like the real one it keeps the index of
@@ -23,6 +24,8 @@ type Discoverd struct {
 	lag   int
 	// closed has the instances that no longer send heartbeats.
 	closed map[string]bool
+	metas  map[string]discoverd.ServiceMeta
+	writes int
 }
 
 func (d *Discoverd) Register(service string, inst *discoverd.Instance) (discoverd.Heartbeater, error) {
@@ -161,4 +164,52 @@ func (d *Discoverd) Expire(service, addr string) (back func()) {
 			}
 		}
 	}
+}
+
+// Meta is the meta of a service (pluginkit.SightingStore). It stays when the
+// instances of the service go.
+func (d *Discoverd) Meta(service string) *ServiceMeta { return &ServiceMeta{d, service} }
+
+// MetaWrites is how often the meta of any service was written.
+func (d *Discoverd) MetaWrites() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.writes
+}
+
+type ServiceMeta struct {
+	d       *Discoverd
+	service string
+}
+
+func (m *ServiceMeta) GetMeta() (*discoverd.ServiceMeta, error) {
+	m.d.mu.Lock()
+	defer m.d.mu.Unlock()
+	if m.d.down {
+		return nil, errors.New("discoverd unavailable")
+	}
+	meta, ok := m.d.metas[m.service]
+	if !ok {
+		return nil, httphelper.JSONError{Code: httphelper.ObjectNotFoundErrorCode, Message: "service meta not found"}
+	}
+	return &meta, nil
+}
+
+func (m *ServiceMeta) SetMeta(meta *discoverd.ServiceMeta) error {
+	m.d.mu.Lock()
+	defer m.d.mu.Unlock()
+	if m.d.down {
+		return errors.New("discoverd unavailable")
+	}
+	if m.d.metas[m.service].Index != meta.Index {
+		return httphelper.PreconditionFailedErr("wrong index provided")
+	}
+	if m.d.metas == nil {
+		m.d.metas = map[string]discoverd.ServiceMeta{}
+	}
+	m.d.index++
+	m.d.writes++
+	meta.Index = m.d.index
+	m.d.metas[m.service] = *meta
+	return nil
 }
