@@ -102,13 +102,34 @@ promote, and unfollow commands and the dashboard Follow page are gone. Change
 the number of nodes with:
 
 ```text
-flynn clickhouse:scale <nodes> [<resource>]
+flynn clickhouse:scale [--force] <nodes> [<resource>]
 ```
 
 `<nodes>` is 1 to 9; an odd count is recommended because every node is a
 Keeper voter. Each new node becomes a committed Keeper voter before the next
 one starts. A two-node set stops replicated writes until the missing node
 returns. Only `Replicated` databases and `Replicated*` table engines replicate.
+
+The rows of any other table, for example a plain `MergeTree`, stay on the node
+that took the insert. A scale to fewer nodes is refused while a node to remove
+has such rows; the error names the tables and the address of the node. It is
+also refused while a node is not up, because nothing can tell what that node
+has. `--force` removes the rows, or gives the node up. A scale to more nodes
+prints a warning with the tables. Clients stay on the node that has the rows
+until another node restarts, for example in an upgrade.
+
+To keep the rows, make a `ReplicatedMergeTree` table and fill it from every node
+that the message names. `CLICKHOUSE_URL` leads to one node, so `INSERT INTO new
+SELECT * FROM old` there copies only the rows of that node:
+
+```text
+flynn clickhouse:cli -- --query 'CREATE TABLE db.new AS db.old ENGINE = ReplicatedMergeTree ORDER BY id'
+flynn clickhouse:cli -- --host <address> --query 'SELECT * FROM db.old FORMAT Native' |
+  flynn clickhouse:cli -- --query 'INSERT INTO db.new FORMAT Native'
+```
+
+Keep the old table until every node is copied: `DROP TABLE` removes it from all
+nodes.
 
 `flynn-host clickhouse:availability` is `manual` or `system`, with the same
 default and the same path on hosted and self-hosted clusters as
@@ -129,7 +150,11 @@ restart of its job). The error text is shown by `clickhouse:scale`. Only then
 is the node removed from the Keeper voters: if it is the Keeper leader, it
 hands the leadership to another node first, and the node is stopped only after
 a remaining node leads exactly the remaining voters. Its replicas are dropped
-with `SYSTEM DROP REPLICA` once the remaining nodes have a leader again. The
+with `SYSTEM DROP REPLICA` once the remaining nodes have a leader again. When a
+scale-down stops after the first of them changed its voters, the node stays out
+of service: run the same scale again, and it finishes that removal first. A
+scale to the size that the cluster had puts the node back in service, if every
+other node still knows it. The
 removed node's volume is marked retired, so a later scale-up that reuses it
 starts a new node with an empty volume. A
 resource whose nodes predate this behaviour needs `clickhouse:maintenance`
@@ -139,7 +164,9 @@ scale; `clickhouse:scale` returns an error for them. Manual scale may place
 more than one node on a host.
 
 The plugin reconciles every 30 seconds and removes Keeper voters that stay
-missing. The dashboard records topology changes as events `P19` (node added),
+missing. When the node behind `leader.<resource app>.discoverd` (the host in
+`CLICKHOUSE_URL`) is gone, a live node that has fetched everything gets that
+name within about a minute. The dashboard records topology changes as events `P19` (node added),
 `P20` (node removed), and `P21` (node rejoined).
 
 ### Connecting to a console
@@ -243,7 +270,13 @@ and the `Replicated` database engine so schema changes are applied
 consistently across replicas. The tenant user does not receive the `CLUSTER`
 grant. Create
 tables with `ReplicatedMergeTree` so data is replicated through Keeper; plain
-`MergeTree` tables do not replicate.
+`MergeTree` tables do not replicate, and a dump has only the rows of the node
+behind `CLICKHOUSE_URL`. A `CREATE TABLE` without `ENGINE` makes a
+`ReplicatedMergeTree`. For such a table, `CREATE TABLE ... AS SELECT` and
+`CREATE MATERIALIZED VIEW ... POPULATE` fail with error 344: create it first and
+then `INSERT INTO ... SELECT`. ClickHouse drops an insert into a replicated table
+that is identical to a recent one; `insert_deduplicate = 0` turns that off for
+one insert.
 
 All `flynn clickhouse` commands run inside a container on the Flynn cluster.
 
