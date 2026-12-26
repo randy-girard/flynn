@@ -893,7 +893,7 @@ loop:
 	if err := waitForReplica(newInst, syncReplacementUpstream(previousReplacement, newPrimary), "sync replacement finished base backup"); err != nil {
 		return err
 	}
-	if err := stopInstance(state.Sync); err != nil {
+	if err := stopOldSync(state.Sync, newPrimary, waitForSync, stopInstance); err != nil {
 		return err
 	}
 	if err := waitForSyncPeer(state.Primary, newPrimary); err != nil {
@@ -927,4 +927,15 @@ loop:
 		return err
 	}
 	return nil
+}
+
+// stopOldSync stops the old sync once the peer after it has replayed what it
+// has. That peer becomes the sync, which every commit waits for, and it can have
+// fallen behind again since it started: the base backup of the next peer lies in
+// between.
+func stopOldSync(oldSync, successor *discoverd.Instance, waitForSync func(upstream, downstream *discoverd.Instance) error, stop func(*discoverd.Instance) error) error {
+	if err := waitForSync(oldSync, successor); err != nil {
+		return err
+	}
+	return stop(oldSync)
 }
