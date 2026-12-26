@@ -23,6 +23,33 @@ type Volume struct {
 	// seenAt is when this scheduler first knew of the volume. Unlike
 	// CreatedAt it does not depend on the clock of the host.
 	seenAt time.Time
+
+	// storedJobID is the job that the volume had when it was last sent to
+	// the controller. A placement sets JobID without sending it.
+	storedJobID string
+}
+
+// store returns what to send to the controller, and remembers the job.
+func (v *Volume) store() *ct.Volume {
+	vol := v.ControllerVolume()
+	v.stateMtx.Lock()
+	defer v.stateMtx.Unlock()
+	v.storedJobID = jobIDOf(vol)
+	return vol
+}
+
+// jobStored is whether the controller has the job that the volume has now.
+func (v *Volume) jobStored() bool {
+	v.stateMtx.RLock()
+	defer v.stateMtx.RUnlock()
+	return v.storedJobID == jobIDOf(&v.Volume)
+}
+
+func jobIDOf(vol *ct.Volume) string {
+	if vol.JobID == nil {
+		return ""
+	}
+	return *vol.JobID
 }
 
 // noteUsed records that a job held the volume at t.

@@ -2727,7 +2727,6 @@ func (s *Scheduler) handleActiveJob(activeJob *host.ActiveJob) *Job {
 			// points to this job, so we don't clobber a fresh claim
 			// made by HandlePlacementRequest for a replacement job
 			// while the host event for the exiting job is in flight.
-			previousJobID := vol.JobID
 			if activeJob.Status == host.StatusStarting || activeJob.Status == host.StatusRunning {
 				vol.JobID = &job.ID
 				vol.noteUsed(time.Now())
@@ -2737,8 +2736,9 @@ func (s *Scheduler) handleActiveJob(activeJob *host.ActiveJob) *Job {
 			vol.noteUsed(activeJob.StartedAt)
 			vol.noteUsed(activeJob.EndedAt)
 
-			// persist the volume if the job ID changed
-			if previousJobID != vol.JobID {
+			// persist the volume if its job is not the one that the
+			// controller has
+			if !vol.jobStored() {
 				s.persistVolume(vol)
 			}
 
@@ -2947,7 +2947,7 @@ func (s *Scheduler) persistJob(job *Job) {
 
 func (s *Scheduler) persistVolume(vol *Volume) {
 	if s.isLeader == nil || *s.isLeader {
-		s.controllerPersist <- vol.ControllerVolume()
+		s.controllerPersist <- vol.store()
 	}
 }
 

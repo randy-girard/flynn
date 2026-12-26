@@ -856,6 +856,67 @@ func (TestSuite) TestOmniPlacementWithVolumeBlocksWhenEveryHostHasOne(c *C) {
 	c.Assert(job.Volumes[0].ID, Equals, "vol3")
 }
 
+// A volume keeps its job in the controller through a restart. The placement
+// had set the new job in memory only, so `flynn volume` showed no job (NEW-146).
+func (TestSuite) TestPersistsTheJobThatTookOverAVolume(c *C) {
+	s := &Scheduler{
+		isLeader:          typeconv.BoolPtr(true),
+		jobs:              make(Jobs),
+		volumes:           make(map[string]*Volume),
+		hostVolumeIDs:     map[string]map[string]struct{}{"host1": {"vol1": {}}},
+		controllerPersist: make(chan interface{}, 100),
+		hosts:             map[string]*Host{"host1": {ID: "host1", Healthy: true}},
+		rectifyBatch:      make(map[utils.FormationKey]struct{}),
+		logger:            log15.New(),
+	}
+	formation := NewFormation(&ct.ExpandedFormation{
+		App: &ct.App{ID: "db"},
+		Release: &ct.Release{ID: "release", Processes: map[string]ct.ProcessType{
+			"db": {Volumes: []ct.VolumeReq{{Path: "/data"}}},
+		}},
+		Artifacts: []*ct.Artifact{{}},
+		Processes: Processes{"db": 1},
+	})
+	s.volumes["vol1"] = &Volume{Volume: ct.Volume{
+		ID: "vol1", HostID: "host1", AppID: "db", ReleaseID: "release", JobType: "db",
+		State: ct.VolumeStateCreated, VolumeReq: ct.VolumeReq{Path: "/data"},
+	}}
+	report := func(id string, status host.JobStatus) {
+		s.handleActiveJob(&host.ActiveJob{HostID: "host1", Status: status, Job: &host.Job{
+			ID: "host1-" + id,
+			Metadata: map[string]string{
+				host.MetaControllerApp: "db", host.MetaControllerType: "db", "flynn-controller.release": "release",
+			},
+			Config: host.ContainerConfig{Volumes: []host.VolumeBinding{{VolumeID: "vol1"}}},
+		}})
+	}
+	// persisted is each job that the volume had in what went to the controller.
+	persisted := func() (jobs []string) {
+		for len(s.controllerPersist) > 0 {
+			if vol, ok := (<-s.controllerPersist).(*ct.Volume); ok {
+				jobs = append(jobs, "")
+				if vol.JobID != nil {
+					jobs[len(jobs)-1] = *vol.JobID
+				}
+			}
+		}
+		return jobs
+	}
+	for _, id := range []string{"first", "second"} {
+		formation.Processes["db"] = 1
+		job := s.jobs.Add(&Job{ID: id, AppID: "db", ReleaseID: "release", Formation: formation, Type: "db", State: JobStatePending})
+		req := &PlacementRequest{Job: job, Err: make(chan error, 1)}
+		s.HandlePlacementRequest(req)
+		c.Assert(<-req.Err, IsNil)
+		report(id, host.StatusStarting)
+		report(id, host.StatusRunning)
+		c.Assert(persisted(), DeepEquals, []string{id})
+		formation.Processes["db"] = 0 // no restart
+		report(id, host.StatusDone)
+		c.Assert(persisted(), DeepEquals, []string{""})
+	}
+}
+
 // The host reports a just-created job with no StartedAt. It must sort as the
 // newest so a surplus stop does not take down the job that is already up.
 func (TestSuite) TestWithFormationAndTypeSortsUnstartedJobNewest(c *C) {
