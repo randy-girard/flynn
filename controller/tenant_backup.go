@@ -75,6 +75,8 @@ func (c *controllerAPI) BeginTenantBackup(ctx context.Context, w http.ResponseWr
 	}
 	var body struct {
 		Timestamp string `json:"timestamp"`
+		// OwnerAccount is nil from an older plugin.
+		OwnerAccount *string `json:"owner_account"`
 	}
 	if err := httphelper.DecodeJSON(req, &body); err != nil {
 		respondWithError(w, err)
@@ -84,7 +86,7 @@ func (c *controllerAPI) BeginTenantBackup(ctx context.Context, w http.ResponseWr
 		respondWithError(w, err)
 		return
 	}
-	st, started, err := c.tenantBackupRepo.Begin(id, body.Timestamp)
+	st, started, err := c.tenantBackupRepo.Begin(id, body.Timestamp, body.OwnerAccount)
 	if err != nil {
 		respondWithError(w, err)
 		return

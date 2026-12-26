@@ -46,6 +46,7 @@ type statusJSON struct {
 	LastSuccessAt        *time.Time `json:"last_success_at"`
 	LastSuccessTimestamp string     `json:"last_success_timestamp"`
 	RestoreHeartbeatAt   *time.Time `json:"restore_heartbeat_at"`
+	Owners               []string   `json:"owners"`
 	Provider             string     `json:"provider"`
 	OwnerAccount         string     `json:"owner_account"`
 	ResourceDeletedAt    *time.Time `json:"resource_deleted_at"`
@@ -58,6 +59,7 @@ func (s statusJSON) status() Status {
 		AttemptError:         s.AttemptError,
 		AttemptTimestamp:     s.AttemptTimestamp,
 		LastSuccessTimestamp: s.LastSuccessTimestamp,
+		Owners:               s.Owners,
 	}
 	if s.AttemptStartedAt != nil {
 		out.AttemptStartedAt = *s.AttemptStartedAt
@@ -140,12 +142,12 @@ func httpClient(rawURL string, headerTimeout time.Duration) *http.Client {
 	return &http.Client{Transport: tr}
 }
 
-func (s *HTTPStatus) Begin(resourceID, timestamp string, _ time.Time) (Status, bool, error) {
+func (s *HTTPStatus) Begin(resourceID, timestamp, owner string, _ time.Time) (Status, bool, error) {
 	var out struct {
 		Started bool       `json:"started"`
 		Status  statusJSON `json:"status"`
 	}
-	code, err := s.do(http.MethodPost, "/tenant-backups/"+url.PathEscape(resourceID)+"/begin", map[string]string{"timestamp": timestamp}, &out)
+	code, err := s.do(http.MethodPost, "/tenant-backups/"+url.PathEscape(resourceID)+"/begin", map[string]string{"timestamp": timestamp, "owner_account": owner}, &out)
 	if err != nil {
 		return Status{}, false, err
 	}

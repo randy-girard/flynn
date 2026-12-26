@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -301,4 +302,46 @@ func (s *S) TestTenantBackupRowOfADeletedResource(c *C) {
 	step(http.MethodDelete, "", "", 200)
 	c.Assert(row(), IsNil)
 	step(http.MethodDelete, "", "", 404)
+}
+
+// NEW-128: only a status row tells of a backup that never finished. It keeps the
+// accounts whose keys the objects can have.
+func (s *S) TestTenantBackupStatusKeepsTheOwners(c *C) {
+	providerID := "dbdbdbdb-dbdb-4bdb-8bdb-dbdbdbdbdbdb"
+	resourceID := "dededede-dede-4ede-8ede-dededededede"
+	c.Assert(s.hc.db.Exec(`INSERT INTO providers (provider_id, name, url) VALUES ($1, $2, $3)`,
+		providerID, "tenant-backup-moved", "http://tenant-backup-moved.example"), IsNil)
+	defer func() {
+		_ = s.hc.db.Exec(`DELETE FROM resources WHERE provider_id = $1`, providerID)
+		_ = s.hc.db.Exec(`DELETE FROM providers WHERE provider_id = $1`, providerID)
+	}()
+	c.Assert(s.hc.db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env) VALUES ($1, $2, 'ext-moved', '{}')`,
+		resourceID, providerID), IsNil)
+	tenancy := data.NewTenancyRepo(s.hc.db)
+	move := func(owner string) { c.Assert(tenancy.SetResourceOwner(resourceID, owner), IsNil) }
+	owners := func() []string {
+		res := s.backupJSON(c, http.MethodGet, "/tenant-backups/"+resourceID, "")
+		c.Assert(res.Code, Equals, 200)
+		var st ct.TenantBackup
+		c.Assert(json.Unmarshal(res.Body, &st), IsNil)
+		return st.Owners
+	}
+	second := 0
+	begin := func(owner string) {
+		c.Assert(s.hc.db.Exec(`UPDATE tenant_backup_status SET heartbeat_at = NULL WHERE resource_id = $1`, resourceID), IsNil)
+		second++
+		res := s.backupJSON(c, http.MethodPost, "/tenant-backups/"+resourceID+"/begin",
+			fmt.Sprintf(`{"timestamp":"20261225T1600%02dZ"%s}`, second, owner))
+		c.Assert(res.Code, Equals, 200, Commentf("%s", res.Body))
+	}
+	// The plugin read the owner before the app moved, and stores under it.
+	move("user:now")
+	begin(`,"owner_account":"user:before"`)
+	c.Assert(owners(), DeepEquals, []string{"user:before"})
+	begin(`,"owner_account":"user:before"`)
+	begin("") // a plugin from before this
+	begin(`,"owner_account":""`)
+	c.Assert(owners(), DeepEquals, []string{"user:before", "user:now", ""})
+	move("org:next") // a transfer changes nothing here
+	c.Assert(owners(), HasLen, 3)
 }

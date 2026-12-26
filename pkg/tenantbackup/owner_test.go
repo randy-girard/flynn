@@ -2,9 +2,12 @@ package tenantbackup_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,5 +68,54 @@ func TestDumpsCarryTheirOwnerOverHTTP(t *testing.T) {
 	// was recorded sends none.
 	if dumps[0].Owner == nil || *dumps[0].Owner != "" || dumps[1].Owner != nil {
 		t.Fatalf("owners %v %v", dumps[0].Owner, dumps[1].Owner)
+	}
+}
+
+// NEW-128: the plugin stops in the middle of a backup, and the app moves to
+// another account. No catalog row names the first account, but its objects go
+// with the next backup, or with the resource.
+func TestObjectsOfAnUnfinishedBackupAreFoundAfterATransfer(t *testing.T) {
+	for _, next := range []string{"backup", "deprovision", "sweep"} {
+		st := tenantbackuptest.NewStatus()
+		in := lockInput(st, &lockDump{})
+		blobs := in.Blobs.(*tenantbackuptest.Blobs)
+		if _, _, err := st.Begin("res-1", oldStamp, "user:old", time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		put(t, blobs, "backups/user:old/res-1/"+oldStamp+"/appdb")
+		in.Target.OwnerAccount, in.Now = "org:new", time.Now()
+		var err error
+		switch next {
+		case "backup":
+			_, err = RunBackup(context.Background(), in)
+		case "deprovision":
+			err = DeleteForDeprovision(context.Background(), in)
+		default:
+			err = DeleteAll(context.Background(), in)
+		}
+		if err != nil {
+			t.Errorf("%s: %v", next, err)
+		}
+		for _, key := range blobs.Keys() {
+			if strings.HasPrefix(key, "backups/user:old/") {
+				t.Errorf("%s left %s", next, key)
+			}
+		}
+	}
+}
+
+func TestStatusCarriesItsOwnersOverHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"resource_id":"res-1","owners":["user:old",""]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("CONTROLLER_URL", srv.URL)
+	st, err := NewHTTPStatus().Get("res-1")
+	if err != nil || !slices.Equal(st.Owners, []string{"user:old", ""}) {
+		t.Fatalf("%+v %v", st, err)
+	}
+	// App users get the status as JSON.
+	if raw, _ := json.Marshal(st); strings.Contains(string(raw), "user:old") {
+		t.Fatalf("%s", raw)
 	}
 }

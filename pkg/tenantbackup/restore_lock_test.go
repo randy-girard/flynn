@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -87,7 +88,7 @@ func TestRunRestoreHoldsBackupLock(t *testing.T) {
 		if !ran {
 			t.Fatal("nothing was restored")
 		}
-		if after, _ := st.Get("res-1"); after != before {
+		if after, _ := st.Get("res-1"); !reflect.DeepEqual(after, before) {
 			t.Fatalf("the restore changed the status\nbefore %+v\nafter  %+v", before, after)
 		}
 		later := in
@@ -107,7 +108,7 @@ func TestRunRestoreWaitsForNoRunningBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Add(time.Minute)
-	if _, ok, err := st.Begin("res-1", Timestamp(now), now); err != nil || !ok {
+	if _, ok, err := st.Begin("res-1", Timestamp(now), "", now); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	dump.during = func() { t.Error("restored under a running backup") }

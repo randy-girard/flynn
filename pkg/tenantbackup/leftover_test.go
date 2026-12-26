@@ -41,7 +41,7 @@ func leftovers(t *testing.T, now time.Time) (*tenantbackuptest.Status, *tenantba
 	st.MarkDeleted("res-busy", "redis", "user:shop", now)
 	st.MarkDeleted("res-listed", "redis", "user:shop", now)
 	st.MarkDeleted("res-restoring", "redis", "user:shop", now)
-	if _, ok, err := st.Begin("res-busy", newStamp, now); err != nil || !ok {
+	if _, ok, err := st.Begin("res-busy", newStamp, "", now); err != nil || !ok {
 		t.Fatalf("begin %v %v", ok, err)
 	}
 	if ok, err := st.BeginRestore("res-restoring", "token", now); err != nil || !ok {

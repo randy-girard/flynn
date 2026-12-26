@@ -22,7 +22,7 @@ func (putFailBlobs) List(context.Context, string) ([]string, error) { return nil
 
 type putFailStatus struct{ finished chan string }
 
-func (putFailStatus) Begin(string, string, time.Time) (Status, bool, error) {
+func (putFailStatus) Begin(string, string, string, time.Time) (Status, bool, error) {
 	return Status{}, true, nil
 }
 func (putFailStatus) Heartbeat(string, string, time.Time) error { return nil }

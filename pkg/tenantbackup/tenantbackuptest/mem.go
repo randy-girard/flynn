@@ -104,7 +104,7 @@ func NewStatus() *Status {
 	return &Status{rows: map[string]tenantbackup.Status{}, dumps: map[string][]tenantbackup.Dump{}, restores: map[string]string{}}
 }
 
-func (m *Status) Begin(resourceID, timestamp string, now time.Time) (tenantbackup.Status, bool, error) {
+func (m *Status) Begin(resourceID, timestamp, owner string, now time.Time) (tenantbackup.Status, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur := m.rows[resourceID]
@@ -119,6 +119,9 @@ func (m *Status) Begin(resourceID, timestamp string, now time.Time) (tenantbacku
 	cur.AttemptStartedAt = now
 	cur.HeartbeatAt = now
 	cur.AttemptError = ""
+	if !slices.Contains(cur.Owners, owner) {
+		cur.Owners = append(slices.Clone(cur.Owners), owner)
+	}
 	m.rows[resourceID] = cur
 	return cur, true, nil
 }

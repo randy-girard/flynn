@@ -100,7 +100,7 @@ func (s *S) TestTenantBackupThatLostItsLockToARestore(c *C) {
 	defer cleanup()
 	const ts = "20261225T160000Z"
 	id, now := in.Target.ResourceID, time.Now()
-	_, ok, err := in.Status.Begin(id, ts, now)
+	_, ok, err := in.Status.Begin(id, ts, in.Target.OwnerAccount, now)
 	c.Assert(err, IsNil)
 	c.Assert(ok, Equals, true)
 	ok, err = in.Status.BeginRestore(id, "token", now)
@@ -171,7 +171,7 @@ func (s *S) TestTenantBackupFinishOwner(c *C) {
 	}
 	begin := func() {
 		c.Assert(in.Status.DeleteDump(id, ts), IsNil) // a timestamp is used once
-		_, ok, err := in.Status.Begin(id, ts, time.Now())
+		_, ok, err := in.Status.Begin(id, ts, in.Target.OwnerAccount, time.Now())
 		c.Assert(err, IsNil)
 		c.Assert(ok, Equals, true)
 	}
@@ -226,7 +226,7 @@ func (s *S) TestForgetDuringFinishKeepsTheRow(c *C) {
 	defer cleanup()
 	const ts = "20261225T160000Z"
 	id := in.Target.ResourceID
-	_, ok, err := in.Status.Begin(id, ts, time.Now())
+	_, ok, err := in.Status.Begin(id, ts, in.Target.OwnerAccount, time.Now())
 	c.Assert(err, IsNil)
 	c.Assert(ok, Equals, true)
 	c.Check(in.Status.Forget(id), Equals, tenantbackup.ErrBusy) // live, and backed up

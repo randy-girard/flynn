@@ -22,7 +22,7 @@ func NewTenantBackupRepo(db *postgres.DB) *TenantBackupRepo {
 	return &TenantBackupRepo{db: db}
 }
 
-const tenantBackupCols = `resource_id::text, attempt_state, attempt_started_at, attempt_finished_at, attempt_error, attempt_timestamp, heartbeat_at, last_success_at, last_success_timestamp, updated_at, restore_heartbeat_at`
+const tenantBackupCols = `resource_id::text, attempt_state, attempt_started_at, attempt_finished_at, attempt_error, attempt_timestamp, heartbeat_at, last_success_at, last_success_timestamp, updated_at, restore_heartbeat_at, owners`
 
 func scanTenantBackup(s postgres.Scanner) (*ct.TenantBackup, error) {
 	b := &ct.TenantBackup{}
@@ -34,7 +34,7 @@ func scanTenantBackupInto(s postgres.Scanner, b *ct.TenantBackup, more ...interf
 	err := s.Scan(append([]interface{}{
 		&b.ResourceID, &b.AttemptState, &b.AttemptStartedAt, &b.AttemptFinishedAt,
 		&b.AttemptError, &b.AttemptTimestamp, &b.HeartbeatAt, &b.LastSuccessAt,
-		&b.LastSuccessTimestamp, &b.UpdatedAt, &b.RestoreHeartbeatAt,
+		&b.LastSuccessTimestamp, &b.UpdatedAt, &b.RestoreHeartbeatAt, &b.Owners,
 	}, more...)...)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
@@ -59,12 +59,15 @@ func mapBackupWriteErr(err error) error {
 // or a restore already holds it. The 2 minutes are server now(), not the caller's clock.
 // A timestamp that is catalogued already is refused in the same way: it is
 // part of the object keys.
-func (r *TenantBackupRepo) Begin(resourceID, timestamp string) (*ct.TenantBackup, bool, error) {
+// owner is the account in those keys. nil (an older plugin) is the one the
+// resource has now.
+func (r *TenantBackupRepo) Begin(resourceID, timestamp string, owner *string) (*ct.TenantBackup, bool, error) {
 	row := r.db.QueryRow(`
 		INSERT INTO tenant_backup_status (
 			resource_id, attempt_state, attempt_started_at, attempt_finished_at,
-			attempt_error, attempt_timestamp, heartbeat_at, updated_at
-		) VALUES ($1, 'running', now(), NULL, '', $2, now(), now())
+			attempt_error, attempt_timestamp, heartbeat_at, updated_at, owners
+		) VALUES ($1, 'running', now(), NULL, '', $2, now(), now(),
+			ARRAY[COALESCE($3::text, (SELECT owner_account FROM resources WHERE resource_id = $1), '')])
 		ON CONFLICT (resource_id) DO UPDATE SET
 			attempt_state = 'running',
 			attempt_started_at = now(),
@@ -74,11 +77,13 @@ func (r *TenantBackupRepo) Begin(resourceID, timestamp string) (*ct.TenantBackup
 			heartbeat_at = now(),
 			restore_token = '',
 			restore_heartbeat_at = NULL,
-			updated_at = now()
+			updated_at = now(),
+			owners = CASE WHEN tenant_backup_status.owners @> EXCLUDED.owners THEN tenant_backup_status.owners
+				ELSE tenant_backup_status.owners || EXCLUDED.owners END
 		WHERE `+tenantBackupIdle+`
 			AND NOT EXISTS (SELECT 1 FROM tenant_backup_dumps d WHERE d.resource_id = $1 AND d.dump_timestamp = $2)
 		RETURNING `+tenantBackupCols,
-		resourceID, timestamp,
+		resourceID, timestamp, owner,
 	)
 	st, err := scanTenantBackup(row)
 	if err == ErrNotFound {

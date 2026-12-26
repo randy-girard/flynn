@@ -364,7 +364,7 @@ func TestRunRestoreRejectsUnlistedTimestamps(t *testing.T) {
 		t.Fatalf("restores %v", dump.restores)
 	}
 	busy := newMemStatus()
-	if _, started, err := busy.Begin(target.ResourceID, got.Timestamp, now); err != nil || !started {
+	if _, started, err := busy.Begin(target.ResourceID, got.Timestamp, target.OwnerAccount, now); err != nil || !started {
 		t.Fatal(err)
 	}
 	_, err = RunBackup(context.Background(), Input{
@@ -436,7 +436,7 @@ func newMemStatus() *memStatus {
 	return &memStatus{rows: map[string]Status{}, dumps: map[string][]Dump{}}
 }
 
-func (m *memStatus) Begin(resourceID, timestamp string, now time.Time) (Status, bool, error) {
+func (m *memStatus) Begin(resourceID, timestamp, owner string, now time.Time) (Status, bool, error) {
 	cur := m.rows[resourceID]
 	if RunningFresh(cur, now) {
 		return cur, false, nil
@@ -447,6 +447,7 @@ func (m *memStatus) Begin(resourceID, timestamp string, now time.Time) (Status, 
 	cur.AttemptStartedAt = now
 	cur.HeartbeatAt = now
 	cur.AttemptError = ""
+	cur.Owners = append(cur.Owners, owner)
 	m.rows[resourceID] = cur
 	return cur, true, nil
 }

@@ -17,6 +17,10 @@ type TenantBackup struct {
 	UpdatedAt            *time.Time `json:"updated_at,omitempty"`
 	// RestoreHeartbeatAt is set while a restore holds the lock.
 	RestoreHeartbeatAt *time.Time `json:"restore_heartbeat_at,omitempty"`
+	// Owners are the accounts that backups of the resource began under. A
+	// transfer does not move the objects, and an attempt that never finished
+	// has no dump that tells their account.
+	Owners []string `json:"owners,omitempty"`
 	// Provider (its name), OwnerAccount and ResourceDeletedAt describe the
 	// resource. Only the list sets them.
 	Provider          string     `json:"provider,omitempty"`

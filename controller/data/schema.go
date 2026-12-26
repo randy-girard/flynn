@@ -1745,6 +1745,14 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`ALTER TABLE tenant_backup_dumps ADD COLUMN owner_account text`,
 		`UPDATE tenant_backup_dumps d SET owner_account = COALESCE(r.owner_account, '') FROM resources r WHERE r.resource_id = d.resource_id`,
 	)
+
+	// The accounts that backups of a resource began under: the objects of an
+	// attempt that never finished are under one of them, and no dump row says
+	// so.
+	migrations.Add(109,
+		`ALTER TABLE tenant_backup_status ADD COLUMN owners text[] NOT NULL DEFAULT '{}'`,
+		`UPDATE tenant_backup_status s SET owners = ARRAY[COALESCE(r.owner_account, '')] FROM resources r WHERE r.resource_id = s.resource_id`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

@@ -179,6 +179,10 @@ type Status struct {
 	LastSuccessTimestamp string    `json:"last_success_timestamp,omitempty"`
 	// RestoreHeartbeatAt is set while a restore holds the lock.
 	RestoreHeartbeatAt time.Time `json:"restore_heartbeat_at,omitempty"`
+	// Owners are the accounts that backups began under. An attempt that never
+	// finished can have objects under their keys, which no catalog row tells.
+	// It is not for the app's users.
+	Owners []string `json:"-"`
 	// Provider, OwnerAccount and ResourceDeletedAt describe the resource.
 	// Only the status list has them, and only from a controller that sends
 	// them. They are for the Scheduler, not for the app's users.
@@ -218,7 +222,9 @@ type BlobStore interface {
 
 // StatusStore is the controller catalog. Dump bytes are not stored here.
 type StatusStore interface {
-	Begin(resourceID, timestamp string, now time.Time) (Status, bool, error)
+	// Begin takes the lock for a new attempt. owner is the account in the keys
+	// of the objects.
+	Begin(resourceID, timestamp, owner string, now time.Time) (Status, bool, error)
 	Heartbeat(resourceID, timestamp string, now time.Time) error
 	// Finish ends the running attempt. owner is the account in the keys of
 	// the objects.
@@ -683,7 +689,7 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 	}
 	ts := Timestamp(now)
 	asked := time.Now()
-	last, started, err := in.Status.Begin(in.Target.ResourceID, ts, now)
+	last, started, err := in.Status.Begin(in.Target.ResourceID, ts, in.Target.OwnerAccount, now)
 	if err != nil {
 		return Result{}, err
 	}
@@ -739,7 +745,7 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 		return failBackup(in, ts, written, ErrLock)
 	}
 	if retentionErr == nil {
-		retentionErr = deleteOld(ctx, in, ts, last.LastSuccessTimestamp)
+		retentionErr = deleteOld(ctx, in, ts, last)
 	}
 	err = in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, in.Target.OwnerAccount, now)
 	if errors.Is(err, ErrLock) {
@@ -869,9 +875,9 @@ func (d Dump) owner(t Target) string {
 // deleteOld makes room for the backup of timestamp, which is not catalogued
 // yet: it keeps the Keep-1 newest others. It also deletes the objects of
 // in.Target that no catalog row names, which an attempt that never finished
-// left. A catalog without lastSuccess is not believed, because the newest is
-// always kept.
-func deleteOld(ctx context.Context, in Input, timestamp, lastSuccess string) error {
+// left. A catalog without the last success of st is not believed, because the
+// newest is always kept.
+func deleteOld(ctx context.Context, in Input, timestamp string, st Status) error {
 	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
 	if err != nil {
 		return err
@@ -880,17 +886,22 @@ func deleteOld(ctx context.Context, in Input, timestamp, lastSuccess string) err
 	for _, d := range dumps {
 		keep[d.Timestamp] = true
 	}
-	if lastSuccess != "" && !keep[lastSuccess] {
-		return fmt.Errorf("the catalog does not list the last backup, %s", lastSuccess)
+	if last := st.LastSuccessTimestamp; last != "" && !keep[last] {
+		return fmt.Errorf("the catalog does not list the last backup, %s", last)
 	}
-	return errors.Join(prune(ctx, in, dumps, timestamp), deleteObjects(ctx, in, dumps, func(ts string) bool { return keep[ts] }))
+	return errors.Join(prune(ctx, in, dumps, timestamp), deleteObjects(ctx, in, st, dumps, func(ts string) bool { return keep[ts] }))
 }
 
 // deleteObjects deletes every object of in.Target except those of the
-// timestamps that keep holds for. It looks under the current owner and under each owner
-// in dumps.
-func deleteObjects(ctx context.Context, in Input, dumps []Dump, keep func(timestamp string) bool) error {
+// timestamps that keep holds for. It looks under the current owner, those in st
+// and each owner in dumps.
+func deleteObjects(ctx context.Context, in Input, st Status, dumps []Dump, keep func(timestamp string) bool) error {
 	owners := []string{in.Target.OwnerAccount}
+	for _, o := range st.Owners {
+		if !slices.Contains(owners, o) {
+			owners = append(owners, o)
+		}
+	}
 	for _, d := range dumps {
 		if o := d.owner(in.Target); !slices.Contains(owners, o) {
 			owners = append(owners, o)
@@ -982,15 +993,13 @@ func deleteUpTo(ctx context.Context, in Input, last string) error {
 	}
 	// First what runs, then the catalog: a backup that ends in between is in
 	// one of them.
+	st, err := in.Status.Get(in.Target.ResourceID)
+	if err != nil && !errors.Is(err, ErrStatusMissing) {
+		return err
+	}
 	running := ""
-	if last != "" {
-		st, err := in.Status.Get(in.Target.ResourceID)
-		if err != nil && !errors.Is(err, ErrStatusMissing) {
-			return err
-		}
-		if RunningFresh(st, in.now()) {
-			running = st.AttemptTimestamp
-		}
+	if RunningFresh(st, in.now()) {
+		running = st.AttemptTimestamp
 	}
 	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
 	if err != nil {
@@ -1007,7 +1016,12 @@ func deleteUpTo(ctx context.Context, in Input, last string) error {
 			errs = append(errs, err.Error())
 		}
 	}
-	if err := deleteObjects(ctx, in, dumps, stays); err != nil {
+	// Objects of last without a catalog row can be of a backup that began in
+	// this second, after the status was read. If they are not, the Scheduler
+	// deletes them once the resource is gone.
+	if err := deleteObjects(ctx, in, st, dumps, func(ts string) bool {
+		return stays(ts) || ts == last && byStamp[ts].Timestamp == ""
+	}); err != nil {
 		errs = append(errs, err.Error())
 	}
 	if len(errs) > 0 {

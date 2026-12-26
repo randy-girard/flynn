@@ -272,3 +272,46 @@ func TestBackupThatLostItsLockDeletesNoOldBackup(t *testing.T) {
 		t.Errorf("%d of %d backups left", len(d), Keep)
 	}
 }
+
+// listHook calls hook before the first listing.
+type listHook struct {
+	*tenantbackuptest.Blobs
+	hook func()
+}
+
+func (b *listHook) List(ctx context.Context, dir string) ([]string, error) {
+	if hook := b.hook; hook != nil {
+		b.hook = nil
+		hook()
+	}
+	return b.Blobs.List(ctx, dir)
+}
+
+// NEW-136: a backup begins right after the deprovision looked for a running one
+// and in the same second, so it has the last timestamp to delete. If the
+// deprovision fails later, the resource and that backup stay.
+func TestDeprovisionLeavesABackupOfTheSameSecond(t *testing.T) {
+	st, mem := tenantbackuptest.NewStatus(), tenantbackuptest.NewBlobs()
+	in := lockInput(st, &lockDump{})
+	in.Blobs, in.Now = mem, time.Now()
+	put(t, mem, "backups/user:shop/res-1/"+oldStamp+"/appdb") // of an attempt that died
+	var made Result
+	del := in
+	del.Blobs = &listHook{Blobs: mem, hook: func() {
+		var err error
+		if made, err = RunBackup(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		put(t, mem, "backups/user:shop/res-1/"+oldStamp+"/appdb")
+	}}
+	if err := DeleteForDeprovision(context.Background(), del); err != nil {
+		t.Fatal(err)
+	}
+	checkCatalog(t, st, mem)
+	if err := RunRestore(context.Background(), in, made.Timestamp); err != nil {
+		t.Errorf("restore: %v", err)
+	}
+	if len(mem.Keys()) != 1 {
+		t.Errorf("older objects stay: %v", mem.Keys())
+	}
+}
