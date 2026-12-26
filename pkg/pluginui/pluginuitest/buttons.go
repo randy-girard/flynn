@@ -19,7 +19,7 @@ var (
 	asks     = regexp.MustCompile(`^\s*return confirm\s*\(\s*` + jsText + `(\s*\+\s*` + jsText + `)*\s*\)\s*;?\s*$`)
 	question = regexp.MustCompile(`\bconfirm\s*\(`)
 	texts    = regexp.MustCompile(jsText)
-	removes  = regexp.MustCompile(`(?i)^(delete|destroy|detach|drop|flush|purge|remove|reset|revoke|uninstall)(\s|$)`)
+	removes  = regexp.MustCompile(`(?i)^(delete|destroy|detach|drop|flush|purge|remove|reset|revoke|uninstall)(\W|$)`)
 )
 
 const jsText = `(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")`
@@ -58,11 +58,11 @@ func inSentence(b *element) bool {
 //   - No form is inside of another one, and no two elements share the id of a form.
 //   - None is directly in a <table> or a <tr>, and a password is not sent with GET, which
 //     puts it into the address.
-//   - What removes something asks first, or it is in the foot of a side panel. A button
-//     with a script of its own has to ask there.
+//   - What removes something asks first, or it is the only one that sends something in the
+//     foot of a side panel. A button with a script of its own has to ask there.
 //   - A name cannot end a text of a script in an attribute. Give the test a name with a '
 //     in it. Write a question with pluginui.Confirm, and put a name for a script into a
-//     data- attribute. No link is a script.
+//     data- attribute. No address is a script.
 func CheckButtons(t testing.TB, page string, primary ...string) {
 	t.Helper()
 	doc, err := parse(page)
@@ -137,6 +137,11 @@ func CheckButtons(t testing.TB, page string, primary ...string) {
 	checkForms(t, doc)
 }
 
+// isScript reports whether address runs a script. A browser removes tabs and line ends.
+func isScript(address string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(address))), "javascript:")
+}
+
 // asks reports whether e asks a question. The dashboard asks the one of data-confirm.
 func (e *element) asks() bool {
 	return question.MatchString(e.attrs["onclick"]) || question.MatchString(e.attrs["onsubmit"]) || strings.TrimSpace(e.attrs["data-confirm"]) != ""
@@ -161,15 +166,25 @@ func checkForms(t testing.TB, doc *document) {
 			t.Errorf("a name can end a text of this script: %s", s.text)
 		}
 	}
+	sends := map[*element]int{} // the submit buttons of a foot
+	for _, e := range doc.controls {
+		if e.foot != nil && e.button() && e.submit() {
+			sends[e.foot]++
+		}
+	}
 	for _, e := range doc.controls {
 		owner, fault := doc.owner(e)
-		if e.tag == "a" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(e.attrs["href"])), "javascript:") {
+		if e.tag == "a" && isScript(e.attrs["href"]) {
 			t.Errorf("the link %q is a script", e.label())
+		}
+		if owner != nil && e.button() && e.submit() && (isScript(owner.attrs["action"]) || isScript(e.attrs["formaction"])) {
+			t.Errorf("%q sends its form to a script", e.label())
 		}
 		if owner != nil && e.field() && e.attrs["type"] == "password" && !strings.EqualFold(owner.attrs["method"], "post") {
 			t.Errorf(`the form %q puts the password %q into the address: it has no method="post"`, owner.attrs["id"], e.attrs["name"])
 		}
-		if owner != nil && e.button() && e.submit() && e.foot == nil && !e.disabled() && (e.has("btn-danger") || removes.MatchString(e.label())) &&
+		if owner != nil && e.button() && e.submit() && (e.foot == nil || sends[e.foot] > 1) && !e.disabled() &&
+			(e.has("btn-danger") || removes.MatchString(e.label()) || removes.MatchString(e.attrs["aria-label"])) &&
 			!e.asks() && !owner.asks() {
 			t.Errorf("%q does not ask first: use pluginui.Confirm", e.label())
 		}

@@ -150,6 +150,12 @@ func TestCheckButtonsRefuses(t *testing.T) {
 
 		// What removes something, and what a browser does with a field or a form.
 		"a delete without a question":     {page: form(`<button class="btn btn-danger btn-sm">Remove</button>`), want: `"Remove" does not ask first`},
+		"a delete with dots":              {page: form(`<button class="btn btn-sm">Delete…</button>`), want: `"Delete…" does not ask first`},
+		"a delete that is a cross":        {page: form(`<button class="btn btn-sm" aria-label="Delete domain">×</button>`), want: `"×" does not ask first`},
+		"a delete beside a save":          {page: panel(`<button form="g" class="btn btn-danger btn-sm">Delete</button>`+pluginui.SubmitButton("Save", "")) + `<form id="g"></form>`, want: `"Delete" does not ask first`},
+		"a form that is a script":         {page: `<form action="java&#9;script:x()">` + pluginui.Button{Label: "Go"}.HTML() + `</form>`, want: `"Go" sends its form to a script`},
+		"a button that is a script":       {page: form(`<button class="btn btn-sm" formaction=" JavaScript:x()">Go</button>`), want: `"Go" sends its form to a script`},
+		"a link that is a split script":   {page: `<a href="java&#10;script:x()">Go</a>`, want: `the link "Go" is a script`},
 		"a danger without a question":     {page: form(`<button class="btn btn-danger btn-sm">Stop primary</button>`), want: `"Stop primary" does not ask first`},
 		"a delete with an empty question": {page: `<form data-confirm=" "><button class="btn btn-sm">Detach</button></form>`, want: `"Detach" does not ask first`},
 		"a question at another place":     {page: `<div onclick="return confirm('Drop it?')">x</div>` + form(`<button class="btn btn-sm">Detach</button>`), want: `"Detach" does not ask first`},
