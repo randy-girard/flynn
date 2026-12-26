@@ -72,8 +72,6 @@ func (MigrateSuite) TestOAuthSecretsAreStoredHashed(c *C) {
 	// someone who read the table cannot present what they read
 	_, err = repo.GetRefreshToken(stored["oauth_refresh_tokens"])
 	c.Assert(err, Equals, ErrNotFound)
-	_, err = repo.ConsumeRefreshToken(stored["oauth_refresh_tokens"])
-	c.Assert(err, Equals, ErrNotFound)
 	_, err = repo.GetOAuthCode(stored["oauth_codes"])
 	c.Assert(err, Equals, ErrNotFound)
 	_, err = repo.ConsumeOAuthCode(stored["oauth_codes"])
@@ -108,11 +106,15 @@ func (MigrateSuite) TestOAuthSecretsAreStoredHashed(c *C) {
 	c.Assert(usedCode.UserID, Equals, userID)
 	_, err = repo.ConsumeOAuthCode(code)
 	c.Assert(err, Equals, ErrNotFound)
-	usedRT, err := repo.ConsumeRefreshToken(refresh)
-	c.Assert(err, IsNil)
-	c.Assert(usedRT.Token, Equals, refresh)
-	_, err = repo.ConsumeRefreshToken(refresh)
+	next := "flynn_rt_" + random.Hex(32)
+	c.Assert(repo.RotateRefreshToken(refresh, next, "flynn-dashboard", future), IsNil)
+	c.Assert(repo.RotateRefreshToken(refresh, "flynn_rt_"+random.Hex(32), "flynn-cli", future), Equals, ErrNotFound)
+	_, err = repo.GetRefreshToken(refresh)
 	c.Assert(err, Equals, ErrNotFound)
+	nextRT, err := repo.GetRefreshToken(next)
+	c.Assert(err, IsNil)
+	c.Assert(nextRT.UserID, Equals, userID)
+	c.Assert(nextRT.ClientID, Equals, "flynn-dashboard")
 
 	// the two delete helpers work by secret
 	_, err = repo.CreateRefreshToken(userID, refresh, "flynn-cli", future)

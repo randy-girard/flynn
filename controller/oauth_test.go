@@ -447,6 +447,45 @@ func (s *S) TestRefreshTokenSingleUse(c *C) {
 	c.Assert(atomic.LoadInt32(&ok), Equals, int32(1))
 }
 
+// An outage of the controller's database is not the end of a login. The CLI
+// tells the user to log in again on invalid_grant, and the login has to work
+// again when the database is back (NEW-142).
+func (s *S) TestLoginSurvivesADatabaseError(c *C) {
+	s.createLoginUser(c, "new142@example.com", "new142", "new142-pw", false)
+	code, _, first := passwordGrantStatus(c, s.srv.URL, "", "new142@example.com", "new142-pw")
+	c.Assert(code, Equals, http.StatusOK)
+	refresh := first["refresh_token"].(string)
+	try := func(form url.Values) (int, map[string]interface{}) {
+		res, err := http.PostForm(s.srv.URL+"/oauth/token", form)
+		c.Assert(err, IsNil)
+		defer res.Body.Close()
+		var body map[string]interface{}
+		c.Assert(json.NewDecoder(res.Body).Decode(&body), IsNil)
+		if res.StatusCode == http.StatusServiceUnavailable {
+			c.Assert(res.Header.Get("Retry-After"), Not(Equals), "")
+		}
+		return res.StatusCode, body
+	}
+	for _, t := range []struct{ broken, repair string }{
+		{`ALTER TABLE oauth_refresh_tokens RENAME COLUMN token_hash TO gone`, `ALTER TABLE oauth_refresh_tokens RENAME COLUMN gone TO token_hash`},
+		{`ALTER TABLE users RENAME COLUMN email_verified TO gone`, `ALTER TABLE users RENAME COLUMN gone TO email_verified`},
+		// The old token is read and the new one cannot be stored.
+		{`ALTER TABLE oauth_refresh_tokens ADD CONSTRAINT new142 CHECK (client_id = '') NOT VALID`, `ALTER TABLE oauth_refresh_tokens DROP CONSTRAINT new142`},
+	} {
+		c.Assert(s.hc.db.Exec(t.broken), IsNil)
+		status, body := try(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {"flynn-cli"}})
+		pwStatus, pwBody := try(url.Values{"grant_type": {"password"}, "username": {"new142@example.com"}, "password": {"new142-pw"}, "client_id": {"flynn-cli"}})
+		c.Assert(s.hc.db.Exec(t.repair), IsNil)
+		c.Check(status, Equals, http.StatusServiceUnavailable, Commentf("%s: refresh: %v", t.broken, body))
+		c.Check(body["error"], Equals, "temporarily_unavailable")
+		c.Check(pwStatus, Equals, http.StatusServiceUnavailable, Commentf("%s: password: %v", t.broken, pwBody))
+
+		status, body = try(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {"flynn-cli"}})
+		c.Assert(status, Equals, http.StatusOK, Commentf("after %s: %v", t.repair, body))
+		refresh = body["refresh_token"].(string)
+	}
+}
+
 // Concurrent uses of one authorization code: exactly one may succeed.
 func (s *S) TestAuthorizationCodeSingleUse(c *C) {
 	u := s.createLoginUser(c, "core31-code@example.com", "core31-code", "core31-code-pw", false)
@@ -580,14 +619,14 @@ func (s *S) TestPurgeExpiredOAuthRows(c *C) {
 
 	_, err = s.api.tenancy.ConsumeOAuthCode("core31-code-old")
 	c.Assert(err, Equals, data.ErrNotFound)
-	_, err = s.api.tenancy.ConsumeRefreshToken("core31-rt-old")
+	_, err = s.api.tenancy.GetRefreshToken("core31-rt-old")
 	c.Assert(err, Equals, data.ErrNotFound)
 	_, err = s.api.tenancy.GetOAuthSession("core31-sess-old", past.Add(-time.Hour))
 	c.Assert(err, Equals, data.ErrNotFound)
 
 	_, err = s.api.tenancy.ConsumeOAuthCode("core31-code-new")
 	c.Assert(err, IsNil)
-	_, err = s.api.tenancy.ConsumeRefreshToken("core31-rt-new")
+	_, err = s.api.tenancy.GetRefreshToken("core31-rt-new")
 	c.Assert(err, IsNil)
 	_, err = s.api.tenancy.GetOAuthSession("core31-sess-new", now)
 	c.Assert(err, IsNil)

@@ -123,18 +123,20 @@ func (r *TenancyRepo) ConsumeOAuthCode(code string) (*OAuthCode, error) {
 	return c, err
 }
 
-// ConsumeRefreshToken deletes the refresh token and returns it, in one
-// statement, so a refresh token is redeemed at most once.
-func (r *TenancyRepo) ConsumeRefreshToken(token string) (*OAuthRefreshToken, error) {
-	rt := &OAuthRefreshToken{Token: token}
+// RotateRefreshToken replaces a refresh token with a new one of the same user,
+// in one statement: two concurrent uses cannot both succeed, and when the
+// database fails the old token is still there (NEW-142).
+func (r *TenancyRepo) RotateRefreshToken(old, token, clientID string, expires time.Time) error {
+	var created time.Time
 	err := r.db.QueryRow(`
-		DELETE FROM oauth_refresh_tokens WHERE token_hash=$1
-		RETURNING user_id, client_id, created_at, expires_at`, OAuthSecretHash(token)).Scan(
-		&rt.UserID, &rt.ClientID, &rt.CreatedAt, &rt.ExpiresAt)
+		WITH used AS (DELETE FROM oauth_refresh_tokens WHERE token_hash=$1 RETURNING user_id)
+		INSERT INTO oauth_refresh_tokens (token_hash, user_id, client_id, expires_at)
+		SELECT $2, user_id, $3, $4 FROM used RETURNING created_at`,
+		OAuthSecretHash(old), OAuthSecretHash(token), clientID, expires).Scan(&created)
 	if err == pgx.ErrNoRows {
-		return nil, ErrNotFound
+		return ErrNotFound
 	}
-	return rt, err
+	return err
 }
 
 // PurgeExpiredOAuth deletes authorization codes, refresh tokens and browser

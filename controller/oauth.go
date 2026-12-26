@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -170,7 +171,12 @@ func (c *controllerAPI) oauthAuthorizeLogin(w http.ResponseWriter, req *http.Req
 	u, err := c.authenticatePassword(identifier, password)
 	if err != nil {
 		res.failure()
-		c.writeAuthorizeLoginForm(w, q, "invalid credentials")
+		msg := "invalid credentials"
+		if errors.As(err, new(loginStoreError)) {
+			log.Printf("oauth: the database did not answer: %v", err)
+			msg = "the controller cannot reach its database, try again"
+		}
+		c.writeAuthorizeLoginForm(w, q, msg)
 		return
 	}
 	res.success()
@@ -344,6 +350,9 @@ func (c *controllerAPI) OAuthToken(_ context.Context, w http.ResponseWriter, req
 func (c *controllerAPI) oauthTokenAuthCode(w http.ResponseWriter, req *http.Request) {
 	code := req.FormValue("code")
 	oc, err := c.tenancy.ConsumeOAuthCode(code)
+	if oauthUnavailable(w, err) {
+		return
+	}
 	if err != nil || oc == nil {
 		oauthTokenError(w, http.StatusBadRequest, "invalid_grant", "invalid code")
 		return
@@ -368,6 +377,9 @@ func (c *controllerAPI) oauthTokenAuthCode(w http.ResponseWriter, req *http.Requ
 		return
 	}
 	u, err := c.tenancy.GetUser(oc.UserID)
+	if oauthUnavailable(w, err) {
+		return
+	}
 	if err != nil || u == nil {
 		oauthTokenError(w, http.StatusBadRequest, "invalid_grant", "user not found")
 		return
@@ -376,33 +388,48 @@ func (c *controllerAPI) oauthTokenAuthCode(w http.ResponseWriter, req *http.Requ
 	if cid == "" {
 		cid = firstNonEmpty(req.FormValue("client_id"), oauthClientID)
 	}
-	c.writeOAuthTokens(w, req, u, cid, oc.Nonce)
+	c.writeOAuthTokens(w, req, u, cid, oc.Nonce, "")
 }
 
-// Refresh tokens rotate: ConsumeRefreshToken deletes the presented token as
-// it reads it, so two concurrent refreshes cannot both succeed.
+// Refresh tokens rotate: writeOAuthTokens replaces the presented token with the
+// new one in one statement, so two concurrent refreshes cannot both succeed. A
+// refused token is deleted. A token is kept when the database fails.
 func (c *controllerAPI) oauthTokenRefresh(w http.ResponseWriter, req *http.Request) {
 	raw := req.FormValue("refresh_token")
-	rt, err := c.tenancy.ConsumeRefreshToken(raw)
+	rt, err := c.tenancy.GetRefreshToken(raw)
+	if oauthUnavailable(w, err) {
+		return
+	}
 	if err != nil || rt == nil {
 		oauthTokenError(w, http.StatusBadRequest, "invalid_grant", "invalid refresh token")
 		return
 	}
+	refuse := func(status int, desc string) {
+		if err := c.tenancy.DeleteRefreshToken(raw); err != nil {
+			log.Printf("oauth: a refused refresh token was not deleted: %v", err)
+		}
+		oauthTokenError(w, status, "invalid_grant", desc)
+	}
 	if time.Now().After(rt.ExpiresAt) {
-		oauthTokenError(w, http.StatusBadRequest, "invalid_grant", "refresh token expired")
+		refuse(http.StatusBadRequest, "refresh token expired")
 		return
 	}
 	u, err := c.tenancy.GetUser(rt.UserID)
+	if oauthUnavailable(w, err) {
+		return
+	}
 	if err != nil || u == nil {
-		oauthTokenError(w, http.StatusBadRequest, "invalid_grant", "user not found")
+		refuse(http.StatusBadRequest, "user not found")
 		return
 	}
 	if err := c.loginBlocked(u); err != nil {
-		oauthTokenError(w, http.StatusForbidden, "invalid_grant", err.Error())
+		if !loginUnchecked(w, err) {
+			refuse(http.StatusForbidden, err.Error())
+		}
 		return
 	}
 	cid := firstNonEmpty(req.FormValue("client_id"), rt.ClientID, oauthClientID)
-	c.writeOAuthTokens(w, req, u, cid, "")
+	c.writeOAuthTokens(w, req, u, cid, "", raw)
 }
 
 func (c *controllerAPI) oauthTokenPassword(w http.ResponseWriter, req *http.Request) {
@@ -416,17 +443,23 @@ func (c *controllerAPI) oauthTokenPassword(w http.ResponseWriter, req *http.Requ
 	u, err := c.authenticatePassword(identifier, req.FormValue("password"))
 	if err != nil {
 		res.failure()
-		oauthTokenError(w, http.StatusUnauthorized, "invalid_grant", "invalid credentials")
+		if !loginUnchecked(w, err) {
+			oauthTokenError(w, http.StatusUnauthorized, "invalid_grant", "invalid credentials")
+		}
 		return
 	}
 	res.success()
 	cid := firstNonEmpty(req.FormValue("client_id"), oauthClientID)
-	c.writeOAuthTokens(w, req, u, cid, "")
+	c.writeOAuthTokens(w, req, u, cid, "", "")
 }
 
-func (c *controllerAPI) writeOAuthTokens(w http.ResponseWriter, req *http.Request, u *ct.User, clientID, nonce string) {
+// writeOAuthTokens answers with a new pair of tokens. replaces is the refresh
+// token that was used for it, if any.
+func (c *controllerAPI) writeOAuthTokens(w http.ResponseWriter, req *http.Request, u *ct.User, clientID, nonce, replaces string) {
 	if err := c.loginBlocked(u); err != nil {
-		oauthTokenError(w, http.StatusForbidden, "invalid_grant", err.Error())
+		if !loginUnchecked(w, err) {
+			oauthTokenError(w, http.StatusForbidden, "invalid_grant", err.Error())
+		}
 		return
 	}
 	access, expiresIn, err := c.mintUserAccessToken(clientID, u)
@@ -440,8 +473,16 @@ func (c *controllerAPI) writeOAuthTokens(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	refresh := "flynn_rt_" + random.Hex(32)
-	if _, err := c.tenancy.CreateRefreshToken(u.ID, refresh, clientID, time.Now().Add(oauthRefreshTTL)); err != nil {
-		oauthTokenError(w, http.StatusInternalServerError, "server_error", "failed to save refresh token")
+	if replaces == "" {
+		_, err = c.tenancy.CreateRefreshToken(u.ID, refresh, clientID, time.Now().Add(oauthRefreshTTL))
+	} else {
+		err = c.tenancy.RotateRefreshToken(replaces, refresh, clientID, time.Now().Add(oauthRefreshTTL))
+	}
+	if oauthUnavailable(w, err) {
+		return
+	}
+	if err != nil {
+		oauthTokenError(w, http.StatusBadRequest, "invalid_grant", "invalid refresh token")
 		return
 	}
 	audience := req.FormValue("audience")
@@ -495,6 +536,9 @@ func (c *controllerAPI) authenticatePassword(identifier, password string) (*ct.U
 		return nil, fmt.Errorf("invalid credentials")
 	}
 	u, err := c.lookupLoginUser(identifier)
+	if err != nil && err != data.ErrNotFound {
+		return nil, loginStoreError{err}
+	}
 	if err != nil || u == nil {
 		return nil, fmt.Errorf("invalid credentials")
 	}
@@ -516,7 +560,7 @@ func (c *controllerAPI) loginBlocked(u *ct.User) error {
 	}
 	s, err := c.tenancy.GetSettings()
 	if err != nil {
-		return err
+		return loginStoreError{err}
 	}
 	if s.Mode == tenancy.ModeHosted && !u.EmailVerified {
 		return fmt.Errorf("verify your email before logging in")
@@ -542,6 +586,29 @@ func loginThrottledMessage(retry time.Duration) string {
 // recorded) is not a mismatch.
 func oauthClientMismatch(requested, issued string) bool {
 	return requested != "" && issued != "" && requested != issued
+}
+
+// loginStoreError is a login that could not be checked, because the database
+// did not answer. It says nothing about the credentials.
+type loginStoreError struct{ error }
+
+// oauthUnavailable answers a request that failed on the database, and reports
+// whether it did. invalid_grant would tell the client to throw its login away.
+func oauthUnavailable(w http.ResponseWriter, err error) bool {
+	if err == nil || err == data.ErrNotFound {
+		return false
+	}
+	log.Printf("oauth: the database did not answer: %v", err)
+	w.Header().Set("Retry-After", "5")
+	oauthTokenError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the controller cannot reach its database, try again")
+	return true
+}
+
+// loginUnchecked is oauthUnavailable for the error of a login check: any other
+// error than loginStoreError is a refusal.
+func loginUnchecked(w http.ResponseWriter, err error) bool {
+	var se loginStoreError
+	return errors.As(err, &se) && oauthUnavailable(w, se.error)
 }
 
 func oauthTokenError(w http.ResponseWriter, status int, code, desc string) {
