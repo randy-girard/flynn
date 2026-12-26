@@ -50,8 +50,7 @@ func Reject(w http.ResponseWriter, r *http.Request, open func() bool, jobAllowed
 		return true
 	}
 	perm := authz.PermAppResourcesWrite
-	// A wait changes nothing.
-	if r.Method == http.MethodGet || strings.HasSuffix(r.URL.Path, "/wait") {
+	if r.Method == http.MethodGet || isWait(r) {
 		perm = authz.PermAppResourcesRead
 	}
 	reason := "the user who started this job needs " + perm + " on the app"
@@ -121,9 +120,16 @@ func Do(client *http.Client, method, url, contentType string, body io.Reader) (*
 	return client.Do(req)
 }
 
+// isWait is whether r is POST /<kind>/<id>/wait, which changes nothing.
+func isWait(r *http.Request) bool {
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	return r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "wait"
+}
+
 // Maintenance is the task behind <plugin>:maintenance [--all] [<name> ...]. base
-// is the URL of the plugin API that starts it.
-func Maintenance(args []string, out io.Writer, client *http.Client, base string) error {
+// is the URL of the plugin API that starts it. If it starts one task and wait is
+// not nil, wait follows that task to its end.
+func Maintenance(args []string, out io.Writer, client *http.Client, base string, wait func(id string) error) error {
 	var body maintenanceRequest
 	var names []string
 	for _, arg := range args {
@@ -175,10 +181,17 @@ func Maintenance(args []string, out io.Writer, client *http.Client, base string)
 		if name == "" {
 			name = task.App
 		}
+		if task.ID == "" {
+			fmt.Fprintf(out, "maintenance started for %s\n", name)
+			continue
+		}
 		fmt.Fprintf(out, "maintenance task %s for %s (%s)\n", task.ID, name, task.Status)
 	}
 	for _, skip := range result.Skipped {
 		fmt.Fprintf(out, "skipped\t%s\n", skip)
+	}
+	if wait != nil && len(result.Tasks) == 1 && result.Tasks[0].ID != "" {
+		return wait(result.Tasks[0].ID)
 	}
 	return nil
 }

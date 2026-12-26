@@ -146,7 +146,7 @@ func TestDestroyNamesTheAppThatKeepsTheEnv(t *testing.T) {
 	primary.Apps = []string{"shop", "other", "report", "without-a-release"}
 	f.refuse = "other"
 	err := Destroy(f, "postgres", primary, App("shop", ""), "res-p")
-	if err == nil || !strings.Contains(err.Error(), "deleted the resource, but its env is still on app other") || strings.Contains(err.Error(), "report") {
+	if !errors.Is(err, ErrEnvLeft) || !strings.Contains(err.Error(), "deleted the resource, but its env is still on app other") || strings.Contains(err.Error(), "report") {
 		t.Fatalf("got %v", err)
 	}
 	for _, app := range []string{"shop", "report"} {

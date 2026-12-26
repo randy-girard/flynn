@@ -47,6 +47,7 @@ var (
 	ErrOwnerDetach = errors.New("this app owns the resource, so Detach does not apply; Destroy deletes it for every attached app")
 	ErrNotOwner    = errors.New("this app is attached to the resource but does not own it; Detach unbinds it, only the owning app can Destroy it")
 	ErrConfirm     = errors.New("Destroy needs confirm set to the resource name")
+	ErrEnvLeft     = errors.New("deleted the resource, but its env is still on app")
 	ErrNoClient    = errors.New("controller client is not configured")
 	ErrNoToken     = errors.New("the dashboard session has no controller token; reload the dashboard and sign in again")
 )
@@ -143,7 +144,8 @@ func Detach(c Client, provider string, res *ct.Resource, app *ct.App) error {
 
 // Destroy deletes the resource app owns through the controller (which
 // deprovisions it and drops the resource row) once confirm names it, then
-// removes the attachment env from every app that was attached to it.
+// removes the attachment env from every app that was attached to it. After
+// ErrEnvLeft the resource is gone.
 func Destroy(c Client, provider string, res *ct.Resource, app *ct.App, confirm string, names ...string) error {
 	if c == nil {
 		return ErrNoClient
@@ -163,7 +165,7 @@ func Destroy(c Client, provider string, res *ct.Resource, app *ct.App, confirm s
 			continue
 		}
 		if err := removeEnv(c, id, res); err != nil {
-			errs = append(errs, fmt.Errorf("deleted the resource, but its env is still on app %s: %w", id, err))
+			errs = append(errs, fmt.Errorf("%w %s: %w", ErrEnvLeft, id, err))
 		}
 	}
 	return errors.Join(errs...)

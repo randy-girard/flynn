@@ -2,6 +2,8 @@ package pluginapi
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +73,9 @@ func TestReject(t *testing.T) {
 		{"starter may only read", jobRequest(t, "POST", "/instances/a/promote", "", plugin, read), 403, write, false},
 		{"starter may only read, delete", jobRequest(t, "DELETE", "/instances/a", "", plugin, read), 403, write, false},
 		{"starter may only read, wait", jobRequest(t, "POST", "/instances/a/wait", "", plugin, read), 0, "", true},
+		{"starter may only read, a database named wait", jobRequest(t, "DELETE", "/clusters/a/databases/wait", "", plugin, read), 403, write, false},
+		{"starter may only read, wait below something else", jobRequest(t, "POST", "/clusters/a/databases/wait", "", plugin, read), 403, write, false},
+		{"starter may only read, delete of wait", jobRequest(t, "DELETE", "/instances/a/wait", "", plugin, read), 403, write, false},
 		{"starter may write", jobRequest(t, "POST", "/instances/a/promote", "", plugin, write), 0, "", true},
 		{"starter has the app", jobRequest(t, "POST", "/instances/a/promote", "", plugin, "app:write"), 0, "", true},
 	} {
@@ -133,13 +138,19 @@ func TestMaintenance(t *testing.T) {
 		{[]string{" a ", "", "b"}, `{"all":false,"instances":"a,b"}`, 200,
 			`{"tasks":[{"id":"t1","target":"a","status":"running"},{"app":"b","id":"t2","status":"queued"}],"skipped":["c: busy"]}`,
 			"maintenance task t1 for a (running)\nmaintenance task t2 for b (queued)\nskipped\tc: busy\n", ""},
+		{[]string{"a"}, `{"all":false,"instances":"a"}`, 202, `{"tasks":[{"app":"mongodb-a","order":["n1"]}]}`, "maintenance started for mongodb-a\n", ""},
+		{[]string{"a"}, `{"all":false,"instances":"a"}`, 202, `{"tasks":[{"id":"t1","target":"a","status":"running"}]}`,
+			"maintenance task t1 for a (running)\nwaited for t1\n", "t1 failed"},
 		{[]string{"a"}, `{"all":false,"instances":"a"}`, 503, `{"code":"x","message":"not the discoverd leader"}`, "", "not the discoverd leader"},
 		{nil, `{"all":false,"instances":""}`, 502, "bad gateway", "", "maintenance 502 Bad Gateway: bad gateway"},
 		{nil, `{"all":false,"instances":""}`, 200, "<html>", "", "maintenance decode"},
 	} {
 		code, answer = c.code, c.answer
 		var out bytes.Buffer
-		err := Maintenance(c.args, &out, srv.Client(), srv.URL)
+		err := Maintenance(c.args, &out, srv.Client(), srv.URL, func(id string) error {
+			fmt.Fprintln(&out, "waited for", id)
+			return errors.New(id + " failed")
+		})
 		if want := []string{"POST /cluster/maintenance", testKey, "application/json", c.body}; !reflect.DeepEqual(got, want) {
 			t.Errorf("%q sent %q", c.args, got)
 		}
