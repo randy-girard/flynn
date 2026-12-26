@@ -360,8 +360,10 @@ user) is not a change and revokes nothing. The `user.update` audit row
 records `password_changed` and `credentials_revoked`.
 
 Authorization codes and refresh tokens are single use: the controller
-deletes the row as it reads it, so two concurrent requests with one code or
-one refresh token cannot both succeed. If two `flynn` processes refresh at
+deletes a code as it reads it and replaces a refresh token by the new one in
+one statement, so two concurrent requests with one code or one refresh token
+cannot both succeed. When the controller cannot reach its database, it answers
+503 `temporarily_unavailable` and the refresh token stays valid. If two `flynn` processes refresh at
 the same moment, the one that loses picks up the tokens the other wrote to
 `~/.flynn`. Expired codes, refresh tokens and sessions are deleted every
 hour.
