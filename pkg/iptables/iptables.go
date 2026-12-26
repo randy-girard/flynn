@@ -364,9 +364,17 @@ func DataToSystemDatastoreDropArgs() []string {
 	return []string{"FORWARD", "-m", "set", "--match-set", netpolicy.ServiceData, "src", "-m", "set", "--match-set", DataSystemSet, "dst", "-m", "conntrack", "--ctstate", "NEW", "-j", "DROP"}
 }
 
-// DataToDatastoreRules is one ACCEPT per netpolicy.DatastorePeerTCPPorts.
+// DataToEnginePortArgs lets engines open the client port of an engine that Flynn
+// has no port list for: a follower in an app of its own replicates on it. Its
+// admin port is not in the set.
+func DataToEnginePortArgs() []string {
+	return []string{"FORWARD", "-m", "set", "--match-set", netpolicy.ServiceData, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst", "-m", "set", "--match-set", DataPortSet, "dst,dst", "-p", "tcp", "-j", "ACCEPT"}
+}
+
+// DataToDatastoreRules is one ACCEPT per netpolicy.DatastorePeerTCPPorts, and one
+// for the engines of other plugins.
 func DataToDatastoreRules() [][]string {
-	rules := make([][]string, 0, len(netpolicy.DatastorePeerTCPPorts))
+	rules := [][]string{DataToEnginePortArgs()}
 	for _, p := range netpolicy.DatastorePeerTCPPorts {
 		rules = append(rules, DataToDatastoreArgs(p))
 	}

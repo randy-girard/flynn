@@ -137,8 +137,10 @@ name of the instance's app. For an engine other than the six this needs:
 - The process type of the engine is not `web`.
 - The release declares the client port in `ports`, with the name of the app as the
   service: `{"port": 5672, "proto": "tcp", "service": {"name":
-  "rabbitmq-harbor-48291", "create": true}}`. Apps can open this port. Give an
-  admin port another service name or none, and it stays closed.
+  "rabbitmq-harbor-48291", "create": true}}`. Apps can open this port, and so can
+  other engines: a follower in an app of its own replicates on it. The port must ask
+  for a password or a key. Give an admin port another service name or none, and it
+  stays closed. Engines in the same app can open every port of each other.
 - The name has only `a-z`, `0-9` and `-`, and is not the name of a Flynn service
   (`controller`). Its first word is not one of the six or a short name of them:
   `postgres-`, `postgresql-`, `pg-`, `mysql-`, `mariadb-`, `redis-`, `mongodb-`,

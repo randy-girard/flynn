@@ -39,7 +39,8 @@ func DatastoreJobSystem(job *host.Job) bool { return datastoreSystem(job) }
 // admin 9090, Kafka 9092 (mTLS) and admin 9095. Unauthenticated
 // cluster-internal listeners (ClickHouse interserver 9009 and Keeper
 // 9181/9234, Kafka KRaft 9093 and inter-broker 9094, metrics 9180) are open
-// only between engines of the same app.
+// only between engines of the same app. The engine of another plugin publishes
+// its own port (DatastoreClientPorts), which is open to the others too.
 var DatastorePeerTCPPorts = []string{
 	"3306", "3307",
 	"5432", "5433",

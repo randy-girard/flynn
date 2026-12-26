@@ -589,7 +589,9 @@ what replication and service discovery need:
   MariaDB 3306/3307, Redis 6379/6380/16379, MongoDB 27017/27018, ClickHouse
   8123/8443/9000/9440/9090, Kafka 9092/9095): a plugin follower is its own
   app and replicates from its primary's app. Each of these needs a password,
-  a client certificate or a key. The platform Postgres (the controller,
+  a client certificate or a key. An engine that Flynn does not know is open to
+  other engines on its client port (`flynn-net-data-port`, see below) and on no
+  other port. The platform Postgres (the controller,
   router and blobstore databases) is the exception: only its own peers may
   open it.
 
@@ -659,7 +661,7 @@ and three datastore sets: `flynn-net-data-peer`, a `hash:net,net` set of
 (source, destination) pairs of datastore engines of the same app,
 `flynn-net-data-sys`, the platform Postgres engines, and `flynn-net-data-port`, a
 `hash:ip,port` set of the client ports of engines that Flynn does not know. User
-jobs can open a port in this set. It has only the TCP ports that an engine
+jobs and other engines can open a port in this set. It has only the TCP ports that an engine
 registers for the service with the name of its app, so an admin port under
 another service name stays closed. The six engines are never in it. Every engine
 has the discoverd key and can write any registration. So flynn-host signs the

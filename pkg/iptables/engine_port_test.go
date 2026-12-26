@@ -39,7 +39,15 @@ func TestUserJobsOpenTheClientPortOfAPluginEngine(t *testing.T) {
 		{"the same, reply to an open connection", packet{src: data, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "80", state: "ESTABLISHED"}, ""},
 		{"the same, from a system job", packet{src: []string{netpolicy.ServiceSys}, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "80"}, ""},
 		{"build job", packet{src: build, dst: data, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
-		{"engine of another app", packet{src: data, dst: data, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		// A follower in an app of its own replicates on the client port, as one
+		// of the six engines does (NEW-191).
+		{"engine of another app", packet{src: data, dst: data, dstIP: "100.64.14.2", dport: "7654"}, "ACCEPT"},
+		{"engine of another app, admin port", packet{src: data, dst: data, dstIP: "100.64.14.2", dport: "7655"}, "DROP"},
+		{"engine of another app, udp", packet{src: data, dst: data, dstIP: "100.64.14.2", proto: "udp", dport: "7654"}, "DROP"},
+		{"engine of another app, same port of a third", packet{src: data, dst: data, dstIP: "100.64.14.3", dport: "7654"}, "DROP"},
+		{"engine to the platform Postgres", packet{src: data, dst: []string{netpolicy.ServiceData, DataSystemSet}, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"engine to an entry whose address is a system job", packet{src: data, dst: []string{netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"engine to a registered address of a system job", packet{src: data, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
 		{"overlay address in no set", packet{dst: data, dstIP: "100.64.14.2", dport: "7654"}, ""},
 		{"admin port of a built-in engine", packet{src: user, dst: data, dstIP: "100.64.14.4", dport: "5433"}, "DROP"},
 	} {
