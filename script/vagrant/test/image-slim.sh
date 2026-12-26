@@ -26,6 +26,19 @@ need_file() {
   fi
 }
 
+# vendored checks that plugin $1 has, in img/, the source tarball $3-<version>
+# that its fetch-engine.sh pins as $2, whole or split for GitHub's file limit.
+vendored() {
+  local dir="${ROOT}/../flynn-plugin-$1/img" version file
+  version="$(sed -n "s/^$2=\"\(.*\)\"\$/\1/p" "${dir}/fetch-engine.sh")"
+  file="${dir}/$3-${version:-unpinned}.tar.gz"
+  if [[ ! -s "${file}" && ! -s "${file}.0" ]]; then
+    echo "$1 plugin must vendor the source that $2 in img/fetch-engine.sh pins" >&2
+    echo "  missing ${file}" >&2
+    exit 1
+  fi
+}
+
 # have_plugin succeeds when ../flynn-plugin-<name> is checked out next to this
 # repo. CI checks out only flynn (the plugin repos are private), so the plugin
 # checks are skipped there with a note instead of failing.
@@ -182,10 +195,7 @@ if [[ -f "${redis_pkg}" ]]; then
     "redis plugin packages must run the shared apt/docs cleanup helper"
   need "${redis_pkg}" 'aarch64' \
     "redis plugin must compile the vendored tarball on arm64 as well as amd64"
-  need "${ROOT}/../flynn-plugin-redis/img/fetch-engine.sh" 'redis-7.2.7.tar.gz' \
-    "redis plugin must pin Redis via a source tarball"
-  need_file "${ROOT}/../flynn-plugin-redis/img/redis-7.2.7.tar.gz" \
-    "redis plugin must vendor redis-7.2.7.tar.gz in img/"
+  vendored redis REDIS_VERSION redis
   if grep -qE '[[:space:]]redis-server[[:space:]]*\\$' "${redis_pkg}"; then
     echo "redis plugin must compile Redis from the vendored tarball, not apt redis-server" >&2
     exit 1
@@ -203,13 +213,7 @@ if [[ -f "${mysql_pkg}" ]]; then
     "mysql plugin packages must run the shared apt/docs cleanup helper"
   need "${mysql_pkg}" 'aarch64' \
     "mysql plugin must compile MariaDB from source on arm64 (no 10.11 linux-systemd aarch64 bintar)"
-  need "${ROOT}/../flynn-plugin-mysql/img/fetch-engine.sh" 'mariadb-10.11.11.tar.gz' \
-    "mysql plugin must pin MariaDB via a source tarball"
-  if [[ ! -s "${ROOT}/../flynn-plugin-mysql/img/mariadb-10.11.11.tar.gz" ]] &&
-     [[ ! -s "${ROOT}/../flynn-plugin-mysql/img/mariadb-10.11.11.tar.gz.0" ]]; then
-    echo "mysql plugin must vendor mariadb-10.11.11.tar.gz (or .0 + .1 split) in img/" >&2
-    exit 1
-  fi
+  vendored mysql MARIADB_VERSION mariadb
   if grep -qE 'mirror.mariadb.org|mariadb.org/mariadb_release_signing_key' "${mysql_pkg}"; then
     echo "mysql plugin must not install MariaDB from apt" >&2
     exit 1
@@ -233,16 +237,10 @@ if [[ -f "${postgres_plugin_pkg}" ]]; then
     "postgres plugin must keep TimescaleDB"
   need "${postgres_plugin_pkg}" 'aarch64' \
     "postgres plugin must compile PostgreSQL and extensions on arm64 as well as amd64"
-  need "${ROOT}/../flynn-plugin-postgres/img/fetch-engine.sh" 'timescaledb-2.17.2.tar.gz' \
-    "postgres plugin must pin TimescaleDB from source"
-  need_file "${ROOT}/../flynn-plugin-postgres/img/postgresql-16.9.tar.gz" \
-    "postgres plugin must vendor postgresql-16.9.tar.gz in img/"
-  need_file "${ROOT}/../flynn-plugin-postgres/img/postgis-3.5.2.tar.gz" \
-    "postgres plugin must vendor PostGIS source in img/"
-  need_file "${ROOT}/../flynn-plugin-postgres/img/pgrouting-3.7.3.tar.gz" \
-    "postgres plugin must vendor pgRouting source in img/"
-  need_file "${ROOT}/../flynn-plugin-postgres/img/timescaledb-2.17.2.tar.gz" \
-    "postgres plugin must vendor TimescaleDB source in img/"
+  vendored postgres PG_VERSION postgresql
+  vendored postgres POSTGIS_VERSION postgis
+  vendored postgres PGROUTING_VERSION pgrouting
+  vendored postgres TIMESCALEDB_VERSION timescaledb
   if grep -qE 'timescaledb-tune --yes' "${postgres_plugin_pkg}"; then
     echo "postgres plugin must not run timescaledb-tune (Flynn writes postgresql.conf)" >&2
     exit 1
