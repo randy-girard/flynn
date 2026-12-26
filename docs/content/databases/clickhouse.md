@@ -155,7 +155,7 @@ scale-down stops after the first of them changed its voters, the node stays out
 of service: run the same scale again, and it finishes that removal first. A
 scale to the size that the cluster had puts the node back in service, if every
 other node still knows it. A node that is not up is only given up with `--force`,
-and only while more than half of the nodes are up. The
+and only while Keeper has a leader and more than half of its voters are up. The
 removed node's volume is marked retired, so a later scale-up that reuses it
 starts a new node with an empty volume. A
 resource whose nodes predate this behaviour needs `clickhouse:maintenance`
