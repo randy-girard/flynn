@@ -168,10 +168,8 @@ not restart user apps.
 the volume. The watch promotes only that replica, after fencing the old
 primary, and keeps `REDIS_URL` on `leader.<original>.discoverd`. User
 followers stay read-only and are repointed at that name. A fenced primary
-can be reused as the next platform replica. Replication is asynchronous. A
-failover can drop writes the primary acknowledged after the last replica
-offset, within 16 MiB. `master_sync_in_progress` is not caught up.
-Synchronous replication stays off, and `min-replicas-to-write` stays unset.
+can be reused as the next platform replica. Replication is asynchronous, so a
+failover can lose the last writes (see below). Synchronous replication stays off, and `min-replicas-to-write` stays unset.
 **Remove** stops replication and deletes the replica, including while it is
 still copying. Unfollow still leaves a standalone copy. Auto-failover
 places the replica on another host, promotes it if the primary job is gone, then
@@ -184,10 +182,30 @@ INFO shows it is not a replica, never synced after two minutes, or has had
 its link down for 60 seconds; a follower whose INFO cannot be read is kept. The plugin worker holding the failover lease promotes only
 after it has itself seen the primary job gone on every 5-second check for 30
 seconds; a lease change, or a gap of more than 10 seconds between checks,
-starts the 30 seconds over. With the primary gone the replica's link is down, so the
-watch promotes a follower whose link dropped no more than 30 seconds before the
-primary job stopped; a follower that never finished its first sync, started
-again since, or lost its link long before, is not promoted. Promotion restarts the follower's job
+starts the 30 seconds over.
+
+Both plugin API processes read the replication offset of the primary every 5
+seconds and store it, so a failover also works after the plugin itself restarted. A
+follower is promoted only when it has all that the primary had then. What the primary
+acknowledged later can be lost: normally the last seconds, at most the last 30. It can
+be up to about 4 minutes when the network of the host fails first and the host is lost
+later: your apps can still reach the primary in that time, and the plugin cannot. When
+nobody read the offset shortly before the end, the follower must have lost its link no
+more than 30 seconds before the primary job stopped. A follower that is behind, never
+finished its first sync or started again since is not promoted. The plugin logs why;
+`flynn redis:promote --force` is the way out.
+
+When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
+The failover follows about 30 seconds later, and not before the follower has noticed
+that its connection is dead (up to 60 seconds after the power failure). When only
+`flynn-host` does not answer, the primary can still run. As long as the plugin or the
+follower reaches it, nothing is promoted, and `redis:promote` is refused, also with
+`--force`: repair `flynn-host`, or switch that host off. A host that is cut off from
+the plugin and from the follower looks the same as one without power. If your apps
+still reach the primary there, what they write after that is lost: the old primary
+becomes a follower and copies the new one.
+
+Promotion restarts the follower's job
 as a writable primary and the fenced old primary rejoins as its follower.
 The rejoined old primary registers in discoverd as `<old-name>-follower`, so
 `leader.<old-name>.discoverd` stays on the promoted primary when either job
