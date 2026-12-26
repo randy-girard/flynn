@@ -3,6 +3,7 @@ package pluginkit
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -158,5 +159,23 @@ func TestImageStatusHTML(t *testing.T) {
 	}
 	if got := images.HTML("redis", "gone", ""); got != "" {
 		t.Errorf("not known: %s", got)
+	}
+}
+
+// NEW-171: the card of the engine in the dashboard tells which instances of the app need it.
+func TestImageStatusCard(t *testing.T) {
+	c := newImageCtl()
+	images := NewImages(c, "now", dbruntime.EngineRedis, "redis")
+	for _, tt := range []struct {
+		apps, want string
+	}{
+		{"older now gone older unversioned", "map[maintenance:redis:maintenance needs_maintenance:older,unversioned]"},
+		{"now", "map[]"},
+		{"gone", "map[]"}, // Nobody knows, so nothing is said.
+		{"", "map[]"},
+	} {
+		if got := fmt.Sprint(images.Card("redis", strings.Split(tt.apps, " ")...)); got != tt.want {
+			t.Errorf("%q: %s, want %s", tt.apps, got, tt.want)
+		}
 	}
 }

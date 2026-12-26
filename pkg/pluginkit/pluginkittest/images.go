@@ -1,6 +1,10 @@
 package pluginkittest
 
 import (
+	"encoding/json"
+	"strings"
+	"testing"
+
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/appliancehttp"
@@ -52,6 +56,23 @@ func NewImages(process, resourceEnv, engineVersion, current, older, unversioned,
 	c.apps = append(c.apps, &ct.App{ID: "shop", Name: "shop"})
 	c.rels["shop"] = &ct.Release{ID: "rel-shop", AppID: "shop", ArtifactIDs: []string{"shop"}, Env: map[string]string{resourceEnv: current}}
 	return c
+}
+
+// CheckCard checks what body, the answer of /dashboard/card to an app that has app as its
+// resource, says about maintenance (pluginkit.Images.Card). command is that of the CLI.
+func (c *Images) CheckCard(t testing.TB, app, command, body string) {
+	t.Helper()
+	var card struct{ Details map[string]string }
+	if err := json.Unmarshal([]byte(body), &card); err != nil {
+		t.Fatalf("card of %s: %v %s", app, err, body)
+	}
+	needs, run := "", ""
+	if strings.Contains(c.Labels[app], "needs maintenance") {
+		needs, run = app, command+":maintenance"
+	}
+	if card.Details["needs_maintenance"] != needs || card.Details["maintenance"] != run {
+		t.Errorf("card of %s (%s): %v", app, c.Labels[app], card.Details)
+	}
 }
 
 func (c *Images) AppList() ([]*ct.App, error) { return c.apps, nil }

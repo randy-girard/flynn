@@ -653,6 +653,9 @@ ships. A resource needs maintenance when it runs another image than the plugin's
 current one, or lacks something that maintenance adds, or when an upgrade stopped
 before all its Kafka brokers or ClickHouse nodes were on the new image. What
 cannot be read is `-`, and left out of `GET /version`.
+The card of the plugin (`/dashboard/card`) has the names of the app's instances that
+need it in the detail `needs_maintenance`, with commas in between, and the command in
+`maintenance`. The dashboard shows both on the Resources tab.
 
 Every resource-provider plugin (Postgres, Redis, MariaDB, MongoDB, Kafka,
 ClickHouse) publishes the same `doc`/`actions` contract. Those commands stay
@@ -1242,8 +1245,8 @@ framing).
     does not serve. `Settle` ends a restart whose process died.
   - Image status (`Images`): `Of(app)` is the `image_version` of an instance and
     whether it needs maintenance, for `GET /version`, `<plugin>:info` and the
-    Overview page (`HTML`). A plugin that replaces instances one at a time sets
-    `Unfinished`.
+    Overview page (`HTML`), and for the card in the dashboard (`Card`). A plugin that
+    replaces instances one at a time sets `Unfinished`.
   - Adopt (`Adoption.Adopt`): an upgrade, image refresh, follower replace or
     switchover starts the replacement instance under a temporary app name;
     at the switch the original app is renamed `<name>-retired1`, the

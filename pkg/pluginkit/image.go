@@ -2,6 +2,7 @@ package pluginkit
 
 import (
 	"html"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -116,6 +117,24 @@ func (i *Images) HTML(command string, apps ...string) string {
 		rows += `<p class="muted">Run <code>flynn ` + html.EscapeString(command) + `:maintenance</code> to bring it up to date with the plugin.</p>`
 	}
 	return `<div class="card">` + rows + `</div>`
+}
+
+// Card is for the details of the plugin's card (/dashboard/card). When some of apps, the
+// instances of the app that is looked at, need maintenance, "needs_maintenance" has their
+// names with commas in between and "maintenance" has the command, such as pg:maintenance.
+func (i *Images) Card(command string, apps ...string) map[string]string {
+	var need []string
+	for _, app := range apps {
+		if !slices.Contains(need, app) {
+			if st := i.Of(app); st != nil && st.NeedsMaintenance {
+				need = append(need, app)
+			}
+		}
+	}
+	if len(need) == 0 {
+		return nil
+	}
+	return map[string]string{"needs_maintenance": strings.Join(need, ","), "maintenance": command + ":maintenance"}
 }
 
 func (i *Images) backfill() Backfill {
