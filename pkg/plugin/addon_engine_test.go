@@ -489,3 +489,15 @@ func TestAddonOfProvider(t *testing.T) {
 		t.Errorf("wobble: %+v", spec)
 	}
 }
+
+// The names that the controller gives for an attached add-on are in use. A type
+// in the same answer that claims them is not.
+func TestAttachedNamesComeFirst(t *testing.T) {
+	cat := &Catalog{
+		Addons:      []AddonSpec{{Type: "frobdb-ha", Backend: BackendResource, Env: &AddonEnv{Prefix: "FLYNN_FROBDB_"}}},
+		AttachedEnv: []AddonEnv{{Prefix: "FLYNN_FROBDB_", Conventional: "FROBDB_URL"}},
+	}
+	if es := cat.Engines(); len(es) != 1 || es[0].URL != "FROBDB_URL" {
+		t.Errorf("engines %+v", es)
+	}
+}

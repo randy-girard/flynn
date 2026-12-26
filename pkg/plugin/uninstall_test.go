@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -353,6 +355,40 @@ func TestUninstallHookRunsWithRefusedNames(t *testing.T) {
 		if _, err := os.Stat(marker); err != nil {
 			t.Errorf("%s: the uninstall hook did not run: %v", name, err)
 		}
+	}
+}
+
+// The source of such a plugin is found by its name, and its hook is fetched from
+// the GitHub release.
+func TestRefusedNamesAreStillFound(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "flynn-plugin-widget")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, filepath.Join(dir, ManifestName), map[string]interface{}{
+		"name":  "widget",
+		"kind":  KindApp,
+		"addon": map[string]interface{}{"type": "widget", "backend": "resource", "verbs": []string{"create"}, "env": map[string]string{"prefix": "FLYNN_APP_"}},
+		"app":   map[string]interface{}{"processes": map[string]interface{}{"web": map[string]interface{}{"args": []string{"/bin/widget"}}}},
+		"hooks": map[string]string{"uninstall": "script/uninstall.sh"},
+	})
+	if _, err := LoadManifest(dir); err == nil {
+		t.Fatal("the names are not refused")
+	}
+	if got := DiscoverLocalPlugins(root)["widget"]; got.Path != dir {
+		t.Errorf("alias %+v", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "#!/bin/sh\n") }))
+	defer srv.Close()
+	in := &Installer{GitHubHTTP: srv.Client(), Stdout: io.Discard}
+	rel := &githubRelease{TagName: "v1", Assets: []githubAsset{{Name: "script-uninstall.sh", BrowserDownloadURL: srv.URL + "/uninstall.sh"}}}
+	if err := in.fetchGitHubHooks(dir, &GitHubSource{Host: "github.com", Owner: "acme", Repo: "flynn-plugin-widget", API: srv.URL}, "", rel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "script", "uninstall.sh")); err != nil {
+		t.Error(err)
 	}
 }
 

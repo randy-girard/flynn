@@ -830,3 +830,80 @@ func captureExportLog(t *testing.T) *strings.Builder {
 	t.Cleanup(func() { exportLogf = prev })
 	return &b
 }
+
+const (
+	frobOld    = "frobdb-harbor-48291"
+	frobOldURL = "frob://u:old@leader.frobdb-harbor-48291.discoverd:7654/db"
+)
+
+// frobCatalog has the plugin of an engine that flynn has no rules for. Its dump
+// is a stream.
+func frobCatalog() *plugin.Catalog {
+	return &plugin.Catalog{
+		Commands: []plugin.CLI{{
+			Command: "frobdb", App: "frobdb-plugin", ResourceEnv: "FLYNN_FROBDB",
+			Actions: []plugin.CLIAction{
+				{Name: "dump", Args: []string{"/bin/dump"}, StdoutFile: "--file", Scope: plugin.CLIScopeApp},
+				{Name: "restore", Args: []string{"/bin/restore"}, StdinFile: "--file", Scope: plugin.CLIScopeApp},
+			},
+		}},
+		Addons: []plugin.AddonSpec{{
+			Type: "frobdb", Provider: "frobdb", Backend: plugin.BackendResource, Verbs: []string{"create"},
+			Env: &plugin.AddonEnv{Prefix: "FLYNN_FROBDB_", Conventional: "FROBDB_URL", Client: []string{"FLYNN_FROBDB_LEADER"}},
+		}},
+	}
+}
+
+// The export names every variable of an engine from a manifest, so the import
+// drops them. Without the names it fails, also with --skip-databases: the copy
+// would use the database of the source app.
+func TestExportOfAnEngineFromAManifest(t *testing.T) {
+	withExportApp(t, "demo")
+	client := dbExportClient{
+		// The app has the name of the leader from before a promote.
+		env: map[string]string{"FROBDB_URL": frobOldURL, "FLYNN_FROBDB_AMBER_URL": frobOldURL, "FLYNN_FROBDB_LEADER": frobOld, "FLYNN_FROBDB_OWN": "kept", "PORT": "8080"},
+		resources: []*ct.Resource{{ID: "res-frob", ProviderID: "prov-frobdb", Env: map[string]string{
+			"FLYNN_FROBDB": frobOld, "FLYNN_FROBDB_AMBER_URL": frobOldURL,
+		}}},
+	}
+	withCatalog(t, frobCatalog())
+	path := filepath.Join(t.TempDir(), "app.tar")
+	if err := runExport(exportDBArgs(path, true), client); err != nil {
+		t.Fatal(err)
+	}
+	m := readExportManifest(t, tarFiles(t, path))
+	if len(m.Resources) != 1 || strings.Join(m.Resources[0].EnvKeys, ",") != "FLYNN_FROBDB_AMBER_URL,FLYNN_FROBDB_LEADER,FROBDB_URL" {
+		t.Errorf("resources = %+v", m.Resources)
+	}
+
+	fetchPluginCatalog = func() (*plugin.Catalog, error) { return nil, errors.New("controller is down") }
+	err := runExport(exportDBArgs(filepath.Join(t.TempDir(), "app.tar"), true), client)
+	if err == nil || !strings.Contains(err.Error(), "to export res-frob: controller is down") {
+		t.Errorf("without the catalog: %v", err)
+	}
+}
+
+func TestImportRestoresAnEngineFromAManifest(t *testing.T) {
+	withCatalog(t, frobCatalog())
+	prevApp := flagApp
+	t.Cleanup(func() { flagApp = prevApp })
+	const newURL = "frob://u:new@leader.frobdb-ridge-11111.discoverd:7654/db"
+	entry := "resources/" + frobOld + ".dump"
+	path := writeTestArchive(t,
+		jsonEntry(t, "app.json", sourceApp()),
+		jsonEntry(t, "release.json", &ct.Release{ID: "rel-1", Env: map[string]string{"FROBDB_URL": frobOldURL, "PORT": "8080"}}),
+		jsonEntry(t, "resources.json", exportResourceManifest{Resources: []exportResource{{Name: frobOld, Provider: "frobdb", Data: entry, EnvKeys: []string{"FROBDB_URL"}}}}),
+		tarEntry{entry, []byte("frob-dump")},
+	)
+	client := &importClient{newRes: &ct.Resource{ID: "new-res", ProviderID: "prov-frobdb", Apps: []string{"new-app-id"}, Env: map[string]string{
+		"FLYNN_FROBDB": "frobdb-ridge-11111", "FLYNN_FROBDB_BLUE_URL": newURL, "FROBDB_URL": newURL,
+	}}}
+	withExportRunJob(t, func(runConfig) error { return nil })
+	if err := runImport(importArgs(path, false), client); err != nil {
+		t.Fatal(err)
+	}
+	env := client.release.Env
+	if env["FROBDB_URL"] != newURL || env["FLYNN_FROBDB_BLUE_URL"] != newURL || env["PORT"] != "8080" {
+		t.Errorf("env %v", env)
+	}
+}
