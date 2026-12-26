@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -171,6 +172,10 @@ func moveFile(db *postgres.DB, repo migrateRepo, f data.BackendFile, delete bool
 	if err := repo.SetBackend(tx, f.ID, b, dst); err != nil {
 		tx.Rollback()
 		discard()
+		if errors.Is(err, backend.ErrNotFound) {
+			log.Printf("%s (%s) was deleted before its move ended", f.FileInfo.Name, f.ID)
+			return nil
+		}
 		return err
 	}
 	if err := commitMove(tx); err != nil {

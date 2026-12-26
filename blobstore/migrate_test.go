@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/randy-girard/flynn/blobstore/backend"
 	"github.com/randy-girard/flynn/blobstore/data"
 	"github.com/randy-girard/flynn/pkg/postgres"
+	"github.com/randy-girard/flynn/pkg/random"
 )
 
 type fakeStream struct{ *bytes.Reader }
@@ -141,5 +143,51 @@ func TestMoveFileDeletesSourceAfterCommit(t *testing.T) {
 	}
 	if src.deletes != 0 {
 		t.Fatalf("source deleted without --delete")
+	}
+}
+
+type namedBackend struct {
+	*fakeExternalBackend
+	name string
+}
+
+func (b namedBackend) Name() string { return b.name }
+
+// A file is deleted while migrate copies its object. The server deletes the
+// object where the row says it is, and then the row, in either order with the
+// end of the move. Nothing names the copy then, so migrate deletes it.
+func TestMoveFileThatIsDeletedMeanwhileLeavesNoCopy(t *testing.T) {
+	for _, purge := range []bool{true, false} {
+		t.Run(fmt.Sprintf("purged %v", purge), func(t *testing.T) {
+			db := initDB(t)
+			defer db.Close()
+			from, to := namedBackend{newFakeExternalBackend(), "s3-old"}, namedBackend{newFakeExternalBackend(), "s3-new"}
+			name := "/moved-" + random.String(8)
+			old := data.NewFileRepo(db, []backend.Backend{backend.Postgres, from}, from.Name())
+			if err := old.Put(name, bytes.NewReader([]byte("x")), 0, "text/plain"); err != nil {
+				t.Fatal(err)
+			}
+			repo := data.NewFileRepo(db, []backend.Backend{backend.Postgres, from, to}, to.Name())
+			files, err := repo.ListFilesExcludingDefaultBackend(name)
+			if err != nil || len(files) != 1 {
+				t.Fatalf("files %v %v", files, err)
+			}
+			to.onStored = func() {
+				if err := repo.Delete(name); err != nil {
+					t.Error(err)
+				}
+				if purge {
+					if err := repo.PurgeDeleted(files[0].ID); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			if err := moveFile(db, repo, files[0], true); err != nil {
+				t.Errorf("a file that is gone needs no move: %v", err)
+			}
+			if len(to.objects) != 0 {
+				t.Errorf("the copy of the deleted file stays: %d objects", len(to.objects))
+			}
+		})
 	}
 }

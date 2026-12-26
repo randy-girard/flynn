@@ -766,12 +766,21 @@ func (r *FileRepo) PurgeDeleted(id string) error {
 	return r.db.Exec("DELETE FROM files WHERE file_id = $1 AND deleted_at IS NOT NULL AND file_oid IS NULL", id)
 }
 
-// SetBackend points the row id at its copy info in backend b (migrate).
+// SetBackend points the row id at its copy info in backend b (migrate). It is
+// backend.ErrNotFound when the file was deleted since: the object of a deleted
+// file is deleted where its row says it is.
 func (f *FileRepo) SetBackend(tx *postgres.DBTx, id string, b backend.Backend, info backend.FileInfo) error {
+	var row postgres.Scanner
 	if info.Oid != nil {
-		return tx.Exec("UPDATE files SET backend = $2, file_oid = $3, external_id = NULL WHERE file_id = $1", id, b.Name(), *info.Oid)
+		row = tx.QueryRow("UPDATE files SET backend = $2, file_oid = $3, external_id = NULL WHERE file_id = $1 AND deleted_at IS NULL RETURNING file_id", id, b.Name(), *info.Oid)
+	} else {
+		row = tx.QueryRow("UPDATE files SET backend = $2, external_id = $3 WHERE file_id = $1 AND deleted_at IS NULL RETURNING file_id", id, b.Name(), info.ExternalID)
 	}
-	return tx.Exec("UPDATE files SET backend = $2, external_id = $3 WHERE file_id = $1", id, b.Name(), info.ExternalID)
+	err := row.Scan(&id)
+	if err == pgx.ErrNoRows {
+		err = backend.ErrNotFound
+	}
+	return err
 }
 
 type sizeReader struct {
