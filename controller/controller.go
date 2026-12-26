@@ -753,6 +753,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.POST("/users", authz.ClusterOnly(), httphelper.WrapHandler(api.CreateUser))
 	rt.GET("/users", authz.ClusterOnly(), httphelper.WrapHandler(api.ListUsers))
 	rt.GET("/users/:users_id", authz.ClusterOnly(), httphelper.WrapHandler(api.GetUser))
+	rt.GET("/users/:users_id/grants", authz.ClusterOnly(), httphelper.WrapHandler(api.GetUserGrants))
 	rt.PATCH("/users/:users_id", authz.ClusterOnly(), httphelper.WrapHandler(api.PatchUser))
 	rt.DELETE("/users/:users_id", authz.ClusterOnly(), httphelper.WrapHandler(api.DeleteUser))
 	rt.POST("/users/:users_id/bootstrap-token", authz.ClusterOnly(), httphelper.WrapHandler(api.BootstrapUserToken))

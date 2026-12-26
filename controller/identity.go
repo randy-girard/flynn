@@ -69,14 +69,11 @@ func validCollabRole(role string) bool {
 var errCredentialRevoked = errors.New("credential revoked by a password change")
 
 func (c *controllerAPI) expandToken(tok *authorizer.Token) error {
-	if c == nil || c.tenancy == nil || tok == nil || tok.ClusterKey || tok.UserID == "" {
-		return nil
-	}
 	// A compile credential carries the owner only as a rate-limit identity.
 	// Expanding it would hand a build the owner's other apps, cluster:admin
-	// for an admin owner, and PAT minting. It keeps the one grant it was minted
-	// with.
-	if authz.IsBuildCredential(tok) {
+	// for an admin owner, and PAT minting. It, and the token of one app's
+	// events, keep the one grant they were minted with.
+	if c == nil || c.tenancy == nil || tok == nil || tok.ClusterKey || !authz.UserBound(tok) {
 		return nil
 	}
 	user, err := c.tenancy.GetUser(tok.UserID)
@@ -647,23 +644,44 @@ func (c *controllerAPI) WhoAmI(ctx context.Context, w http.ResponseWriter, _ *ht
 // is a user session route).
 func (c *controllerAPI) WhoAmIGrants(ctx context.Context, w http.ResponseWriter, _ *http.Request) {
 	tok := authz.TokenFromContext(ctx)
-	out := ct.CallerGrants{AppGrants: []ct.CallerAppGrant{}}
-	if tok == nil || tok.HasClusterAdmin() {
-		out.ClusterAdmin = true
-		if tok != nil {
-			out.UserID = tok.UserID
-		}
-		httphelper.JSON(w, 200, out)
+	if tok == nil {
+		tok = &authorizer.Token{ClusterKey: true}
+	}
+	httphelper.JSON(w, 200, callerGrants(tok))
+}
+
+// GetUserGrants is GET /users/:users_id/grants: what WhoAmIGrants answers that
+// user. A plugin asks it for the user who started one of its jobs: the job
+// carries that user's grants on its own app only (NEW-93). A user who may not
+// sign in has none.
+func (c *controllerAPI) GetUserGrants(ctx context.Context, w http.ResponseWriter, _ *http.Request) {
+	params, _ := ctxhelper.ParamsFromContext(ctx)
+	u, err := c.tenancy.GetUser(params.ByName("users_id"))
+	if err != nil {
+		respondWithError(w, err)
 		return
 	}
-	out.UserID = tok.UserID
+	tok := &authorizer.Token{UserID: u.ID}
+	if err := c.expandToken(tok); err != nil {
+		respondWithError(w, err)
+		return
+	}
+	httphelper.JSON(w, 200, callerGrants(tok))
+}
+
+func callerGrants(tok *authorizer.Token) ct.CallerGrants {
+	out := ct.CallerGrants{UserID: tok.UserID, AppGrants: []ct.CallerAppGrant{}}
+	if tok.HasClusterAdmin() {
+		out.ClusterAdmin = true
+		return out
+	}
 	for _, g := range tok.AppGrants {
 		if g.AppID == "" || len(g.Permissions) == 0 {
 			continue
 		}
 		out.AppGrants = append(out.AppGrants, ct.CallerAppGrant{AppID: g.AppID, Permissions: append([]string(nil), g.Permissions...)})
 	}
-	httphelper.JSON(w, 200, out)
+	return out
 }
 
 func (c *controllerAPI) CreateToken(ctx context.Context, w http.ResponseWriter, req *http.Request) {

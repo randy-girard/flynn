@@ -10,6 +10,7 @@ import (
 	. "github.com/flynn/go-check"
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/buildtoken"
+	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/random"
 )
@@ -74,6 +75,27 @@ func (s *S) TestWhoAmIGrantsListsOwnApps(c *C) {
 	c.Assert(code, Equals, http.StatusOK)
 	c.Assert(got.ClusterAdmin, Equals, true)
 
+	// The cluster key asks for the same answer by user id (NEW-93).
+	byID := func(id string) (g ct.CallerGrants, err error) {
+		err = s.c.(interface {
+			Get(path string, out interface{}) error
+		}).Get("/users/"+id+"/grants", &g)
+		return g, err
+	}
+	grants, err := byID(ua.ID)
+	c.Assert(err, IsNil)
+	c.Assert(grants.UserID, Equals, ua.ID)
+	c.Assert(grants.AppGrants, HasLen, 1)
+	c.Assert(grants.AppGrants[0].AppID, Equals, appA.ID)
+	c.Assert(authz.HasAppPermission(grants.AppGrants[0].Permissions, authz.PermAppDeploy), Equals, true)
+	grants, err = byID(admin.ID)
+	c.Assert(err, IsNil)
+	c.Assert(grants.ClusterAdmin, Equals, true)
+	_, err = byID("no-such-user")
+	c.Assert(err, Equals, controller.ErrNotFound)
+	code, _ = s.scopedStatus(c, http.MethodGet, s.signUser(c, ua.ID, nil), "/users/"+ua.ID+"/grants", "")
+	c.Assert(code, Equals, http.StatusForbidden)
+
 	// A compile credential is not the owner.
 	receive, err := buildtoken.MintReceive(s.tokenSigner, appA, time.Minute)
 	c.Assert(err, IsNil)
@@ -84,4 +106,7 @@ func (s *S) TestWhoAmIGrantsListsOwnApps(c *C) {
 	c.Assert(s.api.tenancy.SetAccountSuspended("user:"+ub.ID, true), IsNil)
 	code, _ = get(s.signUser(c, ub.ID, nil))
 	c.Assert(code, Equals, http.StatusForbidden)
+	grants, err = byID(ub.ID)
+	c.Assert(err, IsNil)
+	c.Assert(grants.AppGrants, HasLen, 0)
 }

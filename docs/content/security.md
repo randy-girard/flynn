@@ -830,7 +830,9 @@ a `cluster:admin` token, and app-scoped tokens (dashboard grants, the
 receiver's `gitreceive:build` token) are decided from the token alone. If the
 controller cannot be reached, a user token keeps only the grants it carries,
 which for a tenant is none. `GET /whoami/grants` is a user-session route:
-compile and service tokens are denied.
+compile and service tokens are denied. `GET /users/:id/grants` gives a cluster admin
+the same answer for another user; a plugin asks it for the user who started one
+of its jobs.
 
 `GET /resources` is open to user sessions. A non-admin user sees only the
 resources whose owner account it administers (its own account, an
