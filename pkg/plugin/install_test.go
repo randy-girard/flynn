@@ -185,7 +185,7 @@ func TestStartClusterUpgradesPostsAfterPing(t *testing.T) {
 			URL:  srv.URL + "/databases",
 		},
 	}
-	in.startClusterUpgrades(m, "")
+	in.startClusterUpgrades(m, nil)
 	if !posted {
 		t.Fatalf("expected POST /cluster/upgrades, log=%q", log.String())
 	}
@@ -206,7 +206,7 @@ func TestStartClusterUpgradesIgnores404(t *testing.T) {
 		Kind: KindResourceProvider,
 		Wait: srv.URL + "/ping",
 	}
-	in.startClusterUpgrades(m, "")
+	in.startClusterUpgrades(m, nil)
 	if strings.Contains(log.String(), "instance upgrades:") {
 		t.Fatalf("404 must be silent, log=%q", log.String())
 	}
@@ -1321,7 +1321,7 @@ func TestStartClusterUpgradesRetriesEOF(t *testing.T) {
 		Wait:     srv.URL + "/ping",
 		Provider: &Provider{Name: "redis", URL: srv.URL + "/clusters"},
 	}
-	in.startClusterUpgrades(m, "")
+	in.startClusterUpgrades(m, nil)
 	if calls != 2 || !strings.Contains(log.String(), "started background instance upgrades") {
 		t.Fatalf("calls=%d log=%q", calls, log.String())
 	}

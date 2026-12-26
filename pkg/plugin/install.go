@@ -366,14 +366,21 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 		return err
 	}
 
+	// While the old release is still up, a failure goes back to it.
+	failed := func(err error) error {
+		if dep != nil && dep.retireAfterReady {
+			in.restorePreviousRelease(app, dep)
+		}
+		return err
+	}
 	if m.Kind == KindResourceProvider {
 		if err := ensureProvider(in.Client, m.Provider.Name, m.Provider.URL, m.Provider.TenantSafe); err != nil {
-			return err
+			return failed(err)
 		}
 	}
 
 	if err := in.ensureRoutes(app, m, cluster, opts.AutoTLS); err != nil {
-		return err
+		return failed(err)
 	}
 
 	if ping := m.PingURL(); ping != "" {
@@ -382,10 +389,11 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 			waitFor = dep.timeout
 		}
 		in.logf("waiting for %s (timeout %s; discoverd has no service until the web job starts)", ping, waitFor)
-		var addr string
+		var jobs *releaseJobs
 		var err error
 		if service := discoverdService(ping); service != "" && dep != nil && dep.retireAfterReady {
-			addr, err = in.waitRelease(service, dep.newID, ping, waitFor)
+			jobs = &releaseJobs{in: in, service: service, release: dep.newID}
+			err = jobs.wait(ping, waitFor)
 		} else {
 			err = waitHTTPLog(in.http(), ping, waitFor, in.logf)
 		}
@@ -394,10 +402,15 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 			return fmt.Errorf("plugin %s did not become ready: %w", m.Name, err)
 		}
 		if dep != nil && dep.retireAfterReady {
+			// Not before: an update that was interrupted leaves the old release
+			// as the current one, which the next update goes back to.
+			if err := in.Client.SetAppRelease(app.ID, dep.newID); err != nil {
+				return failed(fmt.Errorf("set release: %w", err))
+			}
 			in.retirePreviousRelease(app, dep)
 			dep.retireAfterReady = false
 		}
-		in.startClusterUpgrades(m, addr)
+		in.startClusterUpgrades(m, jobs)
 	}
 
 	// hooks.install (or upgrade) after the app is up so operator logs are not
@@ -917,6 +930,7 @@ type pluginDeploy struct {
 	prevForm         *ct.Formation
 	timeout          time.Duration
 	newID            string
+	newProcesses     map[string]ct.ProcessType
 	retireAfterReady bool
 }
 
@@ -932,37 +946,57 @@ func (in *Installer) restorePreviousRelease(app *ct.App, dep *pluginDeploy) {
 		return
 	}
 	in.logf("restoring previous %s release %s after failed readiness", app.Name, dep.prev.ID)
+	in.scaleRelease(app, dep, dep.prev.ID, dep.prevForm.Processes)
+	if err := in.Client.SetAppRelease(app.ID, dep.prev.ID); err != nil {
+		in.logf("could not set %s back to release %s: %v", app.Name, dep.prev.ID, err)
+	}
+	// The controller refuses a scale that names a process type which the
+	// release does not have.
+	in.scaleRelease(app, dep, dep.newID, previousReleaseScaleDown(&ct.Release{Processes: dep.newProcesses}, nil))
+}
+
+func (in *Installer) scaleRelease(app *ct.App, dep *pluginDeploy, release string, procs map[string]int) {
+	if release == "" || len(procs) == 0 {
+		return
+	}
 	timeout := dep.timeout
-	_ = in.Client.ScaleAppRelease(app.ID, dep.prev.ID, ct.ScaleOptions{
-		Processes: dep.prevForm.Processes,
+	if err := in.Client.ScaleAppRelease(app.ID, release, ct.ScaleOptions{
+		Processes: procs,
 		Timeout:   &timeout,
 		NoWait:    true,
-	})
-	_ = in.Client.SetAppRelease(app.ID, dep.prev.ID)
-	if zeros := previousReleaseScaleDown(dep.prev, dep.prevForm); dep.newID != "" && len(zeros) > 0 {
-		_ = in.Client.ScaleAppRelease(app.ID, dep.newID, ct.ScaleOptions{
-			Processes: zeros,
-			Timeout:   &timeout,
-			NoWait:    true,
-		})
+	}); err != nil {
+		in.logf("could not scale %s release %s to %v: %v", app.Name, release, procs, err)
 	}
 }
 
+// retirePreviousRelease stops the previous release, and any other one that an
+// interrupted update left running.
 func (in *Installer) retirePreviousRelease(app *ct.App, dep *pluginDeploy) {
 	if in == nil || in.Client == nil || app == nil || dep == nil || dep.prev == nil {
 		return
 	}
-	zeros := previousReleaseScaleDown(dep.prev, dep.prevForm)
-	if len(zeros) == 0 {
-		return
-	}
 	in.logf("retiring previous %s release %s after new jobs are ready", app.Name, dep.prev.ID)
-	timeout := dep.timeout
-	_ = in.Client.ScaleAppRelease(app.ID, dep.prev.ID, ct.ScaleOptions{
-		Processes: zeros,
-		Timeout:   &timeout,
-		NoWait:    true,
-	})
+	in.scaleRelease(app, dep, dep.prev.ID, previousReleaseScaleDown(dep.prev, dep.prevForm))
+	formations, err := in.Client.FormationList(app.ID)
+	if err != nil {
+		in.logf("could not look for other running releases of %s: %v", app.Name, err)
+	}
+	for _, f := range formations {
+		if f.ReleaseID == dep.newID || f.ReleaseID == dep.prev.ID || !runsJobs(f) {
+			continue
+		}
+		in.logf("retiring %s release %s of an interrupted update", app.Name, f.ReleaseID)
+		in.scaleRelease(app, dep, f.ReleaseID, previousReleaseScaleDown(nil, f))
+	}
+}
+
+func runsJobs(f *ct.Formation) bool {
+	for _, n := range f.Processes {
+		if n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact, cluster map[string]string) (*pluginDeploy, error) {
@@ -996,7 +1030,7 @@ func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact,
 	if m.App.DeployTimeout > 0 {
 		timeout = time.Duration(m.App.DeployTimeout) * time.Second
 	}
-	dep := &pluginDeploy{prev: prev, timeout: timeout, newID: release.ID}
+	dep := &pluginDeploy{prev: prev, timeout: timeout, newID: release.ID, newProcesses: release.Processes}
 
 	if prev != nil && prev.ID != release.ID {
 		f, err := in.Client.GetFormation(app.ID, prev.ID)
@@ -1035,12 +1069,14 @@ func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact,
 		in.restorePreviousRelease(app, dep)
 		return dep, fmt.Errorf("scale %s: %w", app.Name, err)
 	}
-	if err := in.Client.SetAppRelease(app.ID, release.ID); err != nil {
-		return dep, fmt.Errorf("set release: %w", err)
-	}
-	if dep.retireAfterReady && !pluginScaleNoWait(m) {
-		in.retirePreviousRelease(app, dep)
-		dep.retireAfterReady = false
+	if !dep.retireAfterReady || !pluginScaleNoWait(m) {
+		if err := in.Client.SetAppRelease(app.ID, release.ID); err != nil {
+			return dep, fmt.Errorf("set release: %w", err)
+		}
+		if dep.retireAfterReady {
+			in.retirePreviousRelease(app, dep)
+			dep.retireAfterReady = false
+		}
 	}
 	for k, v := range env {
 		if v != "" {
@@ -1597,8 +1633,8 @@ var clusterUpgradesRetryDelay = 2 * time.Second
 // the job that is stopping and get EOF or a reset (NEW-34): a transport
 // error is retried until clusterUpgradesTimeout. The plugin side is
 // idempotent (a running upgrade is reported, not started again).
-// startClusterUpgrades asks the job at addr, or any job of the plugin.
-func (in *Installer) startClusterUpgrades(m *Manifest, addr string) {
+// With jobs it asks those, else any job of the plugin.
+func (in *Installer) startClusterUpgrades(m *Manifest, jobs *releaseJobs) {
 	u := m.ClusterUpgradesURL()
 	if u == "" {
 		return
@@ -1614,12 +1650,13 @@ func (in *Installer) startClusterUpgrades(m *Manifest, addr string) {
 			return
 		}
 		req.Close = true
-		dialInstance(req, addr)
+		dialInstance(req, jobs.addr())
 		appliancehttp.SetAuth(req, appliancehttp.Key())
 		res, err = in.http().Do(req)
 		if err == nil {
 			break
 		}
+		jobs.next()
 		select {
 		case <-ctx.Done():
 			in.logf("instance upgrades: %v (after %d attempts)", err, attempt)
@@ -1800,10 +1837,11 @@ func waitHTTP(httpClient *http.Client, rawURL string, timeout time.Duration) err
 	return waitHTTPLog(httpClient, rawURL, timeout, nil)
 }
 
-// discoverdService is the service of a http://<service>.discoverd URL.
+// discoverdService is the service of a http://<service>.discoverd URL. (With
+// https the certificate is for that name, not for the address of a job.)
 func discoverdService(rawURL string) string {
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || u.Scheme != "http" {
 		return ""
 	}
 	name, ok := strings.CutSuffix(u.Hostname(), ".discoverd")
@@ -1820,32 +1858,63 @@ func dialInstance(req *http.Request, addr string) {
 	}
 }
 
-// waitRelease waits until a job of release answers rawURL, and returns its
-// address. The jobs of the old release have the same service name and answer
-// too while an update keeps them up.
-func (in *Installer) waitRelease(service, release, rawURL string, timeout time.Duration) (addr string, err error) {
-	list := in.Instances
+// releaseJobs are the jobs of the new release in an update. The jobs of the old
+// one have the same service name and answer too while they are up.
+type releaseJobs struct {
+	in               *Installer
+	service, release string
+	addrs            []string
+	tried            int
+}
+
+func (r *releaseJobs) list() error {
+	list := r.in.Instances
 	if list == nil {
 		list = func(service string) ([]*discoverd.Instance, error) { return discoverd.NewService(service).Instances() }
 	}
-	err = waitLog(rawURL, timeout, in.logf, func(deadline time.Time) error {
-		insts, err := list(service)
-		if err != nil {
+	insts, err := list(r.service)
+	if err != nil {
+		return err
+	}
+	r.addrs = nil
+	for _, inst := range insts {
+		if inst.Meta["FLYNN_RELEASE_ID"] == r.release {
+			r.addrs = append(r.addrs, inst.Addr)
+		}
+	}
+	return nil
+}
+
+// wait waits until one of the jobs answers rawURL.
+func (r *releaseJobs) wait(rawURL string, timeout time.Duration) error {
+	return waitLog(rawURL, timeout, r.in.logf, func(deadline time.Time) error {
+		if err := r.list(); err != nil {
 			return err
 		}
 		last := errors.New("no job of the new release is up yet")
-		for _, inst := range insts {
-			if inst.Meta["FLYNN_RELEASE_ID"] != release {
-				continue
-			}
-			if last = probeHTTP(in.http(), rawURL, inst.Addr, deadline); last == nil {
-				addr = inst.Addr
+		for i, addr := range r.addrs {
+			if last = probeHTTP(r.in.http(), rawURL, addr, deadline); last == nil {
+				r.tried = i
 				return nil
 			}
 		}
 		return last
 	})
-	return addr, err
+}
+
+// addr is the job to ask, the one that answered wait at first.
+func (r *releaseJobs) addr() string {
+	if r == nil || len(r.addrs) == 0 {
+		return ""
+	}
+	return r.addrs[r.tried%len(r.addrs)]
+}
+
+// next makes addr another job, if there is one.
+func (r *releaseJobs) next() {
+	if r != nil && r.list() == nil {
+		r.tried++
+	}
 }
 
 func waitHTTPLog(httpClient *http.Client, rawURL string, timeout time.Duration, logf func(string, ...interface{})) error {
@@ -1866,6 +1935,12 @@ func probeHTTP(httpClient *http.Client, rawURL, addr string, deadline time.Time)
 		return err
 	}
 	dialInstance(req, addr)
+	if addr != "" {
+		// A redirect would lead to the service name, and so to any job.
+		c := *httpClient
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		httpClient = &c
+	}
 	// Close each probe so keep-alive cannot pin a draining discoverd IP.
 	req.Close = true
 	res, err := httpClient.Do(req)

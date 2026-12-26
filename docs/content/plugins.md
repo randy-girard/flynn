@@ -943,7 +943,7 @@ plugin release that does not match the running Flynn version.
 `vYYYYMMDD.N.B` for this Flynn, never a newer Flynn date.N.
 **`plugin:update-all`** does that for every installed plugin,
 continues past individual failures, and prints a per-plugin result.
-With two or more jobs on a cluster that is not a singleton, the old jobs stay up until a job of the new release answers the wait URL (a `*.discoverd` name; for another URL any answer counts). If none does, the old release stays the current one. If an update fails (the wait URL never answers, or `hooks.upgrade` / `hooks.ready` exits non-zero), the plugin's recorded ref and source are put back to the previous values, so `plugin:list` keeps showing the version whose release is still serving. A failure to restore that record is logged.
+With two or more jobs on a cluster that is not a singleton, the old jobs stay up, and the old release stays the current one, until a job of the new release answers the wait URL (an `http://*.discoverd` name; for another URL any answer counts). If none does, the new jobs are stopped again. An update that was interrupted while it waited leaves both releases running; the next update that works stops them. If an update fails (the wait URL never answers, or `hooks.upgrade` / `hooks.ready` exits non-zero), the plugin's recorded ref and source are put back to the previous values, so that `plugin:list` shows the update as still to do. The hooks run after the switch: when one of them fails, the new release already serves. A failure to restore that record is logged.
 Omit `--ref` on a single update to use that same compatible calver
 (drafts and prereleases are skipped). **`plugin:update`** is the
 operator command once the plugin app exists: it deploys a new release,
