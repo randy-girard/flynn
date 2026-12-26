@@ -416,3 +416,22 @@ func (s *S) TestHostedCatalogNamesQueryCount(c *C) {
 	// Each type adds its plugin app, its provider and itself.
 	c.Assert(moreRows-rows, Equals, 2*3)
 }
+
+// A grant can name an app by something that is not an id. It is no app here: it
+// must not end the list of the others, and it must not fail the query.
+func (s *S) TestAttachedProvidersSkipsWhatIsNoID(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "n167-ids-" + random.String(6)})
+	other := s.createTestApp(c, &ct.App{Name: "n167-ids-" + random.String(6)})
+	p, word := s.hiddenAddon(c)
+	q, otherWord := s.hiddenAddon(c)
+	s.attachHidden(c, p, word, app)
+	s.attachHidden(c, q, otherWord, other)
+	for _, bad := range []string{"", "app-1", "}", app.ID + "," + other.ID, "*"} {
+		got, err := s.api.resourceRepo.AttachedProviders([]string{bad, app.ID}, []string{p.ID, q.ID})
+		c.Assert(err, IsNil, Commentf("%q", bad))
+		c.Assert(got, DeepEquals, map[string]bool{p.ID: true}, Commentf("%q", bad))
+	}
+	got, err := s.api.resourceRepo.AttachedProviders([]string{"app-1"}, []string{p.ID})
+	c.Assert(err, IsNil)
+	c.Assert(got, HasLen, 0)
+}
