@@ -59,6 +59,8 @@ var SharedHelperFuncs = []string{
 	"FilterBackupDatabases", "DumpBackendAllowed", "BackupDestinationFromEnv",
 	"TimestampsToDelete", "AdmitBackups", "RunningFresh", "ListedTimestamp",
 	"RedactSecret", "putDatabase", "failBackup", "pruneBackups", "beatUntil",
+	// tenantbackup: the backup commands
+	"backupCall", "backupAPIJSON", "pluginAPIJSON", "rejectBackupFileFlags",
 	// tenantbackup: catalog and blobstore client
 	"newHTTPStatus", "newHTTPBlobs", "backupHTTPClient", "blobKeyPath",
 	// tenantbackup: schedule
@@ -67,6 +69,7 @@ var SharedHelperFuncs = []string{
 
 // SharedHelperTypes are type names of those copies.
 var SharedHelperTypes = []string{
+	"backupView",
 	"applianceAuthTransport", "ReleaseSource", "nameAdopter", "resourceLogTarget",
 	"releaseOnce", "instanceReleases", "dashResourceClient",
 	// tenantbackup

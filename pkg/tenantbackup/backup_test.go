@@ -498,7 +498,7 @@ func (m *memStatus) Fail(resourceID, errMsg string, now time.Time) error {
 func (m *memStatus) Get(resourceID string) (Status, error) {
 	cur, ok := m.rows[resourceID]
 	if !ok {
-		return Status{}, errors.New("not found")
+		return Status{}, ErrStatusMissing
 	}
 	return cur, nil
 }
