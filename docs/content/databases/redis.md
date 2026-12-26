@@ -97,7 +97,9 @@ failover the promoted primary also accepts the old leader's password, so the
 old leader's apps keep working. A follower created before per-follower
 passwords has its leader's password until you run `flynn redis:maintenance
 <follower>`: it restarts the follower once with a password of its own and deploys
-the apps attached to it. Apps on the leader do not change.
+the apps attached to it. Apps on the leader do not change. An app that did not
+deploy still gets in with the old password, also after you promote or unfollow the
+follower.
 
 `flynn redis:promote [--force] <follower>` (and the dashboard Promote button) is a
 switchover. It pauses writes on the primary, waits until the follower has
