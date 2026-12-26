@@ -16,6 +16,10 @@ type SwapCopy struct {
 	AddOns AddOns
 	// LeaderEnv is the env key with the app of a follower's leader.
 	LeaderEnv string
+	// RoleEnv is the env key with the role of an instance. A deposed one is the
+	// old primary that a promote retired: it names the promoted one as its
+	// leader, and is not a copy of it.
+	RoleEnv string
 	// Image is the image of the copies that count. "" counts all.
 	Image string
 	// Instance tells whether an app is an instance of the plugin, Failover
@@ -51,7 +55,7 @@ func (q SwapCopy) Of(c interface {
 		if err != nil {
 			return "", fmt.Errorf("read the release of an instance: %w", err)
 		}
-		if strings.TrimSpace(rel.Env[q.LeaderEnv]) != leader || q.Failover(rel.Env) {
+		if strings.TrimSpace(rel.Env[q.LeaderEnv]) != leader || q.Failover(rel.Env) || strings.EqualFold(strings.TrimSpace(rel.Env[q.RoleEnv]), "deposed") {
 			continue
 		}
 		if q.Image != "" && (len(rel.ArtifactIDs) == 0 || strings.TrimSpace(rel.ArtifactIDs[0]) != q.Image) {

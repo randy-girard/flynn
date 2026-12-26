@@ -49,7 +49,12 @@ func TestSwapCopy(t *testing.T) {
 		}
 		return rel
 	}
-	q := SwapCopy{AddOns: AddOns{AppKey: "REDIS", IDKey: "ID"}, LeaderEnv: "LEADER", Image: "now",
+	role := func(role string) *ct.Release {
+		rel := fol("now", "redis-a")
+		rel.Env["ROLE"] = role
+		return rel
+	}
+	q := SwapCopy{AddOns: AddOns{AppKey: "REDIS", IDKey: "ID"}, LeaderEnv: "LEADER", RoleEnv: "ROLE", Image: "now",
 		Instance: func(app string) bool { return strings.HasPrefix(app, "redis-") },
 		Failover: func(env map[string]string) bool { return env["HA"] != "" }}
 	for name, c := range map[string]struct {
@@ -63,6 +68,8 @@ func TestSwapCopy(t *testing.T) {
 		"a resource with its external id": {rel: fol("now", "redis-a"), resource: &ct.Resource{ExternalID: "/clusters/id-1"}},
 		"a resource of another":           {rel: fol("now", "redis-a"), resource: &ct.Resource{Env: map[string]string{"REDIS": "redis-a"}}, want: "redis-b"},
 		"a failover replica":              {rel: fol("now", "redis-a", "HA")},
+		"a retired primary":               {rel: role("deposed")},
+		"a follower by its role":          {rel: role("follower"), want: "redis-b"},
 		"a copy of another":               {rel: fol("now", "redis-c")},
 		"an older image":                  {rel: fol("older", "redis-a")},
 		"an older image counts":           {rel: fol("older", "redis-a"), any: true, want: "redis-b"},
