@@ -7,11 +7,14 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-var notMarkup = regexp.MustCompile(`(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->|<!doctype[^>]*>`)
+// notMarkup finds what a page has besides its elements. The last part finds the tags, so
+// that nothing is taken out of an attribute.
+var notMarkup = regexp.MustCompile(`(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->|<!doctype[^>]*>|(</?[a-z](?:"[^"]*"|'[^']*'|[^"'>])*>)`)
 
 // element is one element of a page.
 type element struct {
@@ -22,6 +25,7 @@ type element struct {
 	form    *element // the form that a browser gives a control without the attribute form
 	foot    *element // the foot of a side panel that it is in
 	options []*element
+	legend  *element // the first legend of a fieldset
 }
 
 func (e *element) class() string { return e.attrs["class"] }
@@ -72,11 +76,45 @@ func (e *element) field() bool {
 	return e.attrs["name"] != "" && !e.button() && (e.tag == "input" || e.tag == "select" || e.tag == "textarea")
 }
 
+// disabled reports whether the browser leaves e out, also because of what is around it.
+func (e *element) disabled() bool {
+	if e.attr("disabled") {
+		return true
+	}
+	child := e
+	for in := e.in; in != nil; child, in = in, in.in {
+		if in.tag == "optgroup" && in.attr("disabled") || in.tag == "fieldset" && in.attr("disabled") && in.legend != child {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *element) label() string {
 	if e.tag == "input" {
 		return e.attrs["value"]
 	}
 	return strings.Join(strings.Fields(e.text), " ")
+}
+
+// picked is what a select sends. A list that shows one row starts with its first option
+// that is not off, a longer one with none.
+func (e *element) picked() (picked []*element) {
+	rows, _ := strconv.Atoi(e.attrs["size"])
+	for _, o := range e.options {
+		switch {
+		case o.attr("selected") && e.attr("multiple"):
+			picked = append(picked, o)
+		case o.attr("selected"):
+			picked = []*element{o}
+		}
+	}
+	for _, o := range e.options {
+		if len(picked) == 0 && !e.attr("multiple") && rows < 2 && !o.disabled() {
+			picked = []*element{o}
+		}
+	}
+	return slices.DeleteFunc(picked, (*element).disabled)
 }
 
 // document is what the checks need of a page.
@@ -87,7 +125,18 @@ type document struct {
 	panels   []*element
 	feet     []*element
 	ids      map[string][]*element
+	scripts  []script
 	faults   []string
+}
+
+// script is one in an attribute, for example onclick.
+type script struct {
+	in   *element
+	text string
+}
+
+func (d *document) fault(format string, args ...any) {
+	d.faults = append(d.faults, fmt.Sprintf(format, args...))
 }
 
 // owner is the form that gets a control, or nil. fault says what is wrong with it.
@@ -113,7 +162,7 @@ func (d *document) owner(e *element) (form *element, fault string) {
 // of the inner form, and its end tag ends the outer form, so all later fields are lost.
 func parse(page string) (*document, error) {
 	doc := &document{ids: map[string][]*element{}}
-	d := xml.NewDecoder(strings.NewReader(notMarkup.ReplaceAllString(page, "") + "<p/>"))
+	d := xml.NewDecoder(strings.NewReader(notMarkup.ReplaceAllString(page, "$1") + "<p/>"))
 	d.Strict = false
 	d.AutoClose = xml.HTMLAutoClose
 	d.Entity = xml.HTMLEntity
@@ -149,10 +198,26 @@ func parse(page string) (*document, error) {
 			if id := e.attrs["id"]; id != "" {
 				doc.ids[id] = append(doc.ids[id], e)
 			}
+			for _, a := range tok.Attr {
+				if name := strings.ToLower(a.Name.Local); strings.HasPrefix(name, "on") {
+					doc.scripts = append(doc.scripts, script{e, e.attrs[name]})
+				}
+			}
+			for in := at; in != nil; in = in.in {
+				if in.tag == "textarea" {
+					doc.fault("the field %q has a <%s> in its text, which is not escaped", in.attrs["name"], e.tag)
+				}
+				if in.tag == "template" && e.field() {
+					doc.fault("the field %q is in a <template>, so no form has it", e.attrs["name"])
+				}
+			}
 			switch e.tag {
 			case "form":
+				if at != nil && slices.Contains([]string{"table", "thead", "tbody", "tfoot", "tr"}, at.tag) {
+					doc.fault("the form %q is directly in a <%s>: the dashboard shows it without its fields", e.attrs["id"], at.tag)
+				}
 				if form != nil {
-					doc.faults = append(doc.faults, fmt.Sprintf("a form is inside of another one, %q: a browser ends the outer form where the inner one ends", form.attrs["id"]))
+					doc.fault("a form is inside of another one, %q: a browser ends the outer form where the inner one ends", form.attrs["id"])
 				} else {
 					form = e
 					doc.forms = append(doc.forms, e)
@@ -162,6 +227,10 @@ func parse(page string) (*document, error) {
 				doc.controls = append(doc.controls, e)
 			case "h1", "h2", "h3", "h4":
 				doc.headings = append(doc.headings, e)
+			case "legend":
+				if at != nil && at.legend == nil {
+					at.legend = e
+				}
 			case "option":
 				for in := at; in != nil; in = in.in {
 					if in.tag == "select" {
@@ -208,7 +277,7 @@ func Sent(t testing.TB, page, form string) url.Values {
 	}
 	for _, e := range doc.controls {
 		owner, _ := doc.owner(e)
-		if !e.field() || owner == nil || owner.attrs["id"] != form || e.attr("disabled") {
+		if !e.field() || owner == nil || owner.attrs["id"] != form || e.disabled() {
 			continue
 		}
 		name := e.attrs["name"]
@@ -216,20 +285,11 @@ func Sent(t testing.TB, page, form string) url.Values {
 		case e.tag == "textarea":
 			sent.Add(name, strings.TrimPrefix(e.text, "\n"))
 		case e.tag == "select":
-			var picked []string
-			for _, o := range e.options {
+			for _, o := range e.picked() {
 				value := strings.Join(strings.Fields(o.text), " ")
 				if o.attr("value") {
 					value = o.attrs["value"]
 				}
-				if o.attr("selected") || len(picked) == 0 && !e.attr("multiple") {
-					if !e.attr("multiple") {
-						picked = nil
-					}
-					picked = append(picked, value)
-				}
-			}
-			for _, value := range picked {
 				sent.Add(name, value)
 			}
 		case e.attrs["type"] == "checkbox" || e.attrs["type"] == "radio":

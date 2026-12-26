@@ -55,6 +55,21 @@ func TestCheckButtonsAcceptsTheSharedLook(t *testing.T) {
 			t.Errorf("%s: %s", ask, got)
 		}
 	}
+	for name, page := range map[string]string{
+		"scripts with whole texts":     `<form><button type="button" class="btn btn-sm" onclick="drop('bob\'s', &quot;a'b&quot;); go(this.dataset.name)">Go</button></form><table><tr onclick="event.stopPropagation()"><td>x</td></tr></table>`,
+		"a question of the button":     `<form><button class="btn btn-danger btn-sm" ` + strings.Replace(pluginui.Confirm("Drop bob's?"), "onsubmit", "onclick", 1) + `>Drop</button></form>`,
+		"a script that asks":           `<form><button type="button" class="btn btn-danger btn-sm" onclick="dashDrop()">Drop</button></form>`,
+		"a question for the dashboard": `<form data-confirm="Drop bob's?"><button class="btn btn-danger btn-sm">Drop</button></form>`,
+		"a template without fields":    `<template><p>x</p></template>`,
+		"a delete that is off":         `<form><button class="btn btn-danger btn-sm" disabled>Drop</button></form>`,
+		"a password that is posted":    `<form method="POST"><input type="password" name="key"></form><input type="password" aria-label="no name">`,
+		"a form in a cell":             `<table><tr><td><form><input name="a"></form></td></tr></table>`,
+		"another aria-label":           `<div class="tab-toolbar"><div class="tab-toolbar-actions"><a class="btn btn-primary btn-sm" href="x" aria-label="Add user to shop">Add user</a></div></div>`,
+	} {
+		if got := check(page); got != "" {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
 	del := `<form class="side-panel">` + fmt.Sprintf(foot, `<button type="submit" class="btn btn-danger btn-sm">Delete</button>`) + `</form>`
 	if got := check(del); got != "" {
 		t.Error(got)
@@ -122,6 +137,31 @@ func TestCheckButtonsRefuses(t *testing.T) {
 		"a field of a missing form":            {page: `<textarea name="note" form="g"></textarea>`, want: `"note" is for the form "g", and the page has 0`},
 		"a link without an address":            {page: top(`<a class="btn btn-primary btn-sm">Add app</a>`), want: `"Add app" leads nowhere`},
 		"a link of AddLink without an address": {page: top(pluginui.AddLink("Add app", "")), want: `"Add app" leads nowhere`},
+
+		// The scripts in attributes. HTML escapes do not count there: the browser decodes
+		// them before it reads the script.
+		"a name that ends a text of a script": {page: form(`<button type="button" class="btn btn-sm" onclick="drop('bob&#39;s')">Drop it</button>`), want: `a name can end a text of this script: drop('bob's')`},
+		"a prompt with such a name":           {page: form(`<button class="btn btn-sm" onclick="return prompt('bob&#39;s?')">Rename</button>`), want: "a name can end a text"},
+		"an address in a script":              {page: `<table><tr onclick="location.href='x/bob&#39;s'"><td>x</td></tr></table>`, want: "a name can end a text"},
+		"a change of a field":                 {page: form(`<input name="a" onchange="set(&quot;bob&quot;s&quot;)">`), want: "a name can end a text"},
+		"a name with a backslash":             {page: form(`<input name="a" onchange="set('bob\')">`), want: "a name can end a text"},
+		"a question with a space":             {page: form(`<button class="btn btn-sm btn-danger" onclick="return confirm ('Drop bob&#39;s?')">Drop</button>`), want: "this question is not one text"},
+		"a link with a script":                {page: `<p><a href=" JavaScript:drop()">Drop</a></p>`, want: `the link "Drop" is a script`},
+
+		// What removes something, and what a browser does with a field or a form.
+		"a delete without a question":     {page: form(`<button class="btn btn-danger btn-sm">Remove</button>`), want: `"Remove" does not ask first`},
+		"a danger without a question":     {page: form(`<button class="btn btn-danger btn-sm">Stop primary</button>`), want: `"Stop primary" does not ask first`},
+		"a delete with an empty question": {page: `<form data-confirm=" "><button class="btn btn-sm">Detach</button></form>`, want: `"Detach" does not ask first`},
+		"a question at another place":     {page: `<div onclick="return confirm('Drop it?')">x</div>` + form(`<button class="btn btn-sm">Detach</button>`), want: `"Detach" does not ask first`},
+		"a password in the address":       {page: form(`<input type="password" name="key">`), want: `the form "f" puts the password "key" into the address: it has no method="post"`},
+		"a password in a get form":        {page: `<form id="f" method="get"><input type="PASSWORD" name="key"></form>`, want: "into the address"},
+		"a form directly in a table":      {page: `<table><form id="f"><tr><td><input name="a"></td></tr></form></table>`, want: `the form "f" is directly in a <table>`},
+		"a form directly in a row":        {page: `<table><tr><form id="f"><td><input name="a"></td></form></tr></table>`, want: `the form "f" is directly in a <tr>`},
+		"markup in a textarea":            {page: form(`<textarea name="a">x <b>y</b></textarea>`), want: `the field "a" has a <b> in its text`},
+		"markup in an attribute":          {page: form(`<input name="a" value="<!-- x --><script>y</script>">`), want: "cannot read the page"},
+		"another name for a reader":       {page: top(`<a class="btn btn-primary btn-sm" href="x" aria-label="Create user">Add user</a>`), want: `"Create user" is not called "Add ..."`},
+		"a field in a template":           {page: form(`<template><input name="a"></template>`), want: `the field "a" is in a <template>`},
+		"a form that starts in a panel":   {page: `<div class="side-panel"><form id="f"></div><input name="a"></form>`, want: `cannot read the page`},
 	} {
 		if got := check(c.page, c.primary...); !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q does not contain %q", name, got, c.want)
@@ -144,6 +184,15 @@ lines</textarea>
 		"first": {"1"}, "picked": {"Two"}, "many": {"a", "c"}}
 	if got := Sent(t, page, "f"); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
+	}
+	// Compared with Chromium.
+	page2 := `<form id="f"><fieldset disabled><legend><input name="legend" value="1"></legend><input name="off" value="1"><fieldset><select name="off2"><option>1</select></fieldset><legend><input name="off3" value="1"></legend></fieldset>
+<fieldset><input name="on" value="1"></fieldset><select name="first"><option disabled>a<option>b</select><select name="chosen"><option>a<option selected disabled>b</select>
+<select name="all" ><option disabled>a</select><optgroup><select name="group"><optgroup disabled><option>a</optgroup><option>b</select>
+<select name="list" size="3"><option>a<option>b</select><select name="one" size="1"><option>a</select><select name="two"><option selected>a<option selected>b</select><select name="many" multiple><option selected disabled>a<option selected>b</select></form>`
+	want2 := url.Values{"legend": {"1"}, "on": {"1"}, "first": {"b"}, "group": {"b"}, "one": {"a"}, "two": {"b"}, "many": {"b"}}
+	if got := Sent(t, page2, "f"); !reflect.DeepEqual(got, want2) {
+		t.Errorf("got  %v\nwant %v", got, want2)
 	}
 	// A browser ignores the inner form, and its end tag ends the outer one.
 	if got, want := Sent(t, page, "outer"), (url.Values{"before": {"1"}, "inner": {"1"}}); !reflect.DeepEqual(got, want) {
