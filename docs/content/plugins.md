@@ -1195,18 +1195,25 @@ framing).
     an old one now, also when its promote stopped before it moved the resource.
   - Last sightings of the primaries (`Sightings`): a failover watch promotes a
     follower only when it has the position that the primary had when it was last
-    seen. In each check every API process calls `Look` for each primary with a
-    failover target, also when the controller lists its job as down, and then `Save`
-    once. `Look` reads the position with the function that the plugin gives it: by
-    name and, when the controller lists no job, also at the last address (`Resolve`
-    finds that). The function returns an error that wraps `ErrNoPosition` when the
-    server answers but has no connection left, and an empty position when the server
-    is no primary. `Save` stores what is new in the metadata of the plugin's
+    seen. Every API process runs `SampleEvery` with the primaries that have a
+    failover target, also those that the controller lists as down. Run it beside the
+    loop of the watch, not in it: the rest of a tick asks the controller, which can
+    hang for longer than a position may be old. It reads the position with the
+    function that the plugin gives it: by name and, when the controller lists no job
+    or does not answer, also at the last address (`Resolve` finds that). The function
+    returns an error that wraps `ErrNoPosition` when the server answers but has no
+    connection left, and an empty position when the server is no primary. Set `Later`
+    to say which of two positions is the later one.
+  - What a process saw goes into a record of its own in the metadata of the plugin's
     failover service in discoverd (`Store`): all primaries in one write, about every
-    20 seconds, and each process once more when a primary does not answer.
+    20 seconds for all processes together, and each process once more when a primary
+    does not answer. The clocks of the hosts can differ. A process converts the times
+    of the others to its own clock when it sees them write. It cannot do that for a
+    process that ended before it started, so keep the clocks within a minute.
   - `Sightings.Last` gives the sighting that counts for a failover now. It returns
-    `ErrRunsOn` while the primary answers any of the processes: do not promote, and
-    do not advise to force it. It returns `ErrNoSighting` when nothing shows what
+    `ErrRunsOn` while the primary answers any of the processes, also one for which
+    the controller does not list the jobs: do not promote, and do not advise to
+    force it. It returns `ErrNoSighting` when nothing shows what
     the primary had shortly before it stopped. Any other error comes from discoverd;
     try again. When the scheduler gave up the host of the primary, nobody saw it
     stop, and the first `Look` without an answer counts. What the primary

@@ -134,9 +134,11 @@ func TestSightingFromTheFutureIsReplaced(t *testing.T) {
 	one, two := &Sightings{Store: d.Meta("failover")}, &Sightings{Store: d.Meta("failover")}
 	two.Record("db", NewSighting("210", secs(60), []*ct.Job{upJob("c")}))
 	save(t, two, secs(60))
-	one.Record("db", NewSighting("206", secs(2), []*ct.Job{upJob("c")}))
-	save(t, one, secs(3))
-	if got := position(t, &Sightings{Store: d.Meta("failover")}, "db", secs(20), endedJob("c", secs(20))); got != "206" {
+	for _, at := range []int{2, 23} {
+		one.Record("db", NewSighting(fmt.Sprint(200+at), secs(at), []*ct.Job{upJob("c")}))
+		save(t, one, secs(at+1))
+	}
+	if got := position(t, &Sightings{Store: d.Meta("failover")}, "db", secs(40), endedJob("c", secs(40))); got != "223" {
 		t.Errorf("%q", got)
 	}
 }
@@ -145,11 +147,9 @@ func TestStoredSightingOfAnotherRunDoesNotCount(t *testing.T) {
 	d := &pluginkittest.Discoverd{}
 	s := &Sightings{Store: d.Meta("failover")}
 	s.Record("db", NewSighting("100", noon, []*ct.Job{upJob("a")}))
-	s.Record("no-job", NewSighting("100", noon, nil))
 	save(t, s, noon)
 	next := &Sightings{Store: d.Meta("failover")}
 	at := func(s int) time.Time { return noon.Add(time.Duration(s) * time.Second) }
-	noID := endedJob("", at(20))
 	for name, tc := range map[string]struct {
 		app     string
 		stopped time.Time
@@ -166,7 +166,6 @@ func TestStoredSightingOfAnotherRunDoesNotCount(t *testing.T) {
 		"there are no jobs":                     {"db", at(20), nil, ""},
 		"the clock of its host was wrong":       {"db", at(-6), []*ct.Job{endedJob("a", at(-6))}, ""},
 		"the clocks differ a little":            {"db", at(-5), []*ct.Job{endedJob("a", at(-5))}, "100"},
-		"no job was up when it was read":        {"no-job", at(20), []*ct.Job{noID}, ""},
 		"no primary of this name was ever seen": {"other", at(20), []*ct.Job{endedJob("a", at(20))}, ""},
 	} {
 		if got := position(t, next, tc.app, tc.stopped, tc.jobs...); got != tc.want {
@@ -490,14 +489,15 @@ func TestAProcessThatIsCutOffTakesTheLastSightingOfTheOther(t *testing.T) {
 	}
 }
 
-// The other processes hear at once that a primary runs on, and that it is listed again.
+// The other processes hear at once that a primary runs on. That it is listed again they
+// see themselves, so it has time until the next write.
 func TestThatAPrimaryRunsOnIsStoredAtOnce(t *testing.T) {
 	d := &pluginkittest.Discoverd{}
 	f := &lookFake{named: true, there: true, position: "100"}
 	s := f.process(d.Meta("failover"))
 	for i, job := range []*ct.Job{upJob("a"), lostJob("a", secs(1)), upJob("a")} {
 		f.look(t, s, secs(5*i), job)
-		if n := writes(d, func() { save(t, s, secs(5*i)) }); n != 1 {
+		if n := writes(d, func() { save(t, s, secs(5*i)) }); n != []int{1, 1, 0}[i] {
 			t.Errorf("look %d: %d writes", i, n)
 		}
 	}
@@ -583,7 +583,7 @@ func TestOldSightingsAreDropped(t *testing.T) {
 		save(t, s, at)
 	}
 	has := func(app string) bool {
-		return position(t, &Sightings{Store: d.Meta("failover")}, app, noon, endedJob("a", noon)) != ""
+		return (&Sightings{Store: d.Meta("failover")}).last(app).Position != ""
 	}
 	seen("old", noon)
 	seen("new", noon.Add(sightingKept))

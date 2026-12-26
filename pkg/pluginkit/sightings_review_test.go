@@ -61,16 +61,15 @@ func TestSaveKeepsTheLaterPosition(t *testing.T) {
 	started := f.process(d.Meta("failover"))
 	f.look(t, started, secs(65), upJob("a"))
 	save(t, started, secs(65))
-	stored, _, err := one.stored()
-	if got := stored["db"]; err != nil || got.Position != "200" || !got.At.Equal(secs(20)) || !got.Answered.Equal(secs(65)) || got.Addr == "" {
-		t.Errorf("stored %+v, %v", got, err)
+	if got := f.process(d.Meta("failover")).last("db"); got.Position != "200" || !got.At.Equal(secs(20)) || !got.Answered.Equal(secs(65)) || got.Addr == "" {
+		t.Errorf("stored %+v", got)
 	}
 
 	// The primary started again. A position of its last run says nothing about it.
 	f.look(t, started, secs(90), upJob("b"))
 	save(t, started, secs(90))
-	if stored, _, _ = one.stored(); stored["db"].Job != "b" || stored["db"].Position == "200" {
-		t.Errorf("after a restart: %+v", stored["db"])
+	if got := f.process(d.Meta("failover")).last("db"); got.Job != "b" || got.Position == "200" {
+		t.Errorf("after a restart: %+v", got)
 	}
 }
 
@@ -174,7 +173,7 @@ func TestAnUnknownPrimaryIsNotRecordedWhileTheControllerIsAway(t *testing.T) {
 	f.position = "150"
 	next := f.process(d.Meta("failover"))
 	watch(next, 30)
-	if got, _ := next.Own("db"); got.Job != "a" || got.Position != "150" || got.RunsOn {
+	if got, _ := next.Own("db"); got.Job != "a" || got.Position != "150" || !got.RunsOn {
 		t.Errorf("%+v", got)
 	}
 }
@@ -221,7 +220,7 @@ func TestTheLastAddressIsAskedWhileTheControllerIsAway(t *testing.T) {
 		return "150", nil
 	})
 	// The clock is read again after the wait for the controller.
-	if got, _ := s.Own("db"); got.Position != "150" || !got.At.Equal(secs(20)) || got.RunsOn {
+	if got, _ := s.Own("db"); got.Position != "150" || !got.At.Equal(secs(20)) || !got.RunsOn {
 		t.Errorf("%+v", got)
 	}
 }
@@ -284,11 +283,6 @@ func TestWhatASightingAdds(t *testing.T) {
 	}
 	if !quiet.adds(Sighting{Answered: noon}) {
 		t.Error("the silence is not stored")
-	}
-	// What this process stored was replaced by one from a host with a wrong clock.
-	mine := Sighting{Answered: noon, Job: "a"}
-	if !mine.due(Sighting{Answered: noon.Add(time.Hour), Job: "a"}, true, mine, noon.Add(time.Second)) {
-		t.Error("a sighting from the future stays")
 	}
 }
 
