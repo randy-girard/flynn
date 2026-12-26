@@ -32,7 +32,7 @@ func DiscoverLocalPlugins(root string) map[string]Alias {
 			continue
 		}
 		dir := filepath.Join(abs, e.Name())
-		m, err := LoadManifest(dir)
+		m, err := loadManifestAnyNames(dir)
 		if err != nil {
 			continue
 		}

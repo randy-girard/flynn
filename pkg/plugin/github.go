@@ -234,7 +234,7 @@ func pluginRelPath(root, rel string) (string, error) {
 }
 
 func (in *Installer) fetchGitHubHooks(root string, src *GitHubSource, token string, rel *githubRelease) error {
-	m, err := LoadManifest(root)
+	m, err := loadManifestAnyNames(root)
 	if err != nil {
 		return err
 	}

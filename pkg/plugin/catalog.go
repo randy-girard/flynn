@@ -3,6 +3,7 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	controller "github.com/randy-girard/flynn/controller/client"
@@ -21,8 +22,12 @@ type catalogSource interface {
 // user flynn CLI. Resource-provider and scheduler plugins are included;
 // kind: app system plugins are not unless cli.user is true.
 type Catalog struct {
-	Commands []CLI       `json:"commands"`
-	Addons   []AddonSpec `json:"addons,omitempty"`
+	Commands []CLI `json:"commands"`
+	// Addons are in the order of the installs (see Engines).
+	Addons []AddonSpec `json:"addons,omitempty"`
+	// AttachedEnv has only the names of add-ons that are attached to an app of
+	// the caller, when the caller may not see the add-on type.
+	AttachedEnv []AddonEnv `json:"attached_env,omitempty"`
 }
 
 func (c *Catalog) HasCommand(name string) bool {
@@ -202,6 +207,11 @@ func catalogFromOpts(apps []*ct.App, providers []*ct.Provider, allPlugins bool) 
 	cat := &Catalog{}
 	seen := map[string]struct{}{}
 	seenAddon := map[string]struct{}{}
+	type installed struct {
+		app  *ct.App
+		spec *AddonSpec
+	}
+	var addons []installed
 
 	for _, app := range apps {
 		if app == nil || !app.Plugin() {
@@ -210,7 +220,7 @@ func catalogFromOpts(apps []*ct.App, providers []*ct.Provider, allPlugins bool) 
 		if spec := AddonFromApp(app); spec != nil {
 			if _, ok := seenAddon[spec.Type]; !ok {
 				seenAddon[spec.Type] = struct{}{}
-				cat.Addons = append(cat.Addons, *spec)
+				addons = append(addons, installed{app, spec})
 			}
 		}
 		raw := app.Meta[MetaPluginCLI]
@@ -234,6 +244,11 @@ func catalogFromOpts(apps []*ct.App, providers []*ct.Provider, allPlugins bool) 
 		seen[cli.Command] = struct{}{}
 		cli.App = app.Name
 		cat.Commands = append(cat.Commands, cli)
+	}
+
+	slices.SortStableFunc(addons, func(a, b installed) int { return byInstall(a.app, b.app) })
+	for _, a := range addons {
+		cat.Addons = append(cat.Addons, *a.spec)
 	}
 
 	if allPlugins {

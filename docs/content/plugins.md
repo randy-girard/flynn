@@ -104,15 +104,16 @@ this block:
 | Field | Meaning |
 | --- | --- |
 | `prefix` | Starts the attachment URLs: `FLYNN_RABBITMQ_<COLOR>_URL`. |
-| `conventional` | Is set too when an add-on is created and the app does not have it yet. Several engines can use `DATABASE_URL`. |
+| `conventional` | Is set too when an add-on is created and the app does not have it yet. It is `DATABASE_URL`, which several engines can use, or it is named after `prefix` or an `instance` name: `RABBITMQ_URL`, `RABBITMQ_AMQP_URL`. |
 | `instance` | Holds the name of the instance, the current name first. The default is `dashboard.resource.env.instance`, then the prefix without the last `_`. |
-| `client` | Is copied to the app with the URL, for example a CA. The default is `dashboard.resource.env.client`. |
+| `client` | Is copied to the app with the URL, for example a CA. Each starts with `prefix` or with an `instance` name. It can be a URL (`FLYNN_RABBITMQ_PRIMARY_URL`), but not that of an attachment (`FLYNN_RABBITMQ_AMBER_URL`). The default is `dashboard.resource.env.client`. |
 
 The provision response must have the connection URL (under the `conventional`
 name) and an `instance` variable. Without `prefix` or without these two the
 app gets no variables. The `client` variables belong to Flynn while the add-on
-is attached. Every other variable that starts with the prefix belongs to the
-tenant and stays.
+is attached. When an app has two add-ons of the engine and one goes, these
+variables get the values of the other. Every other variable that starts with the
+prefix belongs to the tenant and stays.
 
 For an engine other than the six, an app can open the instance only under the
 discoverd name `<word>-<uuid>`, for example
@@ -121,10 +122,19 @@ share one service, it can be the name of the plugin, with `"flynn-datastore":
 "true"` in `app.meta`.
 
 A plugin can only name its own variables. `plugin:install` and `plugin:update`
-refuse a prefix that is not `FLYNN_<NAME>_`, and names that belong to Flynn
-(`FLYNN_APP_*`, `BUILDPACK_URL`), to one of the six engines, or to another
-installed plugin. If an older Flynn installed such a plugin, its `env` block is
-ignored. An add-on that was created before the controller knew this block has no
+refuse a prefix that is not `FLYNN_<NAME>_`, a URL that is not named after the
+engine (`AMQP_URL` for `FLYNN_RABBITMQ_`), and names that belong to Flynn
+(`FLYNN_APP_*`), to one of the six engines, or to another installed plugin. A
+plugin with the prefix of one of the six must have its type and its
+`conventional`. The rule is the same with and without a `dashboard.resource`
+block.
+
+If an older Flynn installed such a plugin, its `env` block is ignored, and
+`plugin:uninstall` still runs its hook. Of two installed plugins with the same
+names the one that was installed first keeps them. It can be updated; the other
+one must take other names first.
+
+An add-on that was created before the controller knew this block has no
 URL in its resource record, so it cannot be attached: create a new one.
 
 `expose` opts the type into `addons:expose` / `addons:unexpose`. The route
@@ -754,8 +764,8 @@ block these fields have rules of their own:
 |---|---|
 | `name` | The name of the engine. Lower-case letters, digits and `-`, as for `addon.type`, `addon.provider` and `addon.aliases`, which are other names for it. |
 | `dashboard.card.title` | The title on the pages. One line, and not the title of another engine. |
-| `addon.env.prefix` | Required. `FLYNN_<NAME>_`, the start of the plugin's own variables. |
-| `addon.env.conventional` | Required. The variable with the URL, which ends with `_URL`. |
+| `addon.env.prefix` | Required. The rule for the name is in [Add-on types](#add-on-types). |
+| `addon.env.conventional` | Required. The rule for the name is in [Add-on types](#add-on-types). |
 
 Attach and detach use `env.instance` and `env.client` of this block too, unless
 `addon.env` has its own.

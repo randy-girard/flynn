@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -28,17 +27,19 @@ type Engine struct {
 // for every env that it knows, and with no Engines at all.
 type Engines []Engine
 
-// sharedURL is the one conventional name that several engines have.
+// sharedURL is the one conventional name that several engines have. It is set
+// only when it is free. Every other one is named after the engine.
 const sharedURL = "DATABASE_URL"
 
-// platformEnvPrefixes start the variables that Flynn itself sets or reads. A
-// name in front of _URL counts too: BUILDPACK_URL picks the buildpack.
+// platformEnvPrefixes start the variables that Flynn itself sets or reads. The
+// conventional URL of an engine is named after its prefix, so BUILDPACK_URL and
+// SLUG_URL are covered too.
 var platformEnvPrefixes = func() []string {
 	words := strings.Fields(`ADMIN ALLOWED APP APT BACKUP BLOBSTORE BUILD
 		BUILDER BUILDPACK CACHE CLUSTER CONTROL CONTROLLER DASHBOARD DB DEV
 		DISCOVERD EXTERNAL GIT GITHUB GITRECEIVE GITRECEIVED HOST HTTP HTTPS
 		IMAGE INSTALL INSTANCE JOB LOCK LOG MAX METRICS NO PLUGIN PROCESS
-		RECEIVE RECEIVER RELEASE REMOTE ROOT ROUTER SKIP STACK STATUS TEST
+		RECEIVE RECEIVER RELEASE REMOTE ROOT ROUTER SKIP SLUG STACK STATUS TEST
 		UPDATE USER VERSION`)
 	for i, w := range words {
 		words[i] = "FLYNN_" + w + "_"
@@ -46,23 +47,16 @@ var platformEnvPrefixes = func() []string {
 	return words
 }()
 
-var (
-	engineEnvName = regexp.MustCompile(`^FLYNN_[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
-	engineURLName = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_URL$`)
-)
+var engineEnvName = regexp.MustCompile(`^FLYNN_[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
 
 // NewEngines are the engines of list whose names are valid and their own. Of
-// two that claim the same names neither is used.
+// two that claim the same names the first keeps them.
 func NewEngines(list ...Engine) Engines {
 	var es Engines
-	for i, e := range list {
-		if e.Check() != nil {
-			continue
+	for _, e := range list {
+		if e.Check() == nil && !slices.ContainsFunc(es, e.Overlaps) {
+			es = append(es, e)
 		}
-		if slices.ContainsFunc(list[:i], e.Overlaps) || slices.ContainsFunc(list[i+1:], e.Overlaps) {
-			continue
-		}
-		es = append(es, e)
 	}
 	return es
 }
@@ -73,71 +67,79 @@ func BuiltIn(prefix string) bool {
 	return slices.ContainsFunc(identityEnv, func(id struct{ name, url, attach string }) bool { return id.attach == prefix })
 }
 
-// Check refuses names of another form, of a built-in engine and of Flynn.
+// NameError is a name that an Engine cannot have.
+type NameError struct {
+	// Field is where a manifest has it below addon.env.
+	Field  string
+	Reason string
+}
+
+func (e *NameError) Error() string { return e.Field + " " + e.Reason }
+
+// Check refuses names of another form, of a built-in engine and of Flynn. The
+// error is a *NameError.
 func (e Engine) Check() error {
-	if !strings.HasSuffix(e.Prefix, "_") || !engineEnvName.MatchString(strings.TrimSuffix(e.Prefix, "_")) {
-		return fmt.Errorf("prefix %q must be FLYNN_<NAME>_", e.Prefix)
+	bad := func(field, format string, args ...any) error {
+		return &NameError{Field: field, Reason: fmt.Sprintf(format, args...)}
+	}
+	owner := func(field, name, prefix string) error {
+		switch {
+		case overlaps(prefix, attachmentEnvPrefixes):
+			return bad(field, "%q belongs to another datastore", name)
+		case overlaps(prefix, platformEnvPrefixes):
+			return bad(field, "%q belongs to Flynn", name)
+		}
+		return nil
+	}
+	word := strings.TrimSuffix(e.Prefix, "_")
+	if word == e.Prefix || !engineEnvName.MatchString(word) {
+		return bad("prefix", "%q must be FLYNN_<NAME>_", e.Prefix)
+	}
+	if err := owner("prefix", e.Prefix, e.Prefix); err != nil {
+		return err
 	}
 	if len(e.Instance) == 0 {
-		return fmt.Errorf("the name of the instance variable is missing")
+		return bad("instance", "is missing")
 	}
 	for _, name := range e.Instance {
 		if !engineEnvName.MatchString(name) {
-			return fmt.Errorf("instance %q must be FLYNN_<NAME>", name)
+			return bad("instance", "%q must be FLYNN_<NAME>", name)
+		}
+		if err := owner("instance", name, name+"_"); err != nil {
+			return err
 		}
 	}
-	if e.URL != "" && (!engineURLName.MatchString(e.URL) || strings.HasPrefix(e.URL, "FLYNN_")) {
-		return fmt.Errorf("conventional %q must be <NAME>_URL", e.URL)
+	own := func(name string) bool {
+		return engineEnvName.MatchString(name) && slices.ContainsFunc(e.prefixes(), func(p string) bool { return strings.HasPrefix(name, p) })
 	}
-	for _, own := range append(e.prefixes(), e.urlPrefix()...) {
-		if overlaps(own, attachmentEnvPrefixes) {
-			return fmt.Errorf("%s belongs to another datastore", e.named(own))
-		}
-		if overlaps(own, platformEnvPrefixes) {
-			return fmt.Errorf("%s belongs to Flynn", e.named(own))
-		}
+	if e.URL != "" && e.URL != sharedURL && !(strings.HasSuffix(e.URL, "_URL") && own("FLYNN_"+e.URL)) {
+		return bad("conventional", "%q must be %s or %s_URL", e.URL, sharedURL, strings.TrimPrefix(word, "FLYNN_"))
 	}
 	for _, name := range e.Client {
-		if !engineEnvName.MatchString(name) || !slices.ContainsFunc(e.prefixes(), func(p string) bool { return strings.HasPrefix(name, p) }) {
-			return fmt.Errorf("client %q must start with %s", name, strings.Join(e.prefixes(), " or "))
+		if !own(name) {
+			return bad("client", "%q must start with %s", name, strings.Join(e.prefixes(), " or "))
+		}
+		if color := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(name, e.Prefix), "_URL"), "_X"); strings.HasSuffix(name, "_URL") && isAttachmentColor(color) {
+			return bad("client", "%q is the URL of an attachment", name)
 		}
 	}
 	return nil
 }
 
-// Overlaps is whether one of the two engines claims names of the other. Two
-// engines can have the same conventional URL, such as AMQP_URL: it is set only
-// when it is free.
+// Overlaps is whether one of the two engines claims names of the other.
 func (e Engine) Overlaps(other Engine) bool {
-	mine, theirs := e.prefixes(), other.prefixes()
-	return slices.ContainsFunc(append(mine, e.urlPrefix()...), func(p string) bool { return overlaps(p, theirs) }) ||
-		slices.ContainsFunc(other.urlPrefix(), func(p string) bool { return overlaps(p, mine) })
+	return slices.ContainsFunc(e.prefixes(), func(p string) bool { return overlaps(p, other.prefixes()) })
 }
 
 // prefixes start every name that is the engine's own.
 func (e Engine) prefixes() []string {
 	out := []string{e.Prefix}
 	for _, name := range e.Instance {
-		out = append(out, name+"_")
+		if name += "_"; name != e.Prefix {
+			out = append(out, name)
+		}
 	}
 	return out
-}
-
-// urlPrefix is the prefix of the engine that a conventional URL is named after:
-// FLYNN_RABBITMQ_ for RABBITMQ_URL.
-func (e Engine) urlPrefix() []string {
-	if e.URL == "" || e.URL == sharedURL {
-		return nil
-	}
-	return []string{"FLYNN_" + strings.TrimSuffix(e.URL, "URL")}
-}
-
-// named is prefix as the manifest has it.
-func (e Engine) named(prefix string) string {
-	if slices.Contains(e.prefixes(), prefix) {
-		return prefix + "*"
-	}
-	return e.URL
 }
 
 func overlaps(prefix string, others []string) bool {
@@ -185,44 +187,24 @@ func (es Engines) MergeAttachment(existing, incoming map[string]string, as strin
 		return MergeAttachment(existing, incoming, as, newProvision)
 	}
 	out := map[string]string{}
-	url := e.connectionURL(incoming)
+	url := strings.TrimSpace(incoming[e.URL])
+	if url == "" {
+		url = e.recordURL(incoming)
+	}
 	if url == "" {
 		return out
 	}
-	mergeURL(out, existing, incoming, e.Prefix, e.URL, url, as, newProvision)
+	mergeURL(out, existing, incoming, *e, url, as, newProvision)
 	if len(out) == 0 {
 		return out
 	}
 	for _, key := range e.Client {
-		if v := strings.TrimSpace(incoming[key]); v != "" {
+		// The name can be the one of --as.
+		if v := strings.TrimSpace(incoming[key]); v != "" && out[key] == "" {
 			out[key] = v
 		}
 	}
 	return out
-}
-
-// connectionURL is the URL of a provision response, or of the resource record
-// that ResourceEnv made of it.
-func (e *Engine) connectionURL(env map[string]string) string {
-	if v := strings.TrimSpace(env[e.URL]); v != "" {
-		return v
-	}
-	var keys []string
-	for k, v := range env {
-		if strings.HasSuffix(k, "_URL") && strings.Contains(v, "://") && !slices.Contains(e.Client, k) {
-			keys = append(keys, k)
-		}
-	}
-	if len(keys) == 0 {
-		return ""
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if a, b := colorURLKey(e.Prefix, keys[i]), colorURLKey(e.Prefix, keys[j]); a != b {
-			return a
-		}
-		return keys[i] < keys[j]
-	})
-	return strings.TrimSpace(env[keys[0]])
 }
 
 // UnsetAttachment is the function UnsetAttachment, for the engines of the
@@ -252,11 +234,17 @@ func (es Engines) UnsetAttachmentDetaching(release, resource map[string]string, 
 	return es.unsetAttachment(release, resource, remaining, true)
 }
 
-// attachmentKey is whether Flynn gives key to an app for an attachment.
+// attachmentKey is whether key has the color of one attachment.
 func (es Engines) attachmentKey(key string) bool {
-	return isAttachmentEnvKey(key) || slices.ContainsFunc(es, func(e Engine) bool {
-		return colorURLKey(e.Prefix, key) || slices.Contains(e.Client, key)
-	})
+	return isAttachmentEnvKey(key) || slices.ContainsFunc(es, func(e Engine) bool { return e.attachmentURL(key) })
+}
+
+// sharedKey is whether key is next to the attachment URL. Every add-on of the
+// engine has the same names there, so an app has the value of one of them.
+func (es Engines) sharedKey(key string) bool {
+	return isAttachmentEnvKey(key) && !strings.HasSuffix(key, "_URL") ||
+		slices.Contains(attachmentClientURLs, key) ||
+		slices.ContainsFunc(es, func(e Engine) bool { return slices.Contains(e.Client, key) })
 }
 
 // LockedKeys is the function LockedKeys, for the engines of the plugins too:

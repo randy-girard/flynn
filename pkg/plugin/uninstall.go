@@ -293,7 +293,7 @@ func (in *Installer) runUninstallHook(rec Installed, opts UninstallOptions) erro
 		root = dir
 	}
 	defer cleanup()
-	m, err := LoadManifest(root)
+	m, err := loadManifestAnyNames(root)
 	if err != nil {
 		in.logf("skipping uninstall hook: %s", err)
 		return nil

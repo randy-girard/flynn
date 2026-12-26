@@ -307,6 +307,55 @@ func TestUninstallRunsHook(t *testing.T) {
 	}
 }
 
+// An older flynn-host installed a plugin with names that are refused now. The
+// uninstall still cleans up (NEW-148).
+func TestUninstallHookRunsWithRefusedNames(t *testing.T) {
+	for name, change := range map[string]func(m map[string]interface{}){
+		"addon.env": func(m map[string]interface{}) {
+			m["addon"].(map[string]interface{})["env"] = map[string]string{"prefix": "FLYNN_APP_"}
+		},
+		"dashboard.resource": func(m map[string]interface{}) {
+			m["dashboard"].(map[string]interface{})["resource"] = map[string]interface{}{"noun": "a\nb"}
+		},
+	} {
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "ran")
+		m := map[string]interface{}{
+			"name":      "widget",
+			"kind":      KindApp,
+			"addon":     map[string]interface{}{"type": "widget", "backend": "resource", "verbs": []string{"create", "destroy"}},
+			"dashboard": map[string]interface{}{"base_url": "http://widget.discoverd/dashboard"},
+			"app": map[string]interface{}{
+				"processes": map[string]interface{}{"web": map[string]interface{}{"args": []string{"/bin/widget"}}},
+			},
+			"hooks": map[string]string{"uninstall": "script/uninstall.sh"},
+		}
+		change(m)
+		writeJSON(t, filepath.Join(dir, ManifestName), m)
+		if _, err := LoadManifest(dir); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("%s: the names are not refused: %v", name, err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "script"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "script", "uninstall.sh"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		app := uninstallPluginApp("widget")
+		app.Meta[MetaPluginSource] = dir
+		in := &Installer{
+			Stdout: io.Discard, Stderr: io.Discard, UninstallClient: &uninstallStub{apps: []*ct.App{app}},
+			Hosts: func() ([]WebhookHost, error) { return nil, nil },
+		}
+		if err := in.Uninstall(UninstallOptions{Name: "widget"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("%s: the uninstall hook did not run: %v", name, err)
+		}
+	}
+}
+
 func TestUninstallHookMissingFails(t *testing.T) {
 	dir := t.TempDir()
 	writeJSON(t, filepath.Join(dir, ManifestName), map[string]interface{}{

@@ -284,30 +284,29 @@ func MergeAttachment(existing, incoming map[string]string, as string, newProvisi
 		copyKafkaClientEnv(out, incoming)
 		return out
 	}
-	mergeURL(out, existing, incoming, prefix, conv, url, as, newProvision)
+	mergeURL(out, existing, incoming, Engine{Prefix: prefix, URL: conv}, url, as, newProvision)
 	copyKafkaClientEnv(out, incoming)
 	return out
 }
 
-// mergeURL adds the URL variables of one attachment to out, for an engine with
-// this attachment prefix and conventional URL.
-func mergeURL(out, existing, incoming map[string]string, prefix, conv, url, as string, newProvision bool) {
+// mergeURL adds the URL variables of one attachment to out.
+func mergeURL(out, existing, incoming map[string]string, e Engine, url, as string, newProvision bool) {
 	taken := func(k string) bool {
 		return strings.TrimSpace(existing[k]) != "" || out[k] != ""
 	}
 	if strings.TrimSpace(as) != "" {
-		if key := attachmentURLKey(prefix, as, taken); key != "" {
+		if key := attachmentURLKey(e.Prefix, as, taken); key != "" {
 			out[key] = url
 		}
-	} else if !colorAlreadySet(prefix, existing, url) {
-		key := reuseIncomingColor(prefix, incoming, taken)
+	} else if !e.colorAlreadySet(existing, url) {
+		key := e.reuseIncomingColor(incoming, taken)
 		if key == "" {
-			key = colorURL(prefix, taken)
+			key = colorURL(e.Prefix, taken)
 		}
 		out[key] = url
 	}
-	if newProvision && conv != "" && !taken(conv) {
-		out[conv] = url
+	if newProvision && e.URL != "" && !taken(e.URL) {
+		out[e.URL] = url
 	}
 }
 
@@ -395,19 +394,25 @@ func attachmentEnginePrefix(incoming map[string]string) string {
 	}
 }
 
-func colorAlreadySet(prefix string, existing map[string]string, url string) bool {
+// attachmentURL is whether key is FLYNN_<RESOURCE>_<COLOR>_URL. A client name
+// that ends with _URL looks the same.
+func (e Engine) attachmentURL(key string) bool {
+	return colorURLKey(e.Prefix, key) && !slices.Contains(e.Client, key)
+}
+
+func (e Engine) colorAlreadySet(existing map[string]string, url string) bool {
 	for k, v := range existing {
-		if v == url && colorURLKey(prefix, k) {
+		if v == url && e.attachmentURL(k) {
 			return true
 		}
 	}
 	return false
 }
 
-func reuseIncomingColor(prefix string, incoming map[string]string, taken func(string) bool) string {
+func (e Engine) reuseIncomingColor(incoming map[string]string, taken func(string) bool) string {
 	var keys []string
 	for k := range incoming {
-		if colorURLKey(prefix, k) && (taken == nil || !taken(k)) {
+		if e.attachmentURL(k) && (taken == nil || !taken(k)) {
 			keys = append(keys, k)
 		}
 	}
@@ -614,12 +619,32 @@ func connectionURL(incoming map[string]string, conv string) string {
 	if v := strings.TrimSpace(incoming["POSTGRES_URL"]); v != "" {
 		return v
 	}
-	for k, v := range incoming {
-		if strings.HasSuffix(k, "_URL") && strings.Contains(v, "://") {
-			return v
+	return Engine{Prefix: attachPrefix(incoming), Client: attachmentClientURLs}.recordURL(incoming)
+}
+
+// attachmentClientURLs are the attachmentEnvKeys that lead to another instance.
+var attachmentClientURLs = []string{"FLYNN_POSTGRES_PRIMARY_URL", "POSTGRES_PRIMARY_URL"}
+
+// recordURL is the URL of the add-on in a resource record without the
+// conventional URL: the one with a color, or else the --as name.
+func (e Engine) recordURL(env map[string]string) string {
+	var color, other []string
+	for k, v := range env {
+		switch {
+		case !strings.HasSuffix(k, "_URL") || !strings.Contains(v, "://") || slices.Contains(e.Client, k):
+		case e.Prefix != "" && e.attachmentURL(k):
+			color = append(color, k)
+		default:
+			other = append(other, k)
 		}
 	}
-	return ""
+	slices.Sort(color)
+	slices.Sort(other)
+	keys := append(color, other...)
+	if len(keys) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(env[keys[0]])
 }
 
 // Identity is the resource app name and conventional URL key from a provision
@@ -768,7 +793,7 @@ func PostgresAppURLKey(as string, incoming map[string]string, taken func(string)
 	if as != "" {
 		return PostgresAttachmentURLKey(as, taken)
 	}
-	if key := reuseIncomingColor(postgresAttachPrefix, incoming, taken); key != "" {
+	if key := (Engine{Prefix: postgresAttachPrefix}).reuseIncomingColor(incoming, taken); key != "" {
 		return key
 	}
 	return ColorDatabaseURL(taken)
@@ -894,10 +919,11 @@ func AttachmentURLKeys(release, resource map[string]string, alias string) []stri
 
 // UnsetAttachmentKeeping is UnsetAttachment for an app that keeps other
 // resources (remaining, their resource env). A shared attachment key that is
-// not a URL (FLYNN_MYSQL_TLS_ENABLED, FLYNN_MYSQL_ROLE, FLYNN_REDIS_LEADER)
-// stays when a remaining resource provides the value the app has, and is set
-// to a remaining resource's value when one provides the key with another
-// value (a primary's ROLE after its follower goes). Otherwise it is unset.
+// not the URL of the add-on (FLYNN_MYSQL_TLS_ENABLED, FLYNN_MYSQL_ROLE,
+// FLYNN_REDIS_LEADER, FLYNN_POSTGRES_PRIMARY_URL) stays when a remaining
+// resource provides the value the app has, and is set to a remaining resource's
+// value when one provides the key with another value (a primary's ROLE after its
+// follower goes). Otherwise it is unset.
 //
 // A promote moves the old primary's resource to the promoted instance, which
 // has a resource of its own. While a remaining resource names the same
@@ -919,14 +945,23 @@ func UnsetAttachmentDetaching(release, resource map[string]string, remaining []m
 func (es Engines) unsetAttachment(release, resource map[string]string, remaining []map[string]string, detach bool) map[string]*string {
 	env := es.UnsetAttachment(release, resource)
 	shared := slices.ContainsFunc(remaining, func(r map[string]string) bool { return es.SameInstance(r, resource) })
+	// ofInstance is whether v leads to the instance that the app gives up.
+	ofInstance := func(string) bool { return false }
+	if name, _ := es.Identity(resource); name != "" && !shared {
+		ofInstance = func(v string) bool { return urlOfInstance(v, name) }
+	}
+	for k, v := range release {
+		if strings.HasSuffix(k, "_URL") && ofInstance(v) {
+			env[k] = nil
+		}
+	}
 	for k := range env {
 		cur := strings.TrimSpace(release[k])
-		attachment := es.attachmentKey(k)
-		if attachment && !strings.HasSuffix(k, "_URL") {
+		if es.sharedKey(k) {
 			replacement, kept := "", shared && !detach
 			for _, r := range remaining {
 				rv := strings.TrimSpace(r[k])
-				if rv == "" {
+				if rv == "" || strings.HasSuffix(k, "_URL") && ofInstance(rv) {
 					continue
 				}
 				if rv == cur {
@@ -949,18 +984,11 @@ func (es Engines) unsetAttachment(release, resource map[string]string, remaining
 		}
 		// A color key is of one resource; two can have the same login.
 		_, own := resource[k]
-		own = own && attachment
+		own = own && es.attachmentKey(k)
 		if !detach || !hasValue(resource, cur) || slices.ContainsFunc(remaining, func(r map[string]string) bool {
 			return strings.TrimSpace(r[k]) == cur || !own && hasValue(r, cur)
 		}) {
 			delete(env, k)
-		}
-	}
-	if name, _ := es.Identity(resource); name != "" && !shared {
-		for k, v := range release {
-			if strings.HasSuffix(k, "_URL") && urlOfInstance(v, name) {
-				env[k] = nil
-			}
 		}
 	}
 	// A promote can leave another value than the resource has, for example the
@@ -971,7 +999,7 @@ func (es Engines) unsetAttachment(release, resource map[string]string, remaining
 			continue
 		}
 		for k := range release {
-			if strings.HasPrefix(k, prefix) && !strings.HasSuffix(k, "_URL") {
+			if strings.HasPrefix(k, prefix) && es.sharedKey(k) {
 				env[k] = nil
 			}
 		}
@@ -979,7 +1007,7 @@ func (es Engines) unsetAttachment(release, resource map[string]string, remaining
 	// The same for an engine of a plugin, by the names it gave the app.
 	if e, _ := es.of(resource); e != nil && !slices.ContainsFunc(remaining, func(r map[string]string) bool { other, _ := es.of(r); return other == e }) {
 		for _, k := range e.Client {
-			if _, ok := release[k]; ok && strings.TrimSpace(resource[k]) != "" && !strings.HasSuffix(k, "_URL") {
+			if _, ok := release[k]; ok && strings.TrimSpace(resource[k]) != "" {
 				env[k] = nil
 			}
 		}

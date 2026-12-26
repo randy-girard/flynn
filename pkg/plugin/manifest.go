@@ -439,6 +439,20 @@ type Artifacts struct {
 
 // LoadManifest reads and validates flynn-plugin.json from a plugin checkout.
 func LoadManifest(root string) (*Manifest, error) {
+	m, err := loadManifestAnyNames(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.validateNames(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// loadManifestAnyNames is LoadManifest without validateNames. An older
+// flynn-host has installed plugins with names that are refused now; they can
+// still be uninstalled with their hook.
+func loadManifestAnyNames(root string) (*Manifest, error) {
 	path := filepath.Join(root, ManifestName)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -448,13 +462,31 @@ func LoadManifest(root string) (*Manifest, error) {
 	if err := json.Unmarshal(data, m); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	if err := m.Validate(); err != nil {
+	if err := m.validate(); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
 func (m *Manifest) Validate() error {
+	if err := m.validate(); err != nil {
+		return err
+	}
+	return m.validateNames()
+}
+
+// validateNames checks addon.env and dashboard.resource.
+func (m *Manifest) validateNames() error {
+	if err := m.validateEnv(); err != nil {
+		return err
+	}
+	if m.Dashboard == nil {
+		return nil
+	}
+	return m.Dashboard.Resource.validate(m.Name, m.Dashboard.title(), m.Addon)
+}
+
+func (m *Manifest) validate() error {
 	if strings.TrimSpace(m.Name) == "" {
 		return fmt.Errorf("%s: name is required", ManifestName)
 	}
@@ -529,14 +561,6 @@ func (m *Manifest) Validate() error {
 		if err := m.Addon.Validate(); err != nil {
 			return err
 		}
-	}
-	if m.Dashboard != nil {
-		if err := m.Dashboard.Resource.validate(m.Name, m.Dashboard.title(), m.Addon); err != nil {
-			return err
-		}
-	}
-	if err := m.validateEnv(); err != nil {
-		return err
 	}
 	if m.CLI != nil {
 		for i, a := range m.CLI.Actions {

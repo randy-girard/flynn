@@ -206,16 +206,20 @@ func TestManifestDashboardResourceChecksTheNamesOfThePlugin(t *testing.T) {
 				t.Errorf("%s = %q: the error does not name the field: %v", path, v, err)
 			}
 		}
-		// A plugin without the block keeps what it has: nothing reads these for a page.
+		// Without the block nothing reads these for a page. Attach and detach
+		// use the names in addon.env all the same.
 		if path == "dashboard.card.title" {
 			continue
 		}
 		for _, v := range bad {
-			if _, err := changedFoo(t, fooResource, func(m map[string]any) {
+			_, err := changedFoo(t, fooResource, func(m map[string]any) {
 				setIn(path, v)(m)
 				delete(m["dashboard"].(map[string]any), "resource")
-			}); err != nil {
+			})
+			if refused := strings.HasPrefix(path, "addon.env.") && v != ""; refused != (err != nil) {
 				t.Errorf("%s = %q without the block: %v", path, v, err)
+			} else if refused && !strings.Contains(err.Error(), path) {
+				t.Errorf("%s = %q without the block: the error does not name the field: %v", path, v, err)
 			}
 		}
 	}

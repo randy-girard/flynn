@@ -1,8 +1,9 @@
 package resname
 
 import (
-	"fmt"
 	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,8 @@ func rabbitResponse() map[string]string {
 		"RABBITMQ_USER":               "u",
 	}
 }
+
+func byPrefix(a, b Engine) int { return strings.Compare(a.Prefix, b.Prefix) }
 
 func unset(release map[string]string, change map[string]*string) map[string]string {
 	out := maps.Clone(release)
@@ -199,11 +202,15 @@ func TestEnginesLockedKeys(t *testing.T) {
 // A manifest is the input of a plugin author.
 func TestEngineCheck(t *testing.T) {
 	ok := map[string]func(*Engine){
-		"as it is":           func(*Engine) {},
-		"no URL":             func(e *Engine) { e.URL = "" },
-		"DATABASE_URL":       func(e *Engine) { e.URL = "DATABASE_URL" },
-		"a shared name":      func(e *Engine) { e.URL = "AMQP_URL" },
-		"a longer word":      func(e *Engine) { e.Prefix, e.Instance, e.Client = "FLYNN_APPSEARCH_", []string{"FLYNN_APPSEARCH"}, nil },
+		"as it is":          func(*Engine) {},
+		"no URL":            func(e *Engine) { e.URL = "" },
+		"DATABASE_URL":      func(e *Engine) { e.URL = "DATABASE_URL" },
+		"a longer URL name": func(e *Engine) { e.URL = "RABBITMQ_AMQP_URL" },
+		"a second instance": func(e *Engine) { e.Instance, e.URL = append(e.Instance, "FLYNN_AMQP"), "AMQP_URL" },
+		"a client URL":      func(e *Engine) { e.Client = []string{"FLYNN_RABBITMQ_PRIMARY_URL"} },
+		"a longer word": func(e *Engine) {
+			*e = Engine{Prefix: "FLYNN_APPSEARCH_", Instance: []string{"FLYNN_APPSEARCH"}, URL: "APPSEARCH_URL"}
+		},
 		"two instance names": func(e *Engine) { e.Instance = append(e.Instance, "FLYNN_RABBIT") },
 	}
 	for name, change := range ok {
@@ -233,6 +240,12 @@ func TestEngineCheck(t *testing.T) {
 		"REDIS_URL":              func(e *Engine) { e.URL = "REDIS_URL" },
 		"POSTGRES_URL":           func(e *Engine) { e.URL = "POSTGRES_URL" },
 		"BUILDPACK_URL":          func(e *Engine) { e.URL = "BUILDPACK_URL" },
+		"SLUG_URL":               func(e *Engine) { e.URL = "SLUG_URL" },
+		"AWS_ENDPOINT_URL":       func(e *Engine) { e.URL = "AWS_ENDPOINT_URL" },
+		"the URL of a word":      func(e *Engine) { e.URL = "RABBITMQX_URL" },
+		"FOO_DATABASE_URL":       func(e *Engine) { e.URL = "FOO_DATABASE_URL" },
+		"client is a color":      func(e *Engine) { e.Client = []string{"FLYNN_RABBITMQ_AMBER_URL"} },
+		"client is a last color": func(e *Engine) { e.Client = []string{"FLYNN_RABBITMQ_AMBER_X_URL"} },
 		"no URL name":            func(e *Engine) { e.URL = "PATH" },
 		"FLYNN_ URL":             func(e *Engine) { e.URL = "FLYNN_RABBITMQ_URL" },
 		"client of the tenant":   func(e *Engine) { e.Client = []string{"SECRET_KEY"} },
@@ -255,23 +268,151 @@ func TestEngineCheck(t *testing.T) {
 	}
 }
 
-// Two plugins with the same names: neither can take the other's variables.
+// Two plugins with the same names: the first keeps its variables.
 func TestEnginesThatOverlap(t *testing.T) {
-	minio := Engine{Prefix: "FLYNN_MINIO_", Instance: []string{"FLYNN_MINIO"}, URL: "S3_URL"}
-	ceph := Engine{Prefix: "FLYNN_CEPH_", Instance: []string{"FLYNN_CEPH"}, URL: "S3_URL"}
+	minio := Engine{Prefix: "FLYNN_MINIO_", Instance: []string{"FLYNN_MINIO"}, URL: "DATABASE_URL"}
+	ceph := Engine{Prefix: "FLYNN_CEPH_", Instance: []string{"FLYNN_CEPH"}, URL: "DATABASE_URL"}
 	if es := NewEngines(rabbitEngine(), minio, ceph); len(es) != 3 {
 		t.Fatalf("engines %v", es)
+	}
+	invalid := rabbitEngine()
+	invalid.URL = "REDIS_URL"
+	if es := NewEngines(invalid, rabbitEngine()); len(es) != 1 || es[0].URL != "RABBITMQ_URL" {
+		t.Errorf("a block that is not used took the names: %v", es)
 	}
 	for name, claim := range map[string]Engine{
 		"prefix":         {Prefix: "FLYNN_RABBITMQ_", Instance: []string{"FLYNN_EVIL"}},
 		"part of prefix": {Prefix: "FLYNN_RABBITMQ_TRUSTED_", Instance: []string{"FLYNN_EVIL"}},
 		"instance":       {Prefix: "FLYNN_EVIL_", Instance: []string{"FLYNN_EVIL", "FLYNN_RABBITMQ"}},
-		"URL":            {Prefix: "FLYNN_EVIL_", Instance: []string{"FLYNN_EVIL"}, URL: "RABBITMQ_URL"},
 	} {
-		for _, list := range [][]Engine{{claim, rabbitEngine(), minio}, {minio, rabbitEngine(), claim}} {
-			if es := NewEngines(list...); len(es) != 1 || es[0].Prefix != minio.Prefix {
-				t.Errorf("%s: %s", name, fmt.Sprint(es))
+		for _, list := range [][]Engine{{claim, rabbitEngine(), minio}, {rabbitEngine(), minio, claim}} {
+			want := NewEngines(list[0], minio)
+			if es := NewEngines(list...); len(es) != 2 || !reflect.DeepEqual(slices.SortedFunc(slices.Values(es), byPrefix), slices.SortedFunc(slices.Values(want), byPrefix)) {
+				t.Errorf("%s: %+v", name, es)
 			}
+		}
+	}
+}
+
+// A client name can end with _URL: a follower has the URL of its primary, as
+// postgres has. It is not the URL of the attachment.
+func TestEnginesClientURL(t *testing.T) {
+	e := rabbitEngine()
+	e.Client = append(e.Client, "FLYNN_RABBITMQ_PRIMARY_URL")
+	es := NewEngines(e)
+	const own, primary = "amqps://own", "amqps://primary"
+	response := map[string]string{"FLYNN_RABBITMQ": "rabbitmq-kelp-20218", "RABBITMQ_URL": own, "FLYNN_RABBITMQ_PRIMARY_URL": primary}
+	colors := func(env map[string]string) (urls []string) {
+		for k, v := range env {
+			if k != "FLYNN_RABBITMQ_PRIMARY_URL" && colorURLKey("FLYNN_RABBITMQ_", k) {
+				urls = append(urls, v)
+			}
+		}
+		return urls
+	}
+	rec := es.ResourceEnv(nil, response, "")
+	if got := colors(rec); len(got) != 1 || got[0] != own || rec["FLYNN_RABBITMQ_PRIMARY_URL"] != primary {
+		t.Errorf("record %v", rec)
+	}
+	rec = map[string]string{"FLYNN_RABBITMQ": "rabbitmq-kelp-20218", "FLYNN_RABBITMQ_RED_URL": own, "FLYNN_RABBITMQ_PRIMARY_URL": primary}
+	app := es.MergeAttachment(nil, rec, "", false)
+	equalEnv(t, "attach", app, map[string]string{"FLYNN_RABBITMQ_RED_URL": own, "FLYNN_RABBITMQ_PRIMARY_URL": primary})
+
+	// The primary comes second. Its URL is there, but only as the client name.
+	got := es.MergeAttachment(app, map[string]string{"FLYNN_RABBITMQ": "rabbitmq-harbor-48291", "FLYNN_RABBITMQ_BLUE_URL": primary}, "", false)
+	equalEnv(t, "the primary", got, map[string]string{"FLYNN_RABBITMQ_BLUE_URL": primary})
+
+	// --as with the client name: the user asked for the add-on's own URL.
+	got = es.MergeAttachment(nil, rec, "FLYNN_RABBITMQ_PRIMARY", false)
+	equalEnv(t, "--as", got, map[string]string{"FLYNN_RABBITMQ_PRIMARY_URL": own})
+}
+
+// Two followers. PRIMARY_URL is a shared name like ROLE: the add-on that stays
+// gets its value back.
+func TestClientURLOfTheAddonThatStays(t *testing.T) {
+	e := rabbitEngine()
+	e.Client = append(e.Client, "FLYNN_RABBITMQ_PRIMARY_URL")
+	for _, tc := range []struct {
+		es                      Engines
+		id, key, prefix, scheme string
+	}{
+		{NewEngines(e), "FLYNN_RABBITMQ", "FLYNN_RABBITMQ_PRIMARY_URL", "FLYNN_RABBITMQ_", "amqps://"},
+		{nil, "FLYNN_POSTGRES", "FLYNN_POSTGRES_PRIMARY_URL", "FLYNN_POSTGRESQL_", "postgres://"},
+	} {
+		url := func(name string) string { return tc.scheme + "u:p@leader." + name + ".discoverd:1/db" }
+		follower := func(name, color, primary string) map[string]string {
+			return map[string]string{tc.id: name, tc.prefix + color + "_URL": url(name), tc.key: url(primary)}
+		}
+		a := follower("x-kelp-20218", "RED", "x-one-11111")
+		b := follower("x-reef-30318", "BLUE", "x-two-22222")
+		first := tc.es.MergeAttachment(nil, a, "", false)
+		both := maps.Clone(first)
+		maps.Copy(both, tc.es.MergeAttachment(both, b, "", false))
+		if both[tc.key] != b[tc.key] || len(both) != 3 {
+			t.Fatalf("%s: both %v", tc.id, both)
+		}
+		for name, un := range map[string]func(_, _ map[string]string, _ []map[string]string) map[string]*string{
+			"detach": tc.es.UnsetAttachmentDetaching, "destroy": tc.es.UnsetAttachmentKeeping,
+		} {
+			equalEnv(t, tc.id+" "+name, unset(both, un(both, b, []map[string]string{a})), first)
+			if got := unset(first, un(first, a, nil)); len(got) != 0 {
+				t.Errorf("%s %s of the last: %v", tc.id, name, got)
+			}
+			// A failover gave the follower another primary since.
+			stale := maps.Clone(first)
+			stale[tc.key] = url("x-three-33333")
+			if got := unset(stale, un(stale, a, nil)); len(got) != 0 {
+				t.Errorf("%s %s with a stale value: %v", tc.id, name, got)
+			}
+			// Without the add-on it was the tenant who set it.
+			mine := map[string]string{tc.prefix + "RED_URL": a[tc.prefix+"RED_URL"], tc.key: "x://mine"}
+			plain := maps.Clone(a)
+			delete(plain, tc.key)
+			if tc.es != nil {
+				if got := unset(mine, un(mine, plain, nil)); got[tc.key] != "x://mine" {
+					t.Errorf("%s %s took the tenant's: %v", tc.id, name, got)
+				}
+			}
+			// The primary goes. The follower that stays has another one.
+			p := map[string]string{tc.id: "x-one-11111", tc.prefix + "GOLD_URL": url("x-one-11111")}
+			env := map[string]string{tc.prefix + "GOLD_URL": url("x-one-11111"), tc.key: url("x-one-11111"), tc.prefix + "BLUE_URL": url("x-reef-30318")}
+			equalEnv(t, tc.id+" "+name+" of a primary", unset(env, un(env, p, []map[string]string{a, b})), map[string]string{
+				tc.prefix + "BLUE_URL": url("x-reef-30318"), tc.key: url("x-two-22222"),
+			})
+		}
+	}
+}
+
+// After a promote two add-ons can have one instance and one login. A color is
+// of one add-on, so a detach takes it also when the other has the same URL.
+func TestDetachTakesTheColorOfOneInstance(t *testing.T) {
+	es := NewEngines(rabbitEngine())
+	red := map[string]string{"FLYNN_RABBITMQ": "rabbitmq-harbor-48291", "FLYNN_RABBITMQ_RED_URL": rabbitURL}
+	blue := map[string]string{"FLYNN_RABBITMQ": "rabbitmq-harbor-48291", "FLYNN_RABBITMQ_BLUE_URL": rabbitURL}
+	release := map[string]string{"FLYNN_RABBITMQ_RED_URL": rabbitURL, "FLYNN_RABBITMQ_BLUE_URL": rabbitURL, "RABBITMQ_URL": rabbitURL}
+	equalEnv(t, "detach", unset(release, es.UnsetAttachmentDetaching(release, red, []map[string]string{blue})), map[string]string{
+		"FLYNN_RABBITMQ_BLUE_URL": rabbitURL, "RABBITMQ_URL": rabbitURL,
+	})
+}
+
+// A record without the conventional URL, as an app has it whose DATABASE_URL
+// was taken: the URL is the one with the color, not any other.
+func TestAttachPicksTheColorURL(t *testing.T) {
+	for range 50 {
+		rec := map[string]string{
+			"FLYNN_POSTGRES": "postgresql-kelp-20218", "FLYNN_POSTGRESQL_RED_URL": "postgres://own",
+			"FLYNN_POSTGRES_PRIMARY_URL": "postgres://primary", "ADMIN_URL": "https://admin",
+		}
+		got := MergeAttachment(nil, rec, "blue", false)
+		equalEnv(t, "follower", got, map[string]string{"FLYNN_POSTGRESQL_BLUE_URL": "postgres://own", "FLYNN_POSTGRES_PRIMARY_URL": "postgres://primary"})
+		delete(rec, "FLYNN_POSTGRESQL_RED_URL")
+		delete(rec, "ADMIN_URL")
+		rec["ANALYTICS_URL"] = "postgres://own"
+		got = MergeAttachment(nil, rec, "blue", false)
+		equalEnv(t, "--as", got, map[string]string{"FLYNN_POSTGRESQL_BLUE_URL": "postgres://own", "FLYNN_POSTGRES_PRIMARY_URL": "postgres://primary"})
+		delete(rec, "ANALYTICS_URL")
+		if got = MergeAttachment(nil, rec, "blue", false); len(got) != 0 {
+			t.Fatalf("only the primary's URL: %v", got)
 		}
 	}
 }

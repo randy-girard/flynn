@@ -133,7 +133,6 @@ var (
 	dashboardFlynnEnvName = regexp.MustCompile(`^FLYNN_[A-Z][A-Z0-9_]*$`)
 	dashboardEnvPrefix    = regexp.MustCompile(`^[A-Z][A-Z0-9_]*_$`)
 	dashboardURLName      = regexp.MustCompile(`^[A-Z][A-Z0-9_]*_URL$`)
-	dashboardFlynnPrefix  = regexp.MustCompile(`^FLYNN_[A-Z][A-Z0-9_]*_$`)
 	// The value of such a variable is not for a page: an address has the password in it.
 	dashboardSecretName = regexp.MustCompile(`PASS|SECRET|TOKEN|CREDENTIAL|APIKEY|(^|_)(URL|URI|DSN|KEY|CERT|AUTH)(_|$)`)
 	// A user copies the command into a shell, so nothing a shell acts on.
@@ -191,8 +190,8 @@ func (r *DashboardResource) validate(name, title string, addon *AddonSpec) error
 		err = fmt.Errorf("%s: addon.aliases has more than %d entries", ManifestName, maxDashboardList-2)
 	}
 	around("dashboard.card.title", title, false, dashboardText, fmt.Sprintf("one line of at most %d bytes", maxDashboardText))
-	around("addon.env.prefix", addon.Env.Prefix, true, dashboardFlynnPrefix.MatchString, "a prefix such as FLYNN_FOO_")
-	around("addon.env.conventional", addon.Env.Conventional, true, dashboardURLName.MatchString, "a name that ends with _URL")
+	// Manifest.validateEnv has the rule for this name.
+	around("addon.env.conventional", addon.Env.Conventional, true, func(string) bool { return true }, "")
 	short := func(field string, n int) {
 		if err == nil && n > maxDashboardList {
 			err = fmt.Errorf("%s: dashboard.resource.%s has more than %d entries", ManifestName, field, maxDashboardList)

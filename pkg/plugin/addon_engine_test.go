@@ -2,10 +2,12 @@ package plugin
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -111,26 +113,46 @@ func TestCatalogEnginesOfOtherPlugins(t *testing.T) {
 	}
 }
 
-// NEW-148: names in a manifest are the input of a plugin author.
+// NEW-148: names in a manifest are the input of a plugin author. The rule is
+// the same with a dashboard.resource block, which can have the names too.
 func TestManifestRefusesEnvOfOthers(t *testing.T) {
+	const block = `{"instance": ["FLYNN_RABBITMQ"]}`
 	for name, tc := range map[string]struct{ typ, env, dashboard, want string }{
-		"mysql's prefix":       {"percona", `{"prefix": "FLYNN_MYSQL_", "conventional": "DATABASE_URL"}`, "", "belongs to mysql"},
-		"part of redis":        {"rabbitmq", `{"prefix": "FLYNN_REDIS_Q_"}`, "", "belongs to another datastore"},
-		"REDIS_URL":            {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "conventional": "REDIS_URL"}`, "", "REDIS_URL belongs to another datastore"},
-		"Flynn's":              {"app", `{"prefix": "FLYNN_APP_"}`, "", "belongs to Flynn"},
-		"BUILDPACK_URL":        {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "conventional": "BUILDPACK_URL"}`, "", "belongs to Flynn"},
-		"the tenant's":         {"rabbitmq", `{"prefix": "AWS_"}`, "", "must be FLYNN_<NAME>_"},
-		"client":               {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "client": ["SECRET_KEY"]}`, "", "must start with FLYNN_RABBITMQ_"},
-		"dashboard's names":    {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_"}`, `{"instance": ["FLYNN_REDIS"]}`, "belongs to another datastore"},
-		"an instance of Kafka": {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "instance": ["FLYNN_KAFKA"]}`, "", "belongs to another datastore"},
+		"mysql's prefix": {"percona", `{"prefix": "FLYNN_MYSQL_", "conventional": "DATABASE_URL"}`, "",
+			`addon.env.prefix "FLYNN_MYSQL_" belongs to mysql`},
+		"mysql's prefix, another URL": {"mysql", `{"prefix": "FLYNN_MYSQL_", "conventional": "REDIS_URL"}`, "",
+			`addon.env.conventional "REDIS_URL" must be DATABASE_URL`},
+		"part of redis": {"rabbitmq", `{"prefix": "FLYNN_REDIS_Q_"}`, "",
+			`addon.env.prefix "FLYNN_REDIS_Q_" belongs to another datastore`},
+		"REDIS_URL": {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "conventional": "REDIS_URL"}`, "",
+			`addon.env.conventional "REDIS_URL" must be DATABASE_URL or RABBITMQ_URL`},
+		"Flynn's": {"app", `{"prefix": "FLYNN_APP_"}`, "",
+			`addon.env.prefix "FLYNN_APP_" belongs to Flynn`},
+		"the tenant's": {"rabbitmq", `{"prefix": "AWS_"}`, "",
+			`addon.env.prefix "AWS_" must be FLYNN_<NAME>_`},
+		"the tenant's, with a block": {"rabbitmq", `{"prefix": "AWS_", "conventional": "RABBITMQ_URL"}`, block,
+			`addon.env.prefix "AWS_" must be FLYNN_<NAME>_`},
+		"client": {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "client": ["SECRET_KEY"]}`, "",
+			`addon.env.client "SECRET_KEY" must start with FLYNN_RABBITMQ_`},
+		"an instance of Kafka": {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "instance": ["FLYNN_KAFKA"]}`, "",
+			`addon.env.instance "FLYNN_KAFKA" belongs to another datastore`},
+		"the block has the instance": {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "conventional": "RABBITMQ_URL"}`, `{"instance": ["FLYNN_REDIS"]}`,
+			`dashboard.resource.env.instance "FLYNN_REDIS" belongs to another datastore`},
+		"the block has the client": {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "conventional": "RABBITMQ_URL"}`, `{"instance": ["FLYNN_RABBITMQ"], "client": ["SECRET_KEY"]}`,
+			`dashboard.resource.env.client "SECRET_KEY" must start with FLYNN_RABBITMQ_`},
+		"both have the instance": {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "conventional": "RABBITMQ_URL", "instance": ["FLYNN_KAFKA"]}`, block,
+			`addon.env.instance "FLYNN_KAFKA" belongs to another datastore`},
+		"no conventional with a block": {"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_"}`, block,
+			`addon.env.conventional is required`},
 	} {
 		_, _, err := envManifest(t, tc.typ, tc.env, tc.dashboard)
-		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "addon.env") {
-			t.Errorf("%s: %v", name, err)
+		if err == nil || !strings.HasPrefix(err.Error(), ManifestName+": "+tc.want) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: %v\nwant %s", name, err, tc.want)
 		}
 	}
 	for name, tc := range map[string]struct{ typ, env string }{
 		"a fork of mysql":     {"mysql", `{"prefix": "FLYNN_MYSQL_", "conventional": "DATABASE_URL"}`},
+		"no conventional":     {"mysql", `{"prefix": "FLYNN_MYSQL_"}`},
 		"its own":             {"percona", `{"prefix": "FLYNN_PERCONA_", "conventional": "DATABASE_URL"}`},
 		"no names":            {"percona", ``},
 		"only a conventional": {"percona", `{"conventional": "DATABASE_URL"}`},
@@ -138,6 +160,23 @@ func TestManifestRefusesEnvOfOthers(t *testing.T) {
 		if _, _, err := envManifest(t, tc.typ, tc.env, ""); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// An add-on that the plugin itself keeps (backend plugin) has no resource, so
+// there is nothing to attach. A wrong name is refused all the same.
+func TestPluginBackendHasNoEngine(t *testing.T) {
+	spec := AddonSpec{Type: "queue", Backend: BackendPlugin, Env: &AddonEnv{Prefix: "FLYNN_QUEUE_", Conventional: "QUEUE_URL"}}
+	if got := Engines(spec); len(got) != 0 {
+		t.Errorf("engines %+v", got)
+	}
+	spec.Backend = BackendResource
+	if got := Engines(spec); len(got) != 1 {
+		t.Errorf("engines %+v", got)
+	}
+	m := &Manifest{Addon: &AddonSpec{Type: "queue", Backend: BackendPlugin, Env: &AddonEnv{Prefix: "FLYNN_APP_"}}}
+	if err := m.validateEnv(); err == nil {
+		t.Error("FLYNN_APP_ was accepted")
 	}
 }
 
@@ -182,9 +221,10 @@ func TestCatalogEnginesLeaveOutClaimsOfOthers(t *testing.T) {
 type appListClient struct {
 	controller.Client
 	apps []*ct.App
+	err  error
 }
 
-func (c appListClient) AppList() ([]*ct.App, error) { return c.apps, nil }
+func (c appListClient) AppList() ([]*ct.App, error) { return c.apps, c.err }
 
 func (c appListClient) GetApp(name string) (*ct.App, error) {
 	for _, app := range c.apps {
@@ -195,28 +235,86 @@ func (c appListClient) GetApp(name string) (*ct.App, error) {
 	return nil, controller.ErrNotFound
 }
 
-// Two plugins cannot have the same variables. The one that is installed keeps
-// them, and can still be updated itself.
+// Two plugins cannot have the same variables. The one that was installed first
+// keeps them and can be updated.
 func TestInstallRefusesEnvOfAnInstalledPlugin(t *testing.T) {
-	_, rabbit, err := envManifest(t, "rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "conventional": "RABBITMQ_URL"}`, "")
-	if err != nil {
-		t.Fatal(err)
+	const own = `{"prefix": "FLYNN_RABBITMQ_", "conventional": "RABBITMQ_URL"}`
+	installed := func(typ, env, dashboard string, day int) *ct.App {
+		_, m, err := envManifest(t, typ, env, dashboard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := installedApp(t, m)
+		at := time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC)
+		app.CreatedAt = &at
+		return app
 	}
-	client := appListClient{apps: []*ct.App{{ID: "x", Name: "web"}, installedApp(t, rabbit)}}
-	for _, tc := range []struct{ typ, env, want string }{
-		{"lavinmq", `{"prefix": "FLYNN_RABBITMQ_"}`, "installed plugin rabbitmq-plugin"},
-		{"lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "conventional": "RABBITMQ_URL"}`, "installed plugin rabbitmq-plugin"},
-		{"lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "conventional": "AMQP_URL"}`, "dist"},
-		{"rabbitmq", `{"prefix": "FLYNN_RABBITMQ_"}`, "dist"},
+	web := &ct.App{ID: "x", Name: "web"}
+	rabbit := installed("rabbitmq", own, "", 2)
+	// An older flynn-host did not look.
+	ignored := installed("beaver", own, "", 1)
+	ignored.Meta[MetaPluginAddon] = strings.Replace(ignored.Meta[MetaPluginAddon], "RABBITMQ_URL", "SLUG_URL", 1)
+	inBlock := installed("beaver", `{"prefix": "FLYNN_BEAVER_", "conventional": "BEAVER_URL"}`, `{"instance": ["FLYNN_RABBITMQ"]}`, 1)
+
+	const taken, next = "names variables of the installed plugin ", "dist"
+	for name, tc := range map[string]struct {
+		apps                      []*ct.App
+		err                       error
+		typ, env, dashboard, want string
+	}{
+		"the prefix":                {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_RABBITMQ_"}`, "", taken + "rabbitmq-plugin"},
+		"the instance":              {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "instance": ["FLYNN_RABBITMQ"]}`, "", taken + "rabbitmq-plugin"},
+		"the instance in the block": {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "conventional": "LAVINMQ_URL"}`, `{"instance": ["FLYNN_RABBITMQ"]}`, taken + "rabbitmq-plugin"},
+		"the block has them":        {[]*ct.App{web, inBlock}, nil, "rabbitmq", own, "", taken + "beaver-plugin"},
+		"names of its own":          {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "conventional": "LAVINMQ_URL"}`, "", next},
+		"an update":                 {[]*ct.App{web, rabbit}, nil, "rabbitmq", `{"prefix": "FLYNN_RABBITMQ_"}`, "", next},
+		"an update of the first":    {[]*ct.App{installed("lavinmq", own, "", 3), rabbit}, nil, "rabbitmq", own, "", next},
+		"an update of the second":   {[]*ct.App{installed("lavinmq", own, "", 1), rabbit}, nil, "rabbitmq", own, "", taken + "lavinmq-plugin"},
+		"names that are not used":   {[]*ct.App{ignored}, nil, "rabbitmq", own, "", next},
+		"no list of the apps":       {[]*ct.App{web, rabbit}, errors.New("controller is down"), "lavinmq", own, "", "controller is down"},
 	} {
-		dir, _, err := envManifest(t, tc.typ, tc.env, "")
+		dir, _, err := envManifest(t, tc.typ, tc.env, tc.dashboard)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// Without dist/ the install stops at the step after the check.
-		err = (&Installer{Client: client}).Install(InstallOptions{Source: dir, NoBuild: true, Yes: true})
+		err = (&Installer{Client: appListClient{apps: tc.apps, err: tc.err}}).Install(InstallOptions{Source: dir, NoBuild: true, Yes: true})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s %s: %v", tc.typ, tc.env, err)
+			t.Errorf("%s: %v\nwant %s", name, err, tc.want)
 		}
+	}
+}
+
+// An older flynn-host installed both. The first keeps the names, in whatever
+// order the controller lists the apps.
+func TestCatalogEnginesOfTheFirstInstalled(t *testing.T) {
+	app := func(typ, env string, day int) *ct.App {
+		_, m, err := envManifest(t, typ, env, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := installedApp(t, m)
+		at := time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC)
+		a.CreatedAt = &at
+		return a
+	}
+	first := app("rabbitmq", `{"prefix": "FLYNN_RABBITMQ_", "conventional": "RABBITMQ_URL"}`, 1)
+	second := app("lavinmq", `{"prefix": "FLYNN_RABBITMQ_"}`, 2)
+	third := app("minio", `{"prefix": "FLYNN_MINIO_"}`, 3)
+	for _, apps := range [][]*ct.App{{first, second, third}, {third, second, first}} {
+		cat := UserCatalog(apps, nil, nil)
+		if len(cat.Addons) != 3 {
+			t.Fatalf("add-ons %+v", cat.Addons)
+		}
+		for what, got := range map[string]resname.Engines{"catalog": cat.Engines(), "apps": InstalledEngines(apps)} {
+			if len(got) != 2 || got[0].URL != "RABBITMQ_URL" || got[1].Prefix != "FLYNN_MINIO_" {
+				t.Errorf("%s: %+v", what, got)
+			}
+		}
+	}
+	// Without a time (an older controller) it is the first by name.
+	first.CreatedAt, second.CreatedAt = nil, nil
+	if got := InstalledEngines([]*ct.App{first, second}); len(got) != 1 || got[0].URL != "" {
+		t.Errorf("without a time: %+v", got)
 	}
 }
