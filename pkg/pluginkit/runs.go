@@ -11,7 +11,6 @@ import (
 	"time"
 
 	discoverd "github.com/randy-girard/flynn/discoverd/client"
-	"github.com/randy-girard/flynn/pkg/random"
 )
 
 // The states of a Run. A resource without a run has the state "".
@@ -28,34 +27,41 @@ type Run struct {
 	Target   int    `json:"target"`
 	Previous int    `json:"previous"`
 	// Message is a warning while the run goes on, and the reason when it failed.
-	Message string    `json:"message,omitempty"`
+	Message string `json:"message,omitempty"`
+	// Confirm is set when the run failed because the user has to agree to Message
+	// first. It stands for what Message says.
+	Confirm string `json:"confirm,omitempty"`
+	// Order is the Index of the lock that the run holds. Of two runs of a resource
+	// the later one has the higher Order. The clocks of two hosts do not tell.
+	Order   uint64    `json:"order,omitempty"`
 	Started time.Time `json:"started"`
+	// Ended is for people: it is the clock of the job's host.
+	Ended time.Time `json:"ended,omitzero"`
 }
 
 const (
 	runResourceMeta = "FLYNN_RUN_RESOURCE"
-	runJobMeta      = "FLYNN_RUN_JOB"
 	runMeta         = "FLYNN_RUN"
 
-	runMessageMax = 1000
-	// runShareWait is how long Start and end wait for discoverd.
-	runShareWait  = 5 * time.Second
+	runMessageMax = 4000
 	runShareRetry = time.Second
 )
+
+// runShareWait is how long a change of a run waits for discoverd.
+var runShareWait = 5 * time.Second
 
 // Runs tells every API job of a plugin how the last run of a resource goes. A
 // request for it can reach another job than the one that does the work, so the
 // jobs share it through discoverd. It goes with the heartbeats of its job: a run
 // whose job died has the state "".
 //
-// Runs does not keep two runs of a resource apart. The caller holds the lock of
-// the resource (Locks) for as long as a run goes.
+// The caller holds the lock of the resource (Locks) from before Start until end has
+// returned. So the next run starts after that.
 type Runs struct {
 	service string
 	backend LockBackend
 	addr    string
 	keep    time.Duration
-	job     string
 
 	mu  sync.Mutex
 	own map[string]*ownRun
@@ -64,6 +70,7 @@ type Runs struct {
 type ownRun struct {
 	resource string
 	run      Run // Runs.mu
+	started  int // Runs.mu, counts the runs
 	version  int // Runs.mu, counts the changes of run
 
 	share sync.Mutex
@@ -80,7 +87,7 @@ func NewRuns(service string, client *discoverd.Client) *Runs {
 // NewRunsWith is NewRuns for tests, one per job. Without a backend only this
 // process knows its runs.
 func NewRunsWith(service string, backend LockBackend, addr string, keep time.Duration) *Runs {
-	return &Runs{service: service, backend: backend, addr: addr, keep: keep, job: random.Hex(16), own: map[string]*ownRun{}}
+	return &Runs{service: service, backend: backend, addr: addr, keep: keep, own: map[string]*ownRun{}}
 }
 
 // jobAddr is the address of this job without the IP, which discoverd's client adds.
@@ -91,9 +98,10 @@ func jobAddr() string {
 	return ":3000"
 }
 
-// Start notes that run goes on now. The caller calls end once, with RunDone or
-// RunFailed. Neither fails: the work matters more than the news about it.
-func (r *Runs) Start(resource string, run Run) (end func(state, message string)) {
+// Start notes that run goes on now. The caller calls end once, with the state RunDone
+// or RunFailed and what else is known by then. After the next Start for the resource
+// end does nothing. Neither fails: the work matters more than the news about it.
+func (r *Runs) Start(resource string, run Run) (end func(Run)) {
 	run.State, run.Started = RunRunning, time.Now().UTC()
 	r.mu.Lock()
 	o := r.own[resource]
@@ -101,25 +109,39 @@ func (r *Runs) Start(resource string, run Run) (end func(state, message string))
 		o = &ownRun{resource: resource}
 		r.own[resource] = o
 	}
+	o.started++
+	mine := o.started
+	version := o.set(run)
 	r.mu.Unlock()
-	r.set(o, run)
-	return func(state, message string) {
-		run.State, run.Message = state, message
-		version := r.set(o, run)
+	r.share(o, version)
+	return func(ended Run) {
+		ended.Order, ended.Started, ended.Ended = run.Order, run.Started, time.Now().UTC()
+		r.mu.Lock()
+		if r.own[resource] != o || o.started != mine {
+			r.mu.Unlock()
+			return
+		}
+		version := o.set(ended)
+		r.mu.Unlock()
+		r.share(o, version)
 		time.AfterFunc(r.keep, func() { r.forget(o, version) })
 	}
 }
 
-func (r *Runs) set(o *ownRun, run Run) (version int) {
+// set needs Runs.mu.
+func (o *ownRun) set(run Run) (version int) {
 	if len(run.Message) > runMessageMax {
-		run.Message = strings.ToValidUTF8(run.Message[:runMessageMax], "")
+		run.Message = strings.ToValidUTF8(run.Message[:runMessageMax], "") + "…"
+		run.Confirm = "" // Nobody can agree to what is cut off.
 	}
-	r.mu.Lock()
-	r.own[o.resource] = o
 	o.run = run
 	o.version++
-	version = o.version
-	r.mu.Unlock()
+	return o.version
+}
+
+// share publishes version, for as long as it takes, and waits for that at most
+// runShareWait.
+func (r *Runs) share(o *ownRun, version int) {
 	tried := make(chan struct{})
 	go func() {
 		ok := r.publish(o, version)
@@ -132,7 +154,6 @@ func (r *Runs) set(o *ownRun, run Run) (version int) {
 	case <-tried:
 	case <-time.After(runShareWait):
 	}
-	return version
 }
 
 // publish shares o as it is in version. It is true when there is nothing left to do.
@@ -149,7 +170,7 @@ func (r *Runs) publish(o *ownRun, version int) bool {
 	if err != nil {
 		return true
 	}
-	meta := map[string]string{runResourceMeta: o.resource, runJobMeta: r.job, runMeta: string(raw)}
+	meta := map[string]string{runResourceMeta: o.resource, runMeta: string(raw)}
 	if o.hb != nil {
 		return o.hb.SetMeta(meta) == nil
 	}
@@ -197,30 +218,29 @@ func (r *Runs) Get(resource string) (Run, error) {
 		last = o.run
 	}
 	r.mu.Unlock()
-	if last.State == RunRunning {
-		return last, nil
-	}
 	if err != nil {
+		if last.State == RunRunning {
+			return last, nil
+		}
 		return Run{}, fmt.Errorf("read how the last change of %s goes: %w", resource, err)
 	}
 	for _, inst := range insts {
-		// What this job shares can be older than what it knows.
-		if inst.Meta[runResourceMeta] != resource || inst.Meta[runJobMeta] == r.job {
-			continue
-		}
 		var run Run
-		if json.Unmarshal([]byte(inst.Meta[runMeta]), &run) != nil {
+		if inst.Meta[runResourceMeta] != resource || json.Unmarshal([]byte(inst.Meta[runMeta]), &run) != nil {
 			continue
 		}
-		if (run.State == RunRunning) != (last.State == RunRunning) {
-			if run.State == RunRunning {
-				last = run
-			}
-			continue
-		}
-		if run.Started.After(last.Started) {
+		// What this job has shared can be older than what it knows, but it is not
+		// a later run.
+		if run.after(last) {
 			last = run
 		}
 	}
 	return last, nil
+}
+
+func (run Run) after(other Run) bool {
+	if run.Order != other.Order {
+		return run.Order > other.Order
+	}
+	return run.Started.After(other.Started)
 }

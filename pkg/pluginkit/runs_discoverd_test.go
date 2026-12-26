@@ -24,7 +24,7 @@ func TestRunsWithDiscoverd(t *testing.T) {
 	if run, err := b.Get("foo-1"); err != nil || run.State != RunRunning || run.Target != 3 || run.Previous != 1 {
 		t.Fatalf("while it runs: %+v %v", run, err)
 	}
-	end(RunFailed, "node 3 did not join")
+	end(Run{State: RunFailed, Message: "node 3 did not join"})
 	if run, err := b.Get("foo-1"); err != nil || run.State != RunFailed || run.Message != "node 3 did not join" {
 		t.Fatalf("after the end: %+v %v", run, err)
 	}

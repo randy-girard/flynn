@@ -114,7 +114,10 @@ The rows of any other table, for example a plain `MergeTree`, stay on the node
 that took the insert. A scale to fewer nodes is refused while a node to remove
 has such rows; the error names the tables and the address of the node. It is
 also refused while a node is not up, because nothing can tell what that node
-has. `--force` removes the rows, or gives the node up. A scale to more nodes
+has. `--force` removes the rows, or gives the node up. It does so for whatever
+would be lost when the scale runs, also for what no message has named. So scale
+without it first. The dashboard asks about the tables and nodes that it names, and
+asks again when others would be lost. A scale to more nodes
 prints a warning with the tables. Clients stay on the node that has the rows
 until another node restarts, for example in an upgrade.
 

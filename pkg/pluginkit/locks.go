@@ -237,6 +237,10 @@ func (k *Lock) look(enough func(mine, oldest *discoverd.Instance) bool) (mine, o
 	}
 }
 
+// Index is higher than that of every lock of the resource before this one, whichever
+// job had it: discoverd counts, and no clock does.
+func (k *Lock) Index() uint64 { return k.index }
+
 // Release gives the lock back. It can be called more than once.
 func (k *Lock) Release() {
 	k.once.Do(func() {

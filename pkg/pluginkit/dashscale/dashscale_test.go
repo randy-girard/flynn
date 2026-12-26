@@ -3,6 +3,7 @@ package dashscale
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,19 +17,23 @@ import (
 
 type fixture struct {
 	*Scale
-	started  []int
-	forced   bool
-	release  chan error
-	notified chan string
-	note     string
-	refuse   error
+	discoverd *pluginkittest.Discoverd
+	locks     *pluginkit.Locks
+	started   []int
+	release   chan error
+	notified  chan string
+	note      string
+	refuse    error
+	// lost is what the scale would delete. The user has to confirm it.
+	lost string
 }
 
 func newFixture() *fixture {
-	f := &fixture{release: make(chan error), notified: make(chan string, 10)}
+	f := &fixture{discoverd: &pluginkittest.Discoverd{}, release: make(chan error), notified: make(chan string, 10)}
+	f.locks = pluginkit.NewLocksWith("foo-plugin-locks", f.discoverd, "10.1.0.1:3000", 50*time.Millisecond, time.Millisecond)
 	f.Scale = &Scale{
 		Field: "nodes",
-		Runs:  pluginkit.NewRunsWith("foo-plugin-scales", &pluginkittest.Discoverd{}, "10.1.0.1:3000", time.Hour),
+		Runs:  pluginkit.NewRunsWith("foo-plugin-scales", f.discoverd, "10.1.0.1:3000", time.Hour),
 		Owned: func(instance string) (string, error) {
 			switch instance {
 			case "foo-1", "res-1":
@@ -38,16 +43,36 @@ func newFixture() *fixture {
 			}
 			return "", nil
 		},
-		Start: func(app string, n int, force bool) (Started, error) {
-			if f.refuse != nil && !force {
+		Claim: func(app string, _ int) (*pluginkit.Lock, error) {
+			lock, err := f.locks.Acquire(app)
+			if errors.Is(err, pluginkit.ErrLocked) {
+				err = Refuse(http.StatusConflict, "a scale runs")
+			}
+			return lock, err
+		},
+		Start: func(r Request) (Started, error) {
+			if f.refuse != nil {
 				return Started{}, f.refuse
 			}
-			f.started, f.forced = append(f.started, n), force
+			if f.lost != "" && r.Confirm != "hash of "+f.lost {
+				return Started{}, &Refused{Status: http.StatusConflict, Message: f.lost + " would be lost", Confirm: "hash of " + f.lost}
+			}
+			f.started = append(f.started, r.N)
 			return Started{Previous: 1, Warning: "an even number", Run: func() (string, error) { return f.note, <-f.release }}, nil
 		},
 		Ended: func(app string, _ int, _ error) { f.notified <- app },
 	}
 	return f
+}
+
+// free is whether nobody has the lock of foo-1.
+func (f *fixture) free(t *testing.T) bool {
+	t.Helper()
+	held, err := f.locks.Held()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return !held["foo-1"]
 }
 
 func (f *fixture) do(method, instance, body string) (int, map[string]any) {
@@ -82,8 +107,10 @@ func TestScaleGoesOnAfterTheAnswer(t *testing.T) {
 		if code != http.StatusAccepted || out["state"] != "running" || out["nodes"] != 3.0 || out["previous"] != 1.0 || out["warning"] != "an even number" {
 			t.Fatalf("POST: %d %v", code, out)
 		}
-		if code, out = f.do("GET", "foo-1", ""); code != 200 || out["state"] != "running" || out["nodes"] != 3.0 || out["warning"] != "an even number" || out["error"] != nil {
-			t.Fatalf("while it runs: %d %v", code, out)
+		for _, instance := range []string{"foo-1", "res-1"} {
+			if code, out = f.do("GET", instance, ""); code != 200 || out["state"] != "running" || out["nodes"] != 3.0 || out["warning"] != "an even number" || out["error"] != nil || out["ended"] != nil {
+				t.Fatalf("while it runs, %s: %d %v", instance, code, out)
+			}
 		}
 		f.release <- tc.err
 		if app := <-f.notified; app != "foo-1" {
@@ -93,20 +120,84 @@ func TestScaleGoesOnAfterTheAnswer(t *testing.T) {
 		if text, _ := out["error"].(string); code != 200 || out["state"] != tc.state || text != tc.text || (tc.err == nil) != (out["warning"] == f.note) {
 			t.Fatalf("after the end: %d %v", code, out)
 		}
+		// The page says how old it is.
+		if ended, err := time.Parse(time.RFC3339, fmt.Sprint(out["ended"])); err != nil || time.Since(ended) > time.Minute || time.Since(ended) < -time.Minute {
+			t.Fatalf("ended %v: %v", out["ended"], err)
+		}
+	}
+}
+
+// NEW-156: the lock was free before the state had the end. The next scale started,
+// and then the end of the first one took its place.
+func TestTheNextScaleStartsAfterTheEndOfThisOneIsKnown(t *testing.T) {
+	f := newFixture()
+	free := make(chan string, 1)
+	f.discoverd.OnCall = func(call string) {
+		if call == "close" {
+			_, out := f.do("GET", "foo-1", "")
+			free <- fmt.Sprint(out["state"])
+		}
+	}
+	f.Ended = func(app string, _ int, _ error) {
+		if !f.free(t) {
+			t.Error("the lock is held while the plugin tells the apps about the end, which can take long")
+		}
+		f.notified <- app
+	}
+	f.do("POST", "foo-1", `{"nodes":3}`)
+	if code, out := f.do("POST", "foo-1", `{"nodes":5}`); code != http.StatusConflict || out["error"] != "a scale runs" {
+		t.Fatalf("a second one: %d %v", code, out)
+	}
+	if _, out := f.do("GET", "foo-1", ""); out["state"] != "running" || out["nodes"] != 3.0 {
+		t.Fatalf("after the second one: %v", out)
+	}
+	f.release <- nil
+	if state := <-free; state != "done" {
+		t.Fatalf("the lock is free in the state %q", state)
+	}
+	<-f.notified
+}
+
+// The two jobs of a plugin do not have the same clock.
+func TestTheOrderOfScalesIsThatOfTheirLocks(t *testing.T) {
+	f := newFixture()
+	var last uint64
+	for range 2 {
+		f.do("POST", "foo-1", `{"nodes":3}`)
+		f.release <- nil
+		<-f.notified
+		run, err := f.Runs.Get("foo-1")
+		if err != nil || run.Order <= last {
+			t.Fatalf("%+v after %d: %v", run, last, err)
+		}
+		last = run.Order
+	}
+}
+
+func TestAnswersAreNotCached(t *testing.T) {
+	f := newFixture()
+	rec := httptest.NewRecorder()
+	f.Get(rec, "foo-1")
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control %q", got)
 	}
 }
 
 func TestAPanicEndsTheRun(t *testing.T) {
 	f := newFixture()
-	f.Start = func(string, int, bool) (Started, error) {
+	f.Start = func(Request) (Started, error) {
 		return Started{Run: func() (string, error) { panic("boom") }}, nil
 	}
 	if code, out := f.do("POST", "foo-1", `{"nodes":3}`); code != http.StatusAccepted {
 		t.Fatalf("%d %v", code, out)
 	}
 	<-f.notified
-	if _, out := f.do("GET", "foo-1", ""); out["state"] != "failed" {
-		t.Fatalf("%v", out)
+	if _, out := f.do("GET", "foo-1", ""); out["state"] != "failed" || !f.free(t) {
+		t.Fatalf("%v, lock free: %v", out, f.free(t))
+	}
+	f.Start = func(Request) (Started, error) { panic("boom") }
+	if code, out := f.do("POST", "foo-1", `{"nodes":3}`); code != http.StatusInternalServerError || !f.free(t) {
+		t.Fatalf("before the start: %d %v, lock free: %v", code, out, f.free(t))
 	}
 }
 
@@ -130,36 +221,60 @@ func TestForeignAndUnknownInstancesLookTheSame(t *testing.T) {
 
 func TestRefusedScales(t *testing.T) {
 	for _, tc := range []struct {
-		body  string
-		err   error
-		code  int
-		text  string
-		force bool
+		body string
+		err  error
+		code int
+		text string
 	}{
-		{`nonsense`, nil, 400, `{"nodes": <n>}`, false},
-		{`{"members":3}`, nil, 400, `{"nodes": <n>}`, false},
-		{`{"nodes":"3"}`, nil, 400, `{"nodes": <n>}`, false},
-		{`{"nodes":3.5}`, nil, 400, `{"nodes": <n>}`, false},
-		{`{"nodes":99}`, Refuse(400, "at most 7"), 400, "at most 7", false},
-		{`{"nodes":3}`, Refuse(409, "a scale runs"), 409, "a scale runs", false},
-		{`{"nodes":1}`, &Refused{Status: 409, Message: "node 2 has rows", CanForce: true}, 409, "node 2 has rows", true},
-		{`{"nodes":3}`, errors.New("node 1 does not answer"), 500, "node 1 does not answer", false},
+		{`nonsense`, nil, 400, `{"nodes": <n>}`},
+		{`{"members":3}`, nil, 400, `{"nodes": <n>}`},
+		{`{"nodes":"3"}`, nil, 400, `{"nodes": <n>}`},
+		{`{"nodes":3.5}`, nil, 400, `{"nodes": <n>}`},
+		{`{"nodes":3,"force":"yes"}`, nil, 400, `{"nodes": <n>}`},
+		{`{"nodes":3,"force":true,"confirm":1}`, nil, 400, `{"nodes": <n>}`},
+		{`{"nodes":99}`, Refuse(400, "at most 7"), 400, "at most 7"},
+		{`{"nodes":3}`, Refuse(409, "a node is out of service"), 409, "a node is out of service"},
+		{`{"nodes":3}`, errors.New("node 1 does not answer"), 500, "node 1 does not answer"},
 	} {
 		f := newFixture()
 		f.refuse = tc.err
 		code, out := f.do("POST", "foo-1", tc.body)
 		text, _ := out["error"].(string)
-		if code != tc.code || !strings.Contains(text, tc.text) || (out["can_force"] == true) != tc.force || len(f.started) != 0 {
+		if code != tc.code || !strings.Contains(text, tc.text) || len(out) != 1 || len(f.started) != 0 {
 			t.Errorf("%s: %d %v, started %v", tc.body, code, out, f.started)
 		}
-		if _, out := f.do("GET", "foo-1", ""); out["state"] != "" {
-			t.Errorf("%s left a run: %v", tc.body, out)
+		if _, out := f.do("GET", "foo-1", ""); out["state"] != "" || !f.free(t) {
+			t.Errorf("%s left a run or a lock: %v", tc.body, out)
 		}
 	}
+}
+
+// NEW-156: force without what it is about deleted more than the page had named.
+func TestTheUserConfirmsWhatIsLost(t *testing.T) {
 	f := newFixture()
-	f.refuse = &Refused{Status: 409, Message: "node 2 has rows", CanForce: true}
-	if code, out := f.do("POST", "foo-1", `{"nodes":1,"force":true}`); code != http.StatusAccepted || !f.forced {
-		t.Fatalf("force: %d %v", code, out)
+	f.lost = "node 3"
+	question := func(body string) string {
+		t.Helper()
+		code, out := f.do("POST", "foo-1", body)
+		confirm, _ := out["confirm"].(string)
+		if code != http.StatusConflict || out["can_force"] != true || confirm == "" || out["error"] != f.lost+" would be lost" || !f.free(t) || len(f.started) != 0 {
+			t.Fatalf("%s: %d %v", body, code, out)
+		}
+		return confirm
+	}
+	first := question(`{"nodes":2}`)
+	question(`{"nodes":2,"force":true}`)
+	question(fmt.Sprintf(`{"nodes":2,"confirm":%q}`, first))
+	f.lost = "node 2"
+	second := question(fmt.Sprintf(`{"nodes":2,"force":true,"confirm":%q}`, first))
+	if code, out := f.do("POST", "foo-1", fmt.Sprintf(`{"nodes":2,"force":true,"confirm":%q}`, second)); code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, out)
+	}
+	// What is lost can change once more after the start. The page asks then too.
+	f.release <- &Refused{Status: http.StatusConflict, Message: "node 1 would be lost", Confirm: "third"}
+	<-f.notified
+	if _, out := f.do("GET", "foo-1", ""); out["state"] != "failed" || out["error"] != "node 1 would be lost" || out["can_force"] != true || out["confirm"] != "third" {
+		t.Fatalf("%v", out)
 	}
 }
 
@@ -167,28 +282,92 @@ func TestRefusedScales(t *testing.T) {
 // the proxy waits.
 func TestASlowStartStillAnswers(t *testing.T) {
 	defer func(d time.Duration) { startWait = d }(startWait)
-	startWait = 10 * time.Millisecond
-	for _, refuse := range []error{nil, Refuse(400, "node 2 has rows")} {
+	startWait = 20 * time.Millisecond
+	for name, set := range map[string]func(*fixture){
+		"it starts":     func(*fixture) {},
+		"it refuses":    func(f *fixture) { f.refuse = Refuse(400, "node 2 is too old") },
+		"it has to ask": func(f *fixture) { f.lost = "node 3" },
+	} {
 		f := newFixture()
 		asked := make(chan struct{})
 		start := f.Start
-		f.Start = func(app string, n int, force bool) (Started, error) {
+		f.Start = func(r Request) (Started, error) {
 			<-asked
-			f.refuse = refuse
-			return start(app, n, force)
+			return start(r)
 		}
+		set(f)
 		code, out := f.do("POST", "foo-1", `{"nodes":3}`)
 		if code != http.StatusAccepted || out["state"] != "running" || out["nodes"] != 3.0 || out["previous"] != nil {
-			t.Fatalf("POST: %d %v", code, out)
+			t.Fatalf("%s: POST: %d %v", name, code, out)
+		}
+		if f.free(t) {
+			t.Fatalf("%s: it says running without the lock", name)
 		}
 		close(asked)
-		if refuse == nil {
+		if name == "it starts" {
 			f.release <- nil
 		}
 		<-f.notified
 		_, out = f.do("GET", "foo-1", "")
-		if refuse == nil && out["state"] != "done" || refuse != nil && (out["state"] != "failed" || out["error"] != "node 2 has rows") {
-			t.Fatalf("%v: %v", refuse, out)
+		switch name {
+		case "it starts":
+			// The answer to POST could not have the warning.
+			if out["state"] != "done" || out["previous"] != 1.0 || out["warning"] != "an even number" || out["can_force"] != nil {
+				t.Errorf("%s: %v", name, out)
+			}
+		case "it refuses":
+			if out["state"] != "failed" || out["error"] != "node 2 is too old" || out["can_force"] != nil {
+				t.Errorf("%s: %v", name, out)
+			}
+		default:
+			if out["state"] != "failed" || out["error"] != "node 3 would be lost" || out["can_force"] != true || out["confirm"] != "hash of node 3" {
+				t.Errorf("%s: %v", name, out)
+			}
+		}
+		if !f.free(t) {
+			t.Errorf("%s: the lock stays", name)
+		}
+	}
+}
+
+// NEW-156: a claim that took long wrote its run first. Refused as busy, it said
+// "failed" about the scale that had the lock.
+func TestASlowClaimStartsNothing(t *testing.T) {
+	defer func(d time.Duration) { startWait = d }(startWait)
+	startWait = 20 * time.Millisecond
+	for _, busy := range []bool{false, true} {
+		f := newFixture()
+		if busy {
+			f.do("POST", "foo-1", `{"nodes":3}`)
+		}
+		claim, wait, claimed := f.Claim, make(chan struct{}), make(chan struct{})
+		f.Claim = func(app string, n int) (*pluginkit.Lock, error) {
+			defer close(claimed)
+			<-wait
+			return claim(app, n)
+		}
+		code, out := f.do("POST", "foo-1", `{"nodes":5}`)
+		if text, _ := out["error"].(string); code != http.StatusServiceUnavailable || !strings.Contains(text, "try again") {
+			t.Fatalf("busy %v: %d %v", busy, code, out)
+		}
+		close(wait)
+		<-claimed
+		_, out = f.do("GET", "foo-1", "")
+		if busy {
+			if out["state"] != "running" || out["nodes"] != 3.0 || f.free(t) {
+				t.Fatalf("the scale that runs: %v", out)
+			}
+			f.release <- nil
+			<-f.notified
+			continue
+		}
+		if out["state"] != "" {
+			t.Fatalf("%v", out)
+		}
+		for deadline := time.Now().Add(5 * time.Second); !f.free(t); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the lock stays")
+			}
 		}
 	}
 }

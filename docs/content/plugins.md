@@ -869,7 +869,12 @@ With `base_url` `http://rabbitmq-plugin.discoverd/dashboard` and `path`
 does not call a route at the root: those take the plugin's key and know no tenant.
 The plugin checks the session, that it has `app:resources:write`, and that the
 instance is attached to the session's app. An instance of another app and one that
-does not exist get the same 404.
+does not exist get the same 404. When the controller does not answer, the plugin
+answers 503: the page takes a 404 for the end of the scale.
+
+Every app that has the instance attached can read how a scale goes and can scale
+it, not only the app that owns it. That includes a scale that deletes something.
+The scale commands of the CLI have the same rule.
 
 The dashboard's proxy waits 30 seconds, and a scale takes minutes. So the plugin
 answers before the work starts, and `GET` on the same path tells how it goes:
@@ -877,8 +882,18 @@ answers before the work starts, and `GET` on the same path tells how it goes:
 | Request | Answer |
 |---|---|
 | `POST {"nodes": 3}` | 202 `{"state": "running", "nodes": 3, "previous": 1, "warning": "..."}`, or 4xx `{"error": "..."}` |
-| `POST`, when the scale would delete something | 409 `{"error": "...", "can_force": true}`. The page shows the text and asks, then posts again with `"force": true`. |
-| `GET` | `{"state": "running", ...}`, then `done`, or `failed` with `error`. `""` when there was no scale. |
+| `POST`, when the scale would delete something | 409 `{"error": "...", "can_force": true, "confirm": "<hash>"}`. The page shows the text and asks. |
+| `POST {"nodes": 3, "force": true, "confirm": "<hash>"}` | The user has agreed to that text: 202. When something else would be deleted by now, another 409 with another `confirm`, and the page asks again. |
+| `GET` | `{"state": "running", "nodes": 3, ...}`, then `done`, or `failed` with `error`. Both have `ended`, a time in RFC 3339. `failed` can have `can_force` and `confirm` too, when the plugin needed longer than its answer to POST could wait. `""` when there was no scale. |
+
+`confirm` is a hash of what would be deleted. An older dashboard does not send it
+back, so it shows the text of the 409 and does not scale: update the dashboard
+plugin. An older plugin has no `confirm`, and takes `"force": true` for whatever
+would be deleted.
+
+The next scale starts when `GET` has the end of the last one. The page stops asking
+when the session has ended or the user may not see the app any more, and says that
+the scale may still run.
 
 `pkg/pluginkit/dashscale` in Flynn does this, and `pluginkittest.DashScale` calls
 the path of `flynn-plugin.json` in a plugin's tests. A plugin that answers POST
@@ -1198,8 +1213,9 @@ framing).
     lock, and it goes with the job. `AcquireAll` takes several, for example the
     primary and the replica of a promote. A job that cannot reach discoverd for
     10 seconds loses the lock while it still works, so call `Check` before each
-    step that must not run twice (delete a job, change a formation). Tests use
-    `pluginkittest.Discoverd`.
+    step that must not run twice (delete a job, change a formation). `Index` tells
+    which of two locks of a resource came later, without the clocks of the hosts.
+    Tests use `pluginkittest.Discoverd`.
   - Controller requests (`NewControllerClient`, `ControllerGET`): one request may
     take 30 seconds (`ControllerTimeout`), with its body. `controller.NewClient`
     limits only the wait for the headers, and `http.DefaultClient` nothing: a
