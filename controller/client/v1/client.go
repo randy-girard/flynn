@@ -549,7 +549,14 @@ func (c *Client) PutJob(job *ct.Job) error {
 
 // DeleteJob kills a specific job id under the specified app.
 func (c *Client) DeleteJob(appID, jobID string) error {
-	return c.Delete(fmt.Sprintf("/apps/%s/jobs/%s", appID, jobID), nil)
+	// The host lets the process end first.
+	res, err := c.RawReqWithHTTP("DELETE", fmt.Sprintf("/apps/%s/jobs/%s", appID, jobID), http.Header{
+		"Accept": []string{"application/json"},
+	}, nil, nil, httphelper.ClientForStop(c.HTTP))
+	if err == nil {
+		res.Body.Close()
+	}
+	return err
 }
 
 // SetAppRelease sets the specified release as the current release for an app.

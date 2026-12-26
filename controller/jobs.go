@@ -175,7 +175,7 @@ func (c *controllerAPI) KillJob(ctx context.Context, w http.ResponseWriter, req 
 		return
 	}
 
-	if err = client.StopJob(job.ID); err != nil {
+	if err = client.StopJobAndWait(job.ID); err != nil {
 		// The host has already finished this job, or never had it. Persist
 		// down so a stopping row does not stay active after DeleteJob.
 		if hostStopFinished(err) {

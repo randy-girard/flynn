@@ -9,6 +9,7 @@ import (
 	"time"
 
 	host "github.com/randy-girard/flynn/host/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 func TestNewHostWithKeyAndStatus(t *testing.T) {
@@ -105,5 +106,23 @@ func TestGetOverlayIP(t *testing.T) {
 	}
 	if _, err := h.GetOverlayIP(ctx, "100.100.1.7"); err == nil {
 		t.Fatal("500 must be an error")
+	}
+}
+
+// The host answers after the process ended, at the latest 35 s later (NEW-144).
+func TestStopJobAndWaitOutlastsTheHeaderTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/host/jobs/node-j" {
+			t.Errorf("%s %s", r.Method, r.URL)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}))
+	defer srv.Close()
+	h := NewHostWithKey("node", srv.URL, &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 50 * time.Millisecond}}, nil, "k")
+	if err := h.StopJobAndWait("node-j"); err != nil {
+		t.Fatal(err)
+	}
+	if httphelper.StopHeaderTimeout <= 35*time.Second {
+		t.Fatalf("waits %s", httphelper.StopHeaderTimeout)
 	}
 }

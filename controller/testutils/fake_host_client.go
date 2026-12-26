@@ -19,6 +19,7 @@ func NewFakeHostClient(hostID string, sync bool) *FakeHostClient {
 	h := &FakeHostClient{
 		hostID:        hostID,
 		stopped:       make(map[string]bool),
+		waited:        make(map[string]bool),
 		attach:        make(map[string]attachFunc),
 		volumes:       make(map[string]*volume.Info),
 		Jobs:          make(map[string]host.ActiveJob),
@@ -34,6 +35,7 @@ func NewFakeHostClient(hostID string, sync bool) *FakeHostClient {
 type FakeHostClient struct {
 	hostID           string
 	stopped          map[string]bool
+	waited           map[string]bool
 	attach           map[string]attachFunc
 	Jobs             map[string]host.ActiveJob
 	volumes          map[string]*volume.Info
@@ -206,6 +208,20 @@ func (c *FakeHostClient) StopJob(id string) error {
 	} else {
 		return ct.NotFoundError{Resource: id}
 	}
+}
+
+func (c *FakeHostClient) StopJobAndWait(id string) error {
+	c.jobsMtx.Lock()
+	c.waited[id] = true
+	c.jobsMtx.Unlock()
+	return c.StopJob(id)
+}
+
+// WaitedFor is whether StopJobAndWait stopped the job.
+func (c *FakeHostClient) WaitedFor(id string) bool {
+	c.jobsMtx.RLock()
+	defer c.jobsMtx.RUnlock()
+	return c.waited[id]
 }
 
 func (c *FakeHostClient) DiscoverdDeregisterJob(id string) error {

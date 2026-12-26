@@ -181,6 +181,16 @@ func (c *Host) StopJob(id string) error {
 	return c.StopJobWithReason(id, "")
 }
 
+// StopJobAndWait stops a running job. Unlike StopJob it does not give up before
+// the host has the outcome: it waits for a process that does not end on SIGTERM.
+func (c *Host) StopJobAndWait(id string) error {
+	res, err := c.c.RawReqWithHTTP("DELETE", fmt.Sprintf("/host/jobs/%s", id), http.Header{"Accept": []string{"application/json"}}, nil, nil, httphelper.ClientForStop(c.c.HTTP))
+	if err == nil {
+		res.Body.Close()
+	}
+	return err
+}
+
 // StopJobWithReason stops a running job and records why (for example scale-down).
 func (c *Host) StopJobWithReason(id, reason string) error {
 	path := fmt.Sprintf("/host/jobs/%s", id)

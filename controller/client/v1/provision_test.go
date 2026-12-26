@@ -41,3 +41,19 @@ func TestDeleteResourceWaitsForThePlugin(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 }
+
+// A process that does not end on SIGTERM is killed after 30 s. The answer comes
+// after that (NEW-144).
+func TestDeleteJobWaitsForTheProcess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/apps/a/jobs/j" {
+			t.Errorf("%s %s", r.Method, r.URL)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}))
+	defer srv.Close()
+	c := &Client{Client: &httpclient.Client{URL: srv.URL, HTTP: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 50 * time.Millisecond}}}}
+	if err := c.DeleteJob("a", "j"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -49,7 +49,7 @@ func runStop(args *docopt.Args, client *cluster.Client) error {
 			}
 			clients[hostID] = hostClient
 		}
-		if err := hostClient.StopJob(id); err != nil {
+		if err := hostClient.StopJobAndWait(id); err != nil {
 			fmt.Printf("could not stop job %s: %s\n", id, err)
 			success = false
 			continue

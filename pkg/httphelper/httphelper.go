@@ -59,6 +59,22 @@ func ClientForProvision(base *http.Client) *http.Client {
 	if base == nil {
 		return ProvisionClient
 	}
+	return withHeaderTimeout(base, ProvisionHeaderTimeout)
+}
+
+// StopHeaderTimeout is how long the stop of a job may run before response
+// headers: a host gives the process 30 s to end, then kills it and waits 5 s.
+const StopHeaderTimeout = time.Minute
+
+// ClientForStop is base with StopHeaderTimeout.
+func ClientForStop(base *http.Client) *http.Client {
+	if base == nil {
+		base = RetryClient
+	}
+	return withHeaderTimeout(base, StopHeaderTimeout)
+}
+
+func withHeaderTimeout(base *http.Client, wait time.Duration) *http.Client {
 	out := *base
 	out.Timeout = 0
 	tr, ok := base.Transport.(*http.Transport)
@@ -66,8 +82,8 @@ func ClientForProvision(base *http.Client) *http.Client {
 		return &out
 	}
 	cloned := tr.Clone()
-	if cloned.ResponseHeaderTimeout < ProvisionHeaderTimeout {
-		cloned.ResponseHeaderTimeout = ProvisionHeaderTimeout
+	if cloned.ResponseHeaderTimeout < wait {
+		cloned.ResponseHeaderTimeout = wait
 	}
 	out.Transport = cloned
 	return &out

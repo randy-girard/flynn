@@ -409,6 +409,7 @@ func (s *S) TestKillJob(c *C) {
 	err := s.c.DeleteJob(app.ID, jobID)
 	c.Assert(err, IsNil)
 	c.Assert(hc.IsStopped(jobID), Equals, true)
+	c.Assert(hc.WaitedFor(jobID), Equals, true)
 }
 
 func (s *S) TestKillJobEmptyBody(c *C) {

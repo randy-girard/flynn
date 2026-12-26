@@ -344,6 +344,7 @@ type HostClient interface {
 	GetJob(id string) (*host.ActiveJob, error)
 	Attach(*host.AttachReq, bool) (cluster.AttachClient, error)
 	StopJob(string) error
+	StopJobAndWait(string) error
 	DiscoverdDeregisterJob(string) error
 	ListJobs() (map[string]host.ActiveJob, error)
 	ListActiveJobs() (map[string]host.ActiveJob, error)
