@@ -9,7 +9,7 @@ import (
 )
 
 type copiesCtl struct {
-	rels      map[string]*ct.Release // by the ID and the name of an app
+	rels      map[string]*ct.Release // by the name of an app
 	resources []*ct.Resource
 	fail      string
 }
@@ -19,7 +19,7 @@ func (c *copiesCtl) AppList() (apps []*ct.App, err error) {
 		return nil, errors.New("no answer")
 	}
 	for name := range c.rels {
-		apps = append(apps, &ct.App{ID: name, Name: name})
+		apps = append(apps, &ct.App{ID: "app-" + name, Name: name})
 	}
 	return append(apps, nil, &ct.App{ID: "new", Name: "redis-new"}), nil
 }
@@ -28,7 +28,7 @@ func (c *copiesCtl) GetAppRelease(app string) (*ct.Release, error) {
 	if c.fail == "release" {
 		return nil, errors.New("no answer")
 	}
-	if rel := c.rels[app]; rel != nil {
+	if rel := c.rels[strings.TrimPrefix(app, "app-")]; rel != nil {
 		return rel, nil
 	}
 	return nil, ct.ErrNotFound
@@ -63,16 +63,18 @@ func TestSwapCopy(t *testing.T) {
 		any      bool
 		want     string
 	}{
-		"a copy":                          {rel: fol("now", "redis-a"), want: "redis-b"},
-		"a follower with a resource":      {rel: fol("now", "redis-a"), resource: &ct.Resource{Env: map[string]string{"REDIS": "redis-b"}}},
-		"a resource with its external id": {rel: fol("now", "redis-a"), resource: &ct.Resource{ExternalID: "/clusters/id-1"}},
-		"a resource of another":           {rel: fol("now", "redis-a"), resource: &ct.Resource{Env: map[string]string{"REDIS": "redis-a"}}, want: "redis-b"},
-		"a failover replica":              {rel: fol("now", "redis-a", "HA")},
-		"a retired primary":               {rel: role("deposed")},
-		"a follower by its role":          {rel: role("follower"), want: "redis-b"},
-		"a copy of another":               {rel: fol("now", "redis-c")},
-		"an older image":                  {rel: fol("older", "redis-a")},
-		"an older image counts":           {rel: fol("older", "redis-a"), any: true, want: "redis-b"},
+		"a copy":                            {rel: fol("now", "redis-a"), want: "redis-b"},
+		"a follower with a resource":        {rel: fol("now", "redis-a"), resource: &ct.Resource{Env: map[string]string{"REDIS": "redis-b"}}},
+		"a resource with its external id":   {rel: fol("now", "redis-a"), resource: &ct.Resource{ExternalID: "/clusters/id-1"}},
+		"a resource with the id of its app": {rel: fol("now", "redis-a"), resource: &ct.Resource{ExternalID: "/clusters/app-redis-b"}},
+		"a release without an image":        {rel: &ct.Release{Env: fol("", "redis-a").Env}},
+		"a resource of another":             {rel: fol("now", "redis-a"), resource: &ct.Resource{Env: map[string]string{"REDIS": "redis-a"}}, want: "redis-b"},
+		"a failover replica":                {rel: fol("now", "redis-a", "HA")},
+		"a retired primary":                 {rel: role("deposed")},
+		"a follower by its role":            {rel: role("follower"), want: "redis-b"},
+		"a copy of another":                 {rel: fol("now", "redis-c")},
+		"an older image":                    {rel: fol("older", "redis-a")},
+		"an older image counts":             {rel: fol("older", "redis-a"), any: true, want: "redis-b"},
 	} {
 		ctl := &copiesCtl{rels: map[string]*ct.Release{"redis-a": fol("older", "redis-a"), "redis-b": c.rel, "shop": fol("now", "redis-a")}}
 		if c.resource != nil {

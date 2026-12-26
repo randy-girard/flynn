@@ -34,9 +34,10 @@ func (r *Refreshed) Note(line string) {
 }
 
 // Moved says that app was restarted on the plugin's image, with what it lacked.
+// That is not that it serves: the run does not ask a follower.
 func (r *Refreshed) Moved(app string) {
 	r.moved = append(r.moved, app)
-	r.Note(app + " was restarted and runs the current image now")
+	r.Note(app + " was restarted on the current image")
 }
 
 // Failed says that app still needs maintenance, and why. No error is no failure.
