@@ -378,10 +378,20 @@ settings in the instance's own env stay, and no limit gets lower. The app
 runtime `small` (`limit:runtime`) counts as no limits, because the controller
 gives it to every process without limits.
 
+When an instance is not brought up to date, the answer says why, for example
+because the runtimes could not be read. Run maintenance again then.
+`already current` means that nothing is left to do.
+
 A primary without a key restarts in place on the current image, after its
 followers. It is not replaced by a new follower, because it would refuse to
-give that one a backup. Expect a short outage. The command answers after the
-restart, so it then says `already current`.
+give that one a backup. Expect a short outage. The command waits up to 3 minutes
+until the primary takes writes again. When it does not, the primary runs on its
+old release again and the answer says why. When the plugin itself stops in
+between, its watch or the next maintenance does the same.
+
+A primary on an older image is replaced by a new follower, also when one of its
+other followers is on the current image already. When an earlier run left such a
+new follower behind, the answer names it, and no other one is made.
 
 ## Dashboard
 

@@ -506,6 +506,14 @@ settings in the instance's own env stay, and no limit gets lower. The app
 runtime `small` (`limit:runtime`) counts as no limits, because the controller
 gives it to every process without limits.
 
+When an instance is not brought up to date, the answer says why, for example
+because the runtimes could not be read. Run maintenance again then.
+`already current` means that nothing is left to do.
+
+A primary on an older image is replaced by a new follower, also when one of its
+other followers is on the current image already. When an earlier run left such a
+new follower behind, the answer names it, and no other one is made.
+
 ## Safety
 
 This appliance is designed to provide full consistency and partition tolerance

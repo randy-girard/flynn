@@ -22,6 +22,7 @@ type imageCtl struct {
 	rels   map[string]*ct.Release
 	reads  int
 	err    error
+	catErr error
 }
 
 func (c *imageCtl) GetAppRelease(app string) (*ct.Release, error) {
@@ -46,7 +47,7 @@ func (c *imageCtl) GetArtifact(id string) (*ct.Artifact, error) {
 
 func (c *imageCtl) ListDBRuntimes() (*dbruntime.Catalog, error) {
 	cat := dbruntime.BuiltinCatalog()
-	return &cat, nil
+	return &cat, c.catErr
 }
 
 func newImageCtl() *imageCtl {
@@ -97,6 +98,47 @@ func TestImageStatusNotKnown(t *testing.T) {
 	}
 	if st := NewImages(nil, "now", dbruntime.EngineRedis, "redis").Of("older"); st != nil {
 		t.Errorf("no controller: %s", st.Label())
+	}
+}
+
+// Without the runtimes nobody knows whether an instance on the current image
+// lacks its limits. It was shown as current.
+func TestImageStatusWithoutTheRuntimes(t *testing.T) {
+	c := newImageCtl()
+	keyed := map[string]string{"APPLIANCE_KEY": "k"}
+	c.rels["unsized"] = &ct.Release{ArtifactIDs: []string{"now"}, Env: keyed, Processes: map[string]ct.ProcessType{"redis": {}}}
+	c.rels["keyless"] = &ct.Release{ArtifactIDs: []string{"now"}, Processes: map[string]ct.ProcessType{"redis": {}}}
+	c.catErr = errors.New("no answer")
+	images := NewImages(c, "now", dbruntime.EngineRedis, "redis")
+	for app, want := range map[string]string{"now": "2 (current)", "older": "1 (needs maintenance)", "unsized": "-", "keyless": "2 (needs maintenance)"} {
+		if got := images.Of(app).Label(); got != want {
+			t.Errorf("%s: %q, want %q", app, got, want)
+		}
+	}
+	c.catErr = nil
+	if got := NewImages(c, "now", dbruntime.EngineRedis, "redis").Of("unsized").Label(); got != "2 (needs maintenance)" {
+		t.Errorf("with the runtimes: %q", got)
+	}
+}
+
+// The current release says nothing about the instances that a roll did not reach.
+func TestImageStatusOfAnUnfinishedRoll(t *testing.T) {
+	c := newImageCtl()
+	c.rels["half"], c.rels["unread"] = c.rels["now"], c.rels["now"]
+	images := NewImages(c, "now", dbruntime.EngineRedis, "redis")
+	images.Unfinished = func(app string, rel *ct.Release) (bool, error) {
+		if rel != c.rels[app] {
+			t.Errorf("%s: asked about %+v", app, rel)
+		}
+		if app == "unread" {
+			return false, errors.New("no answer")
+		}
+		return app == "half", nil
+	}
+	for app, want := range map[string]string{"now": "2 (current)", "half": "2 (needs maintenance)", "unread": "-", "older": "1 (needs maintenance)"} {
+		if got := images.Of(app).Label(); got != want {
+			t.Errorf("%s: %q, want %q", app, got, want)
+		}
 	}
 }
 

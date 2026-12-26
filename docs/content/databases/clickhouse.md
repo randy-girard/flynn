@@ -319,8 +319,10 @@ samples once per minute. See
 
 ## Upgrades
 
-A plugin update rolls the cluster one node at a time and refuses to start while
-any node is unhealthy.
+Maintenance rolls the cluster one node at a time, and refuses to start while any
+node is down or not a Keeper voter. The nodes of a resource without a key of its own
+do not say whether they are voters: its first node moves when all are registered,
+and the ones that moved answer for the rest.
 
 ### Maintenance
 
@@ -368,6 +370,10 @@ Only what is missing is added. Limits from `flynn -a <instance> limit:set` and
 settings in the instance's own env stay, and no limit gets lower. The app
 runtime `small` (`limit:runtime`) counts as no limits, because the controller
 gives it to every process without limits.
+
+When an instance is not brought up to date, the answer says why, for example
+because the runtimes could not be read. Run maintenance again then.
+`already current` means that nothing is left to do.
 
 ## Dashboard
 

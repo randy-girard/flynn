@@ -17,8 +17,8 @@ type ImageStatus struct {
 	// runs, nil when that image has none.
 	PluginImageVersion *int `json:"plugin_image_version,omitempty"`
 	// NeedsMaintenance is whether <plugin>:maintenance has something to do: the
-	// image is not the plugin's current one, or the resource lacks what a new
-	// one gets (Backfill).
+	// image is not the plugin's current one, the resource lacks what a new one
+	// gets (Backfill), or not all its instances moved yet (Images.Unfinished).
 	NeedsMaintenance bool `json:"needs_maintenance"`
 }
 
@@ -40,6 +40,11 @@ func (s *ImageStatus) Label() string {
 // Images reads the ImageStatus of resources. Make one per request: it reads
 // each image and the runtimes once.
 type Images struct {
+	// Unfinished tells whether instances of app still run on another release than
+	// rel, its current one, because a roll stopped halfway. Maintenance goes on
+	// with it. Nil when the plugin does not replace instances one at a time.
+	Unfinished func(app string, rel *ct.Release) (bool, error)
+
 	c               imageReader
 	current         string
 	engine, process string
@@ -80,7 +85,17 @@ func (i *Images) Of(app string) *ImageStatus {
 		}
 		i.versions[id] = version
 	}
-	return &ImageStatus{PluginImageVersion: version, NeedsMaintenance: id != i.current || i.lacks(rel)}
+	fill := i.backfill()
+	needs := id != i.current || len(fill.Missing(rel)) > 0
+	if !needs && fill.Unknown(rel) != nil {
+		return nil // It may lack its limits.
+	}
+	if !needs && i.Unfinished != nil {
+		if needs, err = i.Unfinished(app, rel); err != nil {
+			return nil
+		}
+	}
+	return &ImageStatus{PluginImageVersion: version, NeedsMaintenance: needs}
 }
 
 // HTML is the card with the status of apps for the add-on page of the plugin
@@ -103,11 +118,10 @@ func (i *Images) HTML(command string, apps ...string) string {
 	return `<div class="card">` + rows + `</div>`
 }
 
-func (i *Images) lacks(rel *ct.Release) bool {
+func (i *Images) backfill() Backfill {
 	if i.fill == nil {
-		// Without the runtimes only the limits are not checked.
-		fill, _ := NewBackfill(i.c, i.engine, i.process)
+		fill, _ := NewBackfill(i.c, i.engine, i.process) // Unknown has the error.
 		i.fill = &fill
 	}
-	return len(i.fill.Missing(rel)) > 0
+	return *i.fill
 }

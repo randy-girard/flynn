@@ -1,9 +1,11 @@
 package pluginkit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -27,10 +29,13 @@ type Backfill struct {
 	// release keeps its own key or gets a new one. That is right when all
 	// members of a group run from one release.
 	Key string
+
+	unread error // why Catalog is not known
 }
 
 // NewBackfill is the Backfill for the process type that runs engine, with the
-// runtimes that c publishes. A controller client that has none is fine.
+// runtimes that c publishes. A controller client that has none is fine. With an
+// error the Backfill can still say what a release lacks, except for Unknown.
 func NewBackfill(c any, engine, process string) (Backfill, error) {
 	b := Backfill{Engine: engine, Process: process}
 	if g, ok := c.(interface {
@@ -38,7 +43,8 @@ func NewBackfill(c any, engine, process string) (Backfill, error) {
 	}); ok {
 		cat, err := g.ListDBRuntimes()
 		if err != nil {
-			return b, fmt.Errorf("list database runtimes: %w", err)
+			b.unread = fmt.Errorf("list database runtimes: %w", err)
+			return b, b.unread
 		}
 		b.Catalog = cat
 	}
@@ -52,6 +58,18 @@ func (b Backfill) Missing(rel *ct.Release) []string {
 	}
 	next := *rel
 	return b.Apply(&next)
+}
+
+// Unknown is why Missing cannot tell whether rel lacks its limits: the runtimes
+// could not be read. An instance that has them all the same is complete.
+func (b Backfill) Unknown(rel *ct.Release) error {
+	if b.unread == nil || rel == nil || rel.Env[dbruntime.EnvMemoryLimit] != "" {
+		return nil
+	}
+	if proc, ok := rel.Processes[b.Process]; !ok || !unsized(proc) {
+		return nil
+	}
+	return b.unread
 }
 
 // Apply adds to rel what it lacks and says what that was. It changes copies of
@@ -73,6 +91,7 @@ func (b Backfill) Apply(rel *ct.Release) (added []string) {
 	if !ok || env[dbruntime.EnvMemoryLimit] != "" {
 		return added // Its size was set when it was made, or by this.
 	}
+	holds := RedisHolds(proc)
 	if unsized(proc) {
 		limits := b.limits(proc)
 		if limits == nil {
@@ -88,6 +107,11 @@ func (b Backfill) Apply(rel *ct.Release) (added []string) {
 	}
 	settings := false
 	for k, v := range dbruntime.EngineMemoryEnv(b.Engine, dbruntime.MemoryLimitOf(proc.Resources)) {
+		if k == dbruntime.EnvRedisMaxMemory {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				v = strconv.FormatInt(max(n, holds), 10)
+			}
+		}
 		if env[k] == "" {
 			env[k], settings = v, true
 		}
@@ -96,6 +120,14 @@ func (b Backfill) Apply(rel *ct.Release) (added []string) {
 		added = append(added, "the engine settings for its memory limit")
 	}
 	return added
+}
+
+// RedisHolds is how much data a redis without a maxmemory can hold as proc: 75%
+// of twice its limit, where the host ends the job. A new instance gets 75% of the
+// limit. With that, one from before maxmemory that holds more refuses each write.
+func RedisHolds(proc ct.ProcessType) int64 {
+	limit := cmp.Or(dbruntime.MemoryLimitOf(proc.Resources), dbruntime.MemoryLimitOf(resource.Defaults()))
+	return limit * 2 * 3 / 4
 }
 
 // unsized is whether nobody chose the limits of proc. The controller stores a
@@ -126,7 +158,11 @@ func (b Backfill) limits(proc ct.ProcessType) resource.Resources {
 	if out == nil {
 		out = resource.Resources{}
 	}
+	unset := resource.Defaults() // The host's limits for a job without any.
 	for typ, spec := range want {
+		if out[typ].Limit == nil {
+			out[typ] = unset[typ]
+		}
 		if have := out[typ].Limit; have == nil || *have < *spec.Limit {
 			out[typ] = spec
 		}

@@ -603,7 +603,9 @@ it for each resource, next to the engine `version`: `plugin_image_version` (left
 out when the image records none) and `needs_maintenance`. The `image_version` at
 the top of that answer is something else, the engine version that the plugin
 ships. A resource needs maintenance when it runs another image than the plugin's
-current one, or lacks something that maintenance adds.
+current one, or lacks something that maintenance adds, or when an upgrade stopped
+before all its Kafka brokers or ClickHouse nodes were on the new image. What
+cannot be read is `-`, and left out of `GET /version`.
 
 Every resource-provider plugin (Postgres, Redis, MariaDB, MongoDB, Kafka,
 ClickHouse) publishes the same `doc`/`actions` contract. Those commands stay
@@ -1150,10 +1152,21 @@ framing).
     `ForGroup` or `GroupKey`) instead of the cluster's keys, the limits of its
     runtime, and the engine memory settings. `Missing` says what a release
     lacks; an instance that lacks something is not current. `Apply` adds only
-    that, so what an operator set stays.
+    that, so what an operator set stays. `Unknown` is the error when the
+    runtimes could not be read and the release may lack its limits.
+  - The answer of maintenance (`Refreshed`): what moved, what failed and why. Its
+    `Skipped` corrects the lines of the engine upgrades, which call an instance
+    `already current` (`AlreadyCurrent`) when only its image is old.
+  - Swap copies (`SwapCopy`): the follower that a swap of a primary onto a new
+    image made and that did not take over yet. A resource or a failover replica
+    is never one.
+  - Restart in place (`InPlace`): for a primary that no follower can replace.
+    `Restart` runs it on a changed release and goes back to the old one when it
+    does not serve. `Settle` ends a restart whose process died.
   - Image status (`Images`): `Of(app)` is the `image_version` of an instance and
     whether it needs maintenance, for `GET /version`, `<plugin>:info` and the
-    Overview page (`HTML`).
+    Overview page (`HTML`). A plugin that replaces instances one at a time sets
+    `Unfinished`.
   - Adopt (`Adoption.Adopt`): an upgrade, image refresh, follower replace or
     switchover starts the replacement instance under a temporary app name;
     at the switch the original app is renamed `<name>-retired1`, the

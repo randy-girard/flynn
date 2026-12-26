@@ -331,6 +331,22 @@ settings in the instance's own env stay, and no limit gets lower. The app
 runtime `small` (`limit:runtime`) counts as no limits, because the controller
 gives it to every process without limits.
 
+An instance without `maxmemory` can hold data up to twice its memory limit, where
+the host ends the job. It gets 75% of that, 768 MB for a limit of 512 MB, or
+75% of its new limit when that is more. A follower or upgrade copy gets at least the
+`maxmemory` of its leader. Maintenance reads `used_memory` first: the data and a
+quarter more must fit. When it does not fit, or cannot be read, maintenance changes
+nothing and says so. Give the instance a larger runtime then, which restarts it
+(`flynn -a <instance> limit:runtime redis <runtime>`), and run maintenance again.
+
+When an instance is not brought up to date, the answer says why, for example
+because the runtimes could not be read. Run maintenance again then.
+`already current` means that nothing is left to do.
+
+A primary on an older image is replaced by a new follower, also when one of its
+other followers is on the current image already. When an earlier run left such a
+new follower behind, the answer names it, and no other one is made.
+
 ## Safety
 
 No safety or availability guarantees are currently provided for the Redis

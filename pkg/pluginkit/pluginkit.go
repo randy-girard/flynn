@@ -70,7 +70,7 @@ func MaintenanceMissing(only, seen map[string]struct{}) []string {
 	var missing []string
 	for name := range only {
 		if _, ok := seen[name]; !ok {
-			missing = append(missing, name+": not a running instance")
+			missing = append(missing, name+notRunning)
 		}
 	}
 	sort.Strings(missing)

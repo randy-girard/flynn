@@ -264,6 +264,10 @@ settings in the instance's own env stay, and no limit gets lower. The app
 runtime `small` (`limit:runtime`) counts as no limits, because the controller
 gives it to every process without limits.
 
+When an instance is not brought up to date, the answer says why, for example
+because the runtimes could not be read. Run maintenance again then.
+`already current` means that nothing is left to do.
+
 A replica set without a key cannot get one this way: its members refuse to be
 replaced one at a time. Maintenance leaves it running and says so. Back it up,
 make a new resource and restore the backup there. A set of one member works.

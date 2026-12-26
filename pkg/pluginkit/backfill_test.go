@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"testing"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -52,8 +53,21 @@ func TestNewBackfillReadsTheRuntimes(t *testing.T) {
 		t.Fatalf("a client without runtimes: %+v %v", b, err)
 	}
 	// To go on without them would mark an instance as done that is not.
-	if _, err := NewBackfill(runtimes{errors.New("no answer")}, dbruntime.EngineKafka, "kafka"); err == nil || err.Error() != "list database runtimes: no answer" {
+	b, err := NewBackfill(runtimes{errors.New("no answer")}, dbruntime.EngineKafka, "kafka")
+	if err == nil || err.Error() != "list database runtimes: no answer" {
 		t.Fatal(err)
+	}
+	// It says which instances it does not know enough about.
+	sized := oldRelease(0)
+	kafkaBackfill().Apply(sized)
+	chosen := oldRelease(0)
+	proc := chosen.Processes["kafka"]
+	proc.RuntimeProfile = ""
+	chosen.Processes["kafka"] = proc
+	noted := oldRelease(0)
+	noted.Env[dbruntime.EnvMemoryLimit] = "536870912"
+	if b.Unknown(oldRelease(0)) != err || b.Unknown(noted) != nil || b.Unknown(sized) != nil || b.Unknown(chosen) != nil || b.Unknown(nil) != nil || kafkaBackfill().Unknown(oldRelease(0)) != nil {
+		t.Error("unknown")
 	}
 }
 
@@ -111,6 +125,60 @@ func TestBackfillGivesAnOldReleaseWhatANewOneGets(t *testing.T) {
 	key := next.Env["APPLIANCE_KEY"]
 	if got := b.Apply(&next); len(got) != 0 || next.Env["APPLIANCE_KEY"] != key {
 		t.Fatalf("a second time: added %q", got)
+	}
+}
+
+// The controller of long ago stored no runtime and no limits.
+func TestBackfillSizesAProcessWithoutAnyLimits(t *testing.T) {
+	rel := oldRelease(0)
+	proc := rel.Processes["kafka"]
+	proc.RuntimeProfile, proc.Resources = "", nil
+	rel.Processes["kafka"] = proc
+	kafkaBackfill().Apply(rel)
+	if got := limit(rel.Processes["kafka"].Resources, resource.TypeMemory); got != 1024*mib {
+		t.Errorf("memory %d", got)
+	}
+}
+
+// An old redis has no maxmemory, so it can hold data until the host ends its
+// container, at twice its limit. With the 75% of the limit that a new one gets
+// it refused every write when it held more than that (review of NEW-75).
+func TestBackfillNeverLowersWhatRedisCanHold(t *testing.T) {
+	cat := dbruntime.BuiltinCatalog()
+	for name, c := range map[string]struct {
+		disk, limit   int64 // of the old release, limit 0 is none
+		chosen        bool  // with limit:set
+		memory, holds int64
+	}{
+		"the default disk":       {20 * 1024 * mib, 512 * mib, false, 512 * mib, 768 * mib},
+		"a small runtime":        {1024 * mib, 512 * mib, false, 512 * mib, 768 * mib},
+		"a large runtime":        {10 * 1024 * mib, 512 * mib, false, 1024 * mib, 768 * mib},
+		"without any limit":      {20 * 1024 * mib, 0, false, 1024 * mib, 1536 * mib},
+		"a limit of an operator": {20 * 1024 * mib, 2048 * mib, true, 2048 * mib, 3072 * mib},
+	} {
+		proc := ct.ProcessType{RuntimeProfile: "small", Resources: resource.Defaults(), Volumes: []ct.VolumeReq{{Path: "/data", Size: c.disk}}}
+		resource.ApplyNamedLimits(proc.Resources, c.limit, 500)
+		if c.limit == 0 {
+			proc.RuntimeProfile, proc.Resources = "", nil
+		}
+		if c.chosen {
+			proc.RuntimeProfile = ""
+		}
+		rel := &ct.Release{Processes: map[string]ct.ProcessType{"redis": proc}}
+		b := Backfill{Engine: dbruntime.EngineRedis, Process: "redis", Catalog: &cat}
+		b.Apply(rel)
+		if got := limit(rel.Processes["redis"].Resources, resource.TypeMemory); got != c.memory || rel.Env[dbruntime.EnvRedisMaxMemory] != strconv.FormatInt(c.holds, 10) {
+			t.Errorf("%s: limit %d MiB, maxmemory %s; want %d MiB, %d", name, got/mib, rel.Env[dbruntime.EnvRedisMaxMemory], c.memory/mib, c.holds)
+		}
+		if got := b.Missing(rel); len(got) != 0 {
+			t.Errorf("%s: lacks %q", name, got)
+		}
+	}
+	// What is set stays.
+	rel := &ct.Release{Env: map[string]string{dbruntime.EnvRedisMaxMemory: "7"}, Processes: map[string]ct.ProcessType{"redis": {}}}
+	Backfill{Engine: dbruntime.EngineRedis, Process: "redis", Catalog: &cat}.Apply(rel)
+	if rel.Env[dbruntime.EnvRedisMaxMemory] != "7" {
+		t.Errorf("env %v", rel.Env)
 	}
 }
 
