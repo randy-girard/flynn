@@ -31,5 +31,6 @@ environment:
 
 flynn-receiver takes the app's build lease in the controller before it builds.
 A taffy deploy started while a `git push` or another deploy of the app is
-building fails with `a git push to this app is in progress` and builds
-nothing (see [Apps](../docs/content/apps.md#one-build-at-a-time)).
+building waits for that build, up to twice the longest build time. It ends
+without a deploy when a deploy of the same branch that was started later is live
+by then (see [Apps](../docs/content/apps.md#one-build-at-a-time)).

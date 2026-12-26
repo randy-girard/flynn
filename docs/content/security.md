@@ -147,7 +147,7 @@ build job a GitHub App token that can only read that one repository, in the
 job's environment. The token is not in the clone URL, so it is not in the
 release meta, the job's arguments or the audit log. The controller removes a
 user and password from the `clone_url` of every new release. Versions before
-schema 104 stored the URL with its token; the upgrade removes it from releases,
+schema 106 stored the URL with its token; the upgrade removes it from releases,
 jobs and events. A GitHub App token stops working after one hour. If you ever
 started taffy with a personal access token in the URL, revoke that token on
 GitHub: readers of the app could see it, and backups made before the upgrade

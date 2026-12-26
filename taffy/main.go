@@ -25,6 +25,9 @@ const DestPath = "/tmp/app"
 
 var receiverPath = "/bin/flynn-receiver"
 
+// receiverStop is how long the receiver may take to stop.
+var receiverStop = 10 * time.Second
+
 func parsePairs(args *docopt.Args, str string) (map[string]string, error) {
 	pairs := args.All[str].([]string)
 	item := make(map[string]string, len(pairs))
@@ -184,7 +187,9 @@ func runReceiver(app, rev string, env, meta map[string]string) error {
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(receiverStop):
+		_ = cmd.Process.Kill()
+		<-done
 	}
 	return archiveErr
 }

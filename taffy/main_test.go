@@ -39,7 +39,8 @@ func TestMetaCloneURLHasNoCredentials(t *testing.T) {
 // A receiver that refuses the build ends without reading the commit. The job of
 // a large repository then never ended.
 func TestReceiverThatDoesNotReadTheCommit(t *testing.T) {
-	defer func(p string) { receiverPath = p }(receiverPath)
+	defer func(p string, d time.Duration) { receiverPath, receiverStop = p, d }(receiverPath, receiverStop)
+	receiverStop = time.Second
 	bin := t.TempDir()
 	script := func(name, body string) string {
 		path := filepath.Join(bin, name)
@@ -61,6 +62,7 @@ func TestReceiverThatDoesNotReadTheCommit(t *testing.T) {
 		"deployed":        {large, "cat >" + got, false, 5000000},
 		"build failed":    {large, "cat >" + got + "; exit 1", true, 5000000},
 		"unknown commit":  {"exit 128", "cat >" + got + "; echo deployed >>" + got, true, 0},
+		"does not stop":   {"exit 128", "trap '' TERM; cat >" + got + "; echo deployed >>" + got, true, 0},
 		"half the commit": {large + "; exit 128", "cat >" + got + "; echo deployed >>" + got, true, 5000000},
 	} {
 		os.Remove(got)
@@ -79,9 +81,34 @@ func TestReceiverThatDoesNotReadTheCommit(t *testing.T) {
 		if st, err := os.Stat(got); tc.size > 0 && !tc.fails && (err != nil || st.Size() != tc.size) {
 			t.Errorf("%s: the receiver got %v %v", name, st, err)
 		}
+		if name == "does not stop" {
+			time.Sleep(200 * time.Millisecond) // it had the end of its input just now
+		}
 		if raw, _ := os.ReadFile(got); strings.HasSuffix(string(raw), "deployed\n") {
 			t.Errorf("%s: deployed", name)
 		}
+	}
+}
+
+// The receiver drops the build lease of the app when it is told to stop.
+func TestReceiverIsToldToStop(t *testing.T) {
+	defer func(p string) { receiverPath = p }(receiverPath)
+	bin := t.TempDir()
+	for name, body := range map[string]string{
+		"git":      "exit 128",
+		"receiver": "trap 'echo x >" + bin + "/clean; exit 1' TERM; while :; do sleep 0.1; done",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	receiverPath = filepath.Join(bin, "receiver")
+	if err := runReceiver("app-1", "abc", nil, nil); err == nil {
+		t.Error("git failed")
+	}
+	if _, err := os.Stat(bin + "/clean"); err != nil {
+		t.Error(err)
 	}
 }
 
