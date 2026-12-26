@@ -336,6 +336,28 @@ release, so it needs a cluster admin login), the `flynn-host` form on
 `mysql-plugin`. Set `MAINTENANCE_AUTO=true` on the plugin app to run
 maintenance when the plugin starts.
 
+#### Resources made by an older plugin
+
+`mysql:maintenance` also adds what such a resource lacks. A resource that lacks
+something is not `already current`, even on the current image.
+
+- Its own admin key (`APPLIANCE_KEY`), one for all its instances, instead of the
+  cluster's keys. Without one its instances refuse every admin call.
+- The CPU and memory limits of its database runtime, and the InnoDB buffer pool
+  (`FLYNN_DB_INNODB_BUFFER_POOL_SIZE`) for that memory. The runtime was not
+  recorded, so it is the one published runtime with the disk size of the volume,
+  otherwise `small`.
+
+Only what is missing is added. Limits from `flynn -a <instance> limit:set` and
+settings in the instance's own env stay, and no limit gets lower. The app
+runtime `small` (`limit:runtime`) counts as no limits, because the controller
+gives it to every process without limits.
+
+A primary without a key restarts in place on the current image, after its
+followers. It is not replaced by a new follower, because it would refuse to
+give that one a backup. Expect a short outage. The command answers after the
+restart, so it then says `already current`.
+
 ## Dashboard
 
 The Overview's Provision, Detach and Destroy buttons go through the

@@ -417,3 +417,26 @@ func TestDedicatedIsASettingNotAName(t *testing.T) {
 		t.Fatalf("non-dedicated must share capacity %#v", shared)
 	}
 }
+
+func TestWithDisk(t *testing.T) {
+	cat := BuiltinCatalog()
+	if rt, ok := cat.WithDisk(EngineKafka, 100*gib); !ok || rt.Name != "medium" {
+		t.Fatalf("kafka 100 GiB: %+v %v", rt, ok)
+	}
+	// The same disk belongs to a runtime of another engine too.
+	if rt, ok := cat.WithDisk("mariadb", 32*gib); !ok || rt.Name != "medium" || rt.Engine != EngineMySQL {
+		t.Fatalf("mysql 32 GiB: %+v %v", rt, ok)
+	}
+	for _, disk := range []int64{0, -1, 77 * gib} {
+		if rt, ok := cat.WithDisk(EngineKafka, disk); ok {
+			t.Fatalf("no runtime has disk %d: %+v", disk, rt)
+		}
+	}
+	// Two runtimes with one disk say nothing.
+	if err := cat.Create(Runtime{Engine: EngineKafka, Name: "wide", CPU: 8000, Memory: 8 * gib, Disk: 100 * gib}); err != nil {
+		t.Fatal(err)
+	}
+	if rt, ok := cat.WithDisk(EngineKafka, 100*gib); ok {
+		t.Fatalf("not one runtime: %+v", rt)
+	}
+}

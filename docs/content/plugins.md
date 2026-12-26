@@ -1002,7 +1002,7 @@ framing).
   follower, otherwise a new random one). On the instance, `InstanceKey()`
   reads `APPLIANCE_KEY` only: there is no fallback to the cluster key, so an
   instance without `APPLIANCE_KEY` refuses every admin call except
-  `GET /.well-known/status`. `Authorized` compares in constant time and takes
+  `GET /.well-known/status`. Maintenance gives it one (`Backfill` below). `Authorized` compares in constant time and takes
   HTTP basic, `Authorization: Bearer` or `Auth-Key`; `AuthTransport` adds the
   key to peer calls. The plugin API itself (`Key()`) still takes the cluster
   key.
@@ -1020,6 +1020,12 @@ framing).
   - Maintenance targets: `MaintenanceAuto` (`MAINTENANCE_AUTO`),
     `ParseMaintenanceTargets` (`--all` or a comma-separated list; an empty
     list is an error), `MaintenanceSelected`, `MaintenanceMissing`.
+  - Old instances (`Backfill`): what maintenance adds to the release of an
+    instance that an older plugin made: an `APPLIANCE_KEY` (one per group,
+    `ForGroup` or `GroupKey`) instead of the cluster's keys, the limits of its
+    runtime, and the engine memory settings. `Missing` says what a release
+    lacks; an instance that lacks something is not current. `Apply` adds only
+    that, so what an operator set stays.
   - Adopt (`Adoption.Adopt`): an upgrade, image refresh, follower replace or
     switchover starts the replacement instance under a temporary app name;
     at the switch the original app is renamed `<name>-retired1`, the

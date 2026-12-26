@@ -337,6 +337,23 @@ the app), the `flynn-host` form on `clickhouse-plugin` with the plugin's API key
 starts maintenance. Set `MAINTENANCE_AUTO=true` on the plugin app to run
 maintenance when the plugin starts.
 
+#### Resources made by an older plugin
+
+`clickhouse:maintenance` also adds what such a resource lacks. A resource that lacks
+something is not `already current`, even on the current image.
+
+- Its own admin key (`APPLIANCE_KEY`), one for all its instances, instead of the
+  cluster's keys. Without one its instances refuse every admin call.
+- The CPU and memory limits of its database runtime, and
+  `max_server_memory_usage` (`FLYNN_DB_MAX_SERVER_MEMORY_USAGE`) for that
+  memory. The runtime was not recorded, so it is the one published runtime with
+  the disk size of the volume, otherwise `small`.
+
+Only what is missing is added. Limits from `flynn -a <instance> limit:set` and
+settings in the instance's own env stay, and no limit gets lower. The app
+runtime `small` (`limit:runtime`) counts as no limits, because the controller
+gives it to every process without limits.
+
 ## Dashboard
 
 The ClickHouse data source page has the tabs Overview (with the Nodes

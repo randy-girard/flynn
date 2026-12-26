@@ -336,6 +336,26 @@ func (c Catalog) Find(engine, name string) (Runtime, bool) {
 	return Runtime{}, false
 }
 
+// WithDisk returns the runtime of engine with a disk of this size, if there is
+// exactly one. An instance's release has the size of its volume, but not the
+// name of the runtime that it was made with.
+func (c Catalog) WithDisk(engine string, disk int64) (Runtime, bool) {
+	eng, err := NormalizeEngine(engine)
+	if err != nil || disk <= 0 {
+		return Runtime{}, false
+	}
+	var found []Runtime
+	for _, r := range c.Runtimes {
+		if storedEngineMatches(r.Engine, eng) && r.Disk == disk {
+			found = append(found, r)
+		}
+	}
+	if len(found) != 1 {
+		return Runtime{}, false
+	}
+	return found[0], true
+}
+
 // List returns runtimes ordered by engine, then small/medium/large, then name.
 func (c Catalog) List() []Runtime {
 	out := append([]Runtime(nil), c.Runtimes...)
