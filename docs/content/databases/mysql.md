@@ -78,9 +78,9 @@ finishes starting in the background.
 A follower is a separate read-only instance, not a second process on the
 leader. It stays caught up asynchronously and has its own read-only login,
 not the leader's. Deleting the follower drops that login from the leader.
-Followers created before per-follower logins keep the leader's login; to move
-one onto its own login, follow the leader again, wait, `addons:attach` the new
-follower to each app, then destroy the old one (do not promote the old one).
+A follower created before per-follower logins has the leader's login until you
+run `flynn mysql:maintenance <follower>`: it gives the follower a login of its
+own and deploys the apps attached to it. Apps on the leader do not change.
 
 ```text
 flynn addons:create mysql --follow <resource>
