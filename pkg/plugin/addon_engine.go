@@ -240,8 +240,8 @@ func typeNames(a *AddonSpec, provider string) []string {
 	return names
 }
 
-// refuseTakenEnv refuses variables of another plugin: the one that was installed
-// first keeps them.
+// refuseTakenEnv refuses variables of another plugin. Of two that have the same
+// ones already, the one that was installed first keeps them and can be updated.
 func (m *Manifest) refuseTakenEnv(own *ct.App, others []*ct.App) error {
 	if m.Addon == nil {
 		return nil
@@ -252,12 +252,14 @@ func (m *Manifest) refuseTakenEnv(own *ct.App, others []*ct.App) error {
 	if !ok {
 		return nil
 	}
+	had, ok := AddonFromApp(own).engine()
+	ok = ok && had.Check() == nil
 	for _, app := range others {
 		other, valid := AddonFromApp(app).engine()
 		if !valid || other.Check() != nil || !e.Overlaps(other) {
 			continue
 		}
-		if own != nil && byInstall(own, app) < 0 {
+		if ok && byInstall(own, app) < 0 && had.Overlaps(other) {
 			continue
 		}
 		return fmt.Errorf("%s: addon.env names variables of the installed plugin %s", ManifestName, app.Name)

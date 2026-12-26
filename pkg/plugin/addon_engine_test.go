@@ -263,16 +263,19 @@ func TestInstallRefusesEnvOfAnInstalledPlugin(t *testing.T) {
 		err                       error
 		typ, env, dashboard, want string
 	}{
-		"the prefix":                {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_RABBITMQ_"}`, "", taken + "rabbitmq-plugin"},
-		"the instance":              {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "instance": ["FLYNN_RABBITMQ"]}`, "", taken + "rabbitmq-plugin"},
-		"the instance in the block": {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "conventional": "LAVINMQ_URL"}`, `{"instance": ["FLYNN_RABBITMQ"]}`, taken + "rabbitmq-plugin"},
-		"the block has them":        {[]*ct.App{web, inBlock}, nil, "rabbitmq", own, "", taken + "beaver-plugin"},
-		"names of its own":          {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "conventional": "LAVINMQ_URL"}`, "", next},
-		"an update":                 {[]*ct.App{web, rabbit}, nil, "rabbitmq", `{"prefix": "FLYNN_RABBITMQ_"}`, "", next},
-		"an update of the first":    {[]*ct.App{installed("lavinmq", own, "", 3), rabbit}, nil, "rabbitmq", own, "", next},
-		"an update of the second":   {[]*ct.App{installed("lavinmq", own, "", 1), rabbit}, nil, "rabbitmq", own, "", taken + "lavinmq-plugin"},
-		"names that are not used":   {[]*ct.App{ignored}, nil, "rabbitmq", own, "", next},
-		"no list of the apps":       {[]*ct.App{web, rabbit}, errors.New("controller is down"), "lavinmq", own, "", "controller is down"},
+		"the prefix":                           {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_RABBITMQ_"}`, "", taken + "rabbitmq-plugin"},
+		"the instance":                         {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "instance": ["FLYNN_RABBITMQ"]}`, "", taken + "rabbitmq-plugin"},
+		"the instance in the block":            {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "conventional": "LAVINMQ_URL"}`, `{"instance": ["FLYNN_RABBITMQ"]}`, taken + "rabbitmq-plugin"},
+		"the block has them":                   {[]*ct.App{web, inBlock}, nil, "rabbitmq", own, "", taken + "beaver-plugin"},
+		"names of its own":                     {[]*ct.App{web, rabbit}, nil, "lavinmq", `{"prefix": "FLYNN_LAVINMQ_", "conventional": "LAVINMQ_URL"}`, "", next},
+		"an update":                            {[]*ct.App{web, rabbit}, nil, "rabbitmq", `{"prefix": "FLYNN_RABBITMQ_"}`, "", next},
+		"an update of the first":               {[]*ct.App{installed("lavinmq", own, "", 3), rabbit}, nil, "rabbitmq", own, "", next},
+		"an update of the second":              {[]*ct.App{installed("lavinmq", own, "", 1), rabbit}, nil, "rabbitmq", own, "", taken + "lavinmq-plugin"},
+		"names that are not used":              {[]*ct.App{ignored}, nil, "rabbitmq", own, "", next},
+		"the first takes names of a later one": {[]*ct.App{rabbit, installed("bunny", "", "", 1)}, nil, "bunny", `{"prefix": "FLYNN_RABBITMQ_"}`, "", taken + "rabbitmq-plugin"},
+		"the first had other names":            {[]*ct.App{rabbit, installed("bunny", `{"prefix": "FLYNN_BUNNY_"}`, "", 1)}, nil, "bunny", `{"prefix": "FLYNN_RABBITMQ_"}`, "", taken + "rabbitmq-plugin"},
+		"the first had names not used":         {[]*ct.App{rabbit, ignored}, nil, "beaver", `{"prefix": "FLYNN_RABBITMQ_"}`, "", taken + "rabbitmq-plugin"},
+		"no list of the apps":                  {[]*ct.App{web, rabbit}, errors.New("controller is down"), "lavinmq", own, "", "controller is down"},
 	} {
 		dir, _, err := envManifest(t, tc.typ, tc.env, tc.dashboard)
 		if err != nil {

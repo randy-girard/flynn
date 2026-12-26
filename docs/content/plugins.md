@@ -154,8 +154,8 @@ block.
 
 If an older Flynn installed such a plugin, its `env` block is ignored, and
 `plugin:uninstall` still runs its hook. Of two installed plugins with the same
-names the one that was installed first keeps them. It can be updated; the other
-one must take other names first.
+names the one that was installed first keeps them. It can be updated with these
+names; the other one must take other names first.
 
 An add-on that was created before the controller knew this block has no
 URL in its resource record, so it cannot be attached: create a new one.
