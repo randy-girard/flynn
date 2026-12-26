@@ -872,7 +872,10 @@ plugin's manifest and the plugin app names, with no app ids, meta, env, or
 provider URLs. A tenant's `GET /apps` lists only its own apps, never plugin
 apps, so the CLI cannot build this list itself. In `hosted` mode a
 non-operator does not see a provider without `tenant_safe` (or its add-on
-type and plugin command), the same providers `addons:create` refuses.
+type and plugin command), the same providers `addons:create` refuses. If an
+app of the caller has an add-on of such a provider, the names of that add-on's
+variables are in `attached_env`, and nothing else about it: the CLI needs them
+to detach another add-on without taking a CA that both share.
 App-scoped and compile tokens are denied.
 
 Billing quota writes and suspension use scope `account:quota` in

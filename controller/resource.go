@@ -126,8 +126,11 @@ func (c *controllerAPI) ProvisionResource(ctx context.Context, w http.ResponseWr
 	} else {
 		config = []byte(`{}`)
 	}
-	addon := c.addonForProvider(p)
-	engines := addonEngines(addon)
+	addon, engines, err := c.addonForProvider(p)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
 	if addon != nil && addon.PassApp {
 		tok := authz.TokenFromContext(ctx)
 		config = provisionConfigWithOwner(config, target, owner, tok != nil && tok.ClusterKey)
@@ -495,7 +498,12 @@ func (c *controllerAPI) DeleteResource(ctx context.Context, w http.ResponseWrite
 			return
 		}
 	}
-	ids := resource.DeprovisionIDs(res.ExternalID, res.Env, addonEngines(c.addonForProvider(p))...)
+	_, engines, err := c.addonForProvider(p)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	ids := resource.DeprovisionIDs(res.ExternalID, res.Env, engines...)
 	logger.Info("deprovisioning", "url", p.URL, "external.id", res.ExternalID, "ids", ids)
 	if err := resource.DeprovisionAny(p.URL, ids...); err != nil {
 		logger.Error("error deprovisioning", "err", err)
@@ -667,34 +675,31 @@ func providerStampsInstancePort(p *ct.Provider, addon *plugin.AddonSpec) bool {
 }
 
 // addonForProvider is the add-on spec of the installed plugin that serves
-// provider p, or nil. It reads plugin apps only, and a provision reads it
-// once: PassApp (send the tenant app name) and InstancePort come from it.
-func (c *controllerAPI) addonForProvider(p *ct.Provider) *plugin.AddonSpec {
+// provider p, or nil, and how the installed plugins name the variables of their
+// instances. It reads plugin apps only, and a provision reads it once: PassApp
+// (send the tenant app name) and InstancePort come from it.
+func (c *controllerAPI) addonForProvider(p *ct.Provider) (*plugin.AddonSpec, resname.Engines, error) {
 	if p == nil || c == nil || c.appRepo == nil {
-		return nil
+		return nil, nil, nil
 	}
 	apps, err := c.appRepo.ListPlugins()
 	if err != nil {
-		return nil
+		logger.Error("error listing the plugins", "err", err)
+		return nil, nil, httphelper.JSONError{
+			Code:    httphelper.ServiceUnavailableErrorCode,
+			Message: "cannot read the installed plugins, so nothing was changed; try again",
+			Retry:   true,
+		}
 	}
+	engines := plugin.InstalledEngines(apps)
 	for _, app := range apps {
 		spec := plugin.AddonFromApp(app)
 		if spec == nil || !spec.MatchesType(p.Name) {
 			continue
 		}
-		return spec
+		return spec, engines, nil
 	}
-	return nil
-}
-
-// addonEngines is how the plugin of addon names the variables of its instances.
-// It is nil for an engine that pkg/resname knows, and for a plugin without
-// addon.env.
-func addonEngines(addon *plugin.AddonSpec) resname.Engines {
-	if addon == nil {
-		return nil
-	}
-	return plugin.Engines(*addon)
+	return nil, engines, nil
 }
 
 func (c *controllerAPI) GetAppResources(ctx context.Context, w http.ResponseWriter, req *http.Request) {

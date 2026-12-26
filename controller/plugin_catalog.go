@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
@@ -22,7 +23,9 @@ const pluginCatalogPage = 1000
 // catalog was empty for every non-admin. The body is the CLI and add-on
 // specs from plugin manifests and the plugin app names: no app ids, meta,
 // env, or provider URLs. In hosted mode a non-operator does not see a
-// provider without tenant_safe, which ProvisionResource refuses.
+// provider without tenant_safe, which ProvisionResource refuses. When an app of
+// the caller has such an add-on all the same, the names of its variables are in
+// attached_env, and nothing else about it.
 func (c *controllerAPI) GetPluginCatalog(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	apps, err := c.pluginApps()
 	if err != nil {
@@ -45,24 +48,70 @@ func (c *controllerAPI) GetPluginCatalog(ctx context.Context, w http.ResponseWri
 		allow = func(p *ct.Provider) bool { return p.TenantSafe }
 	}
 	cat := plugin.UserCatalog(apps, providers, allow)
+	if restricted {
+		if cat.AttachedEnv, err = c.hiddenAttachedEnv(ctx, apps, providers); err != nil {
+			respondWithError(w, err)
+			return
+		}
+	}
 	if cat.Commands == nil {
 		cat.Commands = []plugin.CLI{}
 	}
 	httphelper.JSON(w, 200, cat)
 }
 
+// hiddenAttachedEnv is the names of the add-ons on an app of the caller whose
+// provider is not tenant_safe. An operator attached them, or the cluster was not
+// hosted before. The CLI needs the names to detach another add-on.
+func (c *controllerAPI) hiddenAttachedEnv(ctx context.Context, apps []*ct.App, providers []*ct.Provider) ([]plugin.AddonEnv, error) {
+	tok := authz.TokenFromContext(ctx)
+	var out []plugin.AddonEnv
+	for _, p := range providers {
+		if p == nil || p.TenantSafe {
+			continue
+		}
+		env := plugin.UsedEnv(apps, p.Name)
+		if env == nil {
+			continue
+		}
+		resources, err := c.resourceRepo.ProviderList(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		var ids []string
+		for _, r := range resources {
+			ids = append(ids, r.Apps...)
+		}
+		if len(ids) == 0 {
+			continue // no ids would list every app
+		}
+		attached, err := c.listApps(data.ListAppOptions{AppIDs: ids, LabelFilters: []ct.LabelFilter{}})
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(attached, func(app *ct.App) bool { return appVisible(tok, app) }) {
+			out = append(out, *env)
+		}
+	}
+	return out, nil
+}
+
 // pluginApps is every app with flynn-plugin=true.
 func (c *controllerAPI) pluginApps() ([]*ct.App, error) {
-	filter := []ct.LabelFilter{{&ct.LabelFilterExpression{
+	return c.listApps(data.ListAppOptions{LabelFilters: []ct.LabelFilter{{&ct.LabelFilterExpression{
 		Op:     ct.LabelFilterExpressionOpIn,
 		Key:    plugin.MetaPlugin,
 		Values: []string{"true"},
-	}}}
+	}}}})
+}
+
+// listApps is every app that opts selects, newest first.
+func (c *controllerAPI) listApps(opts data.ListAppOptions) ([]*ct.App, error) {
 	var out []*ct.App
 	seen := map[string]struct{}{}
-	token := data.PageToken{Size: pluginCatalogPage}
+	opts.PageToken = data.PageToken{Size: pluginCatalogPage}
 	for {
-		page, next, err := c.appRepo.ListPage(data.ListAppOptions{PageToken: token, LabelFilters: filter})
+		page, next, err := c.appRepo.ListPage(opts)
 		if err != nil {
 			return nil, err
 		}
@@ -80,7 +129,7 @@ func (c *controllerAPI) pluginApps() ([]*ct.App, error) {
 		if next == nil || added == 0 {
 			return out, nil
 		}
-		token = *next
+		opts.PageToken = *next
 	}
 }
 
