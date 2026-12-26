@@ -87,6 +87,46 @@ catalog` uses the cluster database-runtime catalog (`flynn-host db-runtime`).
 `source: list` is the plugin's own names. Custom `--cpu` / `--memory` /
 `--disk` stay admin-gated and only for types with `custom_sizing`.
 
+`env` names the variables of an add-on. Flynn has its own rules for the six
+older engines (PostgreSQL, Redis, MySQL, MongoDB, Kafka, ClickHouse). For every
+other engine create, attach, detach, destroy, and the lock of `env:set` go by
+this block:
+
+```json
+"env": {
+  "prefix": "FLYNN_RABBITMQ_",
+  "conventional": "RABBITMQ_URL",
+  "instance": ["FLYNN_RABBITMQ"],
+  "client": ["FLYNN_RABBITMQ_TRUSTED_CERT"]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `prefix` | Starts the attachment URLs: `FLYNN_RABBITMQ_<COLOR>_URL`. |
+| `conventional` | Is set too when an add-on is created and the app does not have it yet. Several engines can use `DATABASE_URL`. |
+| `instance` | Holds the name of the instance, the current name first. The default is `dashboard.resource.env.instance`, then the prefix without the last `_`. |
+| `client` | Is copied to the app with the URL, for example a CA. The default is `dashboard.resource.env.client`. |
+
+The provision response must have the connection URL (under the `conventional`
+name) and an `instance` variable. Without `prefix` or without these two the
+app gets no variables. The `client` variables belong to Flynn while the add-on
+is attached. Every other variable that starts with the prefix belongs to the
+tenant and stays.
+
+For an engine other than the six, an app can open the instance only under the
+discoverd name `<word>-<uuid>`, for example
+`leader.rabbitmq-0b9f6a52-7c1e-4a37-9d65-2f1f0c7f8a11.discoverd`. If all add-ons
+share one service, it can be the name of the plugin, with `"flynn-datastore":
+"true"` in `app.meta`.
+
+A plugin can only name its own variables. `plugin:install` and `plugin:update`
+refuse a prefix that is not `FLYNN_<NAME>_`, and names that belong to Flynn
+(`FLYNN_APP_*`, `BUILDPACK_URL`), to one of the six engines, or to another
+installed plugin. If an older Flynn installed such a plugin, its `env` block is
+ignored. An add-on that was created before the controller knew this block has no
+URL in its resource record, so it cannot be attached: create a new one.
+
 `expose` opts the type into `addons:expose` / `addons:unexpose`. The route
 port is the lowest free port in 10000–29999 unless `-p` is set inside that
 window. The printed URL is the client URL on the node IP and that port, including when the add-on is
@@ -716,6 +756,9 @@ block these fields have rules of their own:
 | `dashboard.card.title` | The title on the pages. One line, and not the title of another engine. |
 | `addon.env.prefix` | Required. `FLYNN_<NAME>_`, the start of the plugin's own variables. |
 | `addon.env.conventional` | Required. The variable with the URL, which ends with `_URL`. |
+
+Attach and detach use `env.instance` and `env.client` of this block too, unless
+`addon.env` has its own.
 
 ```json
 {

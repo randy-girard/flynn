@@ -7,18 +7,60 @@ import (
 
 	"github.com/randy-girard/flynn/pkg/clihelp"
 	"github.com/randy-girard/flynn/pkg/plugin"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 func clusterPluginCatalog() (*plugin.Catalog, error) {
 	return fetchPluginCatalog()
 }
 
+// clusterCatalogs is what each cluster answered, by controller URL: one command
+// asks for the catalog many times.
+var clusterCatalogs = map[string]*plugin.Catalog{}
+
 func fetchClusterPluginCatalog() (*plugin.Catalog, error) {
-	client, err := getClusterClient()
+	cluster, err := getCluster()
 	if err != nil {
 		return nil, err
 	}
-	return plugin.LoadCatalog(client)
+	if cat := clusterCatalogs[cluster.ControllerURL]; cat != nil {
+		return cat, nil
+	}
+	client, err := cluster.Client()
+	if err != nil {
+		return nil, err
+	}
+	cat, err := plugin.LoadCatalog(client)
+	if err == nil {
+		clusterCatalogs[cluster.ControllerURL] = cat
+	}
+	return cat, err
+}
+
+// enginesOf are the engines of the installed plugins, for resources with these
+// env. It asks the cluster only when flynn does not know the engine of one of
+// them by itself, and it is nil when the cluster does not say.
+func enginesOf(envs ...map[string]string) resname.Engines {
+	for _, env := range envs {
+		if name, _ := resname.Identity(env); name != "" || !namesAnInstance(env) {
+			continue
+		}
+		cat, err := clusterPluginCatalog()
+		if err != nil {
+			return nil
+		}
+		return cat.Engines()
+	}
+	return nil
+}
+
+func namesAnInstance(env map[string]string) bool {
+	for k := range env {
+		if strings.HasPrefix(k, "FLYNN_") {
+			return true
+		}
+	}
+	return false
 }
 
 // fetchPluginCatalog is the live cluster catalog. CLI tests replace it so

@@ -12,7 +12,6 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/plugin"
-	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 const metaAddonAttachments = "flynn-addon-attachments"
@@ -453,7 +452,7 @@ func detachResourceAddon(client controller.Client, spec *plugin.AddonSpec, res *
 	}
 	var env map[string]*string
 	err = removeAttachmentFromApp(client, app.ID, res, func(release, resource map[string]string, remaining []map[string]string) map[string]*string {
-		env = resname.UnsetAttachmentDetaching(release, resource, remaining)
+		env = enginesOf(resource).UnsetAttachmentDetaching(release, resource, remaining)
 		return env
 	})
 	if err != nil {
@@ -632,7 +631,7 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.R
 	list := appResourcesOrNil(client, mustApp())
 	var shared *ct.Resource
 	for _, r := range list {
-		if r != nil && r.ID != res.ID && resname.SameInstance(r.Env, res.Env) {
+		if r != nil && r.ID != res.ID && enginesOf(r.Env, res.Env).SameInstance(r.Env, res.Env) {
 			shared = r
 		}
 	}
@@ -661,7 +660,7 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.R
 	}
 	var ownerErr error
 	for i, ref := range apps {
-		if err := removeAttachmentFromApp(client, ref, res, resname.UnsetAttachmentKeeping); err != nil {
+		if err := removeAttachmentFromApp(client, ref, res, enginesOf(res.Env).UnsetAttachmentKeeping); err != nil {
 			if i == 0 {
 				ownerErr = fmt.Errorf("deleted add-on %s, but removing its env from %s failed: %w", resourceDisplayName(res), app.Name, err)
 				continue
@@ -935,7 +934,7 @@ func detachStoredAttachment(client controller.Client, cat *plugin.Catalog, name 
 				others = append(others, r.Env)
 			}
 		}
-		for k, v := range resname.UnsetAttachmentDetaching(release.Env, res.Env, others) {
+		for k, v := range enginesOf(res.Env).UnsetAttachmentDetaching(release.Env, res.Env, others) {
 			env[k] = v
 		}
 		spec := specForResource(client, cat, res)

@@ -5,7 +5,6 @@ import (
 
 	"github.com/randy-girard/flynn/controller/client"
 	"github.com/randy-girard/flynn/pkg/pluginkit"
-	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // rejectLockedSet blocks env:set and env:unset of keys currently injected by a
@@ -45,5 +44,5 @@ func rejectEnvSetAttachedURLs(client controller.Client, app string, env map[stri
 			envs = append(envs, r.Env)
 		}
 	}
-	return rejectLockedSet(resname.LockedKeys(releaseEnv, envs...), env)
+	return rejectLockedSet(enginesOf(envs...).LockedKeys(releaseEnv, envs...), env)
 }

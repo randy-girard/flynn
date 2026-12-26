@@ -248,9 +248,13 @@ func (in *Installer) apply(opts InstallOptions) error {
 
 	alreadyInstalled := false
 	if in.Client != nil {
-		if app, err := in.getInstalledPluginApp(m); err == nil && app != nil {
+		app, err := in.getInstalledPluginApp(m)
+		if err == nil && app != nil {
 			alreadyInstalled = true
 		} else if err != nil && err != controller.ErrNotFound {
+			return err
+		}
+		if err := in.refuseTakenEnv(m, app); err != nil {
 			return err
 		}
 	}

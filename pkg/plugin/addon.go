@@ -58,10 +58,18 @@ type AddonSpec struct {
 	App string `json:"app,omitempty"`
 }
 
-// AddonEnv is how this type names attachment env vars.
+// AddonEnv is how this type names attachment env vars. For an engine that flynn
+// has no rules for (pkg/resname), attach, detach and destroy go by these names.
 type AddonEnv struct {
 	Prefix       string `json:"prefix,omitempty"`
 	Conventional string `json:"conventional,omitempty"`
+	// Instance names hold the name of the instance in a provision response, the
+	// current name first. Empty is dashboard.resource.env.instance, or else the
+	// prefix without its last "_".
+	Instance []string `json:"instance,omitempty"`
+	// Client names are copied to the app with the URL (certificates, SASL).
+	// Empty is dashboard.resource.env.client.
+	Client []string `json:"client,omitempty"`
 }
 
 // AddonRuntimes is either the cluster database-runtime catalog or an explicit list.
@@ -161,6 +169,8 @@ func (a *AddonSpec) Normalize() {
 	if a.Env != nil {
 		a.Env.Prefix = strings.TrimSpace(a.Env.Prefix)
 		a.Env.Conventional = strings.TrimSpace(a.Env.Conventional)
+		a.Env.Instance = trimmed(a.Env.Instance)
+		a.Env.Client = trimmed(a.Env.Client)
 	}
 	if a.Runtimes != nil {
 		a.Runtimes.Source = strings.ToLower(strings.TrimSpace(a.Runtimes.Source))
@@ -179,6 +189,16 @@ func (a *AddonSpec) Normalize() {
 			a.Expose.TLSModes[i] = strings.ToLower(strings.TrimSpace(mode))
 		}
 	}
+}
+
+func trimmed(list []string) []string {
+	var out []string
+	for _, s := range list {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // Validate checks the addon contract. It does not know provider names.
@@ -398,6 +418,14 @@ func (a *AddonSpec) TLSModeAllowed(mode string) bool {
 // official plugin installed before this contract was stamped falls back to
 // the copy in official-plugins.json so the CLI still works.
 func AddonFromApp(app *ct.App) *AddonSpec {
+	spec := addonFromApp(app)
+	if spec != nil {
+		spec.useDashboardEnv(DashboardFromApp(app))
+	}
+	return spec
+}
+
+func addonFromApp(app *ct.App) *AddonSpec {
 	if app == nil || !app.Plugin() {
 		return nil
 	}

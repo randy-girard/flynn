@@ -284,6 +284,17 @@ func MergeAttachment(existing, incoming map[string]string, as string, newProvisi
 		copyKafkaClientEnv(out, incoming)
 		return out
 	}
+	mergeURL(out, existing, incoming, prefix, conv, url, as, newProvision)
+	copyKafkaClientEnv(out, incoming)
+	return out
+}
+
+// mergeURL adds the URL variables of one attachment to out, for an engine with
+// this attachment prefix and conventional URL.
+func mergeURL(out, existing, incoming map[string]string, prefix, conv, url, as string, newProvision bool) {
+	taken := func(k string) bool {
+		return strings.TrimSpace(existing[k]) != "" || out[k] != ""
+	}
 	if strings.TrimSpace(as) != "" {
 		if key := attachmentURLKey(prefix, as, taken); key != "" {
 			out[key] = url
@@ -298,8 +309,6 @@ func MergeAttachment(existing, incoming map[string]string, as string, newProvisi
 	if newProvision && conv != "" && !taken(conv) {
 		out[conv] = url
 	}
-	copyKafkaClientEnv(out, incoming)
-	return out
 }
 
 // kafkaClientEnvKeys are required to open the CLIENT listener. Mutual TLS
@@ -555,7 +564,12 @@ func LockedKeys(release map[string]string, resourceEnvs ...map[string]string) ma
 // resource page and env page show the same attachment. Split PGHOST/PGUSER
 // keys stay off the resource.
 func ResourceEnv(existing, incoming map[string]string, as string) map[string]string {
-	merged := MergeAttachment(existing, incoming, as, true)
+	return Engines(nil).ResourceEnv(existing, incoming, as)
+}
+
+// resourceEnv is incoming as the resource record has it, for an app that got
+// merged.
+func resourceEnv(merged, incoming map[string]string) map[string]string {
 	if len(incoming) == 0 {
 		return merged
 	}
@@ -891,7 +905,7 @@ func AttachmentURLKeys(release, resource map[string]string, alias string) []stri
 // last of them also takes every *_URL that has the instance as its host: it
 // may have the login of the one that went before (NEW-65).
 func UnsetAttachmentKeeping(release, resource map[string]string, remaining []map[string]string) map[string]*string {
-	return unsetAttachment(release, resource, remaining, false)
+	return Engines(nil).UnsetAttachmentKeeping(release, resource, remaining)
 }
 
 // UnsetAttachmentDetaching is UnsetAttachmentKeeping for an app that gives up
@@ -899,15 +913,15 @@ func UnsetAttachmentKeeping(release, resource map[string]string, remaining []map
 // env, also when a remaining resource names the same instance; what that one
 // provides stays (NEW-65).
 func UnsetAttachmentDetaching(release, resource map[string]string, remaining []map[string]string) map[string]*string {
-	return unsetAttachment(release, resource, remaining, true)
+	return Engines(nil).UnsetAttachmentDetaching(release, resource, remaining)
 }
 
-func unsetAttachment(release, resource map[string]string, remaining []map[string]string, detach bool) map[string]*string {
-	env := UnsetAttachment(release, resource)
-	shared := slices.ContainsFunc(remaining, func(r map[string]string) bool { return SameInstance(r, resource) })
+func (es Engines) unsetAttachment(release, resource map[string]string, remaining []map[string]string, detach bool) map[string]*string {
+	env := es.UnsetAttachment(release, resource)
+	shared := slices.ContainsFunc(remaining, func(r map[string]string) bool { return es.SameInstance(r, resource) })
 	for k := range env {
 		cur := strings.TrimSpace(release[k])
-		attachment := isAttachmentEnvKey(k)
+		attachment := es.attachmentKey(k)
 		if attachment && !strings.HasSuffix(k, "_URL") {
 			replacement, kept := "", shared && !detach
 			for _, r := range remaining {
@@ -942,7 +956,7 @@ func unsetAttachment(release, resource map[string]string, remaining []map[string
 			delete(env, k)
 		}
 	}
-	if name, _ := Identity(resource); name != "" && !shared {
+	if name, _ := es.Identity(resource); name != "" && !shared {
 		for k, v := range release {
 			if strings.HasSuffix(k, "_URL") && urlOfInstance(v, name) {
 				env[k] = nil
@@ -958,6 +972,14 @@ func unsetAttachment(release, resource map[string]string, remaining []map[string
 		}
 		for k := range release {
 			if strings.HasPrefix(k, prefix) && !strings.HasSuffix(k, "_URL") {
+				env[k] = nil
+			}
+		}
+	}
+	// The same for an engine of a plugin, by the names it gave the app.
+	if e, _ := es.of(resource); e != nil && !slices.ContainsFunc(remaining, func(r map[string]string) bool { other, _ := es.of(r); return other == e }) {
+		for _, k := range e.Client {
+			if _, ok := release[k]; ok && strings.TrimSpace(resource[k]) != "" && !strings.HasSuffix(k, "_URL") {
 				env[k] = nil
 			}
 		}
@@ -1005,7 +1027,5 @@ func urlOfInstance(raw, name string) bool {
 
 // SameInstance is whether two resources' env name the same instance.
 func SameInstance(a, b map[string]string) bool {
-	name, _ := Identity(a)
-	other, _ := Identity(b)
-	return name != "" && strings.EqualFold(name, other)
+	return Engines(nil).SameInstance(a, b)
 }

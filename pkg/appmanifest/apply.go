@@ -501,7 +501,7 @@ func (a *Applier) addonSatisfied(appID string, addon Addon, existing map[string]
 	if spec == nil || strings.TrimSpace(spec.Provider) == "" {
 		return false, nil
 	}
-	key := addonEnvKey(addon, spec.Provider)
+	key := addonEnvKey(addon, spec)
 	if strings.TrimSpace(existing[key]) == "" {
 		return false, nil
 	}
@@ -517,11 +517,16 @@ func (a *Applier) addonSatisfied(appID string, addon Addon, existing map[string]
 	return false, nil
 }
 
-func addonEnvKey(addon Addon, provider string) string {
+func addonEnvKey(addon Addon, spec *plugin.AddonSpec) string {
 	if key := resname.AsURLKey(addon.As); key != "" {
 		return key
 	}
-	switch strings.ToLower(strings.TrimSpace(provider)) {
+	for _, e := range plugin.Engines(*spec) {
+		if e.URL != "" {
+			return e.URL
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.Provider)) {
 	case "redis":
 		return "REDIS_URL"
 	case "kafka":
@@ -614,7 +619,7 @@ func (a *Applier) mergeAddonEnv(appID string, incoming map[string]string, as str
 	if head != nil && head.Env != nil {
 		existing = head.Env
 	}
-	merged := resname.MergeAttachment(existing, incoming, as, true)
+	merged := a.Catalog.Engines().MergeAttachment(existing, incoming, as, true)
 	return a.putEnv(appID, merged, false)
 }
 

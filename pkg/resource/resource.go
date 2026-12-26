@@ -100,8 +100,8 @@ func Deprovision(uri, id string) error {
 // DeprovisionIDs is ExternalID first, then the isolated app name from env
 // (FLYNN_POSTGRES, FLYNN_MYSQL, …). After a plugin API restart the in-memory
 // store is empty and Get(uuid) fails; Get(pg-orchid-xkhthp) hydrates from the
-// live Flynn app.
-func DeprovisionIDs(externalID string, env map[string]string) []string {
+// live Flynn app. engines are those of the plugin that serves the resource.
+func DeprovisionIDs(externalID string, env map[string]string, engines ...resname.Engine) []string {
 	seen := map[string]bool{}
 	var ids []string
 	add := func(s string) {
@@ -113,7 +113,7 @@ func DeprovisionIDs(externalID string, env map[string]string) []string {
 		ids = append(ids, s)
 	}
 	add(externalID)
-	if name, _ := resname.Identity(env); name != "" {
+	if name, _ := resname.Engines(engines).Identity(env); name != "" {
 		add(name)
 	}
 	return ids

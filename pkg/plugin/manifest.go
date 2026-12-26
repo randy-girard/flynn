@@ -535,6 +535,9 @@ func (m *Manifest) Validate() error {
 			return err
 		}
 	}
+	if err := m.validateEnv(); err != nil {
+		return err
+	}
 	if m.CLI != nil {
 		for i, a := range m.CLI.Actions {
 			if err := m.CLI.Actions[i].normalizeScope(); err != nil {

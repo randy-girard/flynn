@@ -10,6 +10,7 @@ import (
 	"time"
 
 	hh "github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 func TestProvisionWaitsPastTheRetryHeaderTimeout(t *testing.T) {
@@ -202,6 +203,18 @@ func TestDeprovisionIDsPrefersExternalThenIdentityName(t *testing.T) {
 	got = DeprovisionIDs("pg-orchid-xkhthp", map[string]string{"FLYNN_POSTGRES": "pg-orchid-xkhthp"})
 	if len(got) != 1 || got[0] != "pg-orchid-xkhthp" {
 		t.Fatalf("dedupe %v", got)
+	}
+}
+
+// NEW-148: an engine that only the manifest of its plugin names.
+func TestDeprovisionIDsOfAManifestEngine(t *testing.T) {
+	env := map[string]string{"FLYNN_RABBITMQ": "rabbitmq-harbor-48291"}
+	engine := resname.Engine{Prefix: "FLYNN_RABBITMQ_", Instance: []string{"FLYNN_RABBITMQ"}}
+	if got := DeprovisionIDs("store-uuid", env, engine); len(got) != 2 || got[1] != "rabbitmq-harbor-48291" {
+		t.Fatalf("%v", got)
+	}
+	if got := DeprovisionIDs("store-uuid", env); len(got) != 1 {
+		t.Fatalf("without the manifest: %v", got)
 	}
 }
 

@@ -236,7 +236,12 @@ func pluginInstanceToken(command, token string) bool {
 		return true
 	}
 	if !resname.IsolatedService(token) {
-		return false
+		// flynn does not know every engine: rabbitmq-harbor-48291, rabbitmq-<uuid>.
+		switch command {
+		case "", "pg", "postgres", "redis":
+			return false
+		}
+		return regexp.MustCompile(`^` + regexp.QuoteMeta(command) + `-(?:[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{5,8}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`).MatchString(token)
 	}
 	switch command {
 	case "pg", "postgres":

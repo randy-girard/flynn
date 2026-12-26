@@ -18,7 +18,6 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/backup"
 	"github.com/randy-girard/flynn/pkg/plugin"
-	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // An app export must never leave out a database without saying so. Every
@@ -270,7 +269,7 @@ func sameIdentity(resourceEnv, releaseEnv map[string]string, key string) bool {
 // attachmentEnvKeys are the release env keys addons:destroy would unset for
 // this resource.
 func attachmentEnvKeys(releaseEnv, resourceEnv map[string]string) []string {
-	unset := resname.UnsetAttachment(releaseEnv, resourceEnv)
+	unset := enginesOf(resourceEnv).UnsetAttachment(releaseEnv, resourceEnv)
 	keys := make([]string, 0, len(unset))
 	for k := range unset {
 		if _, ok := releaseEnv[k]; ok {
@@ -469,7 +468,7 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 		return nil, fmt.Errorf("error provisioning a %s resource to restore %s: %s", addon.Type, r.Name, err)
 	}
 	newName := resourceDisplayName(res)
-	merged := resname.MergeAttachment(releaseEnv, res.Env, "", true)
+	merged := enginesOf(res.Env).MergeAttachment(releaseEnv, res.Env, "", true)
 	attach := make(map[string]*string, len(merged))
 	for k, v := range merged {
 		s := v

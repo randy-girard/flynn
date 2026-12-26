@@ -127,6 +127,7 @@ func (c *controllerAPI) ProvisionResource(ctx context.Context, w http.ResponseWr
 		config = []byte(`{}`)
 	}
 	addon := c.addonForProvider(p)
+	engines := addonEngines(addon)
 	if addon != nil && addon.PassApp {
 		tok := authz.TokenFromContext(ctx)
 		config = provisionConfigWithOwner(config, target, owner, tok != nil && tok.ClusterKey)
@@ -156,14 +157,14 @@ func (c *controllerAPI) ProvisionResource(ctx context.Context, w http.ResponseWr
 		return
 	}
 	rollbackProvision := func() {
-		ids := resource.DeprovisionIDs(data.ID, data.Env)
+		ids := resource.DeprovisionIDs(data.ID, data.Env, engines...)
 		if err := resource.DeprovisionAny(p.URL, ids...); err != nil {
 			if l, ok := ctxhelper.LoggerFromContext(ctx); ok {
 				l.Error("rollback provision failed", "err", err, "id", data.ID)
 			}
 		}
 	}
-	data.Env = resname.ResourceEnv(c.appReleaseEnv(target), data.Env, provisionAs(config))
+	data.Env = engines.ResourceEnv(c.appReleaseEnv(target), data.Env, provisionAs(config))
 
 	res := &ct.Resource{
 		ProviderID:   p.ID,
@@ -494,7 +495,7 @@ func (c *controllerAPI) DeleteResource(ctx context.Context, w http.ResponseWrite
 			return
 		}
 	}
-	ids := resource.DeprovisionIDs(res.ExternalID, res.Env)
+	ids := resource.DeprovisionIDs(res.ExternalID, res.Env, addonEngines(c.addonForProvider(p))...)
 	logger.Info("deprovisioning", "url", p.URL, "external.id", res.ExternalID, "ids", ids)
 	if err := resource.DeprovisionAny(p.URL, ids...); err != nil {
 		logger.Error("error deprovisioning", "err", err)
@@ -684,6 +685,16 @@ func (c *controllerAPI) addonForProvider(p *ct.Provider) *plugin.AddonSpec {
 		return spec
 	}
 	return nil
+}
+
+// addonEngines is how the plugin of addon names the variables of its instances.
+// It is nil for an engine that pkg/resname knows, and for a plugin without
+// addon.env.
+func addonEngines(addon *plugin.AddonSpec) resname.Engines {
+	if addon == nil {
+		return nil
+	}
+	return plugin.Engines(*addon)
 }
 
 func (c *controllerAPI) GetAppResources(ctx context.Context, w http.ResponseWriter, req *http.Request) {
