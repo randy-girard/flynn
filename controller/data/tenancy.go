@@ -801,8 +801,22 @@ func (r *TenancyRepo) SetResourceOwner(resourceID, owner string) error {
 	return r.db.Exec(moveResources+`resource_id=$1`+moveResourcesTo, resourceID, owner)
 }
 
-func (r *TenancyRepo) SetAppOwner(appID, owner string) error {
-	return r.db.Exec(`UPDATE apps SET owner_account=$2, updated_at=now() WHERE app_id=$1`, appID, owner)
+// TransferApp gives the app and its resources to the account owner.
+func (r *TenancyRepo) TransferApp(appID, owner string) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := tx.Exec(`UPDATE apps SET owner_account=$2, updated_at=now() WHERE app_id=$1`, appID, owner); err != nil {
+		return err
+	}
+	if err := tx.Exec(moveResources+`resource_id IN (
+				SELECT resource_id FROM app_resources WHERE app_id=$1 AND deleted_at IS NULL
+			)`+moveResourcesTo, appID, owner); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *TenancyRepo) SharedResourceBlocksTransfer(appID, newOwner string) (bool, error) {
@@ -818,12 +832,6 @@ func (r *TenancyRepo) SharedResourceBlocksTransfer(appID, newOwner string) (bool
 			AND COALESCE(a2.owner_account, '') <> $2
 		)`, appID, newOwner).Scan(&n)
 	return n > 0, err
-}
-
-func (r *TenancyRepo) MoveAppResources(appID, owner string) error {
-	return r.db.Exec(moveResources+`resource_id IN (
-				SELECT resource_id FROM app_resources WHERE app_id=$1 AND deleted_at IS NULL
-			)`+moveResourcesTo, appID, owner)
 }
 
 // AccountUsage is current consumption for quota checks.

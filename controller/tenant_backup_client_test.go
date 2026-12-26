@@ -205,7 +205,7 @@ func (s *S) TestTransferRecordsTheOwnerOfOlderBackups(c *C) {
 		owner string
 		move  func(owner string) error
 	}{
-		{"org:new", func(owner string) error { return s.api.tenancy.MoveAppResources(appID, owner) }},
+		{"org:new", func(owner string) error { return s.api.tenancy.TransferApp(appID, owner) }},
 		{"user:last", func(owner string) error { return s.api.tenancy.SetResourceOwner(id, owner) }},
 	} {
 		res, err := tenantbackup.RunBackup(ctx, in)

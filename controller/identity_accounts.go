@@ -663,11 +663,7 @@ func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, 
 		return
 	}
 	from := app.OwnerAccount
-	if err := c.tenancy.SetAppOwner(app.ID, body.OwnerAccount); err != nil {
-		respondWithError(w, err)
-		return
-	}
-	if err := c.tenancy.MoveAppResources(app.ID, body.OwnerAccount); err != nil {
+	if err := c.tenancy.TransferApp(app.ID, body.OwnerAccount); err != nil {
 		respondWithError(w, err)
 		return
 	}
