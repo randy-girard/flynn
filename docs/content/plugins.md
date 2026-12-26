@@ -80,6 +80,12 @@ Core proxies `GET`/`PUT`/`DELETE /apps/{app}/addon` and does not store a
 second copy. A third-party plugin uses the same block. No flynn binary change
 is required.
 
+A type is of one plugin. `plugin:install` refuses a plugin whose `type`,
+`aliases`, `provider`, or CLI command belongs to another installed plugin:
+uninstall that one first. `plugin:update` refuses a name that it adds. If an older
+Flynn installed two plugins with one type, both can still be updated, and the one
+that was installed first has the type and the command.
+
 `create` is a docopt options fragment. Flags the type rejects (`--follow` on
 mongodb, kafka, and clickhouse) go in `reject` with the plugin's message.
 `--runtime` is recognized by core only when `runtimes` is set. `source:

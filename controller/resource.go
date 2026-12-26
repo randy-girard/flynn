@@ -691,15 +691,7 @@ func (c *controllerAPI) addonForProvider(p *ct.Provider) (*plugin.AddonSpec, res
 			Retry:   true,
 		}
 	}
-	engines := plugin.InstalledEngines(apps)
-	for _, app := range apps {
-		spec := plugin.AddonFromApp(app)
-		if spec == nil || !spec.MatchesType(p.Name) {
-			continue
-		}
-		return spec, engines, nil
-	}
-	return nil, engines, nil
+	return plugin.AddonOfProvider(apps, p.Name), plugin.InstalledEngines(apps), nil
 }
 
 func (c *controllerAPI) GetAppResources(ctx context.Context, w http.ResponseWriter, req *http.Request) {

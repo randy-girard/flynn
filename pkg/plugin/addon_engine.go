@@ -64,15 +64,50 @@ func (c *Catalog) Engines() resname.Engines {
 // InstalledEngines are the engines of the plugins in apps. Of two with the same
 // names the one that was installed first keeps them.
 func InstalledEngines(apps []*ct.App) resname.Engines {
-	apps = slices.Clone(apps)
-	slices.SortStableFunc(apps, byInstall)
+	return Engines(InstalledAddons(apps)...)
+}
+
+// InstalledAddons are the add-ons of the plugins in apps, the one that was
+// installed first at the front. Two can have one type when an older flynn-host
+// installed them: the first has it (NEW-166).
+func InstalledAddons(apps []*ct.App) []AddonSpec {
 	var specs []AddonSpec
-	for _, app := range apps {
+	for _, app := range installOrder(apps) {
 		if spec := AddonFromApp(app); spec != nil {
 			specs = append(specs, *spec)
 		}
 	}
-	return Engines(specs...)
+	return specs
+}
+
+// AddonOfProvider is the add-on of the plugin that serves the provider name.
+func AddonOfProvider(apps []*ct.App, name string) *AddonSpec {
+	return addonOfProvider(InstalledAddons(apps), name)
+}
+
+// addonOfProvider prefers the add-on that names the provider to one that only
+// has the name as its type.
+func addonOfProvider(specs []AddonSpec, name string) *AddonSpec {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for _, match := range []func(*AddonSpec) bool{
+		func(a *AddonSpec) bool { return name != "" && a.Provider == name },
+		func(a *AddonSpec) bool { return a.MatchesType(name) },
+	} {
+		for i := range specs {
+			if match(&specs[i]) {
+				return &specs[i]
+			}
+		}
+	}
+	return nil
+}
+
+// installOrder is apps in the order of the installs. The controller lists the
+// newest first.
+func installOrder(apps []*ct.App) []*ct.App {
+	apps = slices.Clone(apps)
+	slices.SortStableFunc(apps, byInstall)
+	return apps
 }
 
 // byInstall sorts plugin apps by the time of the install, then by name.
@@ -94,18 +129,11 @@ func byInstall(a, b *ct.App) int {
 // UsedEnv is the names of the add-ons of provider, when InstalledEngines has
 // them. It is for a caller who may not see the add-on type.
 func UsedEnv(apps []*ct.App, provider string) *AddonEnv {
-	for _, app := range apps {
-		spec := AddonFromApp(app)
-		if !spec.MatchesType(provider) {
-			continue
-		}
-		e, ok := spec.engine()
-		if !ok || !slices.ContainsFunc(InstalledEngines(apps), func(used resname.Engine) bool { return reflect.DeepEqual(used, e) }) {
-			return nil
-		}
-		return &AddonEnv{Prefix: e.Prefix, Conventional: e.URL, Instance: e.Instance, Client: e.Client}
+	e, ok := AddonOfProvider(apps, provider).engine()
+	if !ok || !slices.ContainsFunc(InstalledEngines(apps), func(used resname.Engine) bool { return reflect.DeepEqual(used, e) }) {
+		return nil
 	}
-	return nil
+	return &AddonEnv{Prefix: e.Prefix, Conventional: e.URL, Instance: e.Instance, Client: e.Client}
 }
 
 // useDashboardEnv takes the names that only dashboard.resource.env has.
@@ -157,10 +185,64 @@ func (m *Manifest) validateEnv() error {
 	return fmt.Errorf("%s: %s%w", ManifestName, block, bad)
 }
 
-// refuseTakenEnv refuses a manifest that names variables of an installed
-// plugin: the one that was installed first keeps them. own is the app of m, or
-// nil.
-func (in *Installer) refuseTakenEnv(m *Manifest, own *ct.App) error {
+// refuseTakenNames refuses a manifest that takes the add-on type, the provider
+// or the variables of an installed plugin. own is the installed app of m, or nil.
+func (in *Installer) refuseTakenNames(m *Manifest, own *ct.App) error {
+	if m.Addon == nil && m.Provider == nil {
+		return nil
+	}
+	apps, err := in.Client.AppList()
+	if err != nil {
+		return fmt.Errorf("list the installed plugins: %w", err)
+	}
+	var others []*ct.App
+	for _, app := range installOrder(apps) {
+		if app != nil && app.Plugin() && (own == nil || app.ID != own.ID) {
+			others = append(others, app)
+		}
+	}
+	if err := m.refuseTakenType(own, others); err != nil {
+		return err
+	}
+	return m.refuseTakenEnv(own, others)
+}
+
+// refuseTakenType refuses a type, an alias or a provider of another plugin:
+// addons:create goes by them. A name that own has already stays possible, so an
+// update works where an older flynn-host installed two plugins with one type.
+func (m *Manifest) refuseTakenType(own *ct.App, others []*ct.App) error {
+	var had []string
+	if own != nil {
+		had = typeNames(AddonFromApp(own), RecordFromApp(own).Provider)
+	}
+	for _, name := range typeNames(m.Addon, m.Record().Provider) {
+		if slices.Contains(had, name) {
+			continue
+		}
+		for _, app := range others {
+			if slices.Contains(typeNames(AddonFromApp(app), RecordFromApp(app).Provider), name) {
+				return fmt.Errorf("%s: the add-on type or provider %q belongs to the installed plugin %s; two plugins cannot have the same one", ManifestName, name, app.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// typeNames is every name that leads to an add-on type or its provider.
+func typeNames(a *AddonSpec, provider string) []string {
+	var names []string
+	if a != nil {
+		names = append([]string{a.Type, a.Provider}, a.Aliases...)
+	}
+	if provider = strings.ToLower(strings.TrimSpace(provider)); provider != "" {
+		names = append(names, provider)
+	}
+	return names
+}
+
+// refuseTakenEnv refuses variables of another plugin: the one that was installed
+// first keeps them.
+func (m *Manifest) refuseTakenEnv(own *ct.App, others []*ct.App) error {
 	if m.Addon == nil {
 		return nil
 	}
@@ -170,17 +252,15 @@ func (in *Installer) refuseTakenEnv(m *Manifest, own *ct.App) error {
 	if !ok {
 		return nil
 	}
-	apps, err := in.Client.AppList()
-	if err != nil {
-		return fmt.Errorf("list the installed plugins: %w", err)
-	}
-	for _, app := range apps {
-		if app == nil || own != nil && (app.ID == own.ID || byInstall(own, app) < 0) {
+	for _, app := range others {
+		other, valid := AddonFromApp(app).engine()
+		if !valid || other.Check() != nil || !e.Overlaps(other) {
 			continue
 		}
-		if other, ok := AddonFromApp(app).engine(); ok && other.Check() == nil && e.Overlaps(other) {
-			return fmt.Errorf("%s: addon.env names variables of the installed plugin %s", ManifestName, app.Name)
+		if own != nil && byInstall(own, app) < 0 {
+			continue
 		}
+		return fmt.Errorf("%s: addon.env names variables of the installed plugin %s", ManifestName, app.Name)
 	}
 	return nil
 }

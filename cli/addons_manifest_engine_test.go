@@ -472,3 +472,23 @@ Options:
 		}
 	}
 }
+
+// The catalog has both of two plugins with one type (NEW-166). The type is of
+// the first one.
+func TestAddonsTypesListsATypeOnce(t *testing.T) {
+	c := newRabbitClient(t, nil)
+	cat, _ := fetchPluginCatalog()
+	cat.Addons = []plugin.AddonSpec{
+		{Type: "frobdb", Description: "The first", Verbs: []string{"create"}},
+		{Type: "wobble", Description: "Another type", Verbs: []string{"create"}},
+		{Type: "frobdb", Description: "The second", Verbs: []string{"create"}},
+	}
+	out := captureStdout(t, func() {
+		if err := runAddonsTypes(nil, c); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Count(out, "frobdb") != 1 || !strings.Contains(out, "The first") || !strings.Contains(out, "wobble") {
+		t.Errorf("types:\n%s", out)
+	}
+}

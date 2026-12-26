@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -254,8 +255,17 @@ func (in *Installer) apply(opts InstallOptions) error {
 		} else if err != nil && err != controller.ErrNotFound {
 			return err
 		}
-		if err := in.refuseTakenEnv(m, app); err != nil {
+		own := app
+		if own != nil && !m.samePlugin(own, resolved.StampSource()) {
+			own = nil
+		}
+		if err := in.refuseTakenNames(m, own); err != nil {
 			return err
+		}
+		if own != app {
+			// The lookup goes by the command and the provider too. An
+			// update would deploy m over the other plugin.
+			return fmt.Errorf("%s: the installed plugin %s has the command, the provider or an alias of %s; two plugins cannot have the same one", ManifestName, app.Name, m.Name)
 		}
 	}
 	if opts.Update && in.Client != nil && !alreadyInstalled {
@@ -927,6 +937,16 @@ func (in *Installer) getInstalledPluginApp(m *Manifest) (*ct.App, error) {
 		return nil, lastErr
 	}
 	return nil, controller.ErrNotFound
+}
+
+// samePlugin is whether app, which getInstalledPluginApp found, is an install of
+// m and not another plugin with its command or provider. A renamed plugin has the
+// source or the repo that it had. An old install has no record of a repo.
+func (m *Manifest) samePlugin(app *ct.App, source string) bool {
+	rec := RecordFromApp(app)
+	return app.Name == m.Name || app.Name == m.App.Name || slices.Contains(m.Aliases, app.Name) ||
+		rec.GitHubRepo == "" || rec.GitHubRepo == m.githubRepo() ||
+		source != "" && rec.Source == source
 }
 
 type pluginDeploy struct {

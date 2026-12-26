@@ -99,16 +99,15 @@ func (c *controllerAPI) pluginBackendAddons() []plugin.AddonSpec {
 	apps, _ := raw.([]*ct.App)
 	var out []plugin.AddonSpec
 	seen := map[string]struct{}{}
-	for _, app := range apps {
-		spec := plugin.AddonFromApp(app)
-		if spec == nil || spec.Backend != plugin.BackendPlugin {
+	for _, spec := range plugin.InstalledAddons(apps) {
+		if spec.Backend != plugin.BackendPlugin {
 			continue
 		}
 		if _, ok := seen[spec.Type]; ok {
 			continue
 		}
 		seen[spec.Type] = struct{}{}
-		out = append(out, *spec)
+		out = append(out, spec)
 	}
 	return out
 }

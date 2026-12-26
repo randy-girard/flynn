@@ -251,3 +251,38 @@ func (s *S) TestProvisionUsesTheNamesOfTheFirstPlugin(c *C) {
 		c.Assert(res.Env[w+"_URL"] != "", Equals, want, Commentf("%s: %v", name, res.Env))
 	}
 }
+
+// An older flynn-host installed two plugins with one type. The first one has it,
+// for the CLI and for the controller (NEW-166).
+func (s *S) TestTheFirstPluginHasTheType(c *C) {
+	typ, _ := engineWord()
+	add := func(name, backend, provider string) string {
+		return s.createTestApp(c, &ct.App{Name: name + "-plugin", Meta: map[string]string{
+			plugin.MetaPlugin:      "true",
+			plugin.MetaPluginAddon: fmt.Sprintf(`{"type":%q,"backend":%q,"verbs":["create"],"provider":%q,"api":"http://%s.discoverd/addon"}`, typ, backend, provider, name),
+		}}).Name
+	}
+	first := add(typ, "resource", typ)
+	second := add(typ+"-ha", "resource", typ+"-ha")
+	for provider, want := range map[string]string{typ: first, typ + "-ha": second} {
+		spec, _, err := s.api.addonForProvider(&ct.Provider{Name: provider})
+		c.Assert(err, IsNil)
+		c.Assert(spec, NotNil)
+		c.Assert(spec.App, Equals, want)
+	}
+	cat, err := plugin.LoadCatalog(s.c)
+	c.Assert(err, IsNil)
+	c.Assert(cat.AddonByType(typ).App, Equals, first)
+
+	typ, _ = engineWord()
+	first = add(typ, "plugin", "")
+	add(typ+"-ha", "plugin", "")
+	c.Assert(s.api.pluginAddonByType(typ).App, Equals, first)
+	n := 0
+	for _, spec := range s.api.pluginBackendAddons() {
+		if spec.Type == typ {
+			n++
+		}
+	}
+	c.Assert(n, Equals, 1)
+}

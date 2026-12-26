@@ -25,7 +25,8 @@ type catalogSource interface {
 // kind: app system plugins are not unless cli.user is true.
 type Catalog struct {
 	Commands []CLI `json:"commands"`
-	// Addons are in the order of the installs (see Engines).
+	// Addons are in the order of the installs. Of two with one type the first
+	// has it (AddonByType). The other is there for its names (Engines).
 	Addons []AddonSpec `json:"addons,omitempty"`
 	// AttachedEnv has only the names of add-ons that are attached to an app of
 	// the caller, when the caller may not see the add-on type.
@@ -66,14 +67,7 @@ func (c *Catalog) AddonByProvider(name string) *AddonSpec {
 	if c == nil {
 		return nil
 	}
-	name = strings.ToLower(strings.TrimSpace(name))
-	for i := range c.Addons {
-		a := &c.Addons[i]
-		if a.Backend == BackendResource && (a.Provider == name || a.MatchesType(name)) {
-			return a
-		}
-	}
-	return nil
+	return addonOfProvider(slices.DeleteFunc(slices.Clone(c.Addons), func(a AddonSpec) bool { return a.Backend != BackendResource }), name)
 }
 
 // SupportsVerb reports whether any installed add-on declares verb.
@@ -232,23 +226,13 @@ func catalogFrom(apps []*ct.App, providers []*ct.Provider) *Catalog {
 
 func catalogFromOpts(apps []*ct.App, providers []*ct.Provider, allPlugins bool) *Catalog {
 	cat := &Catalog{}
+	cat.Addons = InstalledAddons(apps)
 	seen := map[string]struct{}{}
-	seenAddon := map[string]struct{}{}
-	type installed struct {
-		app  *ct.App
-		spec *AddonSpec
-	}
-	var addons []installed
 
-	for _, app := range apps {
+	// The first of two plugins with one type has the command too.
+	for _, app := range installOrder(apps) {
 		if app == nil || !app.Plugin() {
 			continue
-		}
-		if spec := AddonFromApp(app); spec != nil {
-			if _, ok := seenAddon[spec.Type]; !ok {
-				seenAddon[spec.Type] = struct{}{}
-				addons = append(addons, installed{app, spec})
-			}
 		}
 		raw := app.Meta[MetaPluginCLI]
 		if raw == "" {
@@ -271,11 +255,6 @@ func catalogFromOpts(apps []*ct.App, providers []*ct.Provider, allPlugins bool) 
 		seen[cli.Command] = struct{}{}
 		cli.App = app.Name
 		cat.Commands = append(cat.Commands, cli)
-	}
-
-	slices.SortStableFunc(addons, func(a, b installed) int { return byInstall(a.app, b.app) })
-	for _, a := range addons {
-		cat.Addons = append(cat.Addons, *a.spec)
 	}
 
 	if allPlugins {

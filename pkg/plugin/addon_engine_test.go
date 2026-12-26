@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -316,5 +317,172 @@ func TestCatalogEnginesOfTheFirstInstalled(t *testing.T) {
 	first.CreatedAt, second.CreatedAt = nil, nil
 	if got := InstalledEngines([]*ct.App{first, second}); len(got) != 1 || got[0].URL != "" {
 		t.Errorf("without a time: %+v", got)
+	}
+}
+
+// typeManifest is a plugin called name for the add-on type typ. extra is more
+// of its addon block.
+func typeManifest(t *testing.T, name, typ, provider string, extra map[string]any) (string, *Manifest) {
+	t.Helper()
+	addon := map[string]any{"type": typ, "verbs": []string{"create", "destroy"}, "backend": "resource"}
+	for k, v := range extra {
+		addon[k] = v
+	}
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, ManifestName), map[string]any{
+		"name": name, "kind": KindResourceProvider,
+		"provider": map[string]string{"name": provider, "url": "http://" + name + "-plugin.discoverd/things"},
+		"app":      map[string]any{"processes": map[string]any{"web": map[string]any{"args": []string{"/bin/api"}}}},
+		"addon":    addon,
+		"cli":      map[string]any{"command": typ, "doc": "usage: flynn " + typ, "actions": []any{}},
+	})
+	m, err := LoadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, m
+}
+
+func typeApp(t *testing.T, day int, name, typ, provider string, extra map[string]any) *ct.App {
+	t.Helper()
+	_, m := typeManifest(t, name, typ, provider, extra)
+	app := installedApp(t, m)
+	at := time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC)
+	app.CreatedAt = &at
+	return app
+}
+
+// NEW-166: a type is of one plugin. addons:create, and the API that a provision
+// goes to, are chosen by it.
+func TestInstallRefusesATakenType(t *testing.T) {
+	frob := typeApp(t, 2, "frobdb", "frobdb", "frobdb", map[string]any{"aliases": []string{"frob"}})
+	noAddon := typeApp(t, 2, "wobble", "wobble", "wobbles", nil)
+	delete(noAddon.Meta, MetaPluginAddon)
+	noAddon.Meta[MetaPluginRecord] = `{"provider": "wobbles", "github_repo": "flynn-plugin-wobble"}`
+	command := typeApp(t, 2, "wobble", "wobble", "wobble", nil)
+	command.Meta[MetaPluginRecord] = `{"aliases": ["wobble", "frobdb-ha"], "github_repo": "flynn-plugin-wobble"}`
+	command.Meta[MetaPluginCLI] = `{"command": "frobdb-ha"}`
+	renamed := typeApp(t, 2, "frobdb", "frobdb", "frobdb", nil)
+	// An older flynn-host kept no record.
+	old := typeApp(t, 2, "frobdb", "frobdb", "frobdb", nil)
+	delete(old.Meta, MetaPluginRecord)
+	alias := func(names ...string) map[string]any { return map[string]any{"aliases": names} }
+	const next = "dist"
+	taken := func(name, app string) string { return `"` + name + `" belongs to the installed plugin ` + app }
+	for what, tc := range map[string]struct {
+		apps                []*ct.App
+		name, typ, provider string
+		extra               map[string]any
+		want                string
+	}{
+		"the type":               {[]*ct.App{frob}, "frobdb-ha", "frobdb", "frobdb-ha", nil, taken("frobdb", "frobdb-plugin")},
+		"its alias":              {[]*ct.App{frob}, "frobdb-ha", "frob", "frobdb-ha", nil, taken("frob", "frobdb-plugin")},
+		"the type as an alias":   {[]*ct.App{frob}, "frobdb-ha", "frobdb-ha", "frobdb-ha", alias("frobdb"), taken("frobdb", "frobdb-plugin")},
+		"the provider":           {[]*ct.App{frob}, "frobdb-ha", "frobdb-ha", "frobdb", nil, taken("frobdb", "frobdb-plugin")},
+		"a provider of no type":  {[]*ct.App{noAddon}, "frobdb-ha", "frobdb-ha", "wobbles", nil, taken("wobbles", "wobble-plugin")},
+		"names of its own":       {[]*ct.App{frob, noAddon}, "frobdb-ha", "frobdb-ha", "frobdb-ha", alias("ha"), next},
+		"the same plugin again":  {[]*ct.App{frob}, "frobdb", "frobdb", "frobdb", alias("frob", "frobs"), next},
+		"an app of a tenant":     {[]*ct.App{{ID: "x", Name: "shop", Meta: map[string]string{MetaPluginAddon: frob.Meta[MetaPluginAddon], MetaPluginRecord: frob.Meta[MetaPluginRecord]}}}, "frobdb", "frobdb", "frobdb", nil, next},
+		"an update to the type":  {[]*ct.App{frob, typeApp(t, 3, "frobdb-ha", "frobdb-ha", "frobdb-ha", nil)}, "frobdb-ha", "frobdb", "frobdb-ha", nil, taken("frobdb", "frobdb-plugin")},
+		"an update of the first": {[]*ct.App{frob, typeApp(t, 1, "frobdb-ha", "frobdb-ha", "frobdb-ha", nil)}, "frobdb-ha", "frobdb", "frobdb-ha", nil, taken("frobdb", "frobdb-plugin")},
+		// An older flynn-host installed both. Each can be updated as it is.
+		"both have it":            {[]*ct.App{frob, typeApp(t, 3, "frobdb-ha", "frobdb", "frobdb-ha", nil)}, "frobdb-ha", "frobdb", "frobdb-ha", nil, next},
+		"both, and an alias more": {[]*ct.App{frob, typeApp(t, 3, "frobdb-ha", "frobdb", "frobdb-ha", nil)}, "frobdb-ha", "frobdb", "frobdb-ha", alias("frob"), taken("frob", "frobdb-plugin")},
+		// The install took the first plugin for an older version of the second
+		// one and deployed over it.
+		"only the command":           {[]*ct.App{command}, "frobdb-ha", "frobdb-ha", "frobdb-ha", nil, "the installed plugin wobble-plugin has the command, the provider or an alias of frobdb-ha"},
+		"the provider of the add-on": {[]*ct.App{frob}, "frobdb-ha", "frobdb-ha", "frobdb-ha", map[string]any{"provider": "frobdb"}, taken("frobdb", "frobdb-plugin")},
+		"a new name, no record":      {[]*ct.App{old}, "frobdb-ha", "frobdb", "frobdb", nil, next},
+		"a new name":                 {[]*ct.App{renamed}, "frobdb-ha", "frobdb", "frobdb", nil, next},
+	} {
+		dir, _ := typeManifest(t, tc.name, tc.typ, tc.provider, tc.extra)
+		renamed.Meta[MetaPluginSource] = dir // the same checkout
+		// Without dist/ the install stops at the step after the check.
+		err := (&Installer{Client: appListClient{apps: tc.apps}}).Install(InstallOptions{Source: dir, NoBuild: true, Yes: true})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v\nwant %s", what, err, tc.want)
+		}
+	}
+}
+
+// The plugins of Flynn can all be installed.
+func TestOfficialPluginsShareNoType(t *testing.T) {
+	owner := map[string]string{}
+	for _, p := range mustOfficial().Plugins {
+		if p.Addon == nil {
+			continue
+		}
+		for _, name := range append([]string{p.Addon.Type}, p.Addon.Aliases...) {
+			if owner[name] != "" {
+				t.Errorf("%s and %s have the type %s", owner[name], p.Name, name)
+			}
+			owner[name] = p.Name
+		}
+	}
+}
+
+// An older flynn-host installed two plugins with one type. The first one has it
+// for the CLI and for the controller, which lists the newest first. The names
+// of the variables of both stay known: apps have add-ons of either.
+func TestTheFirstPluginHasTheType(t *testing.T) {
+	env := func(env string) map[string]any { return map[string]any{"env": json.RawMessage(env)} }
+	first := typeApp(t, 1, "frobdb", "frobdb", "frobdb", env(`{"prefix": "FLYNN_FROBDB_", "conventional": "FROBDB_URL", "client": ["FLYNN_FROBDB_TRUSTED_CERT"]}`))
+	for what, tc := range map[string]struct {
+		env      string
+		prefixes []string
+	}{
+		"the same variables": {`{"prefix": "FLYNN_FROBDB_"}`, []string{"FLYNN_FROBDB_"}},
+		"other variables":    {`{"prefix": "FLYNN_FROBHA_"}`, []string{"FLYNN_FROBDB_", "FLYNN_FROBHA_"}},
+	} {
+		second := typeApp(t, 2, "frobdb-ha", "frobdb", "frobdb-ha", env(tc.env))
+		for _, apps := range [][]*ct.App{{second, first}, {first, second}} {
+			cat := UserCatalog(apps, nil, nil)
+			if spec := cat.AddonByType("frobdb"); spec == nil || spec.App != "frobdb-plugin" {
+				t.Errorf("%s: the type is of %+v", what, spec)
+			}
+			if spec := cat.AddonByProvider("frobdb-ha"); spec == nil || spec.App != "frobdb-ha-plugin" {
+				t.Errorf("%s: the provider is of %+v", what, spec)
+			}
+			if cmd := cat.Lookup("frobdb"); cmd == nil || cmd.App != "frobdb-plugin" {
+				t.Errorf("%s: the command is of %+v", what, cmd)
+			}
+			for who, es := range map[string]resname.Engines{"CLI": cat.Engines(), "controller": InstalledEngines(apps)} {
+				var got []string
+				for _, e := range es {
+					got = append(got, e.Prefix)
+				}
+				if !slices.Equal(got, tc.prefixes) || len(es[0].Client) != 1 {
+					t.Errorf("%s: the %s has %+v", what, who, es)
+				}
+			}
+			if got := UsedEnv(apps, "frobdb"); got == nil || len(got.Client) != 1 {
+				t.Errorf("%s: names of frobdb %+v", what, got)
+			}
+			// Names that the first one has are not in use for the second.
+			if got := UsedEnv(apps, "frobdb-ha"); (got != nil) != (len(tc.prefixes) == 2) || got != nil && got.Prefix != "FLYNN_FROBHA_" {
+				t.Errorf("%s: names of frobdb-ha %+v", what, got)
+			}
+		}
+	}
+}
+
+// The name of a provider can be the type of another plugin.
+func TestAddonOfProvider(t *testing.T) {
+	apps := []*ct.App{
+		typeApp(t, 1, "frobdb", "frobdb", "frobdb-a", nil),
+		typeApp(t, 2, "frobdb-b", "frobdb-b", "frobdb", nil),
+		typeApp(t, 1, "wobble", "wobble", "wobble", map[string]any{"backend": "plugin", "api": "http://wobble.discoverd"}),
+	}
+	cat := UserCatalog(apps, nil, nil)
+	for name, want := range map[string]string{"frobdb": "frobdb-b-plugin", "FrobDB-A ": "frobdb-plugin", "frobdb-b": "frobdb-b-plugin", "": "", "other": ""} {
+		for who, spec := range map[string]*AddonSpec{"controller": AddonOfProvider(apps, name), "CLI": cat.AddonByProvider(name)} {
+			if (spec == nil) != (want == "") || spec != nil && spec.App != want {
+				t.Errorf("%s: the add-on of provider %q is %+v", who, name, spec)
+			}
+		}
+	}
+	// A plugin with an API of its own has no provider.
+	if spec := cat.AddonByProvider("wobble"); spec != nil {
+		t.Errorf("wobble: %+v", spec)
 	}
 }

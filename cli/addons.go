@@ -266,8 +266,11 @@ func runAddonsTypes(args *docopt.Args, client controller.Client) error {
 	defer w.Flush()
 	listRec(w, "TYPE", "DESCRIPTION", "VERBS", "RUNTIMES")
 	addons := append([]plugin.AddonSpec(nil), cat.Addons...)
-	sort.Slice(addons, func(i, j int) bool { return addons[i].Type < addons[j].Type })
-	for _, spec := range addons {
+	sort.SliceStable(addons, func(i, j int) bool { return addons[i].Type < addons[j].Type })
+	for i, spec := range addons {
+		if i > 0 && addons[i-1].Type == spec.Type {
+			continue // the first plugin has the type
+		}
 		listRec(w, spec.Type, spec.Description, strings.Join(spec.Verbs, ", "), spec.RuntimeSummary(&rtCat))
 	}
 	return nil
