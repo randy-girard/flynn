@@ -901,7 +901,8 @@ framing).
     catalogued backups, or a backup or restore runs). One that fails is
     tried again an hour later. It needs a controller whose `GET
     /tenant-backups` says `provider` and `resource_deleted_at`; with an older
-    one nothing is deleted.
+    one nothing is deleted. Nor is it while
+    `FLYNN_BACKUP_SCHEDULE=off` is set or the plugin is uninstalled.
   - `NewHTTPStatus`/`NewHTTPBlobs`: the controller catalog
     (`CONTROLLER_URL`) and the blobstore (`BLOBSTORE_URL`), both with
     `CONTROLLER_KEY`. Catalog calls time out after a minute; a blobstore
