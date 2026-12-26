@@ -169,12 +169,17 @@ func Maintenance(args []string, out io.Writer, client *http.Client, base string,
 			Status string `json:"status"`
 		} `json:"tasks"`
 		Skipped []string `json:"skipped"`
+		// Scrubbed says what became of followers with their leader's login.
+		Scrubbed []string `json:"scrubbed"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("maintenance decode: %w", err)
 	}
-	if len(result.Tasks) == 0 && len(result.Skipped) == 0 {
+	if len(result.Tasks) == 0 && len(result.Skipped) == 0 && len(result.Scrubbed) == 0 {
 		fmt.Fprintln(out, "no instances needed maintenance")
+	}
+	for _, line := range result.Scrubbed {
+		fmt.Fprintln(out, line)
 	}
 	for _, task := range result.Tasks {
 		name := task.Target
