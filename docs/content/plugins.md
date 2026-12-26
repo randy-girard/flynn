@@ -750,7 +750,7 @@ aliases from `addon.provider` and `addon.aliases`, the title from
 | `user_roles` | Roles for a new database user, the default first: `[{"name": "monitor", "description": "See the queues."}]`. |
 | `attach_existing` | **Attach existing** offers instances of this engine from other apps. |
 | `backup` | Adds the Backup page. `file` is the name of the download. With `scheduled` the page lists backups by time. `note` is a line of help. |
-| `scale` | Adds the Scale page. The dashboard posts `{"<field>": n}` to `path`, and reads the current count from the metric `count_key`. |
+| `scale` | Adds the Scale page. The dashboard posts `{"<field>": n}` to `path` below `base_url`, and reads the current count from the metric `count_key`. See [Scale](#scale-dashboardresourcescale). |
 | `slow_queries` | Adds a page for `/dashboard/api/diagnostics`: `title`, `empty`, and `source` and `otherwise` for the line that says where the rows come from. |
 | `metrics` | `overview` is the order of the values on the Overview page, `alerts` are the series an alert can watch, `alert` is the one a new alert starts with, `empty` is the text without samples. |
 
@@ -766,6 +766,29 @@ engine needs the block, a Flynn version that knows it (an older one drops it at
 install) and a dashboard version that reads it. The dashboard ignores a block
 that is not valid, or that claims names or variables of another plugin, and
 writes the reason to its log.
+
+#### Scale (`dashboard.resource.scale`)
+
+With `base_url` `http://rabbitmq-plugin.discoverd/dashboard` and `path`
+`/clusters/{instance}/scale` the dashboard calls
+`/dashboard/clusters/<instance>/scale` on the plugin, with the user's session. It
+does not call a route at the root: those take the plugin's key and know no tenant.
+The plugin checks the session, that it has `app:resources:write`, and that the
+instance is attached to the session's app. An instance of another app and one that
+does not exist get the same 404.
+
+The dashboard's proxy waits 30 seconds, and a scale takes minutes. So the plugin
+answers before the work starts, and `GET` on the same path tells how it goes:
+
+| Request | Answer |
+|---|---|
+| `POST {"nodes": 3}` | 202 `{"state": "running", "nodes": 3, "previous": 1, "warning": "..."}`, or 4xx `{"error": "..."}` |
+| `POST`, when the scale would delete something | 409 `{"error": "...", "can_force": true}`. The page shows the text and asks, then posts again with `"force": true`. |
+| `GET` | `{"state": "running", ...}`, then `done`, or `failed` with `error`. `""` when there was no scale. |
+
+`pkg/pluginkit/dashscale` in Flynn does this, and `pluginkittest.DashScale` calls
+the path of `flynn-plugin.json` in a plugin's tests. A plugin that answers POST
+with 200 when it is done works too, for as long as it needs less than 30 seconds.
 
 Tenant Postgres is `flynn-plugin-postgres` and stamps its own `dashboard`
 block (`base_url` on `postgres-plugin.discoverd`). The dashboard also keeps a
