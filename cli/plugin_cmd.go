@@ -32,7 +32,7 @@ func runPluginCommand(name string, args []string) error {
 	if err != nil {
 		return err
 	}
-	cat, err := plugin.LoadCatalog(client)
+	cat, err := clusterPluginCatalog()
 	if err != nil {
 		return err
 	}
@@ -226,6 +226,9 @@ func takePluginInstanceArg(command string, parsed *docopt.Args) string {
 	return ""
 }
 
+// newInstanceName is what follows the command in the name of an instance.
+var newInstanceName = regexp.MustCompile(`^(?:[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{5,8}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
+
 func pluginInstanceToken(command, token string) bool {
 	token = strings.ToLower(strings.TrimSpace(token))
 	command = strings.ToLower(strings.TrimSpace(command))
@@ -237,11 +240,8 @@ func pluginInstanceToken(command, token string) bool {
 	}
 	if !resname.IsolatedService(token) {
 		// flynn does not know every engine: rabbitmq-harbor-48291, rabbitmq-<uuid>.
-		switch command {
-		case "", "pg", "postgres", "redis":
-			return false
-		}
-		return regexp.MustCompile(`^` + regexp.QuoteMeta(command) + `-(?:[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{5,8}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`).MatchString(token)
+		rest, ok := strings.CutPrefix(token, command+"-")
+		return ok && newInstanceName.MatchString(rest) && instanceByManifest(command)
 	}
 	switch command {
 	case "pg", "postgres":

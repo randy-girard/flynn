@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"strings"
 	"testing"
@@ -232,29 +233,242 @@ func TestBuiltInEnginesDoNotReadTheCatalog(t *testing.T) {
 	prev := fetchPluginCatalog
 	fetchPluginCatalog = func() (*plugin.Catalog, error) { calls++; return &plugin.Catalog{}, nil }
 	t.Cleanup(func() { fetchPluginCatalog = prev })
-	enginesOf(mysqlPrimary("a").Env, nil, map[string]string{"FOO": "bar"})
-	if calls != 0 {
-		t.Fatalf("%d reads", calls)
+	if _, err := enginesOf(mysqlPrimary("a").Env, nil, map[string]string{"FOO": "bar"}); err != nil || calls != 0 {
+		t.Fatalf("%d reads, %v", calls, err)
 	}
-	enginesOf(mysqlPrimary("a").Env, rabbit("r", "rabbitmq-harbor-48291", "RED", "", "a").Env)
-	if calls != 1 {
-		t.Fatalf("%d reads", calls)
+	if _, err := enginesOf(mysqlPrimary("a").Env, rabbit("r", "rabbitmq-harbor-48291", "RED", "", "a").Env); err != nil || calls != 1 {
+		t.Fatalf("%d reads, %v", calls, err)
 	}
 }
 
-// rabbitmq:promote rabbitmq-harbor-48291: the name is the instance, not an
-// argument of the command.
+// The add-on is named, not the attachment, and another one stays. Both have the
+// CA.
+func TestAddonsDetachByNameKeepsWhatTheOtherNeeds(t *testing.T) {
+	c := newRabbitClient(t, rabbitEnv(t))
+	owner := c.addApp("shop", nil)
+	c.addApp("reports", map[string]string{"KEEP": "yes"})
+	a := rabbit("res-a", "rabbitmq-harbor-48291", "AMBER", "primary", owner.ID)
+	b := rabbit("res-b", "rabbitmq-kelp-20218", "BLUE", "follower", owner.ID)
+	c.resources = []*ct.Resource{a, b}
+	useApp(t, "reports")
+	for _, name := range []string{"rabbitmq-harbor-48291", "rabbitmq-kelp-20218"} {
+		if err := runAddonsAttach(addonArgs(name), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runAddonsDetach(detachArgs("rabbitmq-kelp-20218"), c); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"KEEP": "yes", "FLYNN_RABBITMQ_AMBER_URL": a.Env["FLYNN_RABBITMQ_AMBER_URL"],
+		"FLYNN_RABBITMQ_TRUSTED_CERT": rabbitCA, "FLYNN_RABBITMQ_ROLE": "primary",
+	}
+	if got := c.env("reports"); !maps.Equal(got, want) {
+		t.Fatalf("env\n%v\nwant\n%v", got, want)
+	}
+}
+
+// A follower has the URL of its primary under a client name. That is not the
+// attachment: attach set nothing else, and PRIMARY could be its name.
+func TestAddonsAttachOfAFollowerWithAClientURL(t *testing.T) {
+	env := rabbitEnv(t)
+	env.Client = append(env.Client, "FLYNN_RABBITMQ_PRIMARY_URL")
+	follower := func(owner *ct.App) *ct.Resource {
+		r := rabbit("res-f", "rabbitmq-kelp-20218", "RED", "follower", owner.ID)
+		r.Env["FLYNN_RABBITMQ_PRIMARY_URL"] = "amqps://primary"
+		return r
+	}
+	for range 20 { // the order of a map is random
+		c := newRabbitClient(t, env)
+		f := follower(c.addApp("shop", nil))
+		c.addApp("reports", nil)
+		c.resources = []*ct.Resource{f}
+		useApp(t, "reports")
+		if err := runAddonsAttach(addonArgs("rabbitmq-kelp-20218"), c); err != nil {
+			t.Fatal(err)
+		}
+		got := c.env("reports")
+		if got["FLYNN_RABBITMQ_RED_URL"] != f.Env["FLYNN_RABBITMQ_RED_URL"] || got["FLYNN_RABBITMQ_PRIMARY_URL"] != "amqps://primary" {
+			t.Fatalf("env %v", got)
+		}
+		stored, err := loadAddonAttachments(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stored) != 1 || stored["RED"].EnvKey != "FLYNN_RABBITMQ_RED_URL" {
+			t.Fatalf("attachments %v", stored)
+		}
+		// An app from before the records.
+		names := attachmentNamesFor(nil, f, got, env.Prefix, env.Conventional, env.Client...)
+		if len(names) != 1 || names[0] != "RED" {
+			t.Fatalf("names %v", names)
+		}
+		delete(c.apps["reports"].Meta, metaAddonAttachments)
+		if err := runAddonsDetach(detachArgs("PRIMARY"), c); err == nil {
+			t.Fatal("PRIMARY is an attachment")
+		}
+		if err := runAddonsDetach(detachArgs("RED"), c); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.env("reports"); len(got) != 0 {
+			t.Fatalf("env after the detach %v", got)
+		}
+	}
+	// The user can still ask for that name.
+	c := newRabbitClient(t, env)
+	f := follower(c.addApp("shop", nil))
+	c.addApp("reports", nil)
+	c.resources = []*ct.Resource{f}
+	useApp(t, "reports")
+	args := addonArgs("rabbitmq-kelp-20218")
+	args.String["--as"] = "FLYNN_RABBITMQ_PRIMARY"
+	if err := runAddonsAttach(args, c); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := loadAddonAttachments(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.env("reports")["FLYNN_RABBITMQ_PRIMARY_URL"]; got != f.Env["FLYNN_RABBITMQ_RED_URL"] || stored["PRIMARY"].EnvKey == "" {
+		t.Fatalf("--as: %q, attachments %v", got, stored)
+	}
+}
+
+// Without the catalog nothing says whether an add-on set the variable, so
+// env:set and env:unset do not go on.
+func TestEnvSetNeedsTheCatalogForAFlynnName(t *testing.T) {
+	c := newRabbitClient(t, rabbitEnv(t))
+	app := c.addApp("shop", map[string]string{"FLYNN_RABBITMQ_TRUSTED_CERT": rabbitCA})
+	c.resources = []*ct.Resource{rabbit("res-a", "rabbitmq-harbor-48291", "AMBER", "primary", app.ID)}
+	calls := 0
+	fetchPluginCatalog = func() (*plugin.Catalog, error) { calls++; return nil, errors.New("controller is down") }
+	val := "x"
+	for _, v := range []*string{&val, nil} {
+		err := rejectEnvSetAttachedURLs(c, "shop", map[string]*string{"FOO": &val, "FLYNN_RABBITMQ_TRUSTED_CERT": v})
+		if err == nil || !strings.Contains(err.Error(), "controller is down") || !strings.Contains(err.Error(), "FLYNN_RABBITMQ_TRUSTED_CERT") {
+			t.Errorf("error %v", err)
+		}
+	}
+	calls = 0
+	if err := rejectEnvSetAttachedURLs(c, "shop", map[string]*string{"FOO": &val}); err != nil || calls != 0 {
+		t.Errorf("FOO: %v, %d reads", err, calls)
+	}
+	// flynn knows the names of its own engines.
+	c.resources = []*ct.Resource{mysqlPrimary(app.ID)}
+	if err := rejectEnvSetAttachedURLs(c, "shop", map[string]*string{"FLYNN_NOTE": &val}); err != nil || calls != 0 {
+		t.Errorf("FLYNN_NOTE: %v, %d reads", err, calls)
+	}
+}
+
+// rabbitmq:info rabbitmq-harbor-48291: the name is the instance, not an argument
+// of the command. The command can have another name than the type.
 func TestInstanceNameOfAManifestEngine(t *testing.T) {
-	for token, want := range map[string]bool{
-		"rabbitmq-harbor-48291":                         true,
-		"rabbitmq-harbor-kxmnpq":                        true,
-		"rabbitmq-0b9f6a52-7c1e-4a37-9d65-2f1f0c7f8a11": true,
-		"rabbitmq-plugins":                              false,
-		"minio-harbor-48291":                            false,
-		"queue-48291":                                   false,
+	set := func(env *plugin.AddonEnv) {
+		newRabbitClient(t, env)
+		cat, _ := fetchPluginCatalog()
+		cat.Addons[len(cat.Addons)-1].App = "rabbitmq-plugin"
+		cat.Commands = append(cat.Commands, plugin.CLI{Command: "rmq", App: "rabbitmq-plugin"}, plugin.CLI{Command: "other", App: "other-plugin"})
+	}
+	const uuid = "0b9f6a52-7c1e-4a37-9d65-2f1f0c7f8a11"
+	check := func(what string, tokens map[[2]string]bool) {
+		t.Helper()
+		for token, want := range tokens {
+			if got := pluginInstanceToken(token[0], token[1]); got != want {
+				t.Errorf("%s: %s %s: %v", what, token[0], token[1], got)
+			}
+		}
+	}
+	set(rabbitEnv(t))
+	check("addon.env", map[[2]string]bool{
+		{"rabbitmq", "rabbitmq-harbor-48291"}:  true,
+		{"rabbitmq", "rabbitmq-harbor-kxmnpq"}: true,
+		{"rabbitmq", "rabbitmq-" + uuid}:       true,
+		{"rabbitmq", "rabbitmq-plugins"}:       false,
+		{"rabbitmq", "minio-harbor-48291"}:     false,
+		{"rabbitmq", "queue-48291"}:            false,
+		{"rmq", "rmq-harbor-48291"}:            true,
+		{"other", "other-harbor-48291"}:        false,
+		// As before for the engines that flynn has rules for.
+		{"redis", "redis-" + uuid}:              false,
+		{"pg", "pg-harbor-48291"}:               false,
+		{"pg", "pg-" + uuid}:                    false,
+		{"postgres", "postgres-harbor-48291"}:   false,
+		{"redis", "redis-harbor-48291"}:         true,
+		{"pg", "postgresql-harbor-48291"}:       true,
+		{"postgres", "postgresql-harbor-48291"}: true,
+		{"mysql", "mysql-harbor-48291"}:         true,
+	})
+	set(nil)
+	check("no addon.env", map[[2]string]bool{
+		{"rabbitmq", "rabbitmq-harbor-48291"}:  false,
+		{"rabbitmq", "rabbitmq-harbor-kxmnpq"}: true,
+		{"rabbitmq", "rabbitmq-" + uuid}:       false,
+	})
+	fetchPluginCatalog = func() (*plugin.Catalog, error) { return nil, errors.New("controller is down") }
+	check("no catalog", map[[2]string]bool{{"rabbitmq", "rabbitmq-harbor-48291"}: false})
+}
+
+// A pipeline, a job or a plan can have a name that looks like an instance. It is
+// the operand of the command. The usage texts here have only what the cases below need.
+func TestOperandThatLooksLikeAnInstance(t *testing.T) {
+	newRabbitClient(t, rabbitEnv(t))
+	cat, _ := fetchPluginCatalog()
+	for _, c := range []struct{ command, usage string }{
+		{"pipeline", `usage: flynn pipeline
+       flynn pipeline create <name>
+       flynn pipeline info <pipeline>
+       flynn pipeline delete <pipeline>
+       flynn pipeline add <pipeline> <app> <environment>
+`},
+		{"scheduler", `usage: flynn scheduler
+       flynn scheduler info <id>
+       flynn scheduler remove <id>
+`},
+		{"github", `usage: flynn github
+       flynn github connect [--branch=<branch>] <owner/repo>
+
+Options:
+  --branch=<branch>  Branch
+`},
+		{"billing", `usage: flynn billing
+       flynn billing subscribe --plan=<id>
+
+Options:
+  --plan=<id>  Plan
+`},
 	} {
-		if got := pluginInstanceToken("rabbitmq", token); got != want {
-			t.Errorf("%s: %v", token, got)
+		cli := plugin.CLI{Command: c.command, App: c.command + "-plugin", User: true, Doc: c.usage}
+		for _, line := range strings.Split(c.usage, "\n") {
+			if words := strings.Fields(strings.TrimPrefix(line, "usage:")); len(words) > 2 && words[0] == "flynn" {
+				cli.Actions = append(cli.Actions, plugin.CLIAction{Name: words[2], Args: []string{"/bin/" + c.command + "-cli"}})
+			}
+		}
+		cat.Commands = append(cat.Commands, cli)
+	}
+	// An add-on of which flynn knows no names: its plugin attaches it itself.
+	cat.Addons = append(cat.Addons, plugin.AddonSpec{App: "scheduler-plugin", Type: "scheduler"})
+	const uuid = "0b9f6a52-7c1e-4a37-9d65-2f1f0c7f8a11"
+	for line, want := range map[string]map[string]string{
+		"pipeline info pipeline-shop-48291":            {"<pipeline>": "pipeline-shop-48291"},
+		"pipeline info pipeline-" + uuid:               {"<pipeline>": "pipeline-" + uuid},
+		"pipeline delete pipeline-2026-12345":          {"<pipeline>": "pipeline-2026-12345"},
+		"pipeline create pipeline-shop-48291":          {"<name>": "pipeline-shop-48291"},
+		"pipeline add pipeline-shop-48291 web staging": {"<pipeline>": "pipeline-shop-48291", "<app>": "web", "<environment>": "staging"},
+		"scheduler info scheduler-" + uuid:             {"<id>": "scheduler-" + uuid},
+		"scheduler remove scheduler-nightly-20261":     {"<id>": "scheduler-nightly-20261"},
+		"github connect --branch github-fix-48291 a/b": {"--branch": "github-fix-48291", "<owner/repo>": "a/b"},
+		"billing subscribe --plan billing-pro-20261":   {"--plan": "billing-pro-20261"},
+	} {
+		words := strings.Fields(line)
+		parsed, _, err := parsePluginArgs(cat.Lookup(words[0]), words[0], words[1:], false)
+		if err != nil {
+			t.Errorf("%s: %v", line, err)
+			continue
+		}
+		for k, v := range want {
+			if parsed.String[k] != v {
+				t.Errorf("%s: %s is %q", line, k, parsed.String[k])
+			}
 		}
 	}
 }

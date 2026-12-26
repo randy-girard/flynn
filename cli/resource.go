@@ -41,7 +41,7 @@ func createdResourceMessage(res *ct.Resource, as string) string {
 	as = strings.ToUpper(strings.TrimSpace(as))
 	name := ""
 	if res != nil {
-		name, _ = enginesOf(res.Env).Identity(res.Env)
+		name = instanceName(res.Env)
 		if name == "" && as != "" {
 			name = as
 		}
@@ -78,13 +78,21 @@ func resourceStartingMessage(res *ct.Resource, waitCmd string) string {
 	return fmt.Sprintf("The instance is starting; check later with %s.", wait)
 }
 
+// instanceName is the name of the instance in a resource's env. Without the
+// catalog of the cluster an instance of a new engine has none.
+func instanceName(env map[string]string) string {
+	engines, _ := enginesOf(env)
+	name, _ := engines.Identity(env)
+	return name
+}
+
 // resourceDisplayName is the isolated instance operators copy from flynn
 // resource (postgresql-concave-48291). It is what pg:psql and --follow take.
 func resourceDisplayName(res *ct.Resource) string {
 	if res == nil {
 		return ""
 	}
-	if name, _ := enginesOf(res.Env).Identity(res.Env); name != "" {
+	if name := instanceName(res.Env); name != "" {
 		return name
 	}
 	if n := strings.TrimSpace(res.ExternalID); n != "" {
@@ -170,12 +178,12 @@ func alreadyAttachedError(err error) bool {
 	return strings.Contains(msg, "duplicate key") || strings.Contains(msg, "unique constraint") || strings.Contains(msg, "already attached")
 }
 
-func appliedAttachmentEnv(client controller.Client, incoming map[string]string, as string, newProvision bool) map[string]*string {
+func appliedAttachmentEnv(client controller.Client, engines resname.Engines, incoming map[string]string, as string, newProvision bool) map[string]*string {
 	existing := map[string]string{}
 	if release, err := client.GetAppRelease(mustApp()); err == nil && release != nil && release.Env != nil {
 		existing = release.Env
 	}
-	merged := enginesOf(incoming).MergeAttachment(existing, incoming, as, newProvision)
+	merged := engines.MergeAttachment(existing, incoming, as, newProvision)
 	env := make(map[string]*string, len(merged))
 	for k, v := range merged {
 		s := v

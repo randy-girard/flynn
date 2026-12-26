@@ -2,9 +2,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/randy-girard/flynn/controller/client"
 	"github.com/randy-girard/flynn/pkg/pluginkit"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // rejectLockedSet blocks env:set and env:unset of keys currently injected by a
@@ -13,6 +17,17 @@ import (
 // those keys are gone, so a later env:set is allowed.
 func rejectLockedSet(locked map[string]string, updates map[string]*string) error {
 	return pluginkit.RejectAttachedEnvChange(locked, updates)
+}
+
+func flynnNames(env map[string]*string) []string {
+	var keys []string
+	for k := range env {
+		if strings.HasPrefix(k, "FLYNN_") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func rejectEnvSetAttachedURLs(client controller.Client, app string, env map[string]*string) error {
@@ -44,5 +59,12 @@ func rejectEnvSetAttachedURLs(client controller.Client, app string, env map[stri
 			envs = append(envs, r.Env)
 		}
 	}
-	return rejectLockedSet(enginesOf(envs...).LockedKeys(releaseEnv, envs...), env)
+	// The names that only the cluster knows start with FLYNN_.
+	var engines resname.Engines
+	if keys := flynnNames(env); len(keys) > 0 {
+		if engines, err = enginesOf(envs...); err != nil {
+			return fmt.Errorf("cannot change %s: reading the plugin catalog, which says whether an add-on set it, failed: %w", strings.Join(keys, ", "), err)
+		}
+	}
+	return rejectLockedSet(engines.LockedKeys(releaseEnv, envs...), env)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/plugin"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 const metaAddonAttachments = "flynn-addon-attachments"
@@ -205,7 +207,7 @@ func runAddonsList(args *docopt.Args, client controller.Client) error {
 				conventional = spec.Env.Conventional
 			}
 		}
-		names := attachmentNamesFor(attachments, res, releaseEnv, prefix, conventional)
+		names := attachmentNamesFor(attachments, res, releaseEnv, prefix, conventional, clientNames(spec)...)
 		listRec(w, resourceDisplayName(res), typ, strings.Join(names, ", "))
 	}
 	plugins, err := client.ListPluginAddons(mustApp())
@@ -345,7 +347,7 @@ func runAddonsCreate(args *docopt.Args, client controller.Client) error {
 		log.Println(resourceStartingMessage(res, spec.Wait))
 		return nil
 	}
-	env := appliedAttachmentEnv(client, res.Env, args.String["--as"], true)
+	env := appliedAttachmentEnv(client, cat.Engines(), res.Env, args.String["--as"], true)
 	if _, err := setEnv(client, "", env); err != nil {
 		return err
 	}
@@ -383,7 +385,7 @@ func runAddonsAttach(args *docopt.Args, client controller.Client) error {
 		}
 		attached = res
 	}
-	env := appliedAttachmentEnv(client, attached.Env, args.String["--as"], false)
+	env := appliedAttachmentEnv(client, cat.Engines(), attached.Env, args.String["--as"], false)
 	if len(env) == 0 {
 		return fmt.Errorf("%s is already attached to this app; use --as to attach it under another name", resourceDisplayName(res))
 	}
@@ -428,7 +430,7 @@ func runAddonsDetach(args *docopt.Args, client controller.Client) error {
 	if lerr != nil || res == nil {
 		return fmt.Errorf("attachment %q not found on this app; use the --as name or the add-on NAME from flynn addons", raw)
 	}
-	return detachResourceAddon(client, spec, res)
+	return detachResourceAddon(client, cat.Engines(), spec, res)
 }
 
 var errAttachmentNotFound = errors.New("attachment not found")
@@ -436,7 +438,7 @@ var errAttachmentNotFound = errors.New("attachment not found")
 // detachResourceAddon removes every attachment of res from this app: it
 // unbinds the app (the add-on stays), unsets the env and drops the records.
 // The owning app destroys instead.
-func detachResourceAddon(client controller.Client, spec *plugin.AddonSpec, res *ct.Resource) error {
+func detachResourceAddon(client controller.Client, engines resname.Engines, spec *plugin.AddonSpec, res *ct.Resource) error {
 	if spec != nil && !spec.Supports(plugin.VerbDetach) {
 		return spec.VerbError(plugin.VerbDetach)
 	}
@@ -452,7 +454,7 @@ func detachResourceAddon(client controller.Client, spec *plugin.AddonSpec, res *
 	}
 	var env map[string]*string
 	err = removeAttachmentFromApp(client, app.ID, res, func(release, resource map[string]string, remaining []map[string]string) map[string]*string {
-		env = enginesOf(resource).UnsetAttachmentDetaching(release, resource, remaining)
+		env = engines.UnsetAttachmentDetaching(release, resource, remaining)
 		return env
 	})
 	if err != nil {
@@ -494,11 +496,11 @@ func runAddonsDestroy(args *docopt.Args, client controller.Client) error {
 		if err != nil {
 			return err
 		}
-		return destroyResourceAddon(args, client, res, specForResource(client, cat, res))
+		return destroyResourceAddon(args, client, cat.Engines(), res, specForResource(client, cat, res))
 	}
 	res, spec, err := lookupAppAddonByName(client, cat, name)
 	if err == nil && res != nil {
-		return destroyResourceAddon(args, client, res, spec)
+		return destroyResourceAddon(args, client, cat.Engines(), res, spec)
 	}
 	var ambiguous *ambiguousResourceError
 	if errors.As(err, &ambiguous) {
@@ -620,7 +622,7 @@ func runAddonsUnexpose(args *docopt.Args, client controller.Client) error {
 // app, keeping shared keys a remaining resource still provides. If another
 // resource names the same instance (after a promote), the instance stays with
 // what follows it, and so does the env it serves (NEW-65).
-func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.Resource, spec *plugin.AddonSpec) error {
+func destroyResourceAddon(args *docopt.Args, client controller.Client, engines resname.Engines, res *ct.Resource, spec *plugin.AddonSpec) error {
 	if spec != nil && !spec.Supports(plugin.VerbDestroy) {
 		return spec.VerbError(plugin.VerbDestroy)
 	}
@@ -631,7 +633,7 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.R
 	list := appResourcesOrNil(client, mustApp())
 	var shared *ct.Resource
 	for _, r := range list {
-		if r != nil && r.ID != res.ID && enginesOf(r.Env, res.Env).SameInstance(r.Env, res.Env) {
+		if r != nil && r.ID != res.ID && engines.SameInstance(r.Env, res.Env) {
 			shared = r
 		}
 	}
@@ -660,7 +662,7 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.R
 	}
 	var ownerErr error
 	for i, ref := range apps {
-		if err := removeAttachmentFromApp(client, ref, res, enginesOf(res.Env).UnsetAttachmentKeeping); err != nil {
+		if err := removeAttachmentFromApp(client, ref, res, engines.UnsetAttachmentKeeping); err != nil {
 			if i == 0 {
 				ownerErr = fmt.Errorf("deleted add-on %s, but removing its env from %s failed: %w", resourceDisplayName(res), app.Name, err)
 				continue
@@ -799,13 +801,21 @@ func saveAppAddonAttachments(client controller.Client, appRef string, attachment
 	return client.UpdateAppMeta(app)
 }
 
+// clientNames are the client names in addon.env.
+func clientNames(spec *plugin.AddonSpec) []string {
+	if spec == nil || spec.Env == nil {
+		return nil
+	}
+	return spec.Env.Client
+}
+
 func recordAddonAttachment(client controller.Client, spec *plugin.AddonSpec, res *ct.Resource, env map[string]*string) error {
 	prefix, conventional := "", ""
 	if spec != nil && spec.Env != nil {
 		prefix = spec.Env.Prefix
 		conventional = spec.Env.Conventional
 	}
-	name, key := attachmentIdentity(env, prefix, conventional)
+	name, key := attachmentIdentity(env, prefix, conventional, clientNames(spec)...)
 	if name == "" || key == "" || res == nil {
 		return nil
 	}
@@ -821,8 +831,11 @@ func recordAddonAttachment(client controller.Client, spec *plugin.AddonSpec, res
 	return saveAddonAttachments(client, stored)
 }
 
-func attachmentIdentity(env map[string]*string, prefix, conventional string) (string, string) {
-	var colorKey, namedKey string
+// attachmentIdentity is the name of the attachment that env sets, and its
+// variable. client are the names in addon.env that come with the URL. One of
+// them is the attachment only when --as asked for it.
+func attachmentIdentity(env map[string]*string, prefix, conventional string, client ...string) (string, string) {
+	var colorKey, clientKey, namedKey string
 	for k, v := range env {
 		if v == nil || strings.TrimSpace(*v) == "" || !strings.HasSuffix(k, "_URL") {
 			continue
@@ -831,12 +844,19 @@ func attachmentIdentity(env map[string]*string, prefix, conventional string) (st
 			continue
 		}
 		if prefix != "" && strings.HasPrefix(k, prefix) {
-			colorKey = k
+			if slices.Contains(client, k) {
+				clientKey = k
+			} else {
+				colorKey = k
+			}
 			continue
 		}
 		if !strings.HasPrefix(k, "FLYNN_") {
 			namedKey = k
 		}
+	}
+	if colorKey == "" {
+		colorKey = clientKey
 	}
 	if namedKey != "" {
 		return strings.TrimSuffix(namedKey, "_URL"), namedKey
@@ -847,7 +867,7 @@ func attachmentIdentity(env map[string]*string, prefix, conventional string) (st
 	return "", ""
 }
 
-func attachmentNamesFor(stored map[string]addonAttachment, res *ct.Resource, release map[string]string, prefix, conventional string) []string {
+func attachmentNamesFor(stored map[string]addonAttachment, res *ct.Resource, release map[string]string, prefix, conventional string, client ...string) []string {
 	var names []string
 	seen := map[string]bool{}
 	add := func(name string) {
@@ -873,7 +893,7 @@ func attachmentNamesFor(stored map[string]addonAttachment, res *ct.Resource, rel
 			if !envMatchesResource(res.Env, v) {
 				continue
 			}
-			if conventional != "" && k == conventional {
+			if conventional != "" && k == conventional || slices.Contains(client, k) && res.Env[k] == v {
 				continue
 			}
 			if name, _ := attachmentIdentity(map[string]*string{k: &v}, prefix, conventional); name != "" {
@@ -934,7 +954,7 @@ func detachStoredAttachment(client controller.Client, cat *plugin.Catalog, name 
 				others = append(others, r.Env)
 			}
 		}
-		for k, v := range enginesOf(res.Env).UnsetAttachmentDetaching(release.Env, res.Env, others) {
+		for k, v := range cat.Engines().UnsetAttachmentDetaching(release.Env, res.Env, others) {
 			env[k] = v
 		}
 		spec := specForResource(client, cat, res)
@@ -992,7 +1012,7 @@ func detachInferredAttachment(client controller.Client, cat *plugin.Catalog, nam
 			conventional = spec.Env.Conventional
 		}
 		for k, v := range envMap {
-			if !envMatchesResource(res.Env, v) {
+			if !envMatchesResource(res.Env, v) || slices.Contains(clientNames(spec), k) && res.Env[k] == v {
 				continue
 			}
 			key, _ := attachmentIdentity(map[string]*string{k: &v}, prefix, conventional)

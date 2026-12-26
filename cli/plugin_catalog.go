@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -39,19 +40,33 @@ func fetchClusterPluginCatalog() (*plugin.Catalog, error) {
 
 // enginesOf are the engines of the installed plugins, for resources with these
 // env. It asks the cluster only when flynn does not know the engine of one of
-// them by itself, and it is nil when the cluster does not say.
-func enginesOf(envs ...map[string]string) resname.Engines {
+// them by itself.
+func enginesOf(envs ...map[string]string) (resname.Engines, error) {
 	for _, env := range envs {
 		if name, _ := resname.Identity(env); name != "" || !namesAnInstance(env) {
 			continue
 		}
 		cat, err := clusterPluginCatalog()
 		if err != nil {
-			return nil
+			return nil, err
 		}
-		return cat.Engines()
+		return cat.Engines(), nil
 	}
-	return nil
+	return nil, nil
+}
+
+// instanceByManifest is whether command is that of a datastore plugin whose
+// addon.env names the variables. A pipeline or a scheduler job has names of the
+// same form.
+func instanceByManifest(command string) bool {
+	cat, err := clusterPluginCatalog()
+	if err != nil || cat == nil {
+		return false
+	}
+	spec := cat.Lookup(command)
+	return slices.ContainsFunc(cat.Addons, func(a plugin.AddonSpec) bool {
+		return (a.MatchesType(command) || spec != nil && spec.App != "" && spec.App == a.App) && len(plugin.Engines(a)) > 0
+	})
 }
 
 func namesAnInstance(env map[string]string) bool {
