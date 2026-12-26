@@ -25,7 +25,7 @@ KRaft controller quorum has one voter below three brokers and three voters from
 three brokers on; the other brokers are observers. With two brokers, losing the
 single voter stops metadata changes until it returns.
 
-The image installs Kafka 3.9.0 (Scala 2.13) from
+The image installs Kafka 3.9.2 (Scala 2.13) from
 `img/kafka_${SCALA_VERSION}-${KAFKA_VERSION}.tgz`, vendored in the plugin repo
 in split parts and checked against a SHA-512 sum.
 

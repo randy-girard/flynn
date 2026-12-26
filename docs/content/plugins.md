@@ -849,8 +849,22 @@ framing).
     original process counts. Optional hooks make this a switchover: `Stopped`
     (the original is stopped; has the replacement its last writes?),
     `Prepare` (change the release, for example from follower to primary) and
-    `Verify` (a last check under the original name). Any error undoes every
-    step and leaves both apps running as before.
+    `Verify` (a last check under the original name). `Promote` does the same
+    without the names: it stops the primary and restarts its replica as the
+    primary. An error undoes every step, so that both apps run as before. There
+    are three exceptions, and in all of them the error says so: `ErrKept` (the
+    replacement stays, because clients may have written to it), `ErrUnsettled`
+    (not finished and not undone; delete neither app), and an undo that failed
+    itself.
+  - Switches that survive the plugin's job (`Adoption.Resumable`): the switch
+    is stored on the original app (`flynn-switch`) before the first step, and
+    another job of the plugin ends it with `Settle`. The caller removes the
+    record with `Done` after its own work. The hooks: `Holding` runs before each
+    step (use `Lock.Check`; after an error nothing more is done), `Served` tells
+    whether clients can have used the replacement, and must keep it closed when
+    not, and `Back` names the release on which the replacement runs after an
+    undo. Refuse to remove a resource while its app is part of a stored switch
+    (`SwitchOf`). Postgres uses all of them.
   - Resource locks (`NewLocks`): the jobs of a plugin API exclude each other
     when they scale, upgrade, fail over or repair a resource. `Acquire`
     registers a discoverd instance for the resource; the oldest one holds the
@@ -861,8 +875,10 @@ framing).
   - Retired apps (`RetiredReaper`): Adopt stamps the app it puts aside
     (`flynn-retired-at`). `Reap` deletes it after 7 days, unless it runs, an
     attached app still points at it, or `Serving` does not say that the app
-    under its old name does its work; without `Serving` it deletes nothing. `Of` lists those of one instance, to
-    delete them with the resource. Postgres uses both.
+    under its old name does its work; without `Serving` it deletes nothing.
+    When no app has the old name, it goes only when no resource names it any
+    more. `Of` lists those of one instance, to delete them with the resource.
+    Postgres uses both.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
     Detach frees them. `flynn env:set`/`env:unset` and every datastore
@@ -963,7 +979,7 @@ plugin release that does not match the running Flynn version.
 `vYYYYMMDD.N.B` for this Flynn, never a newer Flynn date.N.
 **`plugin:update-all`** does that for every installed plugin,
 continues past individual failures, and prints a per-plugin result.
-With two or more jobs on a cluster that is not a singleton, the old jobs stay up, and the old release stays the current one, until a job of the new release answers the wait URL (an `http://*.discoverd` name; for another URL any answer counts). If none does, the new jobs are stopped again. An update that was interrupted while it waited leaves both releases running; the next update that works stops them. If an update fails (the wait URL never answers, or `hooks.upgrade` / `hooks.ready` exits non-zero), the plugin's recorded ref and source are put back to the previous values, so that `plugin:list` shows the update as still to do. The hooks run after the switch: when one of them fails, the new release already serves. A failure to restore that record is logged.
+With two or more jobs on a cluster that is not a singleton, the old jobs stay up, and the old release stays the current one, until a job of the new release answers the wait URL (an `http://*.discoverd` name; for another URL any answer counts). If none does, the new jobs are stopped again. An update that was interrupted while it waited leaves both releases running; the next update stops them. Run one update of a plugin at a time: two at once can leave the new release of the first one running. If an update fails (the wait URL never answers, or `hooks.upgrade` / `hooks.ready` exits non-zero), the plugin's recorded ref and source are put back to the previous values, so that `plugin:list` shows the update as still to do. The hooks run after the switch: when one of them fails, the new release already serves. A failure to restore that record is logged.
 Omit `--ref` on a single update to use that same compatible calver
 (drafts and prereleases are skipped). **`plugin:update`** is the
 operator command once the plugin app exists: it deploys a new release,

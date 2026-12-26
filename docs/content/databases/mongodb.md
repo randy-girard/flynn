@@ -23,8 +23,8 @@ Each `flynn addons:create mongodb` starts a new instance: its own app, one
 volume, and one node (a one-member replica set). It does not join another
 tenant's set. `flynn mongodb:scale` grows that resource (see
 [Scaling the cluster](#scaling-the-cluster)). The engine is MongoDB 7.0. The
-image includes `mongod` 7.0.43 (ubuntu2204 build), database tools 100.19.1, and
-`mongosh` 2.13.0 (not the legacy `mongo` shell). They are installed from
+image includes `mongod` 7.0.50 (ubuntu2204 build), database tools 100.20.1, and
+`mongosh` 2.14.4 (not the legacy `mongo` shell). They are installed from
 official tarballs vendored in the plugin repo and checked against SHA-256
 sums; image builds do not use `repo.mongodb.org`.
 
