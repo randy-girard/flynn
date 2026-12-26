@@ -459,6 +459,9 @@ or `--all`. A resource that is already current is reported as
 `already current` and left running. `flynn-host pg:maintenance
 <name>|<list>|--all` does the same for any resource on the cluster.
 
+The `image` line of `flynn pg:info` and the Overview page of the resource in the
+dashboard say whether it needs maintenance.
+
 Both run `/bin/flynn-postgres-api task maintenance` in the plugin's current image with only the plugin's
 API key: the `flynn` form on your app (it reads the key from the `postgres-plugin`
 release, so it needs a cluster admin login), the `flynn-host` form on

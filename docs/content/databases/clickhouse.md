@@ -331,6 +331,8 @@ or `--all`. A resource that is already current is reported as
 `already current` and left running. `flynn-host clickhouse:maintenance
 <name>|<list>|--all` does the same for any resource on the cluster.
 
+The Overview page of the resource in the dashboard says whether it needs maintenance.
+
 Both run `/bin/flynn-clickhouse-api task maintenance` in the plugin's current image: the `flynn`
 form on your app with a token for that one job (it needs `app:resources:write` on
 the app), the `flynn-host` form on `clickhouse-plugin` with the plugin's API key. The task asks `leader.clickhouse-plugin.discoverd`, the only instance that

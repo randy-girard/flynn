@@ -238,6 +238,8 @@ or `--all`. A resource that is already current is reported as
 `already current` and left running. `flynn-host mongodb:maintenance
 <name>|<list>|--all` does the same for any resource on the cluster.
 
+The Overview page of the resource in the dashboard says whether it needs maintenance.
+
 Both run `/bin/flynn-mongodb-api maintenance` in the plugin's current image with only the plugin's
 API key: the `flynn` form on your app (it reads the key from the `mongodb-plugin`
 release, so it needs a cluster admin login), the `flynn-host` form on

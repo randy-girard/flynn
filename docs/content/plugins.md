@@ -545,6 +545,16 @@ user's own (`sh -c "/bin/flynn-clickhouse-cli ..."`). By release id it checks
 only an instance that is attached to the app, and not a job that brings its own
 artifacts.
 
+A tenant can see that a resource needs maintenance before an action is refused.
+`redis:info`, `mysql:info`, `pg:info` and `kafka:info` print an `image` line, and
+the Overview page of all six datastore plugins says the same: `1 (current)`,
+`1 (needs maintenance)` or `unversioned (needs maintenance)`. `GET /version` has
+it for each resource, next to the engine `version`: `plugin_image_version` (left
+out when the image records none) and `needs_maintenance`. The `image_version` at
+the top of that answer is something else, the engine version that the plugin
+ships. A resource needs maintenance when it runs another image than the plugin's
+current one, or lacks something that maintenance adds.
+
 Every resource-provider plugin (Postgres, Redis, MariaDB, MongoDB, Kafka,
 ClickHouse) publishes the same `doc`/`actions` contract. Those commands stay
 hidden on `flynn help` until the matching plugin is installed on the cluster.
@@ -1026,6 +1036,9 @@ framing).
     runtime, and the engine memory settings. `Missing` says what a release
     lacks; an instance that lacks something is not current. `Apply` adds only
     that, so what an operator set stays.
+  - Image status (`Images`): `Of(app)` is the `image_version` of an instance and
+    whether it needs maintenance, for `GET /version`, `<plugin>:info` and the
+    Overview page (`HTML`).
   - Adopt (`Adoption.Adopt`): an upgrade, image refresh, follower replace or
     switchover starts the replacement instance under a temporary app name;
     at the switch the original app is renamed `<name>-retired1`, the

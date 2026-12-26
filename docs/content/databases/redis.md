@@ -305,6 +305,9 @@ or `--all`. A resource that is already current is reported as
 `already current` and left running. `flynn-host redis:maintenance
 <name>|<list>|--all` does the same for any resource on the cluster.
 
+The `image` line of `flynn redis:info` and the Overview page of the resource in the
+dashboard say whether it needs maintenance.
+
 Both run `/bin/flynn-redis-api task maintenance` in the plugin's current image.
 The `flynn` form runs on your app with a token the controller mints for that
 one job and calls the plugin through the controller, so the app's owner can run
