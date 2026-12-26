@@ -123,10 +123,14 @@ primary is stopped, or the plugin process dies, run the promote again to finish
 it; it asks for `--force` only when the old primary was stopped but not yet
 marked deposed. One promote, failover or unfollow runs per primary at a time,
 also across the two plugin processes, and a promote or unfollow is refused while
-`mysql:upgrade` runs. If the controller does not answer, `mysql:info`,
-`mysql:follow`, `mysql:upgrade` and `addons:destroy` fail and can be run again;
-they change nothing. The old primary stays stopped with its data; destroying its
-resource, or the promoted instance, deletes it. `flynn mysql:unfollow <follower>` restarts the follower
+`mysql:upgrade` runs. If the controller does not answer, these commands,
+`mysql:info`, `mysql:follow`, `mysql:upgrade` and `addons:destroy` fail and can
+be run again; they change nothing. The old primary stays stopped with its data;
+destroying its resource, or the promoted instance, deletes it. The promoted
+instance stays until both resources that need it are destroyed: its own, and the
+one of the old primary. With it go the primaries that were retired when it was
+promoted, and the old instances that upgrades put aside. Those last ones also go
+a week after the upgrade. `flynn mysql:unfollow <follower>` restarts the follower
 the same way as a standalone copy and leaves the old primary untouched.
 
 `--auto-failover` places the replica on another host. If the primary job

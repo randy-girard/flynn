@@ -108,14 +108,17 @@ again). For a plain follower the old primary's apps are rewritten to the
 promoted host and password and deployed (their URLs to any other redis are left
 alone); the result's `Rewritten` lists
 them. If a step fails after the old primary is stopped, the promote says what is
-left, and running it again finishes it. An auto-failover follower keeps the old primary's name instead.
-`flynn redis:unfollow` restarts the follower standalone and checks a write.
+left, and running it again finishes it. A promote that stopped before that is
+undone within seconds, and running it again starts over. An auto-failover follower keeps the old primary's name instead.
+`flynn redis:unfollow` restarts the follower standalone and checks a write. An
+old primary that follows the one that took over its name cannot be unfollowed;
+promote it instead.
 `redis:info` reads roles from the releases, so it is right on either plugin
 process. One promote, failover or unfollow runs per primary at a time, also
 across the two plugin processes, and a promote or unfollow is refused while
-`redis:upgrade` runs. If the controller does not answer, `redis:info`,
-`redis:follow`, `redis:upgrade` and `addons:destroy` fail and can be run again;
-they change nothing.
+`redis:upgrade` runs. If the controller does not answer, these commands,
+`redis:info`, `redis:follow`, `redis:upgrade` and `addons:destroy` fail and can
+be run again; they change nothing.
 
 ```text
 flynn redis:follow
@@ -185,8 +188,11 @@ follower otherwise starts on any host. When an upgrade replaces a follower, the 
 the old follower's name and is scaled back up to its original process count; a
 failed switch restores both apps. A primary cannot be deleted while it still has
 followers. After a failover the fenced old primary is the follower, so
-`flynn addons:destroy` takes it first and then the promoted primary. Destroying
-an instance also deletes the primaries that were retired when it was promoted.
+`flynn addons:destroy` takes it first and then the promoted primary. After a
+promote or failover the promoted instance stays until both resources that need it
+are destroyed: its own, and the one of the old primary. With it go the primaries
+that were retired when it was promoted, and the old instances that upgrades put
+aside. Those last ones also go a week after the upgrade.
 A failover that stops half way, because a step failed or the plugin process
 died, is finished by the next check; until the old primary is stopped and
 marked retired nothing takes writes. The
