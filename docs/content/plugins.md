@@ -683,6 +683,80 @@ compiled-in list.
   shows the deploy (app, time, status, Code/Config type, short release id),
   and clicking it opens that release's page in the app.
 
+### Datastore pages (`dashboard.resource`)
+
+The dashboard draws the pages of a datastore itself: Overview, Databases, Users,
+Followers or Scale, Backup, Metrics, Settings. What it says and offers there
+comes from the `resource` block, so a new datastore plugin needs no change in
+the dashboard. The names come from the rest of the manifest: the engine and its
+aliases from `addon.provider` and `addon.aliases`, the title from
+`dashboard.card`, and the attachment URLs from `addon.env` (`prefix` is required).
+
+```json
+{
+  "dashboard": {
+    "base_url": "http://rabbitmq-plugin.discoverd/dashboard",
+    "surfaces": ["app.resources"],
+    "card": {"title": "RabbitMQ", "description": "One RabbitMQ cluster per resource"},
+    "routes": [
+      {"path": "/", "title": "Overview"},
+      {"path": "/exchanges", "title": "Exchanges"}
+    ],
+    "resource": {
+      "noun": "queue server",
+      "description": "RabbitMQ queues for this app.",
+      "sizes": "RabbitMQ instance sizes",
+      "env": {
+        "instance": ["FLYNN_RABBITMQ"],
+        "user": "RABBITMQ_USER",
+        "host": "RABBITMQ_HOST",
+        "client": ["FLYNN_RABBITMQ_TRUSTED_CERT"]
+      },
+      "commands": {"connect": "rabbitmq shell {instance}"},
+      "sections": ["users"],
+      "scale": {"field": "nodes", "noun": "node", "path": "/clusters/{instance}/scale", "count_key": "nodes"},
+      "metrics": {
+        "overview": ["queue_length", "nodes"],
+        "alert": "queue_length",
+        "alerts": [{"key": "queue_length", "label": "Queue length", "description": "Messages that wait"}]
+      }
+    }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `noun`, `description` | Required. The noun follows the title, as in "Delete RabbitMQ queue server". |
+| `sizes` | One line for this engine on the cluster's database runtimes page. An engine without it is not on that page. |
+| `env.instance` | Required. Names of variables with the instance name, all with `FLYNN_`, the current one first. |
+| `env.database`, `user`, `host` | Variables with the database, the user and the host. |
+| `env.client` | Variables that are copied to the app with the URL, such as certificates. Each must start with `addon.env.prefix` or an `env.instance` name. |
+| `env.legacy_prefix` | Old start of the variable names, when it is not `prefix` without `FLYNN_`. |
+| `env.overview` | URL variables on the Overview page. Without it the page shows all of them. |
+| `commands` | `connect` is required; `dump`, `restore` and `backups` are optional. Each is what follows `flynn -a <app>`. The last word may be `{instance}`. |
+| `sections` | Pages drawn from the JSON API of the plugin: `databases`, `users`, `followers`, `topics`, `groups`. Other names are ignored. |
+| `create_databases` | One server has many databases and a user can add one. |
+| `user_roles` | Roles for a new database user, the default first: `[{"name": "monitor", "description": "See the queues."}]`. |
+| `attach_existing` | **Attach existing** offers instances of this engine from other apps. |
+| `backup` | Adds the Backup page. `file` is the name of the download. With `scheduled` the page lists backups by time. `note` is a line of help. |
+| `scale` | Adds the Scale page. The dashboard posts `{"<field>": n}` to `path`, and reads the current count from the metric `count_key`. |
+| `slow_queries` | Adds a page for `/dashboard/api/diagnostics`: `title`, `empty`, and `source` and `otherwise` for the line that says where the rows come from. |
+| `metrics` | `overview` is the order of the values on the Overview page, `alerts` are the series an alert can watch, `alert` is the one a new alert starts with, `empty` is the text without samples. |
+
+A tab in `routes` that the dashboard does not draw, such as `/exchanges`, shows
+the plugin's own page. All values are plain text or names: a text is one line of
+at most 500 bytes, a list has at most 64 entries, and `path` cannot leave the
+plugin. `plugin:install` refuses a wrong value.
+
+The block is optional, and the order of updates does not matter. The dashboard
+has its own copy for the six older engines (PostgreSQL, Redis, MySQL, MongoDB,
+Kafka, ClickHouse) and uses it for an installed plugin without the block. A new
+engine needs the block, a Flynn version that knows it (an older one drops it at
+install) and a dashboard version that reads it. The dashboard ignores a block
+that is not valid, or that claims names or variables of another plugin, and
+writes the reason to its log.
+
 Tenant Postgres is `flynn-plugin-postgres` and stamps its own `dashboard`
 block (`base_url` on `postgres-plugin.discoverd`). The dashboard also keeps a
 first-party module for the **platform** `platform-postgres` appliance (system

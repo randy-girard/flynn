@@ -114,6 +114,9 @@ type DashboardSpec struct {
 	Placement string           `json:"placement,omitempty"`
 	Card      *DashboardCard   `json:"card,omitempty"`
 	Routes    []DashboardRoute `json:"routes,omitempty"`
+	// Resource describes the pages of a datastore. Only for a plugin with an
+	// addon block.
+	Resource *DashboardResource `json:"resource,omitempty"`
 }
 
 // DashboardCard is the Resources-tab overview tile.
@@ -517,6 +520,11 @@ func (m *Manifest) Validate() error {
 			m.Addon.Provider = m.Provider.Name
 		}
 		if err := m.Addon.Validate(); err != nil {
+			return err
+		}
+	}
+	if m.Dashboard != nil {
+		if err := m.Dashboard.Resource.validate(m.Addon); err != nil {
 			return err
 		}
 	}
