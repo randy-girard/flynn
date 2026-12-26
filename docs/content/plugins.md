@@ -115,7 +115,10 @@ this block:
 | `client` | Is copied to the app with the URL, for example a CA. Each starts with `prefix` or with an `instance` name. It can be a URL (`FLYNN_RABBITMQ_PRIMARY_URL`), but not that of an attachment (`FLYNN_RABBITMQ_AMBER_URL`). The default is `dashboard.resource.env.client`. |
 
 The provision response must have the connection URL (under the `conventional`
-name) and an `instance` variable. Without `prefix` or without these two the
+name) and an `instance` variable. If it has an attachment URL
+(`FLYNN_RABBITMQ_AMBER_URL`), the word must be one of Flynn's colors; name any
+other URL (`FLYNN_RABBITMQ_ADMIN_URL`) under `client`, or the app does not get
+it. Without `prefix` or without these two the
 app gets no variables. The `client` variables belong to Flynn while the add-on
 is attached. When an app has two add-ons of the engine and one goes, these
 variables get the values of the other. Every other variable that starts with the

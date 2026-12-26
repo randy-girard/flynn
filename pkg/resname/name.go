@@ -400,6 +400,14 @@ func (e Engine) attachmentURL(key string) bool {
 	return colorURLKey(e.Prefix, key) && !slices.Contains(e.Client, key)
 }
 
+// ownColor is whether key can name the attachment of a provision response or a
+// record. The word of a built-in engine can be any. Another plugin may answer
+// more URLs than its manifest names (FLYNN_RABBITMQ_ADMIN_URL), so there it must
+// be a color.
+func (e Engine) ownColor(key string) bool {
+	return e.attachmentURL(key) && (BuiltIn(e.Prefix) || paletteURL(e.Prefix, key))
+}
+
 func (e Engine) colorAlreadySet(existing map[string]string, url string) bool {
 	for k, v := range existing {
 		if v == url && e.attachmentURL(k) {
@@ -412,7 +420,7 @@ func (e Engine) colorAlreadySet(existing map[string]string, url string) bool {
 func (e Engine) reuseIncomingColor(incoming map[string]string, taken func(string) bool) string {
 	var keys []string
 	for k := range incoming {
-		if e.attachmentURL(k) && (taken == nil || !taken(k)) {
+		if e.ownColor(k) && (taken == nil || !taken(k)) {
 			keys = append(keys, k)
 		}
 	}
@@ -632,7 +640,7 @@ func (e Engine) recordURL(env map[string]string) string {
 	for k, v := range env {
 		switch {
 		case !strings.HasSuffix(k, "_URL") || !strings.Contains(v, "://") || slices.Contains(e.Client, k):
-		case e.Prefix != "" && e.attachmentURL(k):
+		case e.Prefix != "" && e.ownColor(k):
 			color = append(color, k)
 		default:
 			other = append(other, k)
@@ -853,6 +861,15 @@ func isAttachmentColor(name string) bool {
 		}
 	}
 	return false
+}
+
+// paletteURL is whether key is a URL that colorURL gives for prefix.
+func paletteURL(prefix, key string) bool {
+	word, ok := strings.CutPrefix(key, prefix)
+	if !ok || !strings.HasSuffix(word, "_URL") {
+		return false
+	}
+	return isAttachmentColor(strings.TrimSuffix(strings.TrimSuffix(word, "_URL"), "_X"))
 }
 
 // PostgresInstanceName is postgresql-<word>-<5 digits>, for example

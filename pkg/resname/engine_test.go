@@ -421,3 +421,61 @@ func TestAttachPicksTheColorURL(t *testing.T) {
 		}
 	}
 }
+
+// NEW-172: a plugin answers a URL that its manifest does not name. It has the
+// form of an attachment URL, but its word is no color: the add-on was called
+// ADMIN, or an app got no URL at all.
+func TestEnginesTakeOnlyAColorForAnAttachment(t *testing.T) {
+	es := NewEngines(Engine{Prefix: "FLYNN_FROBDB_", Instance: []string{"FLYNN_FROBDB"}, URL: "FROBDB_URL", Client: []string{"FLYNN_FROBDB_TRUSTED_CERT"}})
+	const own, admin, first = "frob://own", "https://admin", "frob://first"
+	colored := func(env map[string]string) (keys []string) {
+		for k, v := range env {
+			word := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(k, "FLYNN_FROBDB_"), "_URL"), "_X")
+			if v == own && isAttachmentColor(word) {
+				keys = append(keys, k)
+			}
+		}
+		return keys
+	}
+	for what, tc := range map[string]struct{ existing, response map[string]string }{
+		"the first add-on":      {nil, map[string]string{"FROBDB_URL": own}},
+		"the second add-on":     {map[string]string{"FROBDB_URL": first, "FLYNN_FROBDB_AMBER_URL": first}, map[string]string{"FROBDB_URL": own}},
+		"a color of its own":    {nil, map[string]string{"FLYNN_FROBDB_RED_URL": own}},
+		"a taken color":         {map[string]string{"FLYNN_FROBDB_RED_URL": first}, map[string]string{"FLYNN_FROBDB_RED_URL": own}},
+		"the second of a color": {nil, map[string]string{"FLYNN_FROBDB_RED_X_URL": own}},
+	} {
+		tc.response["FLYNN_FROBDB"] = "frobdb-harbor-48291"
+		tc.response["FLYNN_FROBDB_ADMIN_URL"] = admin
+		rec := es.ResourceEnv(tc.existing, tc.response, "")
+		if len(colored(rec)) != 1 || rec["FLYNN_FROBDB_ADMIN_URL"] != "" {
+			t.Errorf("%s: record %v", what, rec)
+		}
+		// The app gets the URL from the record, and from the response itself.
+		for from, env := range map[string]map[string]string{"record": rec, "response": tc.response} {
+			app := es.MergeAttachment(tc.existing, env, "", false)
+			if len(app) != 1 || len(colored(app)) != 1 {
+				t.Errorf("%s: the app gets %v from the %s", what, app, from)
+			}
+		}
+		if key := "FLYNN_FROBDB_RED_X_URL"; tc.response[key] != "" && rec[key] != own {
+			t.Errorf("%s: another color: %v", what, rec)
+		}
+	}
+	// The name of --as is no color.
+	rec := map[string]string{"FLYNN_FROBDB": "frobdb-harbor-48291", "FLYNN_FROBDB_REPORTS_URL": own}
+	if app := es.MergeAttachment(nil, rec, "", false); len(colored(app)) != 1 {
+		t.Errorf("--as: %v", app)
+	}
+	if app := es.MergeAttachment(map[string]string{"FLYNN_FROBDB_REPORTS_URL": own}, rec, "", false); len(app) != 0 {
+		t.Errorf("attached with --as already: %v", app)
+	}
+	// A client name can be a color when it is no URL.
+	if err := (Engine{Prefix: "FLYNN_FROBDB_", Instance: []string{"FLYNN_FROBDB"}, Client: []string{"FLYNN_FROBDB_RED"}}).Check(); err != nil {
+		t.Error(err)
+	}
+	// Flynn's own engines keep a word of the plugin.
+	redis := MergeAttachment(nil, map[string]string{"FLYNN_REDIS": "redis-harbor-48291", "FLYNN_REDIS_CACHE_URL": "redis://own"}, "", false)
+	if redis["FLYNN_REDIS_CACHE_URL"] != "redis://own" || len(redis) != 1 {
+		t.Errorf("redis: %v", redis)
+	}
+}

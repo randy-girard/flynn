@@ -119,7 +119,7 @@ func (e Engine) Check() error {
 		if !own(name) {
 			return bad("client", "%q must start with %s", name, strings.Join(e.prefixes(), " or "))
 		}
-		if color := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(name, e.Prefix), "_URL"), "_X"); strings.HasSuffix(name, "_URL") && isAttachmentColor(color) {
+		if paletteURL(e.Prefix, name) {
 			return bad("client", "%q is the URL of an attachment", name)
 		}
 	}
