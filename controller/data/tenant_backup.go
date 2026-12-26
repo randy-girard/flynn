@@ -115,21 +115,23 @@ const tenantBackupNoRestore = `(tenant_backup_status.restore_heartbeat_at IS NUL
 // restore holds the resource. The record of the last attempt stays as it is,
 // except that a backup whose heartbeat stopped has failed: it must not finish
 // with what it read during the restore.
-// ErrNotFound means the resource has no status row: it was never backed up.
+// A resource that was never backed up gets a row without an attempt: its first
+// backup must wait too when it shares an instance with the restored one.
 func (r *TenantBackupRepo) BeginRestore(resourceID, token string) (bool, error) {
 	var id string
 	err := r.db.QueryRow(`
-		UPDATE tenant_backup_status SET restore_token = $2, restore_heartbeat_at = now(),
-			attempt_error = CASE WHEN attempt_state = 'running' THEN 'the backup stopped answering and a restore took its place' ELSE attempt_error END,
-			attempt_finished_at = CASE WHEN attempt_state = 'running' THEN now() ELSE attempt_finished_at END,
-			attempt_state = CASE WHEN attempt_state = 'running' THEN 'failed' ELSE attempt_state END
-		WHERE resource_id = $1 AND `+tenantBackupIdle+`
+		INSERT INTO tenant_backup_status (resource_id, attempt_state, restore_token, restore_heartbeat_at)
+		VALUES ($1, '', $2, now())
+		ON CONFLICT (resource_id) DO UPDATE SET restore_token = $2, restore_heartbeat_at = now(),
+			attempt_error = CASE WHEN tenant_backup_status.attempt_state = 'running' THEN 'the backup stopped answering and a restore took its place' ELSE tenant_backup_status.attempt_error END,
+			attempt_finished_at = CASE WHEN tenant_backup_status.attempt_state = 'running' THEN now() ELSE tenant_backup_status.attempt_finished_at END,
+			attempt_state = CASE WHEN tenant_backup_status.attempt_state = 'running' THEN 'failed' ELSE tenant_backup_status.attempt_state END
+		WHERE `+tenantBackupIdle+`
 		RETURNING resource_id::text`, resourceID, token).Scan(&id)
 	if err == pgx.ErrNoRows {
-		_, err = r.Get(resourceID)
-		return false, err
+		return false, nil
 	}
-	return err == nil, err
+	return err == nil, mapBackupWriteErr(err)
 }
 
 // HeartbeatRestore refreshes the restore lock token holds.

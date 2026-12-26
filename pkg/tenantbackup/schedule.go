@@ -415,3 +415,19 @@ const sweepRetryAfter = time.Hour
 
 // Sweeping reports whether leftovers are being deleted.
 func (s *Scheduler) Sweeping() bool { return s.sweeping.Load() }
+
+// Siblings are the IDs of the other resources in list whose instance, as app
+// tells it, is the one of target. A resource whose instance cannot be read is
+// left out: its backup cannot start either.
+func Siblings(list []*ct.Resource, target Target, app func(*ct.Resource) (string, error)) []string {
+	var ids []string
+	for _, res := range list {
+		if res == nil || res.ID == target.ResourceID {
+			continue
+		}
+		if name, err := app(res); err == nil && name == target.App {
+			ids = append(ids, res.ID)
+		}
+	}
+	return ids
+}

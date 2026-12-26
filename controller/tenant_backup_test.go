@@ -184,7 +184,14 @@ func (s *S) TestTenantBackupRestoreLock(c *C) {
 		return st
 	}
 
-	c.Assert(post("/restore/begin", `{"token":"t1"}`), Equals, 404) // nothing was ever backed up
+	// NEW-129: the restore of another resource of the same instance locks this
+	// one too, also before its first backup.
+	c.Assert(post("/restore/begin", `{"token":"t0"}`), Equals, 200)
+	c.Assert(post("/begin", `{"timestamp":"20261225T150000Z"}`), Equals, http.StatusConflict)
+	c.Assert(post("/restore/begin", `{"token":"t1"}`), Equals, http.StatusConflict)
+	c.Assert(status().AttemptState, Equals, "")
+	c.Assert(post("/restore/end", `{"token":"t0"}`), Equals, 200)
+	c.Assert(s.backupJSON(c, http.MethodPost, "/tenant-backups/abababab-abab-4bab-8bab-acacacacacac/restore/begin", `{"token":"t1"}`).Code, Equals, 404)
 	c.Assert(post("/begin", `{"timestamp":"20261225T160000Z"}`), Equals, 200)
 	c.Assert(post("/restore/begin", `{"token":"t1"}`), Equals, http.StatusConflict)
 	c.Assert(post("/finish", `{"state":"failed","error":"dump failed","timestamp":"20261225T160000Z"}`), Equals, 200)

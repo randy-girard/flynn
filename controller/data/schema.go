@@ -1753,6 +1753,13 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`ALTER TABLE tenant_backup_status ADD COLUMN owners text[] NOT NULL DEFAULT '{}'`,
 		`UPDATE tenant_backup_status s SET owners = ARRAY[COALESCE(r.owner_account, '')] FROM resources r WHERE r.resource_id = s.resource_id`,
 	)
+
+	// The row of a resource that was never backed up, while a restore of another
+	// resource of the same instance holds it (NEW-129).
+	migrations.Add(110,
+		`ALTER TABLE tenant_backup_status DROP CONSTRAINT tenant_backup_status_state_check`,
+		`ALTER TABLE tenant_backup_status ADD CONSTRAINT tenant_backup_status_state_check CHECK (attempt_state IN ('', 'running', 'succeeded', 'failed'))`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

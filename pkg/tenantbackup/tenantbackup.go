@@ -163,6 +163,9 @@ type Target struct {
 	Role         string
 	HostID       string
 	ConnURL      string
+	// Siblings are the IDs of the other resources that the same instance
+	// serves (after a promote). A restore locks them too.
+	Siblings []string
 }
 
 // Status is the latest attempt for one resource. LastSuccessAt stays put
@@ -794,7 +797,7 @@ func beatUntil(ctx context.Context, every, lease time.Duration, held time.Time, 
 
 // beatRestore keeps the restore lock until ctx ends. A failed heartbeat does
 // not stop the restore: a half-restored database is worse than a lost lock.
-func beatRestore(ctx context.Context, status StatusStore, resourceID, token string) {
+func beatRestore(ctx context.Context, status StatusStore, resources []string, token string) {
 	t := time.NewTicker(heartbeatEvery)
 	defer t.Stop()
 	for {
@@ -802,9 +805,46 @@ func beatRestore(ctx context.Context, status StatusStore, resourceID, token stri
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			_ = status.HeartbeatRestore(resourceID, token, now.UTC())
+			for _, id := range resources {
+				_ = status.HeartbeatRestore(id, token, now.UTC())
+			}
 		}
 	}
+}
+
+// lockRestore takes the restore lock of the target and of its siblings, or none
+// of them. It is held until unlock, also when ctx ends.
+func lockRestore(ctx context.Context, in Input, token string) (unlock func(), err error) {
+	resources := append([]string{in.Target.ResourceID}, in.Target.Siblings...)
+	// Always in one order, so that of two restores one gets the lock.
+	slices.Sort(resources)
+	resources = slices.Compact(resources)
+	release := func(ids []string) {
+		for _, id := range ids {
+			_ = in.Status.EndRestore(id, token)
+		}
+	}
+	for i, id := range resources {
+		ok, err := in.Status.BeginRestore(id, token, time.Now())
+		if err == nil && !ok {
+			err = ErrBusy
+		}
+		if err != nil {
+			release(resources[:i])
+			return nil, err
+		}
+	}
+	beat, stop := context.WithCancel(context.WithoutCancel(ctx))
+	beaten := make(chan struct{})
+	go func() {
+		defer close(beaten)
+		beatRestore(beat, in.Status, resources, token)
+	}()
+	return func() {
+		stop()
+		<-beaten
+		release(resources)
+	}, nil
 }
 
 func putDatabase(ctx context.Context, in Input, key, database string) error {
@@ -1050,23 +1090,11 @@ func RunRestore(ctx context.Context, in Input, timestamp string) error {
 	// A backup during a restore would catalogue a half-restored database and
 	// could prune the dump being read. The dumps are listed under the lock.
 	token := random.Hex(8)
-	if ok, err := in.Status.BeginRestore(in.Target.ResourceID, token, time.Now()); err != nil {
+	unlock, err := lockRestore(ctx, in, token)
+	if err != nil {
 		return err
-	} else if !ok {
-		return ErrBusy
 	}
-	// The lock is held until the engine's restore returns, also when ctx ends.
-	beat, stop := context.WithCancel(context.WithoutCancel(ctx))
-	beaten := make(chan struct{})
-	go func() {
-		defer close(beaten)
-		beatRestore(beat, in.Status, in.Target.ResourceID, token)
-	}()
-	defer func() {
-		stop()
-		<-beaten
-		_ = in.Status.EndRestore(in.Target.ResourceID, token)
-	}()
+	defer unlock()
 	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
 	if err != nil {
 		return err

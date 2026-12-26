@@ -133,16 +133,15 @@ func (m *Status) BeginRestore(resourceID, token string, now time.Time) (bool, er
 	if tenantbackup.RunningFresh(cur, now) || tenantbackup.RestoringFresh(cur, now) {
 		return false, nil
 	}
-	if _, ok := m.rows[resourceID]; ok {
-		if cur.AttemptState == "running" {
-			cur.AttemptState = "failed"
-			cur.AttemptFinishedAt = now
-			cur.AttemptError = "the backup stopped answering and a restore took its place"
-		}
-		cur.RestoreHeartbeatAt = now
-		m.rows[resourceID] = cur
-		m.restores[resourceID] = token
+	if cur.AttemptState == "running" {
+		cur.AttemptState = "failed"
+		cur.AttemptFinishedAt = now
+		cur.AttemptError = "the backup stopped answering and a restore took its place"
 	}
+	cur.ResourceID = resourceID
+	cur.RestoreHeartbeatAt = now
+	m.rows[resourceID] = cur
+	m.restores[resourceID] = token
 	return true, nil
 }
 

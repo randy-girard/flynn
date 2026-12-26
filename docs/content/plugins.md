@@ -952,6 +952,8 @@ framing).
     that a backup whose heartbeat stopped, and whose lock it takes, has
     failed. A
     controller without that route serves the restore without a lock.
+    After a promote two resources can be on one instance: give it the others in
+    `Target.Siblings` (from `Siblings`), and it locks them too.
   - An engine with automatic failover backs up and restores the instance that
     `ServingInstance` finds. After a failover to a platform replica the
     resource still names the old primary.
@@ -982,6 +984,9 @@ framing).
     (`CONTROLLER_URL`) and the blobstore (`BLOBSTORE_URL`), both with
     `CONTROLLER_KEY`. Catalog calls time out after a minute; a blobstore
     Put or Get waits up to 6 hours for response headers and streams the body.
+  - `ReadView` is the answer to `GET .../:id/backups`, and `Task` the client
+    of `<plugin>:dump`, `:backups` and `:restore`. `:backups` prints "no
+    backups" and why the last attempt failed.
 
 ## Production
 
