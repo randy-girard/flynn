@@ -29,6 +29,10 @@ type Backfill struct {
 	// release keeps its own key or gets a new one. That is right when all
 	// members of a group run from one release.
 	Key string
+	// Holds is how much data the leader of a redis follower can hold. The
+	// follower gets no maxmemory below it: once it is the primary, redis refuses
+	// each write above its maxmemory.
+	Holds int64
 
 	unread error // why Catalog is not known
 }
@@ -91,7 +95,7 @@ func (b Backfill) Apply(rel *ct.Release) (added []string) {
 	if !ok || env[dbruntime.EnvMemoryLimit] != "" {
 		return added // Its size was set when it was made, or by this.
 	}
-	holds := RedisHolds(proc)
+	holds := max(RedisHolds(proc), b.Holds)
 	if unsized(proc) {
 		limits := b.limits(proc)
 		if limits == nil {

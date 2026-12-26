@@ -393,7 +393,13 @@ because the runtimes could not be read. Run maintenance again then.
 
 A primary on an older image is replaced by a new follower, also when one of its
 other followers is on the current image already. When an earlier run left such a
-new follower behind, the answer names it, and no other one is made.
+new follower behind, the answer names it, and no other one is made. The plugin
+removes it 30 minutes after it was made, unless something uses it. Run maintenance
+again then.
+
+When `redis:promote` says that the promote is not complete, apps can still use the
+old primary. Until you run it again, `redis:upgrade` and `redis:maintenance` make no
+new primary and say so.
 
 ## Safety
 

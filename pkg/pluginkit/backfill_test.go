@@ -174,9 +174,17 @@ func TestBackfillNeverLowersWhatRedisCanHold(t *testing.T) {
 			t.Errorf("%s: lacks %q", name, got)
 		}
 	}
+	// Nor below what its leader can hold.
+	for leader, want := range map[int64]string{4096 * mib: "4294967296", mib: "1610612736"} {
+		rel := &ct.Release{Processes: map[string]ct.ProcessType{"redis": {}}}
+		Backfill{Engine: dbruntime.EngineRedis, Process: "redis", Catalog: &cat, Holds: leader}.Apply(rel)
+		if got := rel.Env[dbruntime.EnvRedisMaxMemory]; got != want {
+			t.Errorf("a leader with %d MiB: maxmemory %s, want %s", leader/mib, got, want)
+		}
+	}
 	// What is set stays.
 	rel := &ct.Release{Env: map[string]string{dbruntime.EnvRedisMaxMemory: "7"}, Processes: map[string]ct.ProcessType{"redis": {}}}
-	Backfill{Engine: dbruntime.EngineRedis, Process: "redis", Catalog: &cat}.Apply(rel)
+	Backfill{Engine: dbruntime.EngineRedis, Process: "redis", Catalog: &cat, Holds: 4096 * mib}.Apply(rel)
 	if rel.Env[dbruntime.EnvRedisMaxMemory] != "7" {
 		t.Errorf("env %v", rel.Env)
 	}

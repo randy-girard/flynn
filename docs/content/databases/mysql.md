@@ -396,7 +396,11 @@ between, its watch or the next maintenance does the same.
 
 A primary on an older image is replaced by a new follower, also when one of its
 other followers is on the current image already. When an earlier run left such a
-new follower behind, the answer names it, and no other one is made.
+new follower behind, the answer names it, and no other one is made. When the primary
+takes writes, a cluster admin can remove that follower with
+`flynn -a <follower> apps:destroy`. Run maintenance again then.
+
+While a failover to this primary is not complete, no new follower is made either.
 
 ## Dashboard
 
