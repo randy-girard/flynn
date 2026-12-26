@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,13 +28,14 @@ var (
 const (
 	lockResourceMeta = "FLYNN_LOCK_RESOURCE"
 	lockTokenMeta    = "FLYNN_LOCK_TOKEN"
+	lockCheckMeta    = "FLYNN_LOCK_CHECK"
 )
 
 // LockBackend is the part of discoverd that Locks uses. Tests use
 // pluginkittest.Discoverd.
 type LockBackend interface {
-	// Register adds inst and keeps it alive until the returned func.
-	Register(service string, inst *discoverd.Instance) (func(), error)
+	// Register adds inst and keeps it alive until Close.
+	Register(service string, inst *discoverd.Instance) (discoverd.Heartbeater, error)
 	Instances(service string) ([]*discoverd.Instance, error)
 }
 
@@ -41,7 +44,8 @@ type LockBackend interface {
 // the resource; the oldest one holds the lock, the rule discoverd uses for its
 // leaders. The lock belongs to the job that does the work: it survives a change
 // of the plugin's leader, needs no time limit, and goes with the job's
-// heartbeats (about 10 seconds) when the job dies.
+// heartbeats when the job dies (10 seconds; about 30 when discoverd had to elect
+// a new leader or was down itself).
 //
 // The same expiry hits a live job that cannot reach discoverd. So the holder
 // calls Check before each step that must not run twice.
@@ -55,18 +59,33 @@ type Locks struct {
 	held map[string]*Lock
 }
 
+var (
+	processLocksMtx sync.Mutex
+	processLocks    = map[string]*Locks{}
+)
+
 // NewLocks returns the locks that all jobs of a plugin share under service,
-// for example "clickhouse-plugin-locks".
+// for example "clickhouse-plugin-locks". Every call in a process returns the
+// same Locks: discoverd cannot tell two registrations of one address apart.
 func NewLocks(service string, client *discoverd.Client) *Locks {
+	processLocksMtx.Lock()
+	defer processLocksMtx.Unlock()
+	if l := processLocks[service]; l != nil {
+		return l
+	}
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "3000"
 	}
-	return NewLocksWith(service, discoverdLocks{client}, ":"+port, 10*time.Second, 200*time.Millisecond)
+	l := NewLocksWith(service, discoverdLocks{client}, ":"+port, 10*time.Second, 200*time.Millisecond)
+	processLocks[service] = l
+	return l
 }
 
-// NewLocksWith is NewLocks for tests. addr is the address of this job, wait is
-// how long Acquire and Check ask a discoverd that does not answer.
+// NewLocksWith is NewLocks for tests, one per job. addr is the address of the
+// job, wait is how long Acquire and Check ask again when discoverd gives an
+// error or an old state. A single request that hangs can take longer: Acquire
+// gives up after about a minute.
 func NewLocksWith(service string, backend LockBackend, addr string, wait, poll time.Duration) *Locks {
 	return &Locks{service: service, backend: backend, addr: addr, wait: wait, poll: poll, held: map[string]*Lock{}}
 }
@@ -77,7 +96,9 @@ type Lock struct {
 	resource string
 	token    string
 	index    uint64
-	drop     func()
+	hb       discoverd.Heartbeater
+	meta     map[string]string
+	checkMtx sync.Mutex
 	once     sync.Once
 }
 
@@ -92,7 +113,7 @@ func (l *Locks) Acquire(resource string) (*Lock, error) {
 	l.held[resource] = k
 	l.mu.Unlock()
 	sum := sha256.Sum256([]byte(resource))
-	drop, err := l.backend.Register(l.service, &discoverd.Instance{
+	hb, err := l.backend.Register(l.service, &discoverd.Instance{
 		Addr: l.addr,
 		// An instance id is made of proto and address, and one job can hold the
 		// locks of several resources. A proto is a-z and 0-9.
@@ -103,13 +124,10 @@ func (l *Locks) Acquire(resource string) (*Lock, error) {
 		l.forget(k)
 		return nil, fmt.Errorf("lock %s: %w", resource, err)
 	}
-	k.drop = drop
+	k.hb = hb
 	// A discoverd server may lag, but one that shows this registration also
 	// shows every older one.
 	mine, oldest, err := k.look(func(mine, _ *discoverd.Instance) bool { return mine != nil })
-	if err == nil && mine == nil {
-		err = errors.New("discoverd does not show the registration")
-	}
 	if err != nil {
 		k.Release()
 		return nil, fmt.Errorf("lock %s: %w", resource, err)
@@ -118,30 +136,47 @@ func (l *Locks) Acquire(resource string) (*Lock, error) {
 		k.Release()
 		return nil, ErrLocked
 	}
-	k.index = mine.Index
+	k.index, k.meta = mine.Index, mine.Meta
 	return k, nil
 }
 
-// Check tells whether this job still holds the lock. It fails when discoverd
-// does not answer. A job that was gone from discoverd and came back has lost
-// the lock for good, also when nobody holds it now.
+// Check tells whether this job still holds the lock. After a nil answer no other
+// job can get it for about 10 seconds, so the next step should start at once.
+// Check fails when discoverd does not answer. A job that was gone from discoverd
+// and came back has lost the lock for good, also when nobody holds it now.
 func (k *Lock) Check() error {
-	// A server that lags can miss this registration, or still show an older one
-	// that is gone. It never shows a new index too early.
-	mine, oldest, err := k.look(func(mine, oldest *discoverd.Instance) bool {
-		return mine != nil && (mine == oldest || mine.Index != k.index)
+	k.checkMtx.Lock()
+	defer k.checkMtx.Unlock()
+	// Any discoverd server answers a read, also one that is cut off and still
+	// shows this registration after it has expired. A write goes through the
+	// raft leader and a majority, and starts the 10 seconds again. The answer
+	// counts once it contains the write.
+	meta := maps.Clone(k.meta)
+	meta[lockCheckMeta] = random.Hex(8)
+	deadline := time.Now().Add(k.l.wait)
+	err := k.hb.SetMeta(meta)
+	for err != nil && time.Now().Before(deadline) {
+		time.Sleep(k.l.poll)
+		err = k.hb.SetMeta(meta)
+	}
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", k.resource, err)
+	}
+	mine, oldest, err := k.look(func(mine, _ *discoverd.Instance) bool {
+		return mine != nil && mine.Meta[lockCheckMeta] == meta[lockCheckMeta]
 	})
 	if err != nil {
 		return fmt.Errorf("lock %s: %w", k.resource, err)
 	}
-	if mine == nil || mine != oldest || mine.Index != k.index {
+	if mine != oldest || mine.Index != k.index {
 		return ErrLockLost
 	}
 	return nil
 }
 
 // look returns this job's registration and the oldest one of the resource, as
-// soon as discoverd answers and enough says that the answer will do.
+// soon as discoverd answers and enough says that the answer will do. Without
+// such an answer it returns an error.
 func (k *Lock) look(enough func(mine, oldest *discoverd.Instance) bool) (mine, oldest *discoverd.Instance, err error) {
 	deadline := time.Now().Add(k.l.wait)
 	for {
@@ -159,8 +194,14 @@ func (k *Lock) look(enough func(mine, oldest *discoverd.Instance) bool) (mine, o
 				oldest = inst
 			}
 		}
-		if err == nil && enough(mine, oldest) || time.Now().After(deadline) {
-			return mine, oldest, err
+		if err == nil && enough(mine, oldest) {
+			return mine, oldest, nil
+		}
+		if time.Now().After(deadline) {
+			if err == nil {
+				err = errors.New("discoverd does not show the registration")
+			}
+			return nil, nil, err
 		}
 		time.Sleep(k.l.poll)
 	}
@@ -171,7 +212,7 @@ func (k *Lock) Release() {
 	k.once.Do(func() {
 		// The registration goes first: this process must not acquire again while
 		// the old one still stands.
-		k.drop()
+		_ = k.hb.Close()
 		k.l.forget(k)
 	})
 }
@@ -202,12 +243,11 @@ func (l *Locks) Held() (map[string]bool, error) {
 
 type discoverdLocks struct{ client *discoverd.Client }
 
-func (d discoverdLocks) Register(service string, inst *discoverd.Instance) (func(), error) {
-	hb, err := d.client.AddServiceAndRegisterInstance(service, inst)
-	if err != nil {
-		return nil, err
+func (d discoverdLocks) Register(service string, inst *discoverd.Instance) (discoverd.Heartbeater, error) {
+	if strings.HasPrefix(inst.Addr, ":") && os.Getenv("EXTERNAL_IP") == "" {
+		return nil, errors.New("EXTERNAL_IP is not set, so the jobs cannot be told apart")
 	}
-	return func() { _ = hb.Close() }, nil
+	return d.client.AddServiceAndRegisterInstance(service, inst)
 }
 
 func (d discoverdLocks) Instances(service string) ([]*discoverd.Instance, error) {

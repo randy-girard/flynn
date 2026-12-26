@@ -11,15 +11,21 @@ import (
 // Discoverd is a pluginkit.LockBackend. Like the real one it keeps the index of
 // an instance's first registration until the instance is gone.
 type Discoverd struct {
+	// OnCall, if set, runs before each "instances" and "close" call. Set it
+	// while no other goroutine uses the Discoverd.
+	OnCall func(call string)
+
 	mu    sync.Mutex
 	index uint64
 	insts map[string]map[string]*discoverd.Instance
 	down  bool
 	stale []*discoverd.Instance
 	lag   int
+	// closed has the instances that no longer send heartbeats.
+	closed map[string]bool
 }
 
-func (d *Discoverd) Register(service string, inst *discoverd.Instance) (func(), error) {
+func (d *Discoverd) Register(service string, inst *discoverd.Instance) (discoverd.Heartbeater, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.down {
@@ -30,11 +36,45 @@ func (d *Discoverd) Register(service string, inst *discoverd.Instance) (func(), 
 	}
 	inst = clone(inst)
 	d.put(service, inst)
-	return func() {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		delete(d.insts[service], key(inst))
-	}, nil
+	return &registration{d: d, service: service, inst: inst}, nil
+}
+
+type registration struct {
+	d       *Discoverd
+	service string
+	inst    *discoverd.Instance
+}
+
+func (r *registration) Addr() string { return r.inst.Addr }
+
+func (r *registration) SetClient(*discoverd.Client) {}
+
+// SetMeta registers the instance again, which brings an expired one back.
+func (r *registration) SetMeta(meta map[string]string) error {
+	r.d.mu.Lock()
+	defer r.d.mu.Unlock()
+	if r.d.down {
+		return errors.New("discoverd unavailable")
+	}
+	r.inst.Meta = meta
+	r.d.put(r.service, clone(r.inst))
+	return nil
+}
+
+// Close ends the heartbeats. While discoverd is down the instance stays there
+// until it expires.
+func (r *registration) Close() error {
+	r.d.called("close")
+	r.d.mu.Lock()
+	defer r.d.mu.Unlock()
+	if r.d.closed == nil {
+		r.d.closed = map[string]bool{}
+	}
+	r.d.closed[r.service+"/"+key(r.inst)] = true
+	if !r.d.down {
+		delete(r.d.insts[r.service], key(r.inst))
+	}
+	return nil
 }
 
 func clone(inst *discoverd.Instance) *discoverd.Instance {
@@ -56,9 +96,17 @@ func (d *Discoverd) put(service string, inst *discoverd.Instance) {
 		inst.Index = prev.Index
 	}
 	d.insts[service][key(inst)] = inst
+	delete(d.closed, service+"/"+key(inst))
+}
+
+func (d *Discoverd) called(call string) {
+	if d.OnCall != nil {
+		d.OnCall(call)
+	}
 }
 
 func (d *Discoverd) Instances(service string) ([]*discoverd.Instance, error) {
+	d.called("instances")
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.down {
@@ -83,7 +131,8 @@ func (d *Discoverd) SetDown(down bool) {
 }
 
 // Lag makes the next n reads answer with insts, as a server does that has not
-// applied the latest writes.
+// applied the latest writes. A server that is cut off from the others answers
+// like that for as long as it is, also with instances that have expired.
 func (d *Discoverd) Lag(n int, insts ...*discoverd.Instance) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -107,7 +156,9 @@ func (d *Discoverd) Expire(service, addr string) (back func()) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		for _, inst := range gone {
-			d.put(service, inst)
+			if !d.closed[service+"/"+key(inst)] {
+				d.put(service, clone(inst))
+			}
 		}
 	}
 }

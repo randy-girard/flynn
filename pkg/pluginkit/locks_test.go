@@ -82,9 +82,6 @@ func TestLockHolderFindsOutThatItLostTheLock(t *testing.T) {
 	a, b, d := twoJobs()
 	k := acquire(t, a, "db")
 	back := d.Expire(lockService, jobA)
-	if err := k.Check(); !errors.Is(err, pluginkit.ErrLockLost) {
-		t.Fatalf("expired: %v", err)
-	}
 	other := acquire(t, b, "db")
 	back()
 	if err := k.Check(); !errors.Is(err, pluginkit.ErrLockLost) {
@@ -99,7 +96,19 @@ func TestLockHolderFindsOutThatItLostTheLock(t *testing.T) {
 		t.Fatalf("after the other job: %v", err)
 	}
 	k.Release()
-	acquire(t, a, "db").Release()
+
+	// Nobody took it: this job cannot know that.
+	k = acquire(t, a, "db")
+	d.Expire(lockService, jobA)
+	if err := k.Check(); !errors.Is(err, pluginkit.ErrLockLost) {
+		t.Fatalf("expired: %v", err)
+	}
+	// It is not free before this job has stopped its work.
+	if _, err := b.Acquire("db"); !errors.Is(err, pluginkit.ErrLocked) {
+		t.Fatalf("before the release: %v", err)
+	}
+	k.Release()
+	acquire(t, b, "db").Release()
 }
 
 func TestLockFailsClosedWithoutDiscoverd(t *testing.T) {
@@ -121,6 +130,84 @@ func TestLockFailsClosedWithoutDiscoverd(t *testing.T) {
 		t.Fatal(err)
 	}
 	acquire(t, a, "other").Release()
+}
+
+// The discoverd server on this job's host can be behind, or cut off from the
+// others, and then still shows the registration that expired.
+func TestLockCheckDoesNotTrustAStaleServer(t *testing.T) {
+	a, b, d := twoJobs()
+	k := acquire(t, a, "db")
+	stale, err := d.Instances(lockService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Expire(lockService, jobA)
+	acquire(t, b, "db")
+	d.Lag(2, stale...)
+	if err := k.Check(); !errors.Is(err, pluginkit.ErrLockLost) {
+		t.Fatalf("the server caught up: %v", err)
+	}
+	d.Lag(1<<30, stale...)
+	if err := k.Check(); err == nil {
+		t.Fatal("the server did not catch up")
+	}
+}
+
+// Each check waits for its own write, so a second one must not replace it.
+func TestLockChecksAtTheSameTime(t *testing.T) {
+	a, _, d := twoJobs()
+	k := acquire(t, a, "db")
+	defer k.Release()
+	second := make(chan error, 1)
+	var once sync.Once
+	d.OnCall = func(string) {
+		once.Do(func() {
+			go func() { second <- k.Check() }()
+			time.Sleep(10 * time.Millisecond)
+		})
+	}
+	if err := k.Check(); err != nil {
+		t.Error(err)
+	}
+	if err := <-second; err != nil {
+		t.Error(err)
+	}
+}
+
+// The registration goes first. A new one of this job would get the old index,
+// and then vanish with the old one.
+func TestLockIsHeldUntilItsRegistrationIsGone(t *testing.T) {
+	a, _, d := twoJobs()
+	k := acquire(t, a, "db")
+	var err error
+	d.OnCall = func(string) {
+		d.OnCall = nil
+		_, err = a.Acquire("db")
+	}
+	k.Release()
+	if !errors.Is(err, pluginkit.ErrLocked) {
+		t.Fatalf("err %v", err)
+	}
+	acquire(t, a, "db").Release()
+}
+
+// Another job must not get in between the end of the registration and the end
+// of the lock in this process, and Held names both.
+func TestLockReleaseWithoutDiscoverd(t *testing.T) {
+	a, b, d := twoJobs()
+	k := acquire(t, a, "db")
+	d.Lag(1)
+	if held, err := a.Held(); err != nil || !held["db"] {
+		t.Fatalf("this job's own lock on a server that lags: %v %v", held, err)
+	}
+	d.SetDown(true)
+	k.Release()
+	d.SetDown(false)
+	if _, err := b.Acquire("db"); !errors.Is(err, pluginkit.ErrLocked) {
+		t.Fatalf("the registration still stands: %v", err)
+	}
+	d.Expire(lockService, jobA)()
+	acquire(t, b, "db").Release()
 }
 
 // A discoverd server that lags shows neither this registration nor older ones.
