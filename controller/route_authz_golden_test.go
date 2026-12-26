@@ -44,7 +44,7 @@ func goldenPrincipals() []goldenPrincipal {
 		{"receive", grantTok("build:u1", []string{authz.ScopeGitreceiveBuild}, "app-a", authz.PermAppWrite)},
 		{"build", grantTok("build:u1", []string{authz.ScopeBuildArtifacts}, "app-a", authz.PermAppWrite)},
 		{"build-no-grant", &authorizer.Token{Scopes: []string{authz.ScopeBuildArtifacts}}},
-		{"events", grantTok("", []string{authz.ScopeEventsRead}, "app-a", authz.ScopeEventsRead)},
+		{"events", grantTok("events:app-a", []string{authz.ScopeEventsRead}, "app-a", authz.ScopeEventsRead)},
 		{"quota", &authorizer.Token{UserID: "billing", Scopes: []string{authz.ScopeAccountQuota}}},
 		{"acme", &authorizer.Token{UserID: "acme", Scopes: []string{authz.ScopeACMEIssue}}},
 		// The per-job plugin token (NEW-44): only the plugin API proxy of

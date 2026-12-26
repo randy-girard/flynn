@@ -18,8 +18,8 @@ const (
 	// build:artifacts scope, which the gitreceive receiver mints only
 	// alongside an app grant for the app being built.
 	rkBuildArtifact
-	// rkAnyAuth is any valid controller credential (cluster admin or
-	// app-scoped). Used for read-only cluster catalogs such as runtime
+	// rkAnyAuth is any valid controller credential (cluster admin, user or
+	// app-scoped) but the token of one job or service. Used for read-only cluster catalogs such as runtime
 	// profiles that app operators must list in order to apply them.
 	rkAnyAuth
 	// rkCreateRelease is POST /releases. The app id is in the body, so
@@ -85,10 +85,11 @@ func IsBuildCredential(tok *authorizer.Token) bool {
 	return hasScope(tok, ScopeBuildArtifacts) || hasScope(tok, ScopeGitreceiveBuild)
 }
 
-// UserBound reports whether tok speaks for a user: it has a user id and is
-// not a compile credential.
+// UserBound reports whether tok speaks for a user: it has a user id and is not
+// a compile, service or event stream credential, whose user id is only a label
+// or an account binding.
 func UserBound(tok *authorizer.Token) bool {
-	return tok != nil && tok.UserID != "" && !IsBuildCredential(tok) && !IsServiceCredential(tok)
+	return tok != nil && tok.UserID != "" && !IsBuildCredential(tok) && !IsServiceCredential(tok) && !hasScope(tok, ScopeEventsRead)
 }
 
 // IsServiceCredential reports whether tok is a billing quota, ACME issuance

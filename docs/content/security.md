@@ -228,11 +228,15 @@ through the router. Hosted and self-hosted clusters use the same limits.
 
 Each controller HTTP route names who may call it where it is registered
 (`registerRoutes` in `controller/controller.go`): cluster-only (the cluster
-key or a `cluster:admin` token), any credential, a user session, a
+key or a `cluster:admin` token), any user or app credential (the read-only
+cluster catalogs: hosts, providers, runtimes, availability), a user session, a
 permission on the app in the path, or a public route with its reason
 (`/ca-cert`, the OAuth login endpoints, `GET /cluster/region`, the GitHub
 webhook). A service token (`account:quota`, `acme:issue`,
-`gitreceive:build`) reaches only the routes that list its scope. A plugin job
+`gitreceive:build`) reaches only the routes that list its scope. The token of
+a build job (`build:artifacts`) or of one app's event stream (`events:read`)
+does not reach the catalogs or the routes of a user session either, whatever
+user it names. A plugin job
 token (`plugin:job`, see [Plugin CLI jobs](#plugin-cli-jobs)) reaches only the
 plugin API proxy of its own app, and that proxy takes no other credential. A request
 that no route serves is cluster-only: the cluster key gets the router's

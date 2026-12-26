@@ -87,3 +87,33 @@ func TestRequirementAlsoScopes(t *testing.T) {
 		t.Fatal("an undeclared requirement allows no one")
 	}
 }
+
+// NEW-79: a token that is bound to one job or one service reaches the read-only
+// cluster catalogs only where the row names its scope.
+func TestAnyAuthRefusesJobAndServiceTokens(t *testing.T) {
+	grant := []authorizer.AppGrant{{AppID: "app-a", Permissions: []string{PermAppWrite}}}
+	for scope, tok := range map[string]*authorizer.Token{
+		ScopeGitreceiveBuild: {UserID: "build:u1", Scopes: []string{ScopeGitreceiveBuild}, AppGrants: grant},
+		ScopeBuildArtifacts:  {UserID: "build:u1", Scopes: []string{ScopeBuildArtifacts}, AppGrants: grant},
+		ScopeEventsRead:      {UserID: "events:app-a", Scopes: []string{ScopeEventsRead}, AppGrants: grant},
+		ScopeAccountQuota:    {UserID: "billing", Scopes: []string{ScopeAccountQuota}},
+		ScopeACMEIssue:       {UserID: "acme", Scopes: []string{ScopeACMEIssue}},
+	} {
+		if AnyAuth().Allows(tok, "", nil) {
+			t.Errorf("%s reaches a catalog", scope)
+		}
+	}
+	if !AnyAuth().Also(ScopeAccountQuota).Allows(&authorizer.Token{Scopes: []string{ScopeAccountQuota}}, "", nil) {
+		t.Error("a service does not reach a row that names its scope")
+	}
+	for what, tok := range map[string]*authorizer.Token{
+		"a user":                          {UserID: "u1"},
+		"an app grant":                    {AppGrants: grant},
+		"the cluster key, with a scope":   {ClusterKey: true, Scopes: []string{ScopeAccountQuota}},
+		"a cluster admin who also builds": {UserID: "u1", Scopes: []string{"cluster:admin", ScopeBuildArtifacts}},
+	} {
+		if !AnyAuth().Allows(tok, "", nil) {
+			t.Errorf("%s does not reach a catalog", what)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package authz
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/randy-girard/flynn/controller/authorizer"
@@ -38,7 +39,8 @@ func Public(reason string) Requirement {
 	return Requirement{declared: true, kind: rkPublic, reason: reason}
 }
 
-// AnyAuth is any valid controller credential: read-only cluster catalogs.
+// AnyAuth is any user or app credential: read-only cluster catalogs. The tokens
+// that one job or one service holds are not.
 func AnyAuth() Requirement { return Requirement{declared: true, kind: rkAnyAuth} }
 
 // UserSession is a token that speaks for a user. The handler enforces the
@@ -227,10 +229,10 @@ func (r Requirement) Allows(tok *authorizer.Token, appRef string, resolve func(r
 	case rkBuildArtifact:
 		return hasScopedBuildArtifact(tok)
 	case rkAnyAuth:
-		// The ACME token reaches only the rows that name its scope, not
-		// the read-only cluster catalogs (NEW-30).
-		if hasScope(tok, ScopeACMEIssue) {
-			return r.hasScope(ScopeACMEIssue)
+		// A token of one job or one service reaches only the rows that name
+		// its scope, not the read-only cluster catalogs (NEW-30, NEW-79).
+		if IsServiceCredential(tok) || IsBuildCredential(tok) || hasScope(tok, ScopeEventsRead) {
+			return slices.ContainsFunc(r.scopes, func(s string) bool { return hasScope(tok, s) })
 		}
 		return true
 	case rkCreateRelease:
@@ -418,13 +420,4 @@ func (t *RouteTable) Each(fn func(method, pattern string, req Requirement)) {
 			fn(m, row.pattern, row.req)
 		}
 	}
-}
-
-func (r Requirement) hasScope(scope string) bool {
-	for _, s := range r.scopes {
-		if s == scope {
-			return true
-		}
-	}
-	return false
 }
