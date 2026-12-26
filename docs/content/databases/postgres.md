@@ -128,12 +128,14 @@ WAL position and waits up to 20 seconds for the follower to replay it. A
 follower that is behind or not streaming is refused and nothing changes, so
 run `flynn pg:wait <follower>` first. If the primary cannot be read, the
 promote is refused unless you pass `--force`, which skips that proof: writes
-the follower has not received are lost. The current primary is then stopped
-and marked deposed before the restart (it never starts writable again), and
-the follower applies everything it received, so no acknowledged write is
-lost. An auto-failover follower keeps `leader.<original>.discoverd`. The restarted job must
-leave recovery and accept a write (a temp table, never a tenant table) within
-3 minutes; otherwise the follower goes back to its previous release and a
+the follower has not received are lost. The current primary is then stopped. It
+records the WAL position of its clean shutdown, and the follower must replay
+past it, so no acknowledged write is lost. A primary that was killed instead is
+started again, and the promote fails. After that proof the old primary is
+marked deposed (it never starts writable again). An auto-failover follower
+keeps `leader.<original>.discoverd`. The restarted job must accept a write (a
+temp table, never a tenant table) within 5 minutes, and clients can find it
+only after that; otherwise the follower goes back to its previous role and the
 stopped primary is started again. Only a verified promote changes the roles
 the plugin reports. For a plain follower the plugin then rewrites the old
 primary's attachments (`DATABASE_URL` and the rest) to the promoted host with
@@ -144,6 +146,15 @@ the stop and their deploy. If a step fails after the new primary takes writes,
 the promote says what is left; run it again to finish. If the plugin process
 itself died in between, promote again asks for `--force`. The old primary stays stopped with its data; destroying its resource
 deletes it. Running the promote again afterwards changes nothing.
+
+One upgrade, promote, failover or unfollow runs per database at a time; a second
+one is refused. If the plugin process that runs it dies, the other one goes back
+to the old primary, or finishes when the new one was already open to clients. It
+can start when the lock of the dead process has expired (10 seconds). Automatic
+failover leaves the database alone until it is done.
+When an error says that the plugin finishes or undoes the switch as soon as it
+can, wait for `settled an unfinished switch` in the plugin log. Do not delete or
+scale the apps by hand in the meantime.
 
 `flynn pg:unfollow <follower>` restarts the follower as a standalone writable
 copy, checks that it accepts a write, and only then reports it standalone; if
@@ -184,16 +195,18 @@ is a real add-on. If another host can take the volume, it is placed there.
 If not, it starts on the primary's host and the page says so. When
 availability is `manual` and the primary job has been gone for about 30
 seconds, Flynn promotes that follower and leaves `DATABASE_URL` on the
-original discoverd name. Both plugin API processes read the primary's WAL
-position every 5 seconds while it runs. The follower is promoted only when it
-has replayed the position the primary had when it was last seen running, no
-more than 30 seconds before its job stopped. With no such sighting (both API
-processes restarted during the outage) or a follower that is behind, nothing
-changes and the plugin logs why once; `flynn pg:promote --force` is the way
-out. The promote is the same verified sequence as `pg:promote`: the old
-primary is stopped and stamped `deposed` (it refuses to start writable)
-before the follower is restarted as the primary, which must leave recovery
-and accept a write; any failure puts both back. A replacement replica is
+original discoverd name. The follower must have replayed the position of the
+primary's clean shutdown, if it recorded one. Otherwise it must have replayed the
+position the primary had when a plugin process last saw it running, no more than
+30 seconds before its job stopped (both processes read it every 5 seconds). With
+neither (the primary was killed while no plugin process ran), or with a follower
+that is behind, nothing changes and the plugin logs why once;
+`flynn pg:promote --force` is the way out. The promote is the same verified
+sequence as `pg:promote`: the old primary is stopped and stamped `deposed` (it
+refuses to start writable)
+before the follower is restarted as the primary. A failure before that restart
+puts both back. A follower that has started as the primary stays the primary,
+because the old one is gone. A replacement replica is
 then created for the tenant that owns the resource, on another host when one
 fits. Destroying that replacement turns auto-failover off for the primary,
 so no other one is created. When availability is `system`, add follower still
@@ -203,8 +216,9 @@ The add-follower form does not offer automatic failover while `system` is on.
 Followers always stream on the same engine version. `flynn pg:upgrade` copies
 the primary, stops it, promotes the copy under the same name when it has every
 write, then recreates followers. If the switch fails, the old primary serves
-again. Otherwise the old primary stays stopped as `<name>-retired1` for 7 days
-and is then deleted; destroying the resource deletes it too. A
+again; the copy is deleted only after that. Otherwise the old primary stays
+stopped as `<name>-retired1` for 7 days and is then deleted, but only while the
+new primary accepts writes; destroying the resource deletes it too. A
 replacement follower takes the old follower's name and is scaled back up to its
 original process count; a failed switch restores both apps. A
 follower may use a different `--runtime` name.
