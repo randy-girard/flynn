@@ -636,7 +636,7 @@ func (s *Sightings) hear(records map[string]record, index uint64, now time.Time)
 	clocks := make(map[string]heard, len(records))
 	for id, r := range records {
 		h, ok := s.clocks[id]
-		if id != s.id && (!ok || !h.clock.Equal(r.Clock)) {
+		if !ok || !h.clock.Equal(r.Clock) {
 			h.clock, h.shift = r.Clock, min(h.shift, now.Sub(r.Clock))
 			if !s.heardAt.IsZero() {
 				h.shift = max(h.shift, s.heardAt.Sub(r.Clock))

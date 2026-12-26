@@ -337,6 +337,16 @@ func TestAListThatHangsIsNotAskedAgain(t *testing.T) {
 	}
 	// One that never ends does not keep the watch from the controller for good.
 	listForgotten = 0
+	tick(50)
+	listForgotten = time.Hour
+	first := make(chan struct{})
+	go func() { defer close(first); hang <- struct{}{} }() // one of the two ends
+	<-first
+	time.Sleep(20 * time.Millisecond)
+	if tick(51); asked.Load() != 2 {
+		t.Errorf("%d lists: the end of the forgotten one counts for the other", asked.Load())
+	}
+	listForgotten = 0
 	f.watch(t, s, secs(60), upJob("a"))
 	if got, _ := s.Own("db"); got.RunsOn {
 		t.Errorf("listed again: %+v", got)
@@ -394,12 +404,13 @@ func TestASampleWaitsForNothingThatHangs(t *testing.T) {
 		t.Errorf("the ones that answered are not stored: %+v", got)
 	}
 	store.hangs.Store(true)
+	listed := new(atomic.Int32)
 	for i := 1; i <= 5; i++ {
 		now = secs(30 * i)
 		at, done := now, make(chan struct{})
 		go func() {
 			defer close(done)
-			_ = s.Sample(func() []Primary { <-hang; return nil }, clock)
+			_ = s.Sample(func() []Primary { listed.Add(1); <-hang; return nil }, clock)
 		}()
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 			a, _ := s.Own("db-1")
@@ -417,6 +428,9 @@ func TestASampleWaitsForNothingThatHangs(t *testing.T) {
 	}
 	if n := asked.Load(); n != 1+2*6 {
 		t.Errorf("%d reads: the one that hangs is asked once", n)
+	}
+	if n := listed.Load(); n != 1 {
+		t.Errorf("the plugin was asked for its primaries %d times while it hangs", n)
 	}
 }
 
@@ -441,7 +455,7 @@ func TestSamplesAreReadAFewAtATime(t *testing.T) {
 	hang := make(chan struct{})
 	defer close(hang)
 	var mu sync.Mutex
-	now, most, asked := 0, 0, map[string]bool{}
+	now, most, listing, asked := 0, 0, 0, map[string]bool{}
 	s := &Sightings{Parallel: 4}
 	var all []Primary
 	for i := range 40 {
@@ -449,7 +463,13 @@ func TestSamplesAreReadAFewAtATime(t *testing.T) {
 		s.Record(app, NewSighting("1", noon, []*ct.Job{upJob("a")}))
 		all = append(all, Primary{
 			App: app, Endpoint: "x:1",
-			Jobs: func() ([]*ct.Job, error) { <-hang; return nil, nil },
+			Jobs: func() ([]*ct.Job, error) {
+				mu.Lock()
+				listing++
+				mu.Unlock()
+				<-hang
+				return nil, nil
+			},
 			Read: func(string) (string, error) {
 				mu.Lock()
 				now++
@@ -468,6 +488,11 @@ func TestSamplesAreReadAFewAtATime(t *testing.T) {
 	}
 	if len(asked) != 40 || most > 4 || most < 2 {
 		t.Errorf("%d primaries were asked, %d at a time", len(asked), most)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if listing != 4 {
+		t.Errorf("the controller lists the jobs of %d at a time", listing)
 	}
 }
 
@@ -515,10 +540,12 @@ func TestLatest(t *testing.T) {
 	full := Sighting{Answered: secs(90), Job: "a", Addr: "b:1"}
 	for name, tc := range map[string]struct{ a, b, want Sighting }{
 		// The times are those of one answer: the clocks of the two can differ.
-		"the later position, the later answer": {a, b, Sighting{Position: "200", At: secs(60), Answered: secs(60), Quiet: secs(65), Job: "a", Addr: "a:1"}},
-		"two runs":                             {a, other, a},
-		"an answer without a position":         {b, full, Sighting{Position: "200", At: secs(2), Answered: secs(90), Job: "a", Addr: "b:1"}},
-		"nothing yet":                          {Sighting{}, b, b},
+		"the later position, the later answer":  {a, b, Sighting{Position: "200", At: secs(60), Answered: secs(60), Quiet: secs(65), Job: "a", Addr: "a:1"}},
+		"two runs":                              {a, other, a},
+		"an answer without a position":          {b, full, Sighting{Position: "200", At: secs(2), Answered: secs(90), Job: "a", Addr: "b:1"}},
+		"nothing yet":                           {Sighting{}, b, b},
+		"the address of the other answer":       {b, Sighting{Position: "150", At: secs(1), Answered: secs(1), Job: "a", Addr: "c:1"}, Sighting{Position: "200", At: secs(2), Answered: secs(2), Job: "a", RunsOn: true, Addr: "c:1"}},
+		"an earlier position with a later time": {Sighting{Position: "200", At: secs(10), Answered: secs(90), Job: "a"}, Sighting{Position: "100", At: secs(60), Answered: secs(60), Job: "a"}, Sighting{Position: "200", At: secs(60), Answered: secs(90), Job: "a"}},
 	} {
 		for i, pair := range [][2]Sighting{{tc.a, tc.b}, {tc.b, tc.a}} {
 			if got := s.latest(pair[0], pair[1]); got != tc.want {
@@ -554,10 +581,12 @@ func TestShiftOfAClock(t *testing.T) {
 		{6, 5, 65},    // a minute behind: written after 60
 		{6, 5, 70},    //
 		{7, 200, 100}, // ahead
+		{7, 200, 95},  // another read that began before that one
+		{8, 30, 105},  // written after 100
 	} {
 		got = append(got, at(step.index, step.clock, step.now))
 	}
-	if want := []time.Duration{0, 0, 0, -60, -60, -10, -10, 55, 55, -100}; !slices.Equal(got, want) {
+	if want := []time.Duration{0, 0, 0, -60, -60, -10, -10, 55, 55, -100, -100, 70}; !slices.Equal(got, want) {
 		t.Errorf("shifts %v, want %v", got, want)
 	}
 }
@@ -576,5 +605,78 @@ func TestAnAnswerWithoutAJob(t *testing.T) {
 	}
 	if _, err := rule(next, secs(120), noon, endedJob("", noon)); !errors.Is(err, ErrNoSighting) {
 		t.Error(err)
+	}
+}
+
+// Nobody stored that the primary went quiet, because discoverd did not answer. The own
+// record of this process still says that it runs on, and this process knows better.
+func TestTheOwnRecordDoesNotCount(t *testing.T) {
+	d := &pluginkittest.Discoverd{}
+	f := &lookFake{named: true, there: true, position: "100"}
+	s := f.process(d.Meta("failover"))
+	lost := lostJob("a", secs(5))
+	f.look(t, s, noon, upJob("a"))
+	f.look(t, s, secs(10), lost)
+	save(t, s, secs(10))
+	f.there = false
+	f.look(t, s, secs(15), lost)
+	if pos, err := rule(s, secs(45), secs(5), lost); err != nil || pos != "100" {
+		t.Errorf("%q, %v", pos, err)
+	}
+}
+
+// What processes that are gone stored of a primary that nobody sees any more goes after a
+// week.
+func TestOldRecordsOfOthersAreDropped(t *testing.T) {
+	d := &pluginkittest.Discoverd{}
+	gone, s := &Sightings{Store: d.Meta("failover")}, &Sightings{Store: d.Meta("failover")}
+	gone.Record("old", NewSighting("1", noon, []*ct.Job{upJob("a")}))
+	save(t, gone, noon)
+	for _, late := range []time.Duration{0, sightingEvery} {
+		at := noon.Add(sightingKept + late)
+		s.Record("new", NewSighting("1", at, []*ct.Job{upJob("a")}))
+		save(t, s, at)
+		if has := (&Sightings{Store: d.Meta("failover")}).last("old").Position != ""; has != (late == 0) {
+			t.Errorf("%v after a week it is stored: %v", late, has)
+		}
+	}
+}
+
+// The clock of an older plugin can be ahead too, and it did not store what it showed.
+func TestAnOlderPluginWhoseClockIsAhead(t *testing.T) {
+	meta := (&pluginkittest.Discoverd{}).Meta("failover")
+	text, _ := secs(60).MarshalText()
+	if err := meta.SetMeta(&discoverd.ServiceMeta{Data: []byte(`{"sightings":{"db":{"position":"100","at":"` + string(text) + `","job":"a"}}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if pos, err := rule(&Sightings{Store: meta}, secs(40), secs(38), endedJob("a", secs(38))); err != nil || pos != "100" {
+		t.Errorf("%q, %v", pos, err)
+	}
+}
+
+// A process whose clock is an hour off still counts for one that sees it write, and its
+// record does not look like one of no use.
+func TestAClockThatIsAnHourOff(t *testing.T) {
+	for _, skew := range []time.Duration{time.Hour, -time.Hour} {
+		d := &pluginkittest.Discoverd{}
+		f := &lookFake{named: true, there: true, position: "100"}
+		one, two := f.process(d.Meta("failover")), f.process(d.Meta("failover"))
+		lost := lostJob("a", secs(20))
+		for i := 0; i <= 300; i += 5 {
+			jobs := []*ct.Job{upJob("a")}
+			if i >= 20 {
+				jobs = []*ct.Job{lost}
+			}
+			f.there = i == 0
+			f.look(t, one, secs(i), jobs...)
+			one.Record("other", NewSighting("1", secs(i), []*ct.Job{upJob("x")})) // it writes all the time
+			save(t, one, secs(i))
+			if pos, err := rule(one, secs(i), secs(20), lost); i >= 40 && !errors.Is(err, ErrRunsOn) {
+				t.Fatalf("%v ahead, %d s, after its own write: %q, %v", skew, i, pos, err)
+			}
+			f.there = true
+			f.look(t, two, secs(i+2).Add(skew), jobs...)
+			save(t, two, secs(i+2).Add(skew))
+		}
 	}
 }
