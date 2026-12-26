@@ -156,7 +156,8 @@ PY
 # Resource accounting: every provider resource is listed with its app's
 # formation size, printed as inventory=id:app:nodes,... on the ok line.
 # EXPECT_RESOURCES (a list in that format, taken before chaos) must still be
-# present at the same size. mongodb, clickhouse and kafka resources must also
+# present at the same size; a redis, postgres or mysql add-on may have moved to
+# another app by a failover. mongodb, clickhouse and kafka resources must also
 # have one running job per node, each reporting service_available=1 and full
 # cluster membership on its /metrics/log (FLYNN_METRICS_PORT 9180).
 section resources python3 - "${EXPECT_RESOURCES:-}" <<'PY'
@@ -168,6 +169,24 @@ D = {"Auth-Key": env.get("DISCOVERD_AUTH_KEY") or ""}
 C = {"Authorization": "Basic " + base64.b64encode((":" + (env.get("CONTROLLER_KEY") or "")).encode()).decode(),
      "Accept": "application/json"}
 CLUSTER = ("mongodb", "clickhouse", "kafka")
+
+
+def changed_resources(expect, found):
+    """Names what is not as before. A failover of redis, postgres or mysql moves
+    an add-on to another app; that one has to run then."""
+    bad = []
+    for e in expect:
+        rid, app, n = (e.split(":") + ["", ""])[:3]
+        if rid not in found:
+            bad.append("resource %s (%s) is missing" % (rid, app))
+            continue
+        provider, now, nodes = found[rid]
+        if now != app and provider in CLUSTER:
+            bad.append("resource %s (%s) is now %s" % (rid, app, now or "without an app"))
+        elif nodes != int(n or 0):
+            moved = "" if now == app else ", now %s" % (now or "without an app")
+            bad.append("resource %s (%s%s) has %d nodes, expected %s" % (rid, app, moved, nodes, n))
+    return bad
 
 
 def get(url, headers=None, timeout=5):
@@ -213,13 +232,7 @@ for prov in get_json("http://%s/providers" % ctl, C) or []:
                 break
         found[res["id"]] = (prov.get("name") or prov["id"], app, nodes.get(app, 0))
 
-bad = []
-for e in expect:
-    rid, app, n = (e.split(":") + ["", ""])[:3]
-    if rid not in found:
-        bad.append("resource %s (%s) is missing" % (rid, app))
-    elif found[rid][1] != app or found[rid][2] != int(n or 0):
-        bad.append("resource %s (%s) has %d nodes, expected %s" % (rid, app, found[rid][2], n))
+bad = changed_resources(expect, found)
 
 want = {
     "mongodb": {"members", "healthy_members"},
