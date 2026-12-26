@@ -4,6 +4,8 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -26,6 +28,7 @@ type element struct {
 	foot    *element // the foot of a side panel that it is in
 	options []*element
 	legend  *element // the first legend of a fieldset
+	works   bool     // it is, or has in it, a link or a submit button: a browser needs no script for them
 }
 
 func (e *element) class() string { return e.attrs["class"] }
@@ -90,6 +93,20 @@ func (e *element) disabled() bool {
 	return false
 }
 
+// bound reports whether the dashboard has the script for e: the parts of a rich select, the
+// rows of variables and the ports of a graph.
+func (e *element) bound() bool {
+	if e.attr("data-env-add") || e.attr("data-env-remove") || e.has("blueprint-port") {
+		return true
+	}
+	for in := e.in; in != nil; in = in.in {
+		if in.attr("data-rich-select") {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *element) label() string {
 	if e.tag == "input" {
 		return e.attrs["value"]
@@ -122,6 +139,7 @@ type document struct {
 	controls []*element // buttons, links and fields
 	headings []*element
 	forms    []*element
+	clicks   []*element // those with an onclick
 	panels   []*element
 	feet     []*element
 	ids      map[string][]*element
@@ -209,6 +227,14 @@ func parse(page string) (*document, error) {
 				}
 				if in.tag == "template" && e.field() {
 					doc.fault("the field %q is in a <template>, so no form has it", e.attrs["name"])
+				}
+			}
+			if e.attr("onclick") {
+				doc.clicks = append(doc.clicks, e)
+			}
+			if e.button() && e.submit() || e.tag == "a" && e.attrs["href"] != "" {
+				for in := e; in != nil; in = in.in {
+					in.works = true
 				}
 			}
 			switch e.tag {
@@ -306,4 +332,36 @@ func Sent(t testing.TB, page, form string) url.Values {
 		}
 	}
 	return sent
+}
+
+// Submit returns the request that a browser makes of the form with this id when the user
+// gives these fields other values. base is the address of the page, such as "/dashboard/".
+func Submit(t testing.TB, base, page, form string, change url.Values) *http.Request {
+	t.Helper()
+	fields := Sent(t, page, form)
+	doc, _ := parse(page) // Sent tells the error
+	has := map[string]bool{}
+	for _, e := range doc.controls {
+		if owner, _ := doc.owner(e); e.field() && owner != nil && owner.attrs["id"] == form {
+			has[e.attrs["name"]] = true
+		}
+	}
+	for name, values := range change {
+		if !has[name] {
+			t.Errorf("the form %q has no field %q", form, name)
+		}
+		fields[name] = values
+	}
+	action := ""
+	for _, f := range doc.forms {
+		if f.attrs["id"] == form {
+			action = f.attrs["action"]
+			if !strings.EqualFold(f.attrs["method"], "post") {
+				t.Errorf("the form %q is not sent with POST", form)
+			}
+		}
+	}
+	r := httptest.NewRequest(http.MethodPost, base+action, strings.NewReader(fields.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return r
 }

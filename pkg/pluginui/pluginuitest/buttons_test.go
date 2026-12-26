@@ -33,12 +33,13 @@ func TestCheckButtonsAcceptsTheSharedLook(t *testing.T) {
 <div class="card-head-row"><h2>Users</h2><div class="table-actions">` + pluginui.SubmitButton("Add user", "f") + `</div></div>
 <form id="f" onsubmit="return confirm('a > b')"><input name="user" required><select><option selected>a<option>b</select><br>
 <button type="submit" class="btn btn-danger btn-sm" disabled>Drop</button></form>
-<div class="segmented"><button type="button" class="active">Cron</button><button type="button" class="">Interval</button></div>
+<table><tr class="is-clickable" onclick="location.href='edit'"><td><a class="btn btn-ghost btn-sm" href="edit" onclick="event.stopPropagation()">Edit</a></td></tr></table>
+<button type="button" class="btn btn-danger btn-sm" disabled onclick="drop()">Destroy</button><button type="button" class="blueprint-port" aria-label="Drag"></button>
 <p>No license. <a class="table-link" href="license">Add a license</a>.</p><a class="table-link" href="apps/new-shop">new-shop</a>
 <input type="search" aria-label="Filter"><input type="submit" class="btn btn-sm" form="f" value="Test">
-<h3>Create the GitHub App</h3><div class="side-panel"><div class="side-panel-head"><h2>Add scheduled  job</h2></div><div class="rich-select"><button type="button" class="input rich-select-trigger">Pick</button>
+<h3>Create the GitHub App</h3><div class="side-panel"><div class="side-panel-head"><h2>Add scheduled  job</h2></div><div class="rich-select" data-rich-select="app"><button type="button" class="input rich-select-trigger">Pick</button>
 <div class="rich-select-create"><button type="button" class="rich-select-create-toggle">Add a new one</button><button type="button" class="btn btn-sm">Add</button></div></div>
-<div class="side-panel-body"><form id="g"><input name="cmd"><button type="button" class="btn btn-ghost btn-sm">Add env var</button></form></div>` +
+<div class="side-panel-body"><form id="g"><input name="cmd"><button type="button" class="btn btn-ghost btn-sm" data-env-remove>Remove</button><button type="button" class="btn btn-ghost btn-sm" data-env-add>Add env var</button><button type="reset" class="btn btn-ghost btn-sm">Reset</button></form></div>` +
 		fmt.Sprintf(foot, `<button type="submit" form="g" class="btn btn-sm" name="preview" value="1">Preview</button>`+pluginui.SubmitButton("Add scheduled job", "g")) + `</div></body></html>`
 	if got := check(page, "Add topic", "Add user", "Add scheduled job"); got != "" {
 		t.Error(got)
@@ -56,12 +57,12 @@ func TestCheckButtonsAcceptsTheSharedLook(t *testing.T) {
 		}
 	}
 	for name, page := range map[string]string{
-		"scripts with whole texts":     `<form><button type="button" class="btn btn-sm" onclick="drop('bob\'s', &quot;a'b&quot;); go(this.dataset.name)">Go</button></form><table><tr onclick="event.stopPropagation()"><td>x</td></tr></table>`,
+		"scripts with whole texts":     `<form><button class="btn btn-sm" onclick="drop('bob\'s', &quot;a'b&quot;); go(this.dataset.name)">Go</button></form><table><tr onclick="event.stopPropagation()"><td><a href="x">x</a></td></tr></table>`,
 		"a question of the button":     `<form><button class="btn btn-danger btn-sm" ` + strings.Replace(pluginui.Confirm("Drop bob's?"), "onsubmit", "onclick", 1) + `>Drop</button></form>`,
-		"a script that asks":           `<form><button type="button" class="btn btn-danger btn-sm" onclick="dashDrop()">Drop</button></form>`,
 		"a question for the dashboard": `<form data-confirm="Drop bob's?"><button class="btn btn-danger btn-sm">Drop</button></form>`,
 		"a template without fields":    `<template><p>x</p></template>`,
 		"a delete that is off":         `<form><button class="btn btn-danger btn-sm" disabled>Drop</button></form>`,
+		"a script that is off":         `<fieldset disabled><button type="button" class="btn btn-sm" onclick="go()">Go</button></fieldset>`,
 		"a password that is posted":    `<form method="POST"><input type="password" name="key"></form><input type="password" aria-label="no name">`,
 		"a form in a cell":             `<table><tr><td><form><input name="a"></form></td></tr></table>`,
 		"another aria-label":           `<div class="tab-toolbar"><div class="tab-toolbar-actions"><a class="btn btn-primary btn-sm" href="x" aria-label="Add user to shop">Add user</a></div></div>`,
@@ -123,6 +124,18 @@ func TestCheckButtonsRefuses(t *testing.T) {
 		"a panel with two names":     {page: form(`<div class="side-panel"><div class="side-panel-head"><h2>Add job</h2></div>` + fmt.Sprintf(foot, pluginui.SubmitButton("Save job", "")) + `</div>`), want: `the panel "Add job" has no submit button with this name`},
 		"two panels":                 {page: panel(pluginui.SubmitButton("Add job", "")) + `<form><div class="side-panel"><div class="side-panel-head"><h2>Add job</h2></div>` + fmt.Sprintf(foot, pluginui.SubmitButton("Save", "")) + `</div></form>`, want: `the panel "Add job" has no submit button with this name`},
 		"a page that cannot be read": {page: form(`<button class="btn btn-sm" onclick="return confirm("Drop?")">Drop</button>`), want: "cannot read the page"},
+
+		// The dashboard drops the scripts of a page.
+		"a button for a script":             {page: `<button type="button" id="dump" class="btn btn-sm">Back up now</button><script>document.getElementById("dump").onclick=run</script>`, want: `"Back up now" needs a script`},
+		"a button with a script":            {page: `<button type="button" class="btn btn-sm" onclick="dashPost('api/scale')">Scale</button>`, want: `"Scale" needs a script`},
+		"a button for a script in a form":   {page: form(`<button type="button" class="btn btn-sm">Test</button>`), want: `"Test" needs a script`},
+		"an input for a script":             {page: form(`<input type="button" class="btn btn-sm" value="Test">`), want: `"Test" needs a script`},
+		"a segment for a script":            {page: `<div class="segmented"><button type="button" class="active">Cron</button></div>`, want: `"Cron" needs a script`},
+		"a select that no script knows":     {page: `<div class="rich-select"><button type="button" class="rich-select-trigger">Pick</button></div>`, want: `"Pick" needs a script`},
+		"a question before nothing":         {page: `<button type="button" class="btn btn-sm" onclick="return confirm('Drop it?')">Drop</button>`, want: `"Drop" needs a script`},
+		"a row that leads only by a script": {page: `<p><a class="btn btn-sm" href="x">Back</a></p><table><tr onclick="location.href='edit'"><td>rake</td></tr></table>`, want: `needs a script: <tr onclick="location.href='edit'">.`},
+		"a row with a dead button":          {page: `<table><tr onclick="go()"><td><button type="button" class="btn btn-sm" disabled>Edit</button></td></tr></table>`, want: `needs a script: <tr onclick="go()">`},
+		"a row with a dead link":            {page: `<table><tr onclick="go()"><td><a>rake</a></td></tr></table>`, want: `needs a script: <tr onclick="go()">`},
 
 		// The forms. A browser hides each of these faults.
 		"a submit without a form":              {page: `<button class="btn btn-sm">Drop</button>`, want: `"Drop" sends no form`},
@@ -207,5 +220,27 @@ lines</textarea>
 	r := &recorder{}
 	if got := Sent(r, page, "none"); len(got) != 0 || len(r.errs) != 1 {
 		t.Errorf("a form that is not on the page: %v %v", got, r.errs)
+	}
+}
+
+func TestSubmitIsTheRequestOfABrowser(t *testing.T) {
+	page := `<form id="f" method="post" action="api/jobs?a=1&amp;b=2"><input name="cmd" value="rake"><input type="checkbox" name="on"></form><form id="get" action="x"></form><input name="late" form="f" value="1">`
+	r := &recorder{}
+	req := Submit(r, "/dashboard/", page, "f", url.Values{"cmd": {"a b"}, "on": {"on"}})
+	if err := req.ParseForm(); err != nil {
+		t.Fatal(err)
+	}
+	if want := (url.Values{"cmd": {"a b"}, "on": {"on"}, "late": {"1"}}); len(r.errs) != 0 || req.Method != "POST" || req.URL.String() != "/dashboard/api/jobs?a=1&b=2" || !reflect.DeepEqual(req.PostForm, want) {
+		t.Errorf("%s %s %v, errors %v", req.Method, req.URL, req.PostForm, r.errs)
+	}
+	for want, send := range map[string]func(testing.TB){
+		`the form "f" has no field "name"`:     func(t testing.TB) { Submit(t, "/", page, "f", url.Values{"name": {"x"}}) },
+		`the form "get" is not sent with POST`: func(t testing.TB) { Submit(t, "/", page, "get", nil) },
+		`0 elements with the id "g", not one`:  func(t testing.TB) { Submit(t, "/", page, "g", nil) },
+	} {
+		r := &recorder{}
+		if send(r); !strings.Contains(strings.Join(r.errs, "\n"), want) {
+			t.Errorf("%q does not contain %q", r.errs, want)
+		}
 	}
 }

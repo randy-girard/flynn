@@ -52,14 +52,22 @@ func inSentence(b *element) bool {
 //     One that removes something is btn-danger.
 //   - A link that looks like a button has an address.
 //
-// It fails too unless the forms of the page work, which a browser does not tell:
+// It fails too if the page needs a script of its own, because the dashboard drops those:
+//   - A button sends a form, or it is a link. Others are for a script. Left out are a
+//     disabled button, and the buttons that the dashboard has a script for: those of a
+//     rich select (data-rich-select), of the rows of variables (data-env-add and
+//     data-env-remove) and of a graph.
+//   - What has an onclick is a link or a submit button, or has one in it, as a row with
+//     the link "Edit" does. The dashboard asks the question of an onclick or onsubmit.
+//
+// And it fails unless the forms of the page work, which a browser does not tell:
 //   - Each submit button is in a form, or its attribute form is the id of one.
 //   - Each field with a name belongs to a form.
 //   - No form is inside of another one, and no two elements share the id of a form.
 //   - None is directly in a <table> or a <tr>, and a password is not sent with GET, which
 //     puts it into the address.
 //   - What removes something asks first, or it is the only one that sends something in the
-//     foot of a side panel. A button with a script of its own has to ask there.
+//     foot of a side panel.
 //   - A name cannot end a text of a script in an attribute. Give the test a name with a '
 //     in it. Write a question with pluginui.Confirm, and put a name for a script into a
 //     data- attribute. No address is a script.
@@ -134,6 +142,7 @@ func CheckButtons(t testing.TB, page string, primary ...string) {
 			t.Errorf("the page has no button %q", label)
 		}
 	}
+	checkScripts(t, doc)
 	checkForms(t, doc)
 }
 
@@ -145,6 +154,20 @@ func isScript(address string) bool {
 // asks reports whether e asks a question. The dashboard asks the one of data-confirm.
 func (e *element) asks() bool {
 	return question.MatchString(e.attrs["onclick"]) || question.MatchString(e.attrs["onsubmit"]) || strings.TrimSpace(e.attrs["data-confirm"]) != ""
+}
+
+func checkScripts(t testing.TB, doc *document) {
+	t.Helper()
+	for _, b := range doc.controls {
+		if b.button() && b.attrs["type"] == "button" && !b.disabled() && !b.bound() {
+			t.Errorf("%q needs a script, which the dashboard drops: send a form, or make it a link", b.label())
+		}
+	}
+	for _, e := range doc.clicks {
+		if !e.works && !e.button() {
+			t.Errorf("this needs a script: <%s onclick=%q>. The dashboard drops it: put a link or a form in it", e.tag, e.attrs["onclick"])
+		}
+	}
 }
 
 func checkForms(t testing.TB, doc *document) {

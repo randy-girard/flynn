@@ -764,6 +764,17 @@ compiled-in list.
   `pluginui.Failed(task, started, reason)` tells at the top of a page that a task in
   the background failed: no answer to a request told the user. A `<button>` without a class has no style in the dashboard. In a test,
   `pluginuitest.CheckButtons(t, page, "Add follower")` checks a rendered page.
+- `CheckButtons` refuses a button that only a script of the page uses: a
+  `<button type="button">`, and an `onclick` on what has no link or submit button in it.
+  The dashboard drops the script, so the button would do nothing. Send a form, or make it
+  a link. The dashboard has its own scripts for a rich select (`data-rich-select`), for
+  rows of variables (`data-env-add`, `data-env-remove`) and for the ports of a graph.
+- A route that gets a form of a page (`pluginui.FromPage`) answers with the page, and
+  `pluginui.Notice` says on it what was done or why not. Others get JSON.
+  `tenantbackup.Page` is the page "Backup" of a plugin whose backups are in the object
+  storage. `pluginui.DumpForms` are the two forms of a plugin whose dump is a file. The
+  dashboard sends the file of a form with `enctype="multipart/form-data"`, and saves an
+  answer that is an attachment.
 - `CheckButtons` also checks the forms of the page, because a browser says nothing
   about these faults. Each submit button is in a form or names one with the attribute
   `form`. Each field with a name belongs to a form. No form is inside of another one:
