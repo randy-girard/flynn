@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/randy-girard/flynn/pkg/plugincaller"
 )
 
 const (
@@ -22,6 +24,9 @@ const (
 // element is the address Flynn observed; earlier hops are client-controlled
 // and must not be trusted. The status service and request logger already
 // read the last element.
+//
+// X-Flynn-Caller is dropped: the controller tells a plugin with it who the
+// user is, and calls the plugin inside the cluster, never through the router.
 type fwdProtoHandler struct {
 	http.Handler
 	Proto string
@@ -39,6 +44,7 @@ func (h fwdProtoHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(fwdForHeaderName, clientIP)
 	}
 
+	plugincaller.SetHeader(r.Header, "")
 	r.Header.Set(fwdProtoHeaderName, h.Proto)
 	r.Header.Set(fwdPortHeaderName, h.Port)
 

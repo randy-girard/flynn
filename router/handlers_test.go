@@ -3,8 +3,10 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"testing"
 
 	. "github.com/flynn/go-check"
+	"github.com/randy-girard/flynn/pkg/plugincaller"
 )
 
 var nopHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -50,4 +52,20 @@ func (s *S) TestFwdProtoHandlerAppendsPeerToForwardedFor(c *C) {
 	h := fwdProtoHandler{Handler: nopHandler, Proto: "http", Port: "80"}
 	h.ServeHTTP(rec, request)
 	c.Assert(request.Header.Get("X-Forwarded-For"), Equals, "192.168.1.1, 10.1.1.1, 10.0.0.9")
+}
+
+// NEW-92: X-Flynn-Caller is between the controller and a plugin, which call
+// each other inside the cluster. Nobody outside may present one.
+func TestFwdProtoHandlerDropsTheCallerIdentity(t *testing.T) {
+	req := httptest.NewRequest("GET", "http://pipeline.example.com/cli", nil)
+	req.Header.Add("X-Flynn-Caller", "v1.taken.elsewhere")
+	req.Header.Add("x-flynn-caller", "v1.another")
+	req.Header.Set("X-Flynn-Other", "kept")
+	fwdProtoHandler{Handler: nopHandler, Proto: "http", Port: "80"}.ServeHTTP(httptest.NewRecorder(), req)
+	if got := req.Header.Values(plugincaller.Header); len(got) != 0 {
+		t.Errorf("the backend gets %q", got)
+	}
+	if req.Header.Get("X-Flynn-Other") != "kept" {
+		t.Error("another header is gone")
+	}
 }
