@@ -372,6 +372,29 @@ func TestASlowClaimStartsNothing(t *testing.T) {
 	}
 }
 
+// The dashboard's proxy waits 30 seconds, for both together.
+func TestClaimAndStartShareOneWait(t *testing.T) {
+	defer func(d time.Duration) { startWait = d }(startWait)
+	startWait = 400 * time.Millisecond
+	f := newFixture()
+	claim, start, asked := f.Claim, f.Start, make(chan struct{})
+	f.Claim = func(app string, n int) (*pluginkit.Lock, error) {
+		time.Sleep(startWait * 3 / 4)
+		return claim(app, n)
+	}
+	f.Start = func(r Request) (Started, error) {
+		<-asked
+		return start(r)
+	}
+	begun := time.Now()
+	if code, out := f.do("POST", "foo-1", `{"nodes":3}`); code != http.StatusAccepted || time.Since(begun) > startWait*3/2 {
+		t.Errorf("%d %v after %s, with a limit of %s", code, out, time.Since(begun), startWait)
+	}
+	close(asked)
+	f.release <- nil
+	<-f.notified
+}
+
 func TestAWarningIsShownOnce(t *testing.T) {
 	f := newFixture()
 	f.note = "an even number"
