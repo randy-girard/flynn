@@ -458,7 +458,9 @@ Those commands appear only after `flynn-host plugin:install` stamps
   image offers to the actions that run in a resource's image. The installer
   stamps it on the image artifact as `flynn.plugin.image_version`. Bump it
   with the image change a client tool or script needs (it describes the
-  image, so bump it only together with a change to the image)
+  image, so bump it only together with a change to the image). Set it to 1 in
+  the first version of a plugin: an image without it counts as older than any
+  minimum, so the first `min_image_version` would refuse every resource
 - `actions[].min_image_version` — the oldest `image_version` an action that
   runs in a resource's image needs (see [Resource image versions](#resource-image-versions)).
   Allowed only on such actions (not `owned`, `flynn`, `account` or `cluster`
