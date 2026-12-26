@@ -113,9 +113,10 @@ undone within seconds, and running it again starts over. An auto-failover follow
 A promote is refused while the primary cannot be read, because it can have writes
 that the follower does not. When it is lost for good, `--force` (a checkbox in the
 dashboard) stops it for good and promotes the follower with the data it has: writes
-that it had not received are lost, and the command says so. `--force` does not
-skip the wait for a primary that answers, and a follower without a whole copy is
-refused also with it.
+that it had not received are lost, and the command says so. The old primary keeps
+its volume until you destroy its resource, so it does not rejoin as a follower. `--force` does not
+skip the wait for a primary that answers, and a follower that has no data or is
+still copying is refused also with it.
 `flynn redis:unfollow` restarts the follower standalone and checks a write. An
 old primary that follows the one that took over its name cannot be unfollowed;
 promote it instead.
@@ -183,8 +184,8 @@ after it has itself seen the primary job gone on every 5-second check for 30
 seconds; a lease change, or a gap of more than 10 seconds between checks,
 starts the 30 seconds over. With the primary gone the replica's link is down, so the
 watch promotes a follower whose link dropped no more than 30 seconds before the
-primary job stopped; a follower that never finished its first sync, or lost
-its link long before, is not promoted. Promotion restarts the follower's job
+primary job stopped; a follower that never finished its first sync, started
+again since, or lost its link long before, is not promoted. Promotion restarts the follower's job
 as a writable primary and the fenced old primary rejoins as its follower.
 The rejoined old primary registers in discoverd as `<old-name>-follower`, so
 `leader.<old-name>.discoverd` stays on the promoted primary when either job
