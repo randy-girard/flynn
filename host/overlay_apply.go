@@ -37,7 +37,8 @@ func (h *Host) ApplyOverlayNetwork(network string) (string, error) {
 
 	bridge := "flynnbr0"
 	source := subnet
-	if l, ok := h.backend.(*LibcontainerBackend); ok && l != nil {
+	l, ok := h.backend.(*LibcontainerBackend)
+	if ok && l != nil {
 		if l.BridgeName != "" {
 			bridge = l.BridgeName
 		}
@@ -47,6 +48,9 @@ func (h *Host) ApplyOverlayNetwork(network string) (string, error) {
 	}
 	if err := iptables.UseOverlayExclusion(bridge, source, network); err != nil {
 		return "", err
+	}
+	if ok && l != nil && l.netpol != nil {
+		l.netpol.setOverlay(network, true)
 	}
 	if err := syncFlannelLinkRoute(h, subnet, network); err != nil {
 		return "", err

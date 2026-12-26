@@ -330,7 +330,7 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 	if err := iptables.EnableOutboundNAT(l.BridgeName, l.bridgeNet.String()); err != nil {
 		return err
 	}
-	overlay := iptables.ExclusionCIDR(l.bridgeNet.String(), config.Overlay)
+	overlay, told := overlayNetwork(l.bridgeNet.String(), config.Overlay)
 	if err := enableBridgeNetfilter(); err != nil {
 		log.Error("error enabling br_netfilter", "err", err)
 		return err
@@ -348,6 +348,9 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 		if err := iptables.UseOverlayExclusion(l.BridgeName, l.bridgeNet.String(), overlay); err != nil {
 			return err
 		}
+	}
+	if l.netpol != nil {
+		l.netpol.setOverlay(overlay, told)
 	}
 	l.envMtx.RLock()
 	extIP := l.defaultEnv["EXTERNAL_IP"]
@@ -510,8 +513,22 @@ func (l *LibcontainerBackend) SetDefaultEnv(k, v string) {
 	}
 }
 
+// assignListenPorts gives every port of the job a number.
+func assignListenPorts(job *host.Job) error {
+	for _, p := range job.Config.Ports {
+		if p.Proto != "tcp" && p.Proto != "udp" {
+			return fmt.Errorf("unknown port proto %q", p.Proto)
+		}
+	}
+	host.ApplyListenPorts(job.Config.Ports)
+	return nil
+}
+
 func (l *LibcontainerBackend) SetHost(h *Host) {
 	l.host = h
+	if l.netpol != nil {
+		l.netpol.hostKey = h.currentAuthKey
+	}
 }
 
 func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimitBucket *RateLimitBucket) (err error) {
@@ -587,6 +604,14 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 
 	if runConfig == nil {
 		runConfig = &RunConfig{}
+	}
+	// Before Track, which tells the other hosts the ports of an engine.
+	l.State.mtx.Lock()
+	err = assignListenPorts(job)
+	l.State.mtx.Unlock()
+	if err != nil {
+		log.Error("error allocating port", "err", err)
+		return err
 	}
 	container := &Container{
 		ID: job.ID,
@@ -986,15 +1011,6 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	if job.Config.Env == nil {
 		job.Config.Env = make(map[string]string)
 	}
-	for _, p := range job.Config.Ports {
-		if p.Proto != "tcp" && p.Proto != "udp" {
-			err := fmt.Errorf("unknown port proto %q", p.Proto)
-			log.Error("error allocating port", "proto", p.Proto, "err", err)
-			l.State.mtx.Unlock()
-			return err
-		}
-	}
-	host.ApplyListenPorts(job.Config.Ports)
 	for k, v := range host.ListenPortEnv(job.Config.Ports) {
 		job.Config.Env[k] = v
 	}

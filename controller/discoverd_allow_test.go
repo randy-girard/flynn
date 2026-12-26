@@ -217,6 +217,19 @@ func (s *S) TestDiscoverdEnginesOfPlugins(c *C) {
 	}
 }
 
+// A cluster admin or a system app can start a job with the lists of another one.
+// Both are kept as they are, and none is not the same as the list of the app.
+func (s *S) TestTrustedCallerKeepsBothDiscoverdLists(c *C) {
+	for _, meta := range []map[string]string{
+		{netpolicy.MetaJobDiscoverdAllow: "redis-lagoon-59415", netpolicy.MetaJobDiscoverdEngines: "frobdb-harbor-48291"},
+		{netpolicy.MetaJobDiscoverdAllow: "", netpolicy.MetaJobDiscoverdEngines: ""},
+	} {
+		got := map[string]string{}
+		c.Assert((&controllerAPI{}).stampDiscoverdAllow(&ct.App{ID: "a"}, meta, got), IsNil)
+		c.Assert(got, DeepEquals, meta)
+	}
+}
+
 // The platform's database has the name of an engine that Flynn knows. Only its
 // own provider may name it: an old add-on on it keeps its access.
 func (s *S) TestDiscoverdAllowPlatformPostgres(c *C) {

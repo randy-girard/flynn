@@ -129,8 +129,8 @@ prefix belongs to the tenant and stays.
 An app reaches the instance as `leader.<name>.discoverd`, where `<name>` is the
 name of the instance's app. For an engine other than the six this needs:
 
-- The provision response names the instance: in the `instance` variable, or as the
-  host of a URL.
+- The connection URL in the provision response has `leader.<name>.discoverd` as its
+  host. The `instance` variable alone does not give the app access.
 - The plugin creates the instance's app with the cluster key and with
   `"flynn-system-app": "true"` and `"flynn-datastore": "true"` in `meta`. A
   tenant cannot set these. An app without them gets no DNS answer.
@@ -139,9 +139,10 @@ name of the instance's app. For an engine other than the six this needs:
   service: `{"port": 5672, "proto": "tcp", "service": {"name":
   "rabbitmq-harbor-48291", "create": true}}`. Apps can open this port. Give an
   admin port another service name or none, and it stays closed.
-- The name has only `a-z`, `0-9` and `-`. It does not start with the name of one of
-  the six (`redis-`, `mariadb-`) and is not the name of a Flynn service
-  (`controller`).
+- The name has only `a-z`, `0-9` and `-`, and is not the name of a Flynn service
+  (`controller`). Its first word is not one of the six or a short name of them:
+  `postgres-`, `postgresql-`, `pg-`, `mysql-`, `mariadb-`, `redis-`, `mongodb-`,
+  `mongo-`, `kafka-`, `clickhouse-`.
 
 If all add-ons share one instance, the same rules hold for its app. The ports of
 the six (3306, 5432, 6379, 8123, 8443, 9000, 9092, 9440, 27017) are open to apps on

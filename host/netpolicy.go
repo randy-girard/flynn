@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io/ioutil"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +34,15 @@ type netPolicy struct {
 	pending  map[string]pendingIP
 	inflight map[string]struct{} // job IDs with a registration in progress
 	client   *discoverd.Client
+	// sent is the metadata of each registration in local.
+	sent map[string]map[string]string
+	// overlay is the network of all jobs, or nil before the network is set up.
+	// overlayTold is whether flannel reported it (overlayNetwork).
+	overlay     *net.IPNet
+	overlayTold bool
+	// hostKey is the key of the host API. Every flynn-host has it, and no
+	// engine (netpolicy.MetaDatastorePortsSig).
+	hostKey func() string
 
 	// addSetIP and registerInstance are iptables.AddSetIP and the discoverd
 	// client's AddServiceAndRegisterInstance; tests replace them.
@@ -42,9 +53,9 @@ type netPolicy struct {
 	// datastore peer pair set (a local engine started or stopped, or a
 	// flynn-net-data instance changed).
 	dataPeersChanged chan struct{}
-	// replaceSystemIPs is iptables.ReplaceSetIPs for the platform Postgres
+	// replaceSetIPs is iptables.ReplaceSetIPs for the platform Postgres
 	// set; tests replace it.
-	replaceSystemIPs func(set string, ips []net.IP) error
+	replaceSetIPs func(set string, ips []net.IP) error
 	// replaceEnginePorts is iptables.ReplaceSetPorts for the client ports of
 	// the engines that Flynn has no port list for; tests replace it.
 	replaceEnginePorts func(set string, ports []netpolicy.EnginePort) error
@@ -54,12 +65,14 @@ func newNetPolicy(log log15.Logger) *netPolicy {
 	return &netPolicy{
 		log:      log.New("component", "netpolicy"),
 		local:    make(map[string]discoverd.Heartbeater),
+		sent:     make(map[string]map[string]string),
 		pending:  make(map[string]pendingIP),
 		inflight: make(map[string]struct{}),
 		addSetIP: iptables.AddSetIP,
+		hostKey:  func() string { return "" },
 
 		dataPeersChanged:   make(chan struct{}, 1),
-		replaceSystemIPs:   iptables.ReplaceSetIPs,
+		replaceSetIPs:      iptables.ReplaceSetIPs,
 		replaceEnginePorts: iptables.ReplaceSetPorts,
 	}
 }
@@ -122,10 +135,13 @@ func (p *netPolicy) syncDatastorePeersLoop(client *discoverd.Client) {
 
 // syncDatastorePeers replaces the datastore peer pair set, the platform
 // Postgres set and the client port set from the flynn-net-data registrations
-// plus this host's own engines. A failed
-// lookup leaves the live sets alone; a missing service (no engines
+// plus this host's own engines. A failed lookup leaves the live sets alone, and so
+// does a host whose network is not set up; a missing service (no engines
 // registered yet) uses the local engines only.
 func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, error), replace func(string, [][2]net.IP) error) error {
+	if !p.hasOverlay() {
+		return nil
+	}
 	insts, err := lookup()
 	if err != nil && !discoverd.IsNotFound(err) {
 		return err
@@ -139,8 +155,9 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 		peers = append(peers, netpolicy.DatastorePeer{IP: e.ip, App: netpolicy.DatastoreJobApp(e.job), Known: true, System: netpolicy.DatastoreJobSystem(e.job), Ports: netpolicy.DatastoreClientPorts(e.job)})
 	}
 	p.mu.Unlock()
+	key := p.hostKey()
 	for _, inst := range insts {
-		ip := overlayInstanceIP(inst)
+		ip := p.engineIP(inst)
 		if ip == nil {
 			continue
 		}
@@ -148,8 +165,8 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 		peer := netpolicy.DatastorePeer{IP: ip, App: app, Known: known, System: netpolicy.DatastoreSystemFromMeta(inst.Meta)}
 		// This host knows the ports of its own jobs. A registration with
 		// the address of one can be of an engine that had it before.
-		if !p.isLocalIP(ip) {
-			peer.Ports = netpolicy.DatastorePortsFromMeta(inst.Meta)
+		if p.inOverlay(ip) && !p.isLocalIP(ip) {
+			peer.Ports = netpolicy.DatastorePortsFromMeta(inst.Meta, key, ip)
 		}
 		peers = append(peers, peer)
 	}
@@ -161,7 +178,7 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 	if err := replace(iptables.DataPeerSet, netpolicy.DatastorePeerPairs(peers)); err != nil {
 		return errors.Join(err, portErr)
 	}
-	return errors.Join(p.replaceSystemIPs(iptables.DataSystemSet, netpolicy.SystemDatastoreIPs(peers)), portErr)
+	return errors.Join(p.replaceSetIPs(iptables.DataSystemSet, netpolicy.SystemDatastoreIPs(peers)), portErr)
 }
 
 // Track puts a job's overlay IP into its class's ipset and registers it in
@@ -202,23 +219,123 @@ func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
 // registerPending retries discoverd registration for tracked jobs of one
 // netpolicy service that are not registered yet. Without it a single failed
 // registration (leader election, timeout) left the IP unknown to other hosts
-// and to discoverd DNS for the job's whole life.
+// and to discoverd DNS for the job's whole life. An engine whose metadata has
+// changed is registered again: a new host key gives its ports a new signature.
 func (p *netPolicy) registerPending(service string) {
 	p.mu.Lock()
-	var todo []pendingIP
+	var todo, registered []pendingIP
 	for id, e := range p.pending {
-		if _, ok := p.local[id]; ok {
-			continue
-		}
 		if netpolicy.ServiceForClass(netpolicy.ClassifyJob(e.job)) != service {
 			continue
 		}
-		todo = append(todo, e)
+		if _, ok := p.local[id]; !ok {
+			todo = append(todo, e)
+		} else if service == netpolicy.ServiceData {
+			registered = append(registered, e)
+		}
 	}
 	p.mu.Unlock()
 	for _, e := range todo {
 		p.register(e.job, e.ip)
 	}
+	for _, e := range registered {
+		meta := p.instance(e.job, e.ip).Meta
+		p.mu.Lock()
+		hb, same := p.local[e.job.ID], maps.Equal(meta, p.sent[e.job.ID])
+		p.mu.Unlock()
+		if hb == nil || same {
+			continue
+		}
+		if err := hb.SetMeta(meta); err != nil {
+			p.log.Error("update overlay ip (will retry)", "service", service, "ip", e.ip, "err", err)
+			continue
+		}
+		p.mu.Lock()
+		if p.local[e.job.ID] == hb {
+			p.sent[e.job.ID] = meta
+		}
+		p.mu.Unlock()
+	}
+}
+
+// instance is the registration of job's overlay IP.
+func (p *netPolicy) instance(job *host.Job, ip net.IP) *discoverd.Instance {
+	meta := netpolicy.OverlayInstanceMeta(job)
+	netpolicy.SignDatastorePorts(meta, p.hostKey(), ip)
+	return &discoverd.Instance{
+		Addr:  net.JoinHostPort(ip.String(), netpolicy.DummyPort),
+		Proto: "tcp",
+		Meta:  meta,
+	}
+}
+
+// overlayNetwork is the network of all jobs. told is whether flannel reported it.
+// If not, it is a guess from the subnet of this host.
+func overlayNetwork(subnet, reported string) (network string, told bool) {
+	network = iptables.ExclusionCIDR(subnet, reported)
+	_, n, err := net.ParseCIDR(strings.TrimSpace(reported))
+	return network, err == nil && n.String() == network
+}
+
+// setOverlay sets the network of all jobs, at the start and when overlay:set
+// changes it, and syncs the sets that need it.
+func (p *netPolicy) setOverlay(overlay string, told bool) {
+	_, network, err := net.ParseCIDR(overlay)
+	if err != nil {
+		p.log.Error("overlay network", "overlay", overlay, "err", err)
+		return
+	}
+	p.mu.Lock()
+	p.overlay, p.overlayTold = network, told
+	client := p.client
+	p.mu.Unlock()
+	p.nudgeDatastorePeers()
+	if client != nil {
+		go func() {
+			if err := p.syncSet(client, netpolicy.ServiceData); err != nil {
+				p.log.Error("sync ipset", "service", netpolicy.ServiceData, "err", err)
+			}
+		}()
+	}
+}
+
+func (p *netPolicy) hasOverlay() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.overlay != nil
+}
+
+func (p *netPolicy) inOverlay(ip net.IP) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return ip != nil && p.overlay != nil && p.overlay.Contains(ip)
+}
+
+// engineIP is the address of a flynn-net-data registration, or nil when no job
+// can have it. An engine can register any address, and every address in
+// flynn-net-data is open to user jobs on the ports of the six engines: a node, or
+// a server beside the cluster, must not get in. A job of another class that has
+// the address is left to the firewall (iptables.OtherClassDropRules).
+//
+// A guessed network can be too small. It must not take an engine out, because the
+// rules that close its other ports need the address too.
+func (p *netPolicy) engineIP(inst *discoverd.Instance) net.IP {
+	ip := overlayInstanceIP(inst)
+	p.mu.Lock()
+	told := p.overlay != nil && p.overlayTold
+	p.mu.Unlock()
+	if told && !p.inOverlay(ip) {
+		return nil
+	}
+	return ip
+}
+
+// setIP is the address of a registration for the ipset of service.
+func (p *netPolicy) setIP(service string, inst *discoverd.Instance) net.IP {
+	if service == netpolicy.ServiceData {
+		return p.engineIP(inst)
+	}
+	return overlayInstanceIP(inst)
 }
 
 func (p *netPolicy) register(job *host.Job, ip net.IP) {
@@ -237,11 +354,7 @@ func (p *netPolicy) register(job *host.Job, ip net.IP) {
 	p.mu.Unlock()
 	class := netpolicy.ClassifyJob(job)
 	svc := netpolicy.ServiceForClass(class)
-	inst := &discoverd.Instance{
-		Addr:  net.JoinHostPort(ip.String(), netpolicy.DummyPort),
-		Proto: "tcp",
-		Meta:  netpolicy.OverlayInstanceMeta(job),
-	}
+	inst := p.instance(job, ip)
 	hb, err := registerInstance(svc, inst)
 	p.mu.Lock()
 	delete(p.inflight, job.ID)
@@ -257,6 +370,7 @@ func (p *netPolicy) register(job *host.Job, ip net.IP) {
 		return
 	}
 	p.local[job.ID] = hb
+	p.sent[job.ID] = inst.Meta
 	p.mu.Unlock()
 }
 
@@ -274,6 +388,7 @@ func (p *netPolicy) Untrack(job *host.Job, ip net.IP) {
 	p.mu.Lock()
 	hb := p.local[job.ID]
 	delete(p.local, job.ID)
+	delete(p.sent, job.ID)
 	delete(p.pending, job.ID)
 	p.mu.Unlock()
 	if hb != nil {
@@ -319,12 +434,12 @@ func (p *netPolicy) watch(service string) {
 			}
 			switch ev.Kind {
 			case discoverd.EventKindUp, discoverd.EventKindUpdate:
-				if ip := overlayInstanceIP(ev.Instance); ip != nil {
-					if err := iptables.AddSetIP(service, ip); err != nil {
+				if ip := p.setIP(service, ev.Instance); ip != nil {
+					if err := p.addSetIP(service, ip); err != nil {
 						p.log.Error("ipset add", "set", service, "ip", ip, "err", err)
 					}
 					if service == netpolicy.ServiceUser && netpolicy.PluginAPIInstance(ev.Instance.Meta) {
-						if err := iptables.AddSetIP(iptables.UserPluginAPISet, ip); err != nil {
+						if err := p.addSetIP(iptables.UserPluginAPISet, ip); err != nil {
 							p.log.Error("ipset add", "set", iptables.UserPluginAPISet, "ip", ip, "err", err)
 						}
 					}
@@ -401,31 +516,34 @@ func (p *netPolicy) localIPs(service string) []net.IP {
 }
 
 func (p *netPolicy) syncSet(client *discoverd.Client, service string) error {
+	if service == netpolicy.ServiceData && !p.hasOverlay() {
+		return nil // setOverlay syncs it
+	}
 	insts, err := client.Service(service).Instances()
 	if err != nil {
 		if discoverd.IsNotFound(err) {
 			if service == netpolicy.ServiceUser {
-				if err := iptables.ReplaceSetIPs(iptables.UserPluginAPISet, p.localPluginAPIIPs()); err != nil {
+				if err := p.replaceSetIPs(iptables.UserPluginAPISet, p.localPluginAPIIPs()); err != nil {
 					return err
 				}
 			}
-			return iptables.ReplaceSetIPs(service, p.localIPs(service))
+			return p.replaceSetIPs(service, p.localIPs(service))
 		}
 		return err
 	}
 	addrs := make([]net.IP, 0, len(insts))
 	for _, inst := range insts {
-		if ip := overlayInstanceIP(inst); ip != nil {
+		if ip := p.setIP(service, inst); ip != nil {
 			addrs = append(addrs, ip)
 		}
 	}
 	if service == netpolicy.ServiceUser {
 		plugin := iptables.UnionIPs(pluginAPIInstanceIPs(insts), p.localPluginAPIIPs())
-		if err := iptables.ReplaceSetIPs(iptables.UserPluginAPISet, plugin); err != nil {
+		if err := p.replaceSetIPs(iptables.UserPluginAPISet, plugin); err != nil {
 			return err
 		}
 	}
-	return iptables.ReplaceSetIPs(service, iptables.UnionIPs(addrs, p.localIPs(service)))
+	return p.replaceSetIPs(service, iptables.UnionIPs(addrs, p.localIPs(service)))
 }
 
 // pluginAPIInstanceIPs is the overlay IPs of the flynn-net-user instances

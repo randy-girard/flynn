@@ -621,7 +621,7 @@ name form that Flynn could check. The controller stamps such a name only as
 Discoverd answers it only if the leader's address is that of an engine in
 `flynn-net-data` other than the platform Postgres. The name of a platform service
 in a provision response is dropped; `postgres` is kept only for the platform's own
-provider. Formation jobs pick up a newly attached or
+provider and for a provider with the name `postgres`. Formation jobs pick up a newly attached or
 detached resource on the next deploy (attaching one sets env, which
 deploys); one-off jobs read the current list. Jobs started by a controller from
 before this rule (still running after an update) keep the list read from
@@ -661,8 +661,15 @@ and three datastore sets: `flynn-net-data-peer`, a `hash:net,net` set of
 `hash:ip,port` set of the client ports of engines that Flynn does not know. User
 jobs can open a port in this set. It has only the TCP ports that an engine
 registers for the service with the name of its app, so an admin port under
-another service name stays closed. The six engines are never in it. flynn-host
-publishes each engine's app id (and whether it is the platform Postgres) and
+another service name stays closed. The six engines are never in it. Every engine
+has the discoverd key and can write any registration. So flynn-host signs the
+ports, for the address and the app, with the host API key, which no engine has, and
+the other hosts ignore ports without a valid signature. flynn-host also keeps an
+address outside the overlay out of `flynn-net-data`, so an engine cannot open a
+node. If a job of another class has an address in `flynn-net-data`, user jobs and
+engines cannot connect to it. After a change of the host API key, the hosts sign
+again within 15 seconds; until then these ports are closed on other hosts.
+flynn-host publishes each engine's app id (and whether it is the platform Postgres) and
 client ports in its `flynn-net-data` registration and rebuilds the three sets on
 every change of that service and every 15 seconds; a failed lookup
 keeps the previous contents. A registration from a flynn-host that predates

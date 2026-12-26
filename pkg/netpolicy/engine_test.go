@@ -181,8 +181,24 @@ func TestDatastorePortsMeta(t *testing.T) {
 	if meta[MetaDatastorePorts] != "7654,7660" {
 		t.Fatalf("meta = %v", meta)
 	}
-	if got := ports(DatastorePortsFromMeta(meta)); got != "7654,7660" {
+	ip := net.ParseIP("100.64.2.3")
+	if SignDatastorePorts(meta, "", ip); meta[MetaDatastorePortsSig] != "" || DatastorePortsFromMeta(meta, "", ip) != nil {
+		t.Fatalf("no key: %v", meta)
+	}
+	// Everybody can sign with no key.
+	meta[MetaDatastorePortsSig] = datastorePortsSig(meta, "", ip)
+	if DatastorePortsFromMeta(meta, "", ip) != nil {
+		t.Fatal("a host without a key took a signature without a key")
+	}
+	SignDatastorePorts(meta, "k", ip)
+	if got := ports(DatastorePortsFromMeta(meta, "k", ip.To4())); got != "7654,7660" {
 		t.Fatalf("ports = %q", got)
+	}
+	if DatastorePortsFromMeta(meta, "k2", ip) != nil || DatastorePortsFromMeta(meta, "k", net.ParseIP("100.64.2.4")) != nil {
+		t.Fatal("a signature counts for one key and one address")
+	}
+	if strings.Contains(fmt.Sprint(meta), "k2") || len(meta[MetaDatastorePortsSig]) != 64 {
+		t.Fatalf("meta = %v", meta)
 	}
 	for _, job := range []*host.Job{engineJob("redis-lagoon-59415", port(6379, "tcp", "redis-lagoon-59415")), tenantJob("", "")} {
 		if meta := OverlayInstanceMeta(job); meta[MetaDatastorePorts] != "" {
@@ -190,11 +206,13 @@ func TestDatastorePortsMeta(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{"": "", "x": "", "0,65536,-1,7654": "7654", "7654, 7654": "7654"} {
-		if got := ports(DatastorePortsFromMeta(map[string]string{MetaDatastorePorts: in})); got != want {
+		meta := map[string]string{MetaDatastorePorts: in}
+		SignDatastorePorts(meta, "k", ip)
+		if got := ports(DatastorePortsFromMeta(meta, "k", ip)); got != want {
 			t.Errorf("%q: ports %q, want %q", in, got, want)
 		}
 	}
-	if DatastorePortsFromMeta(nil) != nil {
+	if DatastorePortsFromMeta(nil, "k", ip) != nil {
 		t.Error("a registration of an older flynn-host has no ports")
 	}
 }

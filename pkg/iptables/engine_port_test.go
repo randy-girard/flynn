@@ -28,6 +28,16 @@ func TestUserJobsOpenTheClientPortOfAPluginEngine(t *testing.T) {
 		// an engine's at the time.
 		{"entry whose address is a system job", packet{src: user, dst: []string{netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
 		{"entry whose address is a user job", packet{src: user, dst: user, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		// An engine can register any overlay address as an engine, also before
+		// a job of another class gets it. What the address really is counts.
+		{"registered address of a system job", packet{src: user, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"registered address of a user job", packet{src: user, dst: []string{netpolicy.ServiceData, netpolicy.ServiceUser}, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"registered address of a build job", packet{src: user, dst: []string{netpolicy.ServiceData, netpolicy.ServiceBuild}, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
+		{"the same, port of a built-in engine", packet{src: user, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "5432"}, "DROP"},
+		{"the same, from an engine", packet{src: data, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "5432"}, "DROP"},
+		{"the same, paired with the engine", packet{src: data, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, pairs: []string{DataPeerSet}, dstIP: "100.64.14.2", dport: "80"}, "DROP"},
+		{"the same, reply to an open connection", packet{src: data, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "80", state: "ESTABLISHED"}, ""},
+		{"the same, from a system job", packet{src: []string{netpolicy.ServiceSys}, dst: []string{netpolicy.ServiceData, netpolicy.ServiceSys}, dstIP: "100.64.14.2", dport: "80"}, ""},
 		{"build job", packet{src: build, dst: data, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
 		{"engine of another app", packet{src: data, dst: data, dstIP: "100.64.14.2", dport: "7654"}, "DROP"},
 		{"overlay address in no set", packet{dst: data, dstIP: "100.64.14.2", dport: "7654"}, ""},

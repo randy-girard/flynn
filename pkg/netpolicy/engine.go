@@ -1,6 +1,10 @@
 package netpolicy
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net"
 	"slices"
 	"sort"
@@ -129,8 +133,34 @@ func DatastoreClientPorts(job *host.Job) []int {
 	return validPorts(ports)
 }
 
-// DatastorePortsFromMeta is the client ports in a flynn-net-data registration.
-func DatastorePortsFromMeta(meta map[string]string) []int {
+// MetaDatastorePortsSig is flynn-net-data instance meta with the signature of
+// MetaDatastorePorts. Every engine has the key of discoverd and can write any
+// registration, also over that of another engine or with the address of a node.
+// No engine has the key of the host API (HostTrusted), so only a flynn-host can
+// say which ports are open.
+const MetaDatastorePortsSig = "flynn-datastore-ports-sig"
+
+// SignDatastorePorts signs the client ports in meta, which flynn-host registers
+// for the engine with the address ip. Without a host key there is no signature,
+// and other hosts keep the ports closed.
+func SignDatastorePorts(meta map[string]string, key string, ip net.IP) {
+	if key != "" && meta[MetaDatastorePorts] != "" {
+		meta[MetaDatastorePortsSig] = datastorePortsSig(meta, key, ip)
+	}
+}
+
+func datastorePortsSig(meta map[string]string, key string, ip net.IP) string {
+	mac := hmac.New(sha256.New, []byte(key))
+	fmt.Fprintf(mac, "%s\n%s\n%q\n%q", MetaDatastorePorts, ip.String(), meta[MetaDatastoreApp], meta[MetaDatastorePorts])
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// DatastorePortsFromMeta is the client ports in the flynn-net-data registration
+// of ip, or none when no flynn-host with this key has signed them for it.
+func DatastorePortsFromMeta(meta map[string]string, key string, ip net.IP) []int {
+	if key == "" || meta[MetaDatastorePorts] == "" || !hmac.Equal([]byte(meta[MetaDatastorePortsSig]), []byte(datastorePortsSig(meta, key, ip))) {
+		return nil
+	}
 	var ports []int
 	for _, s := range strings.Split(meta[MetaDatastorePorts], ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {

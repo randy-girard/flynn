@@ -200,6 +200,21 @@ func UserToEnginePortArgs() []string {
 	return []string{"FORWARD", "-m", "set", "--match-set", netpolicy.ServiceUser, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst", "-m", "set", "--match-set", DataPortSet, "dst,dst", "-p", "tcp", "-j", "ACCEPT"}
 }
 
+// OtherClassDropRules drop NEW packets from user jobs and engines to an address
+// that is in flynn-net-data although a job of another class has it. An engine can
+// register any overlay address as an engine, also before a system app or a user
+// job gets it, so they must match before every ACCEPT for flynn-net-data. A
+// registration of a job that is gone can do the same for a moment.
+func OtherClassDropRules() [][]string {
+	var rules [][]string
+	for _, src := range []string{netpolicy.ServiceData, netpolicy.ServiceUser} {
+		for _, class := range []string{netpolicy.ServiceBuild, netpolicy.ServiceUser, netpolicy.ServiceSys} {
+			rules = append(rules, []string{"FORWARD", "-m", "set", "--match-set", src, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst", "-m", "set", "--match-set", class, "dst", "-m", "conntrack", "--ctstate", "NEW", "-j", "DROP"})
+		}
+	}
+	return rules
+}
+
 // LegacyUserToBridgeArgs is the pre-fix rule that accepted every protocol/port
 // on the overlay gateway, including host SSH and discoverd HTTP when those
 // sockets are bound on the bridge address.
@@ -461,7 +476,8 @@ func legacyForwardRules() [][]string {
 
 // JobIsolationForwardRules is the FORWARD rule list EnableJobIsolation
 // inserts, each at the head of the chain, so the kernel order is the
-// reverse: datastore ACCEPTs (per port, then the port set), DNS ACCEPT,
+// reverse: the drops for an address of another class (OtherClassDropRules),
+// datastore ACCEPTs (per port, then the port set), DNS ACCEPT,
 // build→services ACCEPT,
 // the datastore engine rules (same-app peers, the platform Postgres drop,
 // authenticated datastore ports, discoverd on other nodes), then the drops, with the user, build
@@ -487,7 +503,8 @@ func JobIsolationForwardRules(overlay, bridgeAddr string) [][]string {
 		UserToBridgeDNSArgs(bridgeAddr, "udp"),
 		UserToEnginePortArgs(),
 	)
-	return append(iso, UserToDatastoreRules()...)
+	iso = append(iso, UserToDatastoreRules()...)
+	return append(iso, OtherClassDropRules()...)
 }
 
 // IsolationSets are the ipsets mirrored from discoverd netpolicy services.

@@ -28,6 +28,10 @@ func TestOverlayExclusionFollowsJobIsolation(t *testing.T) {
 	if isolation < 0 || exclusion < 0 {
 		t.Fatalf("boot path missing isolation (%d) or explicit exclusion (%d)", isolation, exclusion)
 	}
+	// The filter of the engine set needs the network that flannel reported.
+	if network := strings.Index(rest, "netpol.setOverlay(overlay, told)"); network < isolation {
+		t.Fatal("ConfigureNetworking must tell the overlay network to netPolicy after the sets exist")
+	}
 	if exclusion < isolation {
 		t.Fatal("UseOverlayExclusion references flynn-net-user and must run after EnableJobIsolation creates that set")
 	}
