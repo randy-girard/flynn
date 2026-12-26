@@ -55,11 +55,21 @@ func (c *controllerAPI) pluginServiceError(ctx context.Context, what string, nam
 }
 
 // pluginServiceTaken returns the user app that may also serve service, which
-// belongs to pluginApp. Such an app is older than the plugin.
+// belongs to pluginApp: one with its name, of which a release declares it. Such
+// an app is older than the plugin. A job of an old release can still run.
 func (c *controllerAPI) pluginServiceTaken(pluginApp *ct.App, service string) (*ct.App, error) {
 	owner, err := c.lookupServiceOwnerApp(service)
 	if err != nil || owner == nil || owner.ID == pluginApp.ID || owner.System() {
 		return nil, err
 	}
-	return owner, nil
+	releases, err := c.releaseRepo.AppList(owner.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range releases {
+		if releaseDeclaresService(rel, service) {
+			return owner, nil
+		}
+	}
+	return nil, nil
 }

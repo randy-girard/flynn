@@ -174,6 +174,7 @@ func TestReplSyncWaitsForTheReplay(t *testing.T) {
 		{"equal", "4/EFC94120", "4/EFC94120", true},
 		{"the upstream answered first", "4/EFC94120", "4/EFD00000", true},
 		{"nothing replayed yet", "4/EFC94120", "0/00000000", false},
+		{"the replica does not answer yet", "4/EFC94120", "", false},
 		{"an engine without WAL positions", "gtid-1", "gtid-2", true},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

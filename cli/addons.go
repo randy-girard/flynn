@@ -97,9 +97,10 @@ or AMBER), or the add-on NAME or ID (postgresql-concave-48291), which removes
 every attachment of that add-on from this app. It is not the env var. The
 add-on is not deleted. The app that owns the add-on uses addons:destroy.
 
-Every variable with the add-on's login is unset, DATABASE_URL too. If this
-app has another add-on on the same instance, the variables with that one's
-login stay.
+Every variable that leads to the add-on's instance is unset, DATABASE_URL too,
+also one that you made yourself. If this app has another add-on on the same
+instance, only the variables with this add-on's login are unset. The command
+prints their names.
 
 Examples:
 
@@ -450,11 +451,31 @@ func detachResourceAddon(client controller.Client, spec *plugin.AddonSpec, res *
 	if _, err := client.DeleteResourceApp(resourceProviderName(client, spec, res), res.ID, app.ID); err != nil {
 		return err
 	}
-	if err := removeAttachmentFromApp(client, app.ID, res, resname.UnsetAttachmentDetaching); err != nil {
+	var env map[string]*string
+	err = removeAttachmentFromApp(client, app.ID, res, func(release, resource map[string]string, remaining []map[string]string) map[string]*string {
+		env = resname.UnsetAttachmentDetaching(release, resource, remaining)
+		return env
+	})
+	if err != nil {
 		return fmt.Errorf("unbound %s, but removing its env from %s failed: %w", resourceDisplayName(res), app.Name, err)
 	}
-	log.Printf("Detached %s.", resourceDisplayName(res))
+	logDetached(resourceDisplayName(res), env)
 	return nil
+}
+
+func logDetached(name string, env map[string]*string) {
+	var unset []string
+	for k, v := range env {
+		if v == nil {
+			unset = append(unset, k)
+		}
+	}
+	if len(unset) == 0 {
+		log.Printf("Detached %s.", name)
+		return
+	}
+	sort.Strings(unset)
+	log.Printf("Detached %s. It unset %s.", name, strings.Join(unset, ", "))
 }
 
 func runAddonsDestroy(args *docopt.Args, client controller.Client) error {
@@ -945,7 +966,7 @@ func detachStoredAttachment(client controller.Client, cat *plugin.Catalog, name 
 	if err := saveAddonAttachments(client, stored); err != nil {
 		return err
 	}
-	log.Printf("Detached %s.", name)
+	logDetached(name, env)
 	return nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -686,8 +687,13 @@ func TestAddonsDetachOneOfTwoOnTheSameInstance(t *testing.T) {
 			for _, k := range tc.gone {
 				delete(want, k)
 			}
+			out := captureLog(t)
 			if err := runAddonsDetach(detachArgs(tc.first), c); err != nil {
 				t.Fatal(err)
+			}
+			sort.Strings(tc.gone)
+			if want := "It unset " + strings.Join(tc.gone, ", ") + "."; !strings.Contains(out.String(), want) {
+				t.Errorf("output %q does not say %q", out, want)
 			}
 			if got := c.env("reports"); !maps.Equal(got, want) {
 				t.Fatalf("env after the first:\n%v\nwant\n%v", got, want)

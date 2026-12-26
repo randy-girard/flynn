@@ -378,8 +378,11 @@ func replSyncCaughtUp(up *Status, downstreamClient *Client, expected *discoverd.
 		return false
 	}
 	if up.Database.SyncedDownstream != nil && SamePeer(idKey, expected, up.Database.SyncedDownstream) {
+		if _, wal := XLogBytes(up.Database.XLog); !wal {
+			return true // The engine has no WAL positions.
+		}
 		lag, ok := LagBytes(up.Database.XLog, down.Database.XLog)
-		return !ok || lag <= maxReplayLag
+		return ok && lag <= maxReplayLag
 	}
 	// The upstream appliance's waitForSync can expire during pg_basebackup
 	// (the replica is invisible in pg_stat_replication until streaming

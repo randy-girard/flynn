@@ -176,15 +176,18 @@ func (l *loginLimiter) reserve(identifier, ip string) (loginReservation, time.Du
 	return r, 0, true
 }
 
-// success gives the tokens back and trusts the address for the account.
-func (r loginReservation) success() {
-	l := r.l
-	if l == nil {
+// cancel gives the tokens back: nobody checked the credentials.
+func (r loginReservation) cancel() {
+	if r.l == nil {
 		return
 	}
-	now := l.now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	r.l.mu.Lock()
+	defer r.l.mu.Unlock()
+	r.giveBackLocked(r.l.now())
+}
+
+func (r loginReservation) giveBackLocked(now time.Time) {
+	l := r.l
 	for _, k := range r.keys {
 		if b := l.buckets[k]; b != nil {
 			b.refill(now)
@@ -194,6 +197,18 @@ func (r loginReservation) success() {
 			}
 		}
 	}
+}
+
+// success gives the tokens back and trusts the address for the account.
+func (r loginReservation) success() {
+	l := r.l
+	if l == nil {
+		return
+	}
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r.giveBackLocked(now)
 	if r.account == "" || r.ip == "" {
 		return
 	}

@@ -111,6 +111,17 @@ func (s *S) TestTenantCannotTakeAPluginsService(c *C) {
 	c.Assert(code, Equals, 200, Commentf("%s", body))
 	c.Assert(asked.Load(), Equals, int32(1))
 
+	// An app of that name that never served it does not stop the plugin.
+	idle := &ct.App{Name: service}
+	c.Assert(operator.CreateApp(idle), IsNil)
+	idleRel := webRelease(service + "-web")
+	idleRel.AppID = idle.ID
+	c.Assert(operator.CreateRelease(idle.ID, idleRel), IsNil)
+	c.Assert(operator.SetAppRelease(idle.ID, idleRel.ID), IsNil)
+	code, body = command()
+	c.Assert(code, Equals, 200, Commentf("%s", body))
+	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", idle.ID), IsNil)
+
 	// Only the current release counts.
 	next := s.createTestRelease(c, plugin.ID, webRelease("px-"+suffix))
 	c.Assert(s.c.SetAppRelease(plugin.ID, next.ID), IsNil)

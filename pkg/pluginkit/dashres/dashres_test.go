@@ -180,6 +180,34 @@ func TestDetachChangesOnlyTheAppThatAsks(t *testing.T) {
 }
 
 // MergeAttachment copies trimmed values onto the app.
+// After a promote two resources name one instance, each with a login of its
+// own. The one that an app gives up must not stay in its env (NEW-65).
+func TestDetachRemovesTheLoginOfOneOfTwo(t *testing.T) {
+	const host = "@leader.mysql-amber-10001.discoverd:3306/db"
+	kept := &ct.Resource{ID: "res-a", OwnerApp: "shop", Apps: []string{"shop", "report"}, Env: map[string]string{
+		"FLYNN_MYSQL": "mysql-amber-10001", "FLYNN_MYSQL_BLUE_URL": "mysql://a:1" + host, "DATABASE_URL": "mysql://a:1" + host}}
+	gone := &ct.Resource{ID: "res-b", OwnerApp: "shop", Apps: []string{"shop", "report"}, Env: map[string]string{
+		"FLYNN_MYSQL": "mysql-amber-10001", "FLYNN_MYSQL_GREEN_URL": "mysql://b:2" + host, "DATABASE_URL": "mysql://b:2" + host}}
+	f := &fakeUser{
+		releases: map[string]*ct.Release{"report": {ID: "r1", Env: map[string]string{"OWN": "kept",
+			"FLYNN_MYSQL": "mysql-amber-10001", "FLYNN_MYSQL_BLUE_URL": "mysql://a:1" + host,
+			"FLYNN_MYSQL_GREEN_URL": "mysql://b:2" + host, "DATABASE_URL": "mysql://b:2" + host}}},
+		resources: map[string][]*ct.Resource{"report": {kept, gone}},
+	}
+	if err := Detach(f, "mysql", gone, App("report", "report")); err != nil {
+		t.Fatal(err)
+	}
+	env := f.releases["report"].Env
+	for k, v := range env {
+		if strings.Contains(v, "b:2") {
+			t.Errorf("%s still has the login", k)
+		}
+	}
+	if env["FLYNN_MYSQL_BLUE_URL"] == "" || env["OWN"] != "kept" {
+		t.Errorf("lost: %v", env)
+	}
+}
+
 func TestDetachRemovesACertificate(t *testing.T) {
 	res := &ct.Resource{ID: "r", OwnerApp: "shop", Env: map[string]string{"FLYNN_KAFKA_TRUSTED_CERT": pem + "\n"}}
 	f := &fakeUser{releases: map[string]*ct.Release{"report": {Env: map[string]string{"FLYNN_KAFKA_TRUSTED_CERT": pem}}}}

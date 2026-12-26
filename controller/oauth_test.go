@@ -474,7 +474,12 @@ func (s *S) TestLoginSurvivesADatabaseError(c *C) {
 	} {
 		c.Assert(s.hc.db.Exec(t.broken), IsNil)
 		status, body := try(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {"flynn-cli"}})
-		pwStatus, pwBody := try(url.Values{"grant_type": {"password"}, "username": {"new142@example.com"}, "password": {"new142-pw"}, "client_id": {"flynn-cli"}})
+		// These do not use up the user's login attempts.
+		var pwStatus int
+		var pwBody map[string]interface{}
+		for i := 0; i < 12; i++ {
+			pwStatus, pwBody = try(url.Values{"grant_type": {"password"}, "username": {"new142@example.com"}, "password": {"new142-pw"}, "client_id": {"flynn-cli"}})
+		}
 		c.Assert(s.hc.db.Exec(t.repair), IsNil)
 		c.Check(status, Equals, http.StatusServiceUnavailable, Commentf("%s: refresh: %v", t.broken, body))
 		c.Check(body["error"], Equals, "temporarily_unavailable")

@@ -170,13 +170,14 @@ func (c *controllerAPI) oauthAuthorizeLogin(w http.ResponseWriter, req *http.Req
 	}
 	u, err := c.authenticatePassword(identifier, password)
 	if err != nil {
-		res.failure()
-		msg := "invalid credentials"
 		if errors.As(err, new(loginStoreError)) {
+			res.cancel()
 			log.Printf("oauth: the database did not answer: %v", err)
-			msg = "the controller cannot reach its database, try again"
+			c.writeAuthorizeLoginForm(w, q, "the controller cannot reach its database, try again")
+			return
 		}
-		c.writeAuthorizeLoginForm(w, q, msg)
+		res.failure()
+		c.writeAuthorizeLoginForm(w, q, "invalid credentials")
 		return
 	}
 	res.success()
@@ -442,10 +443,12 @@ func (c *controllerAPI) oauthTokenPassword(w http.ResponseWriter, req *http.Requ
 	}
 	u, err := c.authenticatePassword(identifier, req.FormValue("password"))
 	if err != nil {
-		res.failure()
-		if !loginUnchecked(w, err) {
-			oauthTokenError(w, http.StatusUnauthorized, "invalid_grant", "invalid credentials")
+		if loginUnchecked(w, err) {
+			res.cancel()
+			return
 		}
+		res.failure()
+		oauthTokenError(w, http.StatusUnauthorized, "invalid_grant", "invalid credentials")
 		return
 	}
 	res.success()

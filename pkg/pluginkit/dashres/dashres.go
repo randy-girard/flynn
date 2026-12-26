@@ -139,7 +139,7 @@ func Detach(c Client, provider string, res *ct.Resource, app *ct.App) error {
 	if _, err := c.DeleteResourceApp(provider, res.ID, appRef(app)); err != nil {
 		return err
 	}
-	return removeEnv(c, appRef(app), res)
+	return removeEnv(c, appRef(app), res, resname.UnsetAttachmentDetaching)
 }
 
 // Destroy deletes the resource app owns through the controller (which
@@ -164,7 +164,7 @@ func Destroy(c Client, provider string, res *ct.Resource, app *ct.App, confirm s
 		if i > 0 && (id == "" || strings.EqualFold(id, app.ID) || strings.EqualFold(id, app.Name)) {
 			continue
 		}
-		if err := removeEnv(c, id, res); err != nil {
+		if err := removeEnv(c, id, res, resname.UnsetAttachmentKeeping); err != nil {
 			errs = append(errs, fmt.Errorf("%w %s: %w", ErrEnvLeft, id, err))
 		}
 	}
@@ -174,7 +174,7 @@ func Destroy(c Client, provider string, res *ct.Resource, app *ct.App, confirm s
 // removeEnv removes the attachment env of res from an app. A shared key that
 // another resource of the app has too (a primary's TLS or ROLE next to its
 // follower's) keeps, or gets back, that one's value.
-func removeEnv(c Client, appID string, res *ct.Resource) error {
+func removeEnv(c Client, appID string, res *ct.Resource, unset func(release, resource map[string]string, remaining []map[string]string) map[string]*string) error {
 	list, err := c.AppResourceList(appID)
 	if err != nil {
 		return err
@@ -186,7 +186,7 @@ func removeEnv(c Client, appID string, res *ct.Resource) error {
 		}
 	}
 	return applyEnv(c, appID, func(cur map[string]string) map[string]*string {
-		return resname.UnsetAttachmentKeeping(cur, res.Env, remaining)
+		return unset(cur, res.Env, remaining)
 	})
 }
 
