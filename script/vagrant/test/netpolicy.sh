@@ -81,7 +81,7 @@ need "${ROOT}/pkg/netpolicy/policy.go" 'plugin.DatastoreService' \
   "datastore DNS must include installed plugin services, not a hardcoded redis-/mysql- prefix list"
 need "${ROOT}/cli/plugin_cmd_test.go" 'leader\.' \
   "flynn redis redis-cli must dial leader.<redis-app>.discoverd (user DNS)"
-need "${ROOT}/controller/jobs.go" 'flynn-system-app' \
+need "${ROOT}/controller/jobs.go" 'if app\.System\(\)' \
   "one-off flynn run on system apps must inherit flynn-system-app (blobstore DNS)"
 
 if grep -qE 'flynn -a .* run -- curl .*blobstore.discoverd' "${smoke}"; then
