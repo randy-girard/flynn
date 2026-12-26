@@ -22,7 +22,7 @@ func (s *S) provisionTestResourceWithServer(c *C, name string, apps []string) (*
 			w.WriteHeader(200)
 			return
 		}
-		c.Assert(req.URL.Path, Equals, "/things")
+		c.Assert(req.URL.Path, Equals, "/things/"+name)
 		in, err := ioutil.ReadAll(req.Body)
 		c.Assert(err, IsNil)
 		c.Assert(string(in), Equals, string(data))
@@ -30,7 +30,8 @@ func (s *S) provisionTestResourceWithServer(c *C, name string, apps []string) (*
 	})
 	srv := httptest.NewServer(handler)
 
-	p := &ct.Provider{URL: fmt.Sprintf("http://%s/things", srv.Listener.Addr()), Name: name}
+	// A later server can get the same port, and provider URLs are unique.
+	p := &ct.Provider{URL: fmt.Sprintf("http://%s/things/%s", srv.Listener.Addr(), name), Name: name}
 	c.Assert(s.c.CreateProvider(p), IsNil)
 	conf := json.RawMessage(data)
 	out, err := s.c.ProvisionResource(&ct.ResourceReq{ProviderID: p.ID, Config: &conf, Apps: apps})
@@ -418,7 +419,7 @@ func (s *S) countingProvider(c *C, name string) (*ct.Provider, *int, func()) {
 		calls++
 		w.Write([]byte(fmt.Sprintf(`{"id":"/things/%s-%d","env":{"foo":"baz"}}`, name, calls)))
 	}))
-	p := s.createTestProvider(c, &ct.Provider{URL: fmt.Sprintf("http://%s/things", srv.Listener.Addr()), Name: name})
+	p := s.createTestProvider(c, &ct.Provider{URL: fmt.Sprintf("http://%s/things/%s", srv.Listener.Addr(), name), Name: name})
 	return p, &calls, srv.Close
 }
 

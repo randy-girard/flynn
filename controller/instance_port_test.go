@@ -35,7 +35,7 @@ func (s *S) instancePortProvider(c *C, tag string) (*ct.Provider, func()) {
 		}
 		fmt.Fprintf(w, `{"id":"/things/%s-%d","env":{"FOO_URL":"redis://leader.%s.discoverd:6379"}}`, typ, atomic.AddInt64(&n, 1), typ)
 	}))
-	p := s.createTestProvider(c, &ct.Provider{URL: fmt.Sprintf("http://%s/things", srv.Listener.Addr()), Name: typ})
+	p := s.createTestProvider(c, &ct.Provider{URL: fmt.Sprintf("http://%s/things/%s", srv.Listener.Addr(), typ), Name: typ})
 	return p, srv.Close
 }
 

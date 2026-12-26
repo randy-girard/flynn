@@ -110,7 +110,7 @@ func (s *S) TestScopedEventsRedactAppReleaseAndResourceEnv(c *C) {
 		w.Write([]byte(`{"id":"/things/core09","env":{"DB_PASS":"` + resSecret + `"}}`))
 	}))
 	defer srv.Close()
-	p := &ct.Provider{URL: srv.URL + "/things", Name: "core09-provider"}
+	p := &ct.Provider{URL: srv.URL + "/things/core09", Name: "core09-provider"}
 	c.Assert(s.c.CreateProvider(p), IsNil)
 	conf := json.RawMessage(`{}`)
 	res, err := s.c.ProvisionResource(&ct.ResourceReq{ProviderID: p.ID, Config: &conf, Apps: []string{app.ID}})
