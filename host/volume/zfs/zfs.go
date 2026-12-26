@@ -686,6 +686,18 @@ func (p *Provider) MarshalVolumeState(volumeID string) (json.RawMessage, error) 
 	return json.Marshal(record)
 }
 
+// refquota is the limit of a dataset, for a volume that was recorded without a
+// size. It is 0 for a dataset without a limit and for a snapshot (zfs answers
+// "-"), and also if the read fails, because the size is only shown.
+func refquota(dataset string) int64 {
+	out, err := exec.Command("zfs", "get", "-Hpo", "value", "refquota", dataset).Output()
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	return n
+}
+
 func (p *Provider) RestoreVolumeState(volInfo *volume.Info, data json.RawMessage) (volume.Volume, error) {
 	record := &zfsVolumeRecord{}
 	if err := json.Unmarshal(data, record); err != nil {
@@ -707,6 +719,10 @@ func (p *Provider) RestoreVolumeState(volInfo *volume.Info, data json.RawMessage
 			return nil, volume.ErrNoSuchVolume
 		}
 		return nil, fmt.Errorf("cannot restore volume %q: %s", volInfo.ID, err)
+	}
+	// Image layers have no limit of their own.
+	if volInfo.Size == 0 && volInfo.Type == volume.VolumeTypeData {
+		volInfo.Size = refquota(dataset.Name)
 	}
 	v := &zfsVolume{
 		info:       volInfo,
