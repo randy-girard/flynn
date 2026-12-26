@@ -140,8 +140,9 @@ primary's attachments (`DATABASE_URL` and the rest) to the promoted host with
 the leader's login, moves the promoted resource's own attachments onto that
 writable login, deploys each app and waits for it; the result's `Rewritten`
 lists them and the CLI prints the apps and keys. Apps cannot write between
-the stop and their deploy. If a deploy fails, run the promote again to
-finish. The old primary stays stopped with its data; destroying its resource
+the stop and their deploy. If a step fails after the new primary takes writes,
+the promote says what is left; run it again to finish. If the plugin process
+itself died in between, promote again asks for `--force`. The old primary stays stopped with its data; destroying its resource
 deletes it. Running the promote again afterwards changes nothing.
 
 `flynn pg:unfollow <follower>` restarts the follower as a standalone writable

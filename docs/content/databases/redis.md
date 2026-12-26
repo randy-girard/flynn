@@ -107,8 +107,8 @@ then stops the old primary and marks it deposed (it never takes writes
 again). For a plain follower the old primary's apps are rewritten to the
 promoted host and password and deployed (their URLs to any other redis are left
 alone); the result's `Rewritten` lists
-them, and if a deploy fails running the promote again finishes it. An
-auto-failover follower keeps the old primary's name instead.
+them. If a step fails after the old primary is stopped, the promote says what is
+left, and running it again finishes it. An auto-failover follower keeps the old primary's name instead.
 `flynn redis:unfollow` restarts the follower standalone and checks a write.
 `redis:info` reads roles from the releases, so it is right on either plugin
 process.

@@ -118,8 +118,9 @@ roles the plugin reports. For a plain follower the plugin then rewrites the
 old primary's attachments (`DATABASE_URL` and the rest) to the promoted host
 with the leader's login and database, deploys each app and waits for it; the
 result's `Rewritten` lists them and the CLI prints the apps and keys. Apps
-cannot write between the stop and their deploy; if a deploy fails, run the
-promote again to finish. The old primary stays stopped with its data;
+cannot write between the stop and their deploy. If a step fails after the new
+primary takes writes, the promote says what is left; run it again to finish. If
+the plugin process itself died in between, promote again asks for `--force`. The old primary stays stopped with its data;
 destroying its resource deletes it. `flynn mysql:unfollow <follower>` restarts the follower
 the same way as a standalone copy and leaves the old primary untouched.
 
