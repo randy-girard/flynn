@@ -99,7 +99,7 @@ passwords keep their leader's password until an upgrade replaces them; to
 move one by hand, follow the leader again, wait, `addons:attach` the new
 follower to each app, then destroy the old one.
 
-`flynn redis:promote <follower>` (and the dashboard Promote button) is a
+`flynn redis:promote [--force] <follower>` (and the dashboard Promote button) is a
 switchover. It pauses writes on the primary, waits until the follower has
 the paused primary's replication offset (refused, and nothing changes,
 otherwise), restarts the follower as a primary and checks it takes a write,
@@ -110,6 +110,12 @@ alone); the result's `Rewritten` lists
 them. If a step fails after the old primary is stopped, the promote says what is
 left, and running it again finishes it. A promote that stopped before that is
 undone within seconds, and running it again starts over. An auto-failover follower keeps the old primary's name instead.
+A promote is refused while the primary cannot be read, because it can have writes
+that the follower does not. When it is lost for good, `--force` (a checkbox in the
+dashboard) stops it for good and promotes the follower with the data it has: writes
+that it had not received are lost, and the command says so. `--force` does not
+skip the wait for a primary that answers, and a follower without a whole copy is
+refused also with it.
 `flynn redis:unfollow` restarts the follower standalone and checks a write. An
 old primary that follows the one that took over its name cannot be unfollowed;
 promote it instead.
@@ -123,7 +129,7 @@ be run again; they change nothing.
 ```text
 flynn redis:follow
 flynn redis:wait <follower>
-flynn redis:promote <follower>
+flynn redis:promote [--force] <follower>
 flynn redis:unfollow <follower>
 flynn addons:create redis --follow <primary> --auto-failover
 ```
