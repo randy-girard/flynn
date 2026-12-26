@@ -440,7 +440,11 @@ Those commands appear only after `flynn-host plugin:install` stamps
   `flynn`, rejects `-a` / `-r`), or `cluster` (served by `flynn-host` under the
   same command name). The legacy `cluster: true` flag is treated as
   `scope: cluster` when `scope` is omitted.
-- `passthrough` — append the user argv after the plugin command (nested CLIs)
+- `passthrough` — append the user argv after the plugin command (nested CLIs).
+  A `restore [<resource>] [<timestamp>]` action uses it too and reads the backup
+  with `tenantbackup.RestoreTimestamp`, not `"append": "<timestamp>"`: an older
+  `flynn` CLI loses the timestamp after a resource name, and the newest backup
+  would be restored
 - `release_env` — copy the appliance release env into the job (TLS material).
   The controller honours it only for a cluster admin on a plugin job; a
   tenant's job never gets another app's release env
@@ -586,6 +590,7 @@ compiled-in list.
   plugin that runs a process with a data volume stops the old jobs first. A
   volume that is deleted with its job does not count, so an API with two jobs
   keeps serving. The postgres, mongodb and clickhouse plugins use these helpers.
+  The Kafka API has the same volume.
 - The dashboard shows a plugin page without its scripts: it removes `<script>`,
   `on…` attributes and script addresses, and the proxy forbids scripts on the
   dashboard's origin. To ask before an action, put the question in

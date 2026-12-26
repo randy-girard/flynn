@@ -90,8 +90,12 @@ keeps its volume and is not given a new id. Scaling down drains each removed
 broker first, and removes a broker that is down before one that is up. A scale
 that would add a broker while one is down, or keep one that is down, is refused:
 scale to the number of brokers that are up to remove the ones that are gone. A
-scale finishes with a one-at-a-time broker roll; each broker
-keeps its volume and node id. A broker rejoins automatically when its Flynn
+scale is also refused while a running broker is not registered with the cluster.
+A scale to the same number changes nothing on a healthy cluster. A scale
+finishes with a one-at-a-time broker roll; each broker keeps its volume and node
+id. A scale that removes the broker whose update failed also undoes that update
+on the other brokers. The volume of a removed broker is given up and destroyed
+about ten minutes later. A broker rejoins automatically when its Flynn
 host returns or its job is rescheduled. The dashboard records topology changes
 as events `P19` (node added), `P20` (node removed), `P21` (node rejoined), and
 `P22` (active controller changed). Manual scale may place more than one broker
@@ -149,8 +153,8 @@ the process arguments. `-f` and `-q` are rejected. There is no dump file to
 download.
 
 `flynn kafka:backups` lists timestamps. `flynn kafka:restore` restores the
-newest onto that cluster. `flynn kafka:restore <timestamp>` restores a listed
-timestamp. Replication is `min(saved, brokers up)`, and at least 1. A path or
+newest onto that cluster. `flynn kafka:restore [<resource>] <timestamp>`
+restores a listed timestamp. Replication is `min(saved, brokers up)`, and at least 1. A path or
 object id is rejected.
 
 Records are copied with the Kafka protocol, not the console tools: each keeps
@@ -163,6 +167,19 @@ with `flynn kafka:topics:destroy` first, or append anyway with
 the dashboard have the same switch). Brokers on an image from before this
 change must be upgraded with `flynn kafka:maintenance` before a dump or
 restore.
+
+A restored record keeps its time, except in a topic where Kafka would delete
+records for it (older than `retention.ms`, or less than an hour from it) or
+refuse them (`message.timestamp.before.max.ms`, `message.timestamp.after.max.ms`).
+All records of such a topic get the time of the restore, and the command names
+the topic. `--keep-timestamps` keeps the time in every topic and warns about
+records that Kafka will delete; `--new-timestamps` gives every record the time
+of the restore.
+
+One record may have 32 MiB, and the settings of all topics together 32 MiB. A
+backup file uploaded on the dashboard may have 512 MiB. Dumps and restores go
+through a file on the `/tmp` volume of the Kafka API, so its host needs free
+disk of about 1.5 times the size of the records.
 
 The object key is `backups/<owner>/<resource UUID>/<timestamp>/records`.
 Empty owner uses `cluster`. The schedule runs on the `kafka-backup`
