@@ -117,3 +117,42 @@ func TestGitAsksOnlyTheFlynnHelperForTheCluster(t *testing.T) {
 		t.Fatalf("left %s", raw)
 	}
 }
+
+// The settings of an older CLI have only the Flynn helper, so git still asks
+// the keychain first (NEW-86, seen live 2026-12-26).
+func TestRepairGitConfig(t *testing.T) {
+	const url = "https://git.flynn.example"
+	key := "credential." + url + ".helper"
+	for name, tc := range map[string]struct{ have, want []string }{
+		"an older CLI":         {[]string{"/opt/flynn git-credentials"}, []string{"", "/opt/flynn git-credentials"}},
+		"another helper too":   {[]string{"mine", "/opt/flynn git-credentials"}, []string{"", "mine", "/opt/flynn git-credentials"}},
+		"this CLI":             {[]string{"", "/opt/flynn git-credentials"}, []string{"", "/opt/flynn git-credentials"}},
+		"cluster:add --no-git": {nil, nil},
+		"the user's own":       {[]string{"store"}, []string{"store"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			t.Setenv("HOME", dir)
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "global"))
+			for _, h := range tc.have {
+				if err := gitConfig("--add", key, h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				RepairGitConfig(url)
+			}
+			out, _ := exec.Command("git", "config", "--global", "--get-all", key).Output()
+			var got []string
+			if len(out) > 0 {
+				got = strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	RepairGitConfig("")
+}

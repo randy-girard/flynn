@@ -163,8 +163,7 @@ func runCreate(args *docopt.Args, client controller.Client) error {
 
 	// Register git remote
 	if inGitRepo() && remote != "" {
-		exec.Command("git", "remote", "remove", remote).Run()
-		exec.Command("git", "remote", "add", "--", remote, gitURL(clusterConf, app.Name)).Run()
+		setGitRemote(clusterConf, remote, gitURL(clusterConf, app.Name))
 	}
 	log.Printf("Created %s", app.Name)
 	printAppRouteURLs(client, app.ID)

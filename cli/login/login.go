@@ -181,6 +181,7 @@ func Run(args *docopt.Args, globalCluster string) error {
 	if err := flynnrc.SaveTo(config.DefaultPath()); err != nil {
 		return fmt.Errorf("error writing flynnrc: %s", err)
 	}
+	config.RepairGitConfig(clusterConfig.GitURL)
 	fmt.Printf("Logged in to cluster %q.\n", clusterName)
 	return nil
 }

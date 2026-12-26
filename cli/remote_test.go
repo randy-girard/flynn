@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -44,5 +46,34 @@ func TestPreviewRemoteURL(t *testing.T) {
 	delete(app.Meta, appMetaPipeline)
 	if _, err := previewRemoteURL(conf, app); err == nil || !strings.Contains(err.Error(), "not in a pipeline") {
 		t.Fatalf("no pipeline: %v", err)
+	}
+}
+
+// The first push to a new app must not use the login that the keychain keeps
+// (NEW-86).
+func TestSetGitRemoteRepairsTheGitConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "global"))
+	git := func(args ...string) string {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	const key = "credential.https://git.example.com.helper"
+	git("init", "-q")
+	git("config", "--global", key, "/opt/flynn git-credentials")
+	for _, app := range []string{"one", "two"} {
+		setGitRemote(&cfg.Cluster{GitURL: "https://git.example.com"}, "flynn", "https://git.example.com/"+app+".git")
+		if got := git("remote", "get-url", "flynn"); got != "https://git.example.com/"+app+".git\n" {
+			t.Fatalf("remote %q", got)
+		}
+	}
+	if got := git("config", "--global", "--get-all", key); got != "\n/opt/flynn git-credentials\n" {
+		t.Fatalf("helpers %q", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/kardianos/osext"
@@ -55,6 +56,31 @@ func WriteGlobalGitConfig(gitURL, caFile string) error {
 		return err
 	}
 	return gitConfig("--add", key, self+" git-credentials")
+}
+
+// RepairGitConfig adds what an older CLI left out of the settings that it
+// wrote for gitURL: the empty helper that keeps git from asking the keychain
+// first. It changes nothing if the settings have no Flynn helper.
+func RepairGitConfig(gitURL string) {
+	if gitURL == "" {
+		return
+	}
+	key := fmt.Sprintf("credential.%s.helper", gitURL)
+	out, err := exec.Command("git", "config", "--global", "--get-all", key).Output()
+	if err != nil {
+		return
+	}
+	helpers := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	flynn := func(h string) bool { return strings.HasSuffix(h, " git-credentials") }
+	if slices.Contains(helpers, "") || !slices.ContainsFunc(helpers, flynn) {
+		return
+	}
+	if err := gitConfig("--replace-all", key, ""); err != nil {
+		return
+	}
+	for _, h := range helpers {
+		gitConfig("--add", key, h)
+	}
 }
 
 // gitCredentialHelperPath is a Flynn CLI git can exec on this machine.

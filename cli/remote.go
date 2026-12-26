@@ -73,11 +73,18 @@ func runRemote(args *docopt.Args, client controller.Client) error {
 	}
 
 	// Register git remote
-	exec.Command("git", "remote", "remove", remote).Run()
-	exec.Command("git", "remote", "add", "--", remote, url).Run()
+	setGitRemote(clusterConf, remote, url)
 
 	log.Printf("Created remote %s with url %s.", remote, url)
 	return nil
+}
+
+// setGitRemote also repairs the git settings of an older CLI: the next push
+// would use an expired login (NEW-86).
+func setGitRemote(cluster *cfg.Cluster, remote, url string) {
+	exec.Command("git", "remote", "remove", remote).Run()
+	exec.Command("git", "remote", "add", "--", remote, url).Run()
+	cfg.RepairGitConfig(cluster.GitURL)
 }
 
 const (
