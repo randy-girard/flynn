@@ -199,6 +199,15 @@ more than 30 seconds before the primary job stopped. A follower that is behind, 
 finished its first sync or started again since is not promoted. The plugin logs why;
 `flynn redis:promote --force` is the way out.
 
+After its first sync a follower saves the copy to its disk, which can take minutes when
+the data is large. If it stopped before that, it could lose the copy. So `redis:wait`
+ends only after it, a promote and an unfollow are refused until then, also with `--force`,
+and a failover waits for it. If the follower cannot save its copy, for example because its volume is full, it is not
+promoted: make room, or bring the primary back. An upgrade and a promote also compare the
+number of keys before they stop the old primary. After a failover that is too late: if
+keys are missing then, the plugin logs it, and the old primary keeps its volume and does not
+rejoin.
+
 When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
 The failover follows about 30 seconds later, and not before the follower has noticed
 that its connection is dead (up to 60 seconds after the power failure). When only
