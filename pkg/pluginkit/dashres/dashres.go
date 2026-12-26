@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/randy-girard/flynn/controller/authz"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/resname"
@@ -66,27 +67,12 @@ var UserController = func(token string) (Client, error) {
 	return controller.NewClientWithToken(ControllerURL, token)
 }
 
-// CanManage mirrors the controller's requireAppManage on session grants.
-func CanManage(perms []string) bool {
-	for _, p := range perms {
-		switch strings.TrimSpace(p) {
-		case "*", "cluster:admin", "app:admin", "app:write":
-			return true
-		}
-	}
-	return false
-}
+// CanManage is Manage or Admin on the app, or cluster admin. The dashboard sends what
+// a team role stands for, not its name.
+func CanManage(perms []string) bool { return authz.HasAppPermission(perms, authz.PermAppWrite) }
 
-// CanAdmin is Admin on the app (or cluster admin).
-func CanAdmin(perms []string) bool {
-	for _, p := range perms {
-		switch strings.TrimSpace(p) {
-		case "*", "cluster:admin", "app:admin":
-			return true
-		}
-	}
-	return false
-}
+// CanAdmin is Admin on the app, or cluster admin.
+func CanAdmin(perms []string) bool { return authz.HasAppPermission(perms, authz.PermAppAdmin) }
 
 func App(id, name string) *ct.App {
 	return &ct.App{ID: strings.TrimSpace(id), Name: strings.TrimSpace(name)}

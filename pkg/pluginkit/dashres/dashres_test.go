@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/randy-girard/flynn/controller/authz"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 )
@@ -245,6 +246,39 @@ func TestRefusals(t *testing.T) {
 	for perm, want := range map[string][2]bool{"app:admin": {true, true}, "*": {true, true}, "app:write": {true, false}, "app:read": {false, false}} {
 		if got := [2]bool{CanManage([]string{perm}), CanAdmin([]string{perm})}; got != want {
 			t.Errorf("%s: %v", perm, got)
+		}
+	}
+}
+
+// The dashboard stores what a team role stands for, and not its name: an Admin comes
+// without app:admin (NEW-155).
+func TestTeamRolesAsTheDashboardSendsThem(t *testing.T) {
+	expanded := func(role string) (perms []string) {
+		for p := range authz.ExpandAppPermissions([]string{role}) {
+			if p != role {
+				perms = append(perms, p)
+			}
+		}
+		return perms
+	}
+	for role, want := range map[string]struct{ manage, admin bool }{
+		authz.PermAppRead:   {},
+		authz.PermAppDeploy: {},
+		authz.PermAppWrite:  {manage: true},
+		authz.PermAppAdmin:  {manage: true, admin: true},
+	} {
+		for form, perms := range map[string][]string{"by name": {role}, "expanded": expanded(role)} {
+			if m, a := CanManage(perms), CanAdmin(perms); m != want.manage || a != want.admin {
+				t.Errorf("%s %s %v: manage %v, admin %v", role, form, perms, m, a)
+			}
+		}
+	}
+	if CanManage([]string{authz.PermAppResourcesWrite}) || CanAdmin([]string{authz.PermAppTeamWrite}) || CanManage(nil) {
+		t.Error("one grant of a role is not the role")
+	}
+	for _, all := range []string{"*", "cluster:admin"} {
+		if !CanManage([]string{all}) || !CanAdmin([]string{all}) {
+			t.Errorf("%s", all)
 		}
 	}
 }
