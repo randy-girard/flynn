@@ -1436,6 +1436,35 @@ func TestOwnedMaintenanceWithoutPluginKeyNamesFlynnHost(t *testing.T) {
 // DATA-57 / NEW-10: mysql:follow's usage has <resource>, so peeling the
 // instance name out left docopt with no operand and it printed the usage.
 // pg:follow and redis:follow have no positional and still peel.
+// mongodb:restore <resource> <timestamp> lost the timestamp: the name was taken
+// out of the arguments, the timestamp became <resource>, and the plugin restored
+// the newest backup.
+func TestRestoreKeepsTheChosenTimestamp(t *testing.T) {
+	const ts = "20261224T030000Z"
+	spec := &plugin.CLI{
+		Command:     "mongodb",
+		Subcommands: []string{"dump", "restore", "scale"},
+		Doc:         "usage: flynn mongodb:dump [<resource>]\n       flynn mongodb:restore [<resource>] [<timestamp>]\n       flynn mongodb:scale <nodes> [<resource>]\n",
+	}
+	for line, want := range map[string][2]string{
+		"restore mongodb-kelp-20218 " + ts: {"mongodb-kelp-20218", ts},
+		"restore mongodb-kelp-20218":       {"mongodb-kelp-20218", ""},
+		"restore my-color " + ts:           {"my-color", ts},
+		"restore " + ts:                    {"", ts},
+		"restore":                          {"", ""},
+		"dump mongodb-kelp-20218":          {"mongodb-kelp-20218", ""},
+		"scale 3 mongodb-kelp-20218":       {"mongodb-kelp-20218", ""},
+	} {
+		parsed, _, err := parsePluginArgs(spec, "mongodb", strings.Fields(line), false)
+		if err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		if name, got := resourceNameArg(parsed), parsed.String["<timestamp>"]; name != want[0] || got != want[1] {
+			t.Errorf("%s: resource %q, timestamp %q, want %q", line, name, got, want)
+		}
+	}
+}
+
 func TestPeelResourceNameKeepsFollowOperand(t *testing.T) {
 	mysqlUsage := "usage: flynn mysql:follow <resource> [--runtime <name>] [--auto-failover]\n       flynn mysql:wait <resource>\n"
 	name, rest := peelResourceNameFor(mysqlUsage, "mysql", []string{"follow", "mysql-gorge-85967"})

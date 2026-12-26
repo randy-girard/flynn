@@ -86,6 +86,7 @@ func parsePluginArgs(spec *plugin.CLI, name string, args []string, exit bool) (*
 		return nil, nil, err
 	}
 	plugin.FoldColonBools(spec, parsed.Bool)
+	moveBackupTimestamp(parsed)
 	if resourceName == "" {
 		resourceName = takePluginInstanceArg(name, parsed)
 	}
@@ -98,9 +99,24 @@ func parsePluginArgs(spec *plugin.CLI, name string, args []string, exit bool) (*
 	return parsed, args, nil
 }
 
+// backupTimestamp is the name of a tenant backup (tenantbackup.Timestamp).
+var backupTimestamp = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`)
+
+// moveBackupTimestamp reads "restore [<resource>] [<timestamp>]" with a
+// timestamp only: docopt gives the one operand to <resource>.
+func moveBackupTimestamp(parsed *docopt.Args) {
+	first := strings.TrimSpace(parsed.String["<resource>"])
+	if _, takes := parsed.All["<timestamp>"]; !takes || parsed.String["<timestamp>"] != "" || !backupTimestamp.MatchString(first) {
+		return
+	}
+	parsed.String["<timestamp>"], parsed.All["<timestamp>"] = first, first
+	parsed.String["<resource>"], parsed.All["<resource>"] = "", nil
+}
+
 // peelResourceNameFor is peelResourceName unless the plugin's usage gives
-// the verb a leading resource operand (mysql:follow <resource>): docopt then
-// needs the token and the action reads it from <resource>.
+// the verb a leading resource operand (mysql:follow <resource>, mongodb:restore
+// [<resource>] [<timestamp>]): docopt then needs the token and the action reads
+// it from <resource>.
 func peelResourceNameFor(usage, command string, args []string) (string, []string) {
 	if len(args) > 0 && usageTakesResourceOperand(usage, command, args[0]) {
 		return "", args
@@ -109,7 +125,8 @@ func peelResourceNameFor(usage, command string, args []string) (string, []string
 }
 
 // usageTakesResourceOperand is true when a usage line (not an example) for
-// <command>:<verb> starts with <resource>, <follower> or <primary>.
+// <command>:<verb> starts with <resource>, <follower> or <primary>, also as an
+// optional one.
 func usageTakesResourceOperand(usage, command, verb string) bool {
 	command = strings.ToLower(strings.TrimSpace(command))
 	verb = strings.ToLower(strings.TrimSpace(verb))
@@ -136,7 +153,7 @@ func usageTakesResourceOperand(usage, command, verb string) bool {
 		if len(rest) == 0 {
 			continue
 		}
-		switch rest[0] {
+		switch strings.Trim(rest[0], "[]") {
 		case "<resource>", "<follower>", "<primary>":
 			return true
 		}
