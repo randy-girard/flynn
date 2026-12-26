@@ -134,7 +134,7 @@ func TestManifestDashboardResourceIsOptional(t *testing.T) {
 	// Without the prefix nothing says which variables are the plugin's own.
 	for _, spec := range []*AddonSpec{nil, {}, {Env: &AddonEnv{Conventional: "FOO_URL"}}} {
 		r := &DashboardResource{}
-		if err := r.validate("foo", "Foo", spec); err == nil || !strings.Contains(err.Error(), "addon.env.prefix") {
+		if err := checkDashboardResource(r, "foo", "Foo", spec); err == nil || !strings.Contains(err.Error(), "addon.env.prefix") {
 			t.Fatalf("addon %+v: %v", spec, err)
 		}
 	}
@@ -176,7 +176,7 @@ func TestManifestDashboardResourceIsChecked(t *testing.T) {
 			_, err := fooManifest(t, fooResource, set(tc.field, v))
 			if err == nil {
 				t.Errorf("%s = %q passed", tc.field, v)
-			} else if !strings.Contains(err.Error(), "dashboard.resource."+tc.field) {
+			} else if !strings.Contains(err.Error(), ManifestName+": dashboard.resource."+tc.field) {
 				t.Errorf("%s = %q: the error does not name the field: %v", tc.field, v, err)
 			}
 		}

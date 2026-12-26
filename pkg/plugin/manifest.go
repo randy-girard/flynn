@@ -487,7 +487,7 @@ func (m *Manifest) validateNames() error {
 	if m.Dashboard == nil {
 		return nil
 	}
-	return m.Dashboard.Resource.validate(m.Name, m.Dashboard.title(), m.Addon)
+	return checkDashboardResource(m.Dashboard.Resource, m.Name, m.Dashboard.title(), m.Addon)
 }
 
 func (m *Manifest) validate() error {
