@@ -196,8 +196,8 @@ flynn addons:expose mongodb
 ```
 
 Default TLS mode is passthrough so `mongod` completes the TLS handshake
-itself. External clients connect with `tls=true` and trust
-`FLYNN_MONGODB_TRUSTED_CERT` (skip hostname verification if the route hostname is not
+itself. It does not refuse a client without TLS, so external clients must
+connect with `tls=true` and trust `FLYNN_MONGODB_TRUSTED_CERT` (skip hostname verification if the route hostname is not
 on the certificate).
 
 You can still create the route yourself, on the instance app (the value of

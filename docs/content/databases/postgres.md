@@ -252,7 +252,9 @@ flynn addons:expose postgres
 
 Passthrough is required for Postgres: clients send an SSLRequest in plaintext
 before TLS, so router TLS terminate breaks `libpq`. Point DNS (or the cluster
-wildcard) at the hosts and connect with `sslmode=require`.
+wildcard) at the hosts and connect with `sslmode=require`. The server does not
+refuse a client that uses `sslmode=disable`; such a connection sends its queries
+and rows over the public network in clear.
 
 The platform appliance is a different discoverd service (`postgres`). Export
 that only from a host if you need operator access; tenant apps should not
