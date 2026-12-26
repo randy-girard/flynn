@@ -150,7 +150,8 @@ destroying its resource, or the promoted instance, deletes it. The promoted
 instance stays until both resources that need it are destroyed: its own, and the
 one of the old primary. Until then both have the promoted instance's name.
 The add-on commands refuse that name and print both IDs, with the variables of
-each; pass the ID. Destroying one of the two leaves the app's env as it is.
+each; pass the ID. Destroying one of the two leaves the app's env as it is; the
+second takes every `*_URL` that points at the instance.
 With the instance go the primaries that were retired when it was
 promoted, and the old instances that upgrades put aside. Running the promote
 again afterwards changes nothing.

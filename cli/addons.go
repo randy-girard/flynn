@@ -97,6 +97,10 @@ or AMBER), or the add-on NAME or ID (postgresql-concave-48291), which removes
 every attachment of that add-on from this app. It is not the env var. The
 add-on is not deleted. The app that owns the add-on uses addons:destroy.
 
+Every variable with the add-on's login is unset, DATABASE_URL too. If this
+app has another add-on on the same instance, the variables with that one's
+login stay.
+
 Examples:
 
 	$ flynn -a shop addons:detach ANALYTICS
@@ -118,8 +122,9 @@ removed while followers are still linked. The app's env is changed only
 after the provider accepted. The attachment env is then removed from this
 app and from every other attached app; shared keys that another attached
 resource still provides (FLYNN_MYSQL_TLS_ENABLED, its ROLE) stay, and all of
-them if that resource is on the same instance. An isolated instance is
-destroyed in the background with its last add-on.
+them if that resource is on the same instance. The last add-on of an instance
+takes every *_URL that points at it. An isolated instance is destroyed in the
+background with its last add-on.
 
 Destroying scheduler, after confirmation, stops and deletes that app's
 scheduled jobs.
@@ -440,12 +445,12 @@ func detachResourceAddon(client controller.Client, spec *plugin.AddonSpec, res *
 		return err
 	}
 	if res.OwnedByApp(app) {
-		return fmt.Errorf("%s belongs to this app; flynn addons:destroy %s deletes it (addons:detach is for an app attached to another app's add-on)", resourceDisplayName(res), resourceDisplayName(res))
+		return fmt.Errorf("%s belongs to this app; flynn addons:destroy %s deletes it (addons:detach is for an app attached to another app's add-on)", resourceDisplayName(res), res.ID)
 	}
 	if _, err := client.DeleteResourceApp(resourceProviderName(client, spec, res), res.ID, app.ID); err != nil {
 		return err
 	}
-	if err := removeAttachmentFromApp(client, app.ID, res); err != nil {
+	if err := removeAttachmentFromApp(client, app.ID, res, resname.UnsetAttachmentDetaching); err != nil {
 		return fmt.Errorf("unbound %s, but removing its env from %s failed: %w", resourceDisplayName(res), app.Name, err)
 	}
 	log.Printf("Detached %s.", resourceDisplayName(res))
@@ -521,7 +526,7 @@ func destroyUnattachedAddon(client controller.Client, cat *plugin.Catalog, provi
 		if app, err := client.GetApp(owner); err == nil && app != nil && app.Name != "" {
 			owner = app.Name
 		}
-		return fmt.Errorf("%s is attached to an app; run flynn -a %s addons:destroy %s", resourceDisplayName(res), owner, resourceDisplayName(res))
+		return fmt.Errorf("%s is attached to an app; run flynn -a %s addons:destroy %s", resourceDisplayName(res), owner, res.ID)
 	}
 	deleted, err := client.DeleteResource(resourceProviderName(client, spec, res), res.ID)
 	if err != nil {
@@ -635,7 +640,7 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.R
 	}
 	var ownerErr error
 	for i, ref := range apps {
-		if err := removeAttachmentFromApp(client, ref, res); err != nil {
+		if err := removeAttachmentFromApp(client, ref, res, resname.UnsetAttachmentKeeping); err != nil {
 			if i == 0 {
 				ownerErr = fmt.Errorf("deleted add-on %s, but removing its env from %s failed: %w", resourceDisplayName(res), app.Name, err)
 				continue
@@ -655,10 +660,11 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, res *ct.R
 	return nil
 }
 
-// removeAttachmentFromApp unsets res's attachment env on one app (keeping
-// shared keys its other resources provide) and drops res from that app's
-// attachment record. An app with no release has no env to change.
-func removeAttachmentFromApp(client controller.Client, appRef string, res *ct.Resource) error {
+// removeAttachmentFromApp unsets res's attachment env on one app, as unset
+// says (resname.UnsetAttachmentKeeping or UnsetAttachmentDetaching), and drops
+// res from that app's attachment record. An app with no release has no env to
+// change.
+func removeAttachmentFromApp(client controller.Client, appRef string, res *ct.Resource, unset func(release, resource map[string]string, remaining []map[string]string) map[string]*string) error {
 	release, err := client.GetAppRelease(appRef)
 	if err != nil && !errors.Is(err, controller.ErrNotFound) {
 		return err
@@ -675,7 +681,7 @@ func removeAttachmentFromApp(client controller.Client, appRef string, res *ct.Re
 				remaining = append(remaining, r.Env)
 			}
 		}
-		if env := resname.UnsetAttachmentKeeping(release.Env, res.Env, remaining); len(env) > 0 {
+		if env := unset(release.Env, res.Env, remaining); len(env) > 0 {
 			if _, err := setAppEnv(client, appRef, "", env); err != nil {
 				return err
 			}
@@ -891,22 +897,27 @@ func detachStoredAttachment(client controller.Client, cat *plugin.Catalog, name 
 			remaining++
 		}
 	}
-	// The record's name can be an old one, or by now that of two add-ons.
-	res, spec, resErr := lookupAppAddonByName(client, cat, firstNonEmpty(rec.ResourceID, rec.Addon))
-	var ambiguous *ambiguousResourceError
-	if errors.As(resErr, &ambiguous) {
-		return resErr
+	// Without the list nothing says what the others still provide.
+	list, err := client.AppResourceList(mustApp())
+	if err != nil {
+		return err
 	}
-	if remaining == 0 && resErr == nil && res != nil {
+	// The record's name can be an old one, or by now that of two add-ons.
+	res, err := pickResource(client, list, firstNonEmpty(rec.ResourceID, rec.Addon))
+	if err != nil {
+		return err
+	}
+	if remaining == 0 && res != nil {
 		var others []map[string]string
-		for _, r := range appResourcesOrNil(client, mustApp()) {
+		for _, r := range list {
 			if r != nil && r.ID != res.ID {
 				others = append(others, r.Env)
 			}
 		}
-		for k, v := range resname.UnsetAttachmentKeeping(release.Env, res.Env, others) {
+		for k, v := range resname.UnsetAttachmentDetaching(release.Env, res.Env, others) {
 			env[k] = v
 		}
+		spec := specForResource(client, cat, res)
 		appID, err := resolvedAppID(client)
 		if err != nil {
 			return err
@@ -915,7 +926,7 @@ func detachStoredAttachment(client controller.Client, cat *plugin.Catalog, name 
 		if spec != nil {
 			provider = spec.Provider
 		}
-		if provider == "" && res != nil {
+		if provider == "" {
 			if p, err := client.GetProvider(res.ProviderID); err == nil && p != nil {
 				provider = p.Name
 			}

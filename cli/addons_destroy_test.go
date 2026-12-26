@@ -27,6 +27,7 @@ type addonFakeClient struct {
 	deleteErr error
 	// listErrAfterDelete makes AppResourceList fail once a resource is deleted.
 	listErrAfterDelete error
+	listErr            error // makes every AppResourceList fail
 	routes             []*router.Route
 	calls              []string
 	nextID             int
@@ -133,6 +134,9 @@ func (c *addonFakeClient) GetProvider(id string) (*ct.Provider, error) {
 func (c *addonFakeClient) AppResourceList(ref string) ([]*ct.Resource, error) {
 	if c.listErrAfterDelete != nil && c.wrote("delete:") {
 		return nil, c.listErrAfterDelete
+	}
+	if c.listErr != nil {
+		return nil, c.listErr
 	}
 	a := c.app(ref)
 	if a == nil {
@@ -563,6 +567,8 @@ func TestAddonsDestroyOneOfTwoOnTheSameInstanceKeepsTheEnv(t *testing.T) {
 			useApp(t, "shop")
 			c := newAddonFakeClient()
 			promotedPair(c)
+			const otherURL = "mysql://c:r@leader.mysql-reef-11111.discoverd:3306/db"
+			c.env("shop")["OTHER_URL"] = otherURL
 			before := c.env("shop")
 			if err := runAddonsDestroy(destroyArgs(id), c); err != nil {
 				t.Fatal(err)
@@ -578,12 +584,13 @@ func TestAddonsDestroyOneOfTwoOnTheSameInstanceKeepsTheEnv(t *testing.T) {
 				t.Fatalf("attachment record: %s", rec)
 			}
 
-			// The last one takes its own env with it.
+			// The instance goes with the last one, and so does every variable
+			// that names it, also with the login of the first.
 			if err := runAddonsDestroy(destroyArgs("mysql-pond-58191"), c); err != nil {
 				t.Fatal(err)
 			}
-			if got := c.env("shop"); got["KEEP"] != "yes" || got["FLYNN_MYSQL_TLS_ENABLED"] != "" || got["FLYNN_MYSQL_ROLE"] != "" {
-				t.Fatalf("env after the last destroy: %v", got)
+			if got, want := c.env("shop"), map[string]string{"KEEP": "yes", "OTHER_URL": otherURL}; !maps.Equal(got, want) {
+				t.Fatalf("env after the last destroy:\n%v\nwant\n%v", got, want)
 			}
 		})
 	}
@@ -645,6 +652,77 @@ func TestAddonsDetachUsesTheRecordedID(t *testing.T) {
 	}
 	if env := c.env("reports"); env["FLYNN_MYSQL_GREEN_URL"] != "" || env["OWN"] != "1" {
 		t.Fatalf("env %v", env)
+	}
+}
+
+// NEW-65: an app that is attached to both add-ons of one instance gives up one
+// login at a time. The other add-on keeps working, and the last one leaves
+// nothing of the instance.
+func TestAddonsDetachOneOfTwoOnTheSameInstance(t *testing.T) {
+	const oldKey, newKey = "FLYNN_MYSQL_GREEN_URL", "FLYNN_MYSQL_GRAY_URL"
+	for name, tc := range map[string]struct {
+		first, last string
+		gone        []string // after the first
+	}{
+		"old, new by ID":         {"res-old", "res-new", []string{oldKey, "DATABASE_URL"}},
+		"new, old by ID":         {"res-new", "res-old", []string{newKey, "COPY_URL"}},
+		"old, new by attachment": {"GREEN", "GRAY", []string{oldKey, "DATABASE_URL"}},
+		"new, old by attachment": {"GRAY", "GREEN", []string{newKey, "COPY_URL"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useAddonTestCatalog(t)
+			c := newAddonFakeClient()
+			old, promoted := promotedPair(c)
+			env := maps.Clone(c.env("shop"))
+			env["COPY_URL"] = promoted.Env[newKey]
+			reports := c.addApp("reports", env)
+			reports.Meta[metaAddonAttachments] = c.apps["shop"].Meta[metaAddonAttachments]
+			for _, r := range []*ct.Resource{old, promoted} {
+				r.Apps = append(r.Apps, reports.ID)
+			}
+			useApp(t, "reports")
+
+			want := maps.Clone(env)
+			for _, k := range tc.gone {
+				delete(want, k)
+			}
+			if err := runAddonsDetach(detachArgs(tc.first), c); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.env("reports"); !maps.Equal(got, want) {
+				t.Fatalf("env after the first:\n%v\nwant\n%v", got, want)
+			}
+			if err := runAddonsDetach(detachArgs(tc.last), c); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.env("reports"); !maps.Equal(got, map[string]string{"KEEP": "yes"}) {
+				t.Fatalf("env after the last: %v", got)
+			}
+			if rec := c.apps["reports"].Meta[metaAddonAttachments]; strings.Contains(rec, "res-") {
+				t.Fatalf("attachment record: %s", rec)
+			}
+			if len(old.Apps) != 1 || len(promoted.Apps) != 1 || c.wrote("delete:") {
+				t.Fatalf("bound to %v and %v: %v", old.Apps, promoted.Apps, c.calls)
+			}
+		})
+	}
+}
+
+// If the app's other add-ons cannot be read, detach changes nothing.
+func TestAddonsDetachStopsWhenTheListFails(t *testing.T) {
+	useAddonTestCatalog(t)
+	c := newAddonFakeClient()
+	old, _ := promotedPair(c)
+	reports := c.addApp("reports", map[string]string{"FLYNN_MYSQL_GREEN_URL": old.Env["DATABASE_URL"]})
+	reports.Meta[metaAddonAttachments] = `{"GREEN":{"addon":"mysql-pond-58191","resource_id":"res-old","env_key":"FLYNN_MYSQL_GREEN_URL"}}`
+	old.Apps = append(old.Apps, reports.ID)
+	useApp(t, "reports")
+	c.listErr = errors.New("controller is restarting")
+	if err := runAddonsDetach(detachArgs("GREEN"), c); err == nil || !strings.Contains(err.Error(), "restarting") {
+		t.Fatalf("want the list error, got %v", err)
+	}
+	if len(c.calls) != 0 {
+		t.Fatalf("something changed: %v", c.calls)
 	}
 }
 
@@ -736,7 +814,8 @@ func TestAddonsDestroyWithoutAppRefusesAttachedResource(t *testing.T) {
 	t.Cleanup(func() { addonsNoApp = prevNoApp })
 
 	err := runAddonsDestroy(destroyArgs("mysql-prairie-90441"), c)
-	if err == nil || !strings.Contains(err.Error(), "-a shop") {
+	// The name may be that of two add-ons; the ID is always one.
+	if err == nil || !strings.Contains(err.Error(), "flynn -a shop addons:destroy res-primary") {
 		t.Fatalf("want a hint to use the owning app, got %v", err)
 	}
 	if c.wrote("delete:") {
@@ -791,7 +870,7 @@ func TestAddonsDetachByAddonNameOwnerRefused(t *testing.T) {
 	useApp(t, "shop")
 
 	err := runAddonsDetach(detachArgs("mysql-prairie-90441"), c)
-	if err == nil || !strings.Contains(err.Error(), "addons:destroy") {
+	if err == nil || !strings.Contains(err.Error(), "addons:destroy res-primary") {
 		t.Fatalf("want a hint to use addons:destroy, got %v", err)
 	}
 	if c.wrote("unbind:") || c.wrote("release:") {

@@ -105,7 +105,10 @@ still provides stay. A promote leaves two resources with the promoted
 instance's name. Every command then refuses the name and prints both IDs with
 what tells them apart, and takes the ID. While one of the two stays on an app,
 destroying the other unsets nothing that the instance serves (a shared key such
-as the ROLE takes the remaining resource's value). With no app selected it removes a resource no app uses
+as the ROLE takes the remaining resource's value). The last one also unsets every
+`*_URL` that points at the instance. `addons:detach` of one of the two unsets
+the variables with that resource's login, `DATABASE_URL` too, and leaves those
+of the other. With no app selected it removes a resource no app uses
 (`addons:create --unattached`).
 
 Space form (`flynn addons create postgres`) stays an alias. `resource:*` is

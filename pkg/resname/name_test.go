@@ -3,7 +3,9 @@ package resname
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -824,5 +826,78 @@ func TestUnsetAttachmentKeepingEnvOfASharedInstance(t *testing.T) {
 	// Two resources that name no instance are not the same one.
 	if got := UnsetAttachmentKeeping(map[string]string{"X_URL": "http://x"}, map[string]string{"X_URL": "http://x"}, []map[string]string{{"Y": "1"}}); len(got) != 1 {
 		t.Errorf("no instance: %v", got)
+	}
+}
+
+// NEW-65: the add-on of an instance that this app loses last also takes the
+// variables that name the instance with another login. Nothing else is dead.
+func TestUnsetAttachmentKeepingLastOfAnInstance(t *testing.T) {
+	last := map[string]string{"FLYNN_MONGODB": "mongodb-harbor-48291", "FLYNN_MONGODB_GRAY_URL": "mongodb://b:q@leader.mongodb-harbor-48291.discoverd:27017/db"}
+	other := map[string]string{"FLYNN_MONGODB": "mongodb-reef-11111"}
+	for value, gone := range map[string]bool{
+		"mongodb://a:p@leader.mongodb-harbor-48291.discoverd:27017/db":                                            true,
+		"mongodb://a:p%40x@mongodb-harbor-48291.discoverd":                                                        true,
+		"mongodb://a:p@LEADER.MongoDB-harbor-48291.discoverd?tls=true":                                            true,
+		"mongodb://a:p@db.example.com:27017,m1.mongodb-harbor-48291.discoverd:27017/db":                           true,
+		"mongodb://a:p@leader.mongodb-reef-11111.discoverd:27017/db":                                              false,
+		"mongodb://a:p@leader.x-mongodb-harbor-48291.discoverd/db":                                                false,
+		"mongodb://a:p@leader.mongodb-harbor-482911.discoverd/db":                                                 false,
+		"mongodb://a:p@mongodb-harbor-48291.example.com/db":                                                       false,
+		"mongodb://mongodb-harbor-48291.discoverd:p@db.example.com/db":                                            false,
+		"https://example.com/mongodb-harbor-48291.discoverd?from=mongodb://leader.mongodb-harbor-48291.discoverd": false,
+		"leader.mongodb-harbor-48291.discoverd":                                                                   false,
+	} {
+		_, got := UnsetAttachmentKeeping(map[string]string{"X_URL": value}, last, []map[string]string{nil, other})["X_URL"]
+		if got != gone {
+			t.Errorf("%s: unset %v, want %v", value, got, gone)
+		}
+	}
+	env := map[string]string{"X": "mongodb://a:p@leader.mongodb-harbor-48291.discoverd:27017/db"}
+	if got := UnsetAttachmentKeeping(env, last, nil); len(got) != 0 {
+		t.Errorf("a variable that is not a URL key: %v", got)
+	}
+}
+
+// NEW-65: an app that detaches one of two add-ons on an instance gives up that
+// add-on's login and keeps what the other one provides.
+func TestUnsetAttachmentDetaching(t *testing.T) {
+	const oldURL, newURL = "postgres://a:p@leader.postgresql-basin-15891.discoverd:5432/db", "postgres://b:q@leader.postgresql-basin-15891.discoverd:5432/db"
+	row := func(key, url, password string) map[string]string {
+		return map[string]string{
+			"FLYNN_POSTGRES": "postgresql-basin-15891", key: url, "PGHOST": "leader.postgresql-basin-15891.discoverd", "PGPASSWORD": password,
+			"FLYNN_POSTGRESQL_ROLE": "primary",
+		}
+	}
+	old, promoted := row("FLYNN_POSTGRESQL_BLUE_URL", oldURL, "p"), row("FLYNN_POSTGRESQL_GRAY_URL", newURL, "q")
+	old["DATABASE_URL"] = oldURL
+	old["FLYNN_POSTGRESQL_LEADER"] = "postgresql-reef-11111"
+	release := map[string]string{
+		"DATABASE_URL": oldURL, "FLYNN_POSTGRESQL_BLUE_URL": oldURL, "ANALYTICS_URL": oldURL, "PGPASSWORD": "p",
+		"FLYNN_POSTGRESQL_LEADER": "postgresql-reef-11111",
+		// of the other one, or of both
+		"FLYNN_POSTGRESQL_GRAY_URL": newURL, "COPY_URL": newURL, "PGHOST": old["PGHOST"], "FLYNN_POSTGRESQL_ROLE": "primary",
+		"POSTGRESQL_BASIN_15891_DATABASE_URL": newURL, "KEEP": "yes",
+	}
+	for name, tc := range map[string]struct {
+		resource, remaining map[string]string
+		want                []string
+	}{
+		"one of two": {old, promoted, []string{"ANALYTICS_URL", "DATABASE_URL", "FLYNN_POSTGRESQL_BLUE_URL", "FLYNN_POSTGRESQL_LEADER", "PGPASSWORD"}},
+		// The other one still gives the app this login: only the key goes.
+		"one login": {old, row("FLYNN_POSTGRESQL_GRAY_URL", oldURL, "p"), []string{"FLYNN_POSTGRESQL_BLUE_URL", "FLYNN_POSTGRESQL_LEADER"}},
+		"the last": {old, map[string]string{"FLYNN_POSTGRES": "postgresql-reef-11111"}, []string{
+			"ANALYTICS_URL", "COPY_URL", "DATABASE_URL", "FLYNN_POSTGRESQL_BLUE_URL", "FLYNN_POSTGRESQL_GRAY_URL", "FLYNN_POSTGRESQL_LEADER",
+			"FLYNN_POSTGRESQL_ROLE", "PGHOST", "PGPASSWORD", "POSTGRESQL_BASIN_15891_DATABASE_URL",
+		}},
+	} {
+		got := UnsetAttachmentDetaching(release, tc.resource, []map[string]string{nil, tc.remaining})
+		for k, v := range got {
+			if v != nil {
+				t.Errorf("%s: %s is set to %s", name, k, *v)
+			}
+		}
+		if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, tc.want) {
+			t.Errorf("%s: unset\n%v, want\n%v", name, keys, tc.want)
+		}
 	}
 }

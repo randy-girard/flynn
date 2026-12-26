@@ -869,19 +869,29 @@ func splitAppName(resourceApp string) (prefix, word, suffix string, ok bool) {
 //
 // A promote moves the old primary's resource to the promoted instance, which
 // has a resource of its own. While a remaining resource names the same
-// instance, that instance still serves the app, so nothing else is unset
-// (NEW-65).
+// instance, that instance still serves the app, so nothing else is unset. The
+// last of them also takes every *_URL that has the instance as its host: it
+// may have the login of the one that went before (NEW-65).
 func UnsetAttachmentKeeping(release, resource map[string]string, remaining []map[string]string) map[string]*string {
+	return unsetAttachment(release, resource, remaining, false)
+}
+
+// UnsetAttachmentDetaching is UnsetAttachmentKeeping for an app that gives up
+// its access to resource while the resource lives on. Its login goes from the
+// env, also when a remaining resource names the same instance; what that one
+// provides stays (NEW-65).
+func UnsetAttachmentDetaching(release, resource map[string]string, remaining []map[string]string) map[string]*string {
+	return unsetAttachment(release, resource, remaining, true)
+}
+
+func unsetAttachment(release, resource map[string]string, remaining []map[string]string, detach bool) map[string]*string {
 	env := UnsetAttachment(release, resource)
 	shared := slices.ContainsFunc(remaining, func(r map[string]string) bool { return SameInstance(r, resource) })
-	for k, v := range env {
-		if v != nil {
-			continue
-		}
-		replacement := ""
-		kept := shared
-		if !strings.HasSuffix(k, "_URL") && isAttachmentEnvKey(k) {
-			cur := strings.TrimSpace(release[k])
+	for k := range env {
+		cur := strings.TrimSpace(release[k])
+		attachment := isAttachmentEnvKey(k)
+		if attachment && !strings.HasSuffix(k, "_URL") {
+			replacement, kept := "", shared && !detach
 			for _, r := range remaining {
 				rv := strings.TrimSpace(r[k])
 				if rv == "" {
@@ -895,15 +905,61 @@ func UnsetAttachmentKeeping(release, resource map[string]string, remaining []map
 					replacement = rv
 				}
 			}
+			if replacement != "" {
+				env[k] = &replacement
+			} else if kept {
+				delete(env, k)
+			}
+			continue
 		}
-		switch {
-		case replacement != "":
-			env[k] = &replacement
-		case kept:
+		if !shared {
+			continue
+		}
+		// A color key is of one resource; two can have the same login.
+		_, own := resource[k]
+		own = own && attachment
+		if !detach || !hasValue(resource, cur) || slices.ContainsFunc(remaining, func(r map[string]string) bool {
+			return strings.TrimSpace(r[k]) == cur || !own && hasValue(r, cur)
+		}) {
 			delete(env, k)
 		}
 	}
+	if name, _ := Identity(resource); name != "" && !shared {
+		for k, v := range release {
+			if strings.HasSuffix(k, "_URL") && urlOfInstance(v, name) {
+				env[k] = nil
+			}
+		}
+	}
 	return env
+}
+
+func hasValue(env map[string]string, value string) bool {
+	for _, v := range env {
+		if strings.TrimSpace(v) == value {
+			return true
+		}
+	}
+	return false
+}
+
+// urlOfInstance is whether a host of the connection URL is the instance:
+// leader.<name>.discoverd, or another discoverd name of it.
+func urlOfInstance(raw, name string) bool {
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	for _, host := range strings.Split(rest[strings.LastIndex(rest, "@")+1:], ",") {
+		host, _, _ = strings.Cut(host, ":")
+		if strings.HasSuffix("."+strings.ToLower(host), "."+strings.ToLower(name)+".discoverd") {
+			return true
+		}
+	}
+	return false
 }
 
 // SameInstance is whether two resources' env name the same instance.
