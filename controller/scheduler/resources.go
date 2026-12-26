@@ -255,7 +255,7 @@ func (j *Job) countsTowardHostProcessCap() bool {
 	if meta["flynn-datastore"] == "true" {
 		return true
 	}
-	return meta["flynn-system-app"] != "true"
+	return !ct.SystemAppMeta(meta)
 }
 
 func (s *Scheduler) hostTenantProcessCount(hostID string) int {

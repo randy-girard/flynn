@@ -90,7 +90,7 @@ func JobConfig(f *ct.ExpandedFormation, name, hostID string, uuid string) *host.
 	}
 
 	SetupMountspecs(job, artifacts)
-	if f.App.Meta["flynn-system-app"] == "true" {
+	if f.App.System() {
 		job.Partition = "system"
 	}
 	host.EnsureJobProcessName(job)

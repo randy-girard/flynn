@@ -66,7 +66,7 @@ func (s *Scheduler) SendTelemetry() {
 		"FLYNN_JOB_ID":       true,
 	}
 	for _, f := range s.formations {
-		if f.App.Meta["flynn-system-app"] == "true" || f.GetProcesses().IsEmpty() {
+		if f.App.System() || f.GetProcesses().IsEmpty() {
 			continue
 		}
 		formations++

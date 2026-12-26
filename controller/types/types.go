@@ -228,10 +228,11 @@ func AppBuildingShown(meta map[string]string, jobs []*Job, now time.Time) bool {
 	return age >= 0 && age < AppBuildingStartGrace
 }
 
-func (a *App) System() bool {
-	v, ok := a.Meta["flynn-system-app"]
-	return ok && v == "true"
-}
+func (a *App) System() bool { return SystemAppMeta(a.Meta) }
+
+// SystemAppMeta is whether an app with this metadata is a system app. Its jobs
+// run in the system partition, which netpolicy.Classify trusts.
+func SystemAppMeta(meta map[string]string) bool { return meta["flynn-system-app"] == "true" }
 
 // Plugin reports whether this app was installed by flynn-host plugin:install.
 func (a *App) Plugin() bool {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/tcprouteport"
 )
@@ -1792,7 +1793,7 @@ func migrateProcessArgs(tx *postgres.DBTx) error {
 			if v, ok := proc["cmd"]; ok {
 				cmd = v.([]interface{})
 			}
-			if release.AppName != nil && release.AppMeta["flynn-system-app"] == "true" && len(cmd) > 0 {
+			if release.AppName != nil && ct.SystemAppMeta(release.AppMeta) && len(cmd) > 0 {
 				switch *release.AppName {
 				case "postgres":
 					proc["entrypoint"] = []interface{}{"/bin/start-flynn-postgres"}

@@ -23,7 +23,7 @@ func oneOffCountsTowardProcessCap(app *ct.App) bool {
 	if app.Meta["flynn-datastore"] == "true" {
 		return true
 	}
-	return app.Meta["flynn-system-app"] != "true"
+	return !app.System()
 }
 
 // oneOffPickTTL is how long a host pick is remembered when nothing ends

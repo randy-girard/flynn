@@ -22,7 +22,7 @@ const (
 // aside. isolated tells whether a name is one of the plugin's instances. The
 // controller lets no tenant create a flynn-system-app.
 func RetiredFrom(app *ct.App, isolated func(string) bool) (original string, ok bool) {
-	if app == nil || app.Meta["flynn-system-app"] != "true" {
+	if app == nil || !app.System() {
 		return "", false
 	}
 	original, n, found := strings.Cut(strings.TrimSpace(app.Name), retiredSuffix)

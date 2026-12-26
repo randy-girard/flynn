@@ -435,7 +435,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	if p, ok := release.Processes[procType]; ok {
 		host.StampJobCommand(job, p.Command)
 	}
-	if app.Meta["flynn-system-app"] == "true" {
+	if app.System() {
 		job.Partition = "system"
 	}
 	resource.SetDefaults(&job.Resources)
@@ -719,7 +719,7 @@ func (c *controllerAPI) startDetachedJob(app *ct.App, newJob *ct.NewJob) (*ct.Jo
 	if p, ok := release.Processes[procType]; ok {
 		host.StampJobCommand(job, p.Command)
 	}
-	if app.Meta["flynn-system-app"] == "true" {
+	if app.System() {
 		job.Partition = "system"
 	}
 	resource.SetDefaults(&job.Resources)
