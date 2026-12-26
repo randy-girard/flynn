@@ -92,7 +92,9 @@ type Sightings struct {
 	// does. With nil Look asks only by name.
 	Resolve func(ctx context.Context, host string) ([]string, error)
 	// Later is whether position a is after b, both of one run of a primary. With nil
-	// the time of the reads decides, and the clocks of two hosts can differ.
+	// the time of the reads decides, and the clocks of two hosts can differ. When the
+	// two do not compare, for example because they are of two histories, it is false
+	// both ways.
 	Later func(a, b string) bool
 	// Dial is a net.Dialer's DialContext. Tests replace it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -116,6 +118,7 @@ type Sightings struct {
 	clocks     map[string]heard // of the other processes
 	heardAt    time.Time        // when this process read the records last
 	heardIndex uint64
+	away       time.Time // when Store failed last
 }
 
 // Record keeps seen as the last sighting of the primary app, which answered. A look
@@ -184,7 +187,9 @@ var (
 // what the watch knows would be too old once the controller is back.
 func (s *Sightings) Watch(app, endpoint string, list func() ([]*ct.Job, error), clock func() time.Time, read Read) {
 	now := clock()
-	if jobs, ok := s.jobs(app, list); ok {
+	jobs, ok := s.jobs(app, list)
+	defer s.slot()()
+	if ok {
 		s.Look(app, endpoint, jobs, now, read)
 		return
 	}
@@ -195,8 +200,22 @@ func (s *Sightings) Watch(app, endpoint string, list func() ([]*ct.Job, error), 
 	s.look(app, endpoint, Sighting{At: now, Answered: now, Job: last.Job, RunsOn: true}, false, read)
 }
 
+// slot waits until less than Parallel other primaries are read. The func it returns ends
+// the read. Only Watch waits: Look is also the last look before a failover.
+func (s *Sightings) slot() func() {
+	s.mu.Lock()
+	if s.reads == nil {
+		s.reads = s.slots()
+	}
+	slots := s.reads
+	s.mu.Unlock()
+	slots <- struct{}{}
+	return func() { <-slots }
+}
+
 // jobs is the answer of list when it comes in time. While one for app hangs it asks for
-// no other: neither the next ticks nor the controller are held up by them.
+// no other, and while Parallel of them hang for none at all: neither the next ticks nor
+// the controller are held up by them.
 func (s *Sightings) jobs(app string, list func() ([]*ct.Job, error)) (jobs []*ct.Job, ok bool) {
 	start := time.Now()
 	s.mu.Lock()
@@ -215,24 +234,30 @@ func (s *Sightings) jobs(app string, list func() ([]*ct.Job, error)) (jobs []*ct
 	slots := s.listing
 	s.mu.Unlock()
 
+	ended := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.lists[app].Equal(start) {
+			delete(s.lists, app)
+		}
+	}
+	timer := time.NewTimer(listWait)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+	case <-timer.C:
+		ended()
+		return nil, false
+	}
 	listed := make(chan []*ct.Job, 1)
 	go func() {
-		defer func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.lists[app].Equal(start) {
-				delete(s.lists, app)
-			}
-		}()
+		defer ended()
 		defer close(listed)
-		slots <- struct{}{}
 		defer func() { <-slots }()
 		if jobs, err := list(); err == nil {
 			listed <- jobs
 		}
 	}()
-	timer := time.NewTimer(listWait)
-	defer timer.Stop()
 	select {
 	case jobs, ok = <-listed:
 	case <-timer.C:
@@ -372,14 +397,6 @@ func (s *Sightings) Look(app, endpoint string, jobs []*ct.Job, now time.Time, re
 // look is the Look for seen, which has no position yet. listed is whether the
 // controller gave the jobs.
 func (s *Sightings) look(app, endpoint string, seen Sighting, listed bool, read Read) {
-	s.mu.Lock()
-	if s.reads == nil {
-		s.reads = s.slots()
-	}
-	slots := s.reads
-	s.mu.Unlock()
-	slots <- struct{}{}
-	defer func() { <-slots }()
 	now := seen.Answered
 	var err error
 	if seen.Position, err = read(""); answered(err) {
@@ -481,7 +498,8 @@ const sightingEvery = 20 * time.Second
 
 // sightingOutdated is how much later the primary has to have answered another process
 // before a sighting is of no use any more. Every update of a plugin leaves the records
-// of the processes that it ended.
+// of the processes that it ended. A process deletes only what it knows for that long: when
+// its clock is set, those of the others say nothing about the age.
 const sightingOutdated = 10 * time.Minute
 
 // record is what one process stored. Clock is the time of its clock then.
@@ -502,9 +520,16 @@ type storedSightings struct {
 // Save stores what this process saw and the stored sightings do not have. Every
 // process calls it once in each tick, or Sample does. It reads the records of all, and
 // writes its own when the sighting of a primary that answers is older than
-// sightingEvery, when a primary does not answer any more, and when one answers of which
-// the controller lists no job. In an outage each process writes at most once. After an
-// error the next tick tries again: another process may have written at the same time.
+// sightingEvery, when a primary runs as another job, and when it does not answer any
+// more. In an outage each process writes at most once.
+//
+// While a primary answers of which the controller lists no job, each process that gets
+// the answer writes it every sightingEvery, and once more when it gets none, whatever
+// the others wrote: any of them can lose the primary next, and then only the others can
+// say that it runs.
+//
+// After an error the next tick tries again: another process may have written at the same
+// time.
 func (s *Sightings) Save(now time.Time) error {
 	s.mu.Lock()
 	own := maps.Clone(s.own)
@@ -513,33 +538,48 @@ func (s *Sightings) Save(now time.Time) error {
 		_, _ = rand.Read(id)
 		s.id = hex.EncodeToString(id)
 	}
-	id := s.id
+	id, asked := s.id, len(s.own)+len(s.quiet) > 0
 	s.mu.Unlock()
 	maps.DeleteFunc(own, func(_ string, seen Sighting) bool { return now.Sub(seen.Answered) > sightingKept })
-	if s.Store == nil || len(own) == 0 {
+	for app, seen := range own {
+		own[app] = seen.by(now)
+	}
+	if s.Store == nil || !asked {
 		return nil
 	}
 	records, index, err := s.stored()
 	if err != nil {
+		s.failed(now)
 		return err
 	}
-	s.hear(records, index, now)
+	s.hear(records, index, now) // also when this process never got an answer
+	if len(own) == 0 {
+		return nil
+	}
 	s.mu.Lock()
 	have := s.view(records)
 	s.mu.Unlock()
 	due := false
 	for app, seen := range own {
 		last, ok := have[app]
-		due = due || !ok || (seen.adds(last) || s.ahead(seen, last)) && seen.due(last)
+		mine := records[id].Sightings[app]
+		due = due || !ok || (seen.adds(last) || s.ahead(seen, last)) && seen.due(last) ||
+			seen.adds(last) && seen.Job != last.Job && seen.Job != mine.Job ||
+			seen.runsOn() && (!mine.runsOn() || seen.Answered.Sub(mine.Answered) >= sightingEvery) ||
+			mine.runsOn() && !seen.Quiet.IsZero()
 	}
 	if !due {
 		return nil
 	}
 	records[id] = record{Clock: now, Sightings: own}
 	s.mu.Lock()
+	s.clocks[id] = heard{clock: now} // Not what its clock was at the last write.
 	have = s.view(records)
 	for id, r := range records {
 		maps.DeleteFunc(r.Sightings, func(app string, seen Sighting) bool {
+			if now.Sub(s.clocks[id].answers[app].heard) <= sightingOutdated {
+				return false
+			}
 			seen = seen.shifted(s.clocks[id].shift)
 			return now.Sub(seen.Answered) > sightingKept || have[app].Answered.Sub(seen.Answered) > sightingOutdated
 		})
@@ -551,6 +591,9 @@ func (s *Sightings) Save(now time.Time) error {
 		return err
 	}
 	if err := s.Store.SetMeta(&discoverd.ServiceMeta{Data: data, Index: index}); err != nil {
+		if !httphelper.IsPreconditionFailedError(err) && !httphelper.IsObjectExistsError(err) { // Those are of another write.
+			s.failed(now)
+		}
 		return fmt.Errorf("store the last sightings of the primaries: %w", err)
 	}
 	return nil
@@ -561,6 +604,9 @@ func (seen Sighting) adds(have Sighting) bool {
 	return seen.Answered.After(have.Answered) || seen.Answered.Equal(have.Answered) && have.Quiet.IsZero() && !seen.Quiet.IsZero()
 }
 
+// runsOn is whether the primary answered last, and the controller listed no job of it.
+func (seen Sighting) runsOn() bool { return seen.RunsOn && seen.Quiet.IsZero() }
+
 // ahead is whether the position of a is after the one of b, both of one run.
 func (s *Sightings) ahead(a, b Sighting) bool {
 	return s.Later != nil && a.Job == b.Job && a.Position != "" && b.Position != "" && a.Position != b.Position && s.Later(a.Position, b.Position)
@@ -568,7 +614,7 @@ func (s *Sightings) ahead(a, b Sighting) bool {
 
 // due is whether seen, which adds to have, has to be stored now.
 func (seen Sighting) due(have Sighting) bool {
-	return !seen.Quiet.IsZero() || seen.RunsOn && !have.RunsOn || seen.Answered.Sub(have.Answered) >= sightingEvery
+	return !seen.Quiet.IsZero() || seen.Answered.Sub(have.Answered) >= sightingEvery
 }
 
 // shifted is seen with its times moved to another clock.
@@ -579,6 +625,30 @@ func (seen Sighting) shifted(by time.Duration) Sighting {
 		}
 	}
 	return seen
+}
+
+// by is seen with the times that the clock which shows now has for them. In this process
+// they keep their distance to now when the clock is set, but not what they show: that is
+// what others read.
+func (seen Sighting) by(now time.Time) Sighting {
+	for _, t := range []*time.Time{&seen.At, &seen.Answered, &seen.Quiet} {
+		*t = by(*t, now)
+	}
+	return seen
+}
+
+func by(t, now time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return now.Add(t.Sub(now))
+}
+
+// failed records that Store failed at now.
+func (s *Sightings) failed(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.away = now
 }
 
 // stored are the records of all processes, with the times of their own clocks.
@@ -616,9 +686,14 @@ func (s *Sightings) stored() (map[string]record, uint64, error) {
 
 // heard is what this process knows of the clock of another one.
 type heard struct {
-	clock time.Time     // what it showed in the last record
-	shift time.Duration // added to its times they are those of this process
+	clock   time.Time     // what it showed in the last record
+	shift   time.Duration // added to its times they are those of this process
+	answers map[string]answer
 }
+
+// answer is the last one that another process got from a primary: when by its clock, and
+// when by the clock of this process it was in the records first.
+type answer struct{ said, heard time.Time }
 
 // hear compares the clocks of the processes with the one of this process, which read
 // their records at now. A process wrote its record before that, and one that is new
@@ -627,27 +702,47 @@ type heard struct {
 //
 // The first read says only that a record is not from the future. The process that wrote
 // it can be gone, and then its clock is taken as it is.
-func (s *Sightings) hear(records map[string]record, index uint64, now time.Time) {
+//
+// When the clock of this process was set back since the read before, so are the times of
+// the others. A clock that jumps ahead can be one of a machine that was paused, and then
+// what the others stored before is really that old.
+//
+// It is false for an answer from before the last one.
+func (s *Sightings) hear(records map[string]record, index uint64, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if index < s.heardIndex {
-		return // an answer from before the last one
+	if index < s.heardIndex && now.Sub(s.heardAt) < lastWord {
+		return false
 	}
+	heardAt := by(s.heardAt, now)
+	back := min(0, heardAt.Round(0).Sub(s.heardAt.Round(0)))
+	s.heardAt = heardAt
 	clocks := make(map[string]heard, len(records))
 	for id, r := range records {
 		h, ok := s.clocks[id]
+		h.shift += back
 		if !ok || !h.clock.Equal(r.Clock) {
 			h.clock, h.shift = r.Clock, min(h.shift, now.Sub(r.Clock))
 			if !s.heardAt.IsZero() {
 				h.shift = max(h.shift, s.heardAt.Sub(r.Clock))
 			}
 		}
+		answers := make(map[string]answer, len(r.Sightings))
+		for app, seen := range r.Sightings {
+			a, ok := h.answers[app]
+			if !ok || !a.said.Equal(seen.Answered) {
+				a = answer{said: seen.Answered, heard: now}
+			}
+			answers[app] = a
+		}
+		h.answers = answers
 		clocks[id] = h
 	}
 	s.clocks, s.heardIndex = clocks, index
 	if now.After(s.heardAt) {
 		s.heardAt = now
 	}
+	return true
 }
 
 // view is what records say of each primary, in the clock of this process. s.mu is held.
@@ -680,12 +775,20 @@ const (
 	hostGivenUp = 4 * time.Minute
 
 	// lastWord is how long a process waits after another one said that the primary
-	// answers and nothing since. That one says it again every sightingEvery.
+	// answers and nothing since. That one says it again every sightingEvery. The time
+	// counts from when this process heard it: a clock can be set at any time.
 	lastWord = 2 * time.Minute
+
+	// storeBack is how long after an error of the store the others have to say that the
+	// primary runs. They try it in each tick.
+	storeBack = 15 * time.Second
 )
 
 // Last is the last sighting of the primary app, for a failover at now. jobs are the
 // jobs of app, and none of them runs. stopped is when the last one ended.
+//
+// Ask only when app has been down for 30 s. Another process that still reads it needs a
+// tick to see that the controller lists it as down, and to say that it runs.
 //
 // The Position has to be at most maxAge older than the moment at which the primary
 // stopped: a follower can have stopped replicating long before the primary did. The
@@ -697,29 +800,49 @@ const (
 // that ran. So app is still the same instance and not the copy that an upgrade gave
 // its name, and it did not run again, and take writes, after the sighting. An answer
 // that another process got shortly before now counts whatever job it names: that
-// process may not have heard of the last one.
+// process may not have heard of the last one. For the same reason an answer that the
+// primary gave while the controller listed no job of it is one of the last run, when
+// some process had seen that run before.
 func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, maxAge time.Duration) (Sighting, error) {
 	s.mu.Lock()
-	last, quiet := s.own[app], s.quiet[app]
+	last, quiet := s.own[app].by(now), by(s.quiet[app], now)
 	s.mu.Unlock()
-	if last.RunsOn && last.Quiet.IsZero() {
+	if last.runsOn() && now.Sub(last.Answered) < lastWord {
 		return Sighting{}, ErrRunsOn
 	}
 	if s.Store != nil {
 		records, index, err := s.stored()
 		if err != nil {
-			// Another process can reach the primary.
+			s.failed(now) // Another process can reach the primary, and cannot say so.
 			return Sighting{}, err
 		}
-		s.hear(records, index, now)
-		theirs, err := s.theirs(app, records, jobs, stopped, now)
+		if !s.hear(records, index, now) {
+			return Sighting{}, errors.New("discoverd gave an answer from before the last one")
+		}
+		s.mu.Lock()
+		away := !s.away.IsZero() && now.Sub(s.away) < storeBack
+		s.mu.Unlock()
+		if away {
+			return Sighting{}, errors.New("discoverd failed a moment ago, so another process may not have said yet that the primary runs")
+		}
+		theirs, unlisted, err := s.theirs(app, records, jobs, stopped, now)
 		if err != nil {
 			return Sighting{}, err
 		}
 		if last.Job != "" && theirs.Job != "" && last.Job != theirs.Job {
+			if last.RunsOn {
+				unlisted = append(unlisted, last)
+			}
 			last = Sighting{} // of a run before the last one
 		}
 		last = s.latest(theirs, last)
+		known := last.Answered
+		for _, seen := range unlisted {
+			if last.Job != "" && seen.Answered.After(known) {
+				seen.Job = last.Job
+				last = s.latest(last, seen)
+			}
+		}
 	}
 	if last.At.IsZero() {
 		return Sighting{}, ErrNoSighting
@@ -728,15 +851,17 @@ func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, max
 		if err := last.lost(quiet, stopped, now, maxAge); err != nil {
 			return Sighting{}, err
 		}
-	} else if stopped.Sub(last.At) > maxAge {
+	}
+	if !gaveUp(jobs) && stopped.Sub(last.At) > maxAge {
 		return Sighting{}, ErrNoSighting
 	}
 	return last, nil
 }
 
 // theirs is what the other processes know of the last run of app, or ErrRunsOn when it
-// answered one of them shortly before now.
-func (s *Sightings) theirs(app string, records map[string]record, jobs []*ct.Job, stopped, now time.Time) (last Sighting, err error) {
+// answered one of them shortly before now. unlisted are the answers of which they knew
+// no job, and that name one of a run before.
+func (s *Sightings) theirs(app string, records map[string]record, jobs []*ct.Job, stopped, now time.Time) (last Sighting, unlisted []Sighting, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, id := range slices.Sorted(maps.Keys(records)) {
@@ -745,10 +870,13 @@ func (s *Sightings) theirs(app string, records map[string]record, jobs []*ct.Job
 			continue
 		}
 		seen = seen.shifted(s.clocks[id].shift)
-		if seen.RunsOn && seen.Quiet.IsZero() && now.Sub(seen.Answered) < lastWord {
-			return Sighting{}, ErrRunsOn
+		if seen.runsOn() && now.Sub(s.clocks[id].answers[app].heard) < lastWord {
+			return Sighting{}, nil, ErrRunsOn
 		}
 		if !ranLast(seen, jobs) {
+			if seen.RunsOn {
+				unlisted = append(unlisted, seen)
+			}
 			continue
 		}
 		if !seen.RunsOn && seen.At.Sub(stopped) > clockSkew {
@@ -756,7 +884,7 @@ func (s *Sightings) theirs(app string, records map[string]record, jobs []*ct.Job
 		}
 		last = s.latest(last, seen)
 	}
-	return last, nil
+	return last, unlisted, nil
 }
 
 // latest is what a and b say together, both of one primary in the clock of this process.

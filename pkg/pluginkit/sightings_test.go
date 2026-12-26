@@ -396,6 +396,7 @@ func TestTheLastWordOfAnotherProcess(t *testing.T) {
 	save(t, two, secs(600))
 	f.there, f.named = false, false
 	f.look(t, one, secs(5), down...) // it never got an answer
+	save(t, one, secs(600))
 	if pos, err := rule(one, secs(719), secs(20), down...); !errors.Is(err, ErrRunsOn) {
 		t.Errorf("%q, %v", pos, err)
 	}

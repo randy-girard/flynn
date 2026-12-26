@@ -1262,15 +1262,20 @@ framing).
   - What a process saw goes into a record of its own in the metadata of the plugin's
     failover service in discoverd (`Store`): all primaries in one write, about every
     20 seconds for all processes together, and each process once more when a primary
-    does not answer. The clocks of the hosts can differ. A process converts the times
-    of the others to its own clock when it sees them write. It cannot do that for a
-    process that ended before it started, so keep the clocks within a minute.
+    does not answer. While a primary answers that the controller lists as down, each
+    process that reads it writes that every 20 seconds. The clocks of the hosts can
+    differ, and be set. A process converts the times of the others to its own clock when
+    it sees them write. It cannot do that for a process that ended before it started, so
+    keep the clocks within a minute.
   - `Sightings.Last` gives the sighting that counts for a failover now. It returns
     `ErrRunsOn` while the primary answers any of the processes, also one for which
     the controller does not list the jobs: do not promote, and do not advise to
-    force it. It returns `ErrNoSighting` when nothing shows what
-    the primary had shortly before it stopped. Any other error comes from discoverd;
-    try again. When the scheduler gave up the host of the primary, nobody saw it
+    force it. When that process ends without a word that the primary went quiet, its
+    answer counts for 2 minutes after the others heard it. `Last` returns
+    `ErrNoSighting` when nothing shows what the primary had shortly before it
+    stopped. Any other error comes from discoverd, also in the 15 seconds after it was
+    away: try again. Ask only when the primary has been down for 30 seconds, because
+    the others have to see that first. When the scheduler gave up the host of the primary, nobody saw it
     stop, and the first `Look` without an answer counts. What the primary
     acknowledged after the sighting can be lost, so give `Last` a small maximum age.
     Call `Look` and `Last` once more under the lock, right before you stop the

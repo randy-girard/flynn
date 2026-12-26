@@ -240,7 +240,7 @@ func TestThePositionOfAWrongClockCounts(t *testing.T) {
 }
 
 // Each update of the plugin starts new processes. What the ones before them stored goes
-// once it is of no use.
+// once it is of no use, and a process knows that after 10 minutes.
 func TestTheRecordsOfOldProcessesGo(t *testing.T) {
 	d := &pluginkittest.Discoverd{}
 	f := &lookFake{named: true, there: true, position: "100"}
@@ -260,6 +260,8 @@ func TestTheRecordsOfOldProcessesGo(t *testing.T) {
 		if first == 0 {
 			first = size()
 		}
+		f.look(t, s, at.Add(11*time.Minute), upJob("a"))
+		save(t, s, at.Add(11*time.Minute))
 	}
 	if got := size(); got > first*3/2 {
 		t.Errorf("%d bytes after 50 restarts, %d after the first start", got, first)
@@ -600,8 +602,10 @@ func TestAnAnswerWithoutAJob(t *testing.T) {
 	f.look(t, s, noon)
 	save(t, s, noon)
 	next := f.process(d.Meta("failover"))
-	if _, err := rule(next, secs(119), noon); !errors.Is(err, ErrRunsOn) {
-		t.Error(err)
+	for _, at := range []int{0, 119} {
+		if _, err := rule(next, secs(at), noon); !errors.Is(err, ErrRunsOn) {
+			t.Error(at, err)
+		}
 	}
 	if _, err := rule(next, secs(120), noon, endedJob("", noon)); !errors.Is(err, ErrNoSighting) {
 		t.Error(err)
@@ -632,7 +636,7 @@ func TestOldRecordsOfOthersAreDropped(t *testing.T) {
 	gone, s := &Sightings{Store: d.Meta("failover")}, &Sightings{Store: d.Meta("failover")}
 	gone.Record("old", NewSighting("1", noon, []*ct.Job{upJob("a")}))
 	save(t, gone, noon)
-	for _, late := range []time.Duration{0, sightingEvery} {
+	for _, late := range []time.Duration{0, sightingOutdated + time.Second} {
 		at := noon.Add(sightingKept + late)
 		s.Record("new", NewSighting("1", at, []*ct.Job{upJob("a")}))
 		save(t, s, at)
