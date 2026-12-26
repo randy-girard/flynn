@@ -885,7 +885,9 @@ framing).
     name that several resources share deletes nothing). It deletes every
     object and catalog row of the resource, and answers after at most 5
     seconds: `ErrStillDeleting` means that the rest is deleted in the
-    background. A backup made after the call stays. Log its error, and do not refuse the delete because of it.
+    background. A backup made after the call, or running during it, stays; if
+    the resource is deleted, the daily pass deletes it. Log its error, and do
+    not refuse the delete because of it.
   - `Scheduler`: every plugin API process registers in the discoverd service
     `<plugin>-backup`; the leader runs a pass on election and every minute.
     A resource is due once a day at its own phase (hash of the resource id),

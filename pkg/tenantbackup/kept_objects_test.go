@@ -109,6 +109,98 @@ func TestDeprovisionLeavesALaterBackup(t *testing.T) {
 	checkCatalog(t, st, mem)
 }
 
+// hookDump calls hook before each dump.
+type hookDump struct {
+	*tenantbackuptest.Dump
+	hook func(name string)
+}
+
+func (d *hookDump) DumpDatabase(ctx context.Context, u, name string, w io.Writer) error {
+	d.hook(name)
+	return d.Dump.DumpDatabase(ctx, u, name, w)
+}
+
+// A deprovision that then fails leaves the resource. A backup that was
+// running is in the catalog and can be restored.
+func TestDeprovisionLeavesARunningBackup(t *testing.T) {
+	st, mem := tenantbackuptest.NewStatus(), tenantbackuptest.NewBlobs()
+	in := lockInput(st, nil)
+	in.Blobs, in.Now = mem, time.Now()
+	in.Dump = &hookDump{Dump: &tenantbackuptest.Dump{Names: []string{"appdb", "other"}}, hook: func(name string) {
+		if name != "other" {
+			return
+		}
+		del := in
+		del.Now = in.Now.Add(10 * time.Second)
+		if err := DeleteForDeprovision(context.Background(), del); err != nil {
+			t.Error(err)
+		}
+	}}
+	res, err := RunBackup(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCatalog(t, st, mem)
+	if err := RunRestore(context.Background(), in, res.Timestamp); err != nil {
+		t.Errorf("the backup is in the catalog and its restore fails: %v", err)
+	}
+	if err := DeleteAll(context.Background(), in); err != nil || len(mem.Keys()) != 0 {
+		t.Errorf("after the resource is deleted: %v %v", err, mem.Keys())
+	}
+}
+
+// listThen runs then after ListDumps has answered.
+type listThen struct {
+	StatusStore
+	then func()
+}
+
+func (s listThen) ListDumps(id string) ([]Dump, error) {
+	d, err := s.StatusStore.ListDumps(id)
+	s.then()
+	return d, err
+}
+
+// The backup that runs ends while the deprovision reads what there is.
+func TestDeprovisionLeavesABackupThatJustEnded(t *testing.T) {
+	st, mem := tenantbackuptest.NewStatus(), tenantbackuptest.NewBlobs()
+	in := lockInput(st, nil)
+	in.Blobs, in.Now = mem, time.Now()
+	dumping, goOn, ended := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	in.Dump = &hookDump{Dump: &tenantbackuptest.Dump{Names: []string{"appdb"}}, hook: func(string) {
+		close(dumping)
+		<-goOn
+	}}
+	go func() {
+		_, err := RunBackup(context.Background(), in)
+		ended <- err
+	}()
+	<-dumping
+	del := in
+	del.Now = in.Now.Add(10 * time.Second)
+	del.Status = listThen{st, func() {
+		close(goOn)
+		if err := <-ended; err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := DeleteForDeprovision(context.Background(), del); err != nil {
+		t.Fatal(err)
+	}
+	checkCatalog(t, st, mem)
+}
+
+// Without a status row no backup runs, and what a broken one left goes too.
+func TestDeprovisionOfAResourceWithoutAStatus(t *testing.T) {
+	st, mem := tenantbackuptest.NewStatus(), tenantbackuptest.NewBlobs()
+	mem.Objects["backups/user:shop/res-1/20261111T120000Z/appdb"] = []byte("left")
+	in := lockInput(st, nil)
+	in.Blobs = mem
+	if err := DeleteForDeprovision(context.Background(), in); err != nil || len(mem.Keys()) != 0 {
+		t.Errorf("deprovision: %v; left %v", err, mem.Keys())
+	}
+}
+
 // The error of a request has its URL, and the key in it the account that had
 // the resource before a transfer. The new one reads the error.
 func TestBackupErrorsDoNotNameTheOwner(t *testing.T) {

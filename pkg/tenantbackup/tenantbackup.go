@@ -971,8 +971,8 @@ func DeleteAll(ctx context.Context, in Input) error {
 	return deleteUpTo(ctx, in, "")
 }
 
-// deleteUpTo is DeleteAll without the objects of a timestamp after last, if
-// that is set.
+// deleteUpTo is DeleteAll. If last is set it keeps the backups that are made
+// after it and the one that runs now.
 func deleteUpTo(ctx context.Context, in Input, last string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -980,22 +980,34 @@ func deleteUpTo(ctx context.Context, in Input, last string) error {
 	if in.Status == nil || in.Blobs == nil || in.Policy == nil {
 		return fmt.Errorf("backup is not configured")
 	}
+	// First what runs, then the catalog: a backup that ends in between is in
+	// one of them.
+	running := ""
+	if last != "" {
+		st, err := in.Status.Get(in.Target.ResourceID)
+		if err != nil && !errors.Is(err, ErrStatusMissing) {
+			return err
+		}
+		if RunningFresh(st, in.now()) {
+			running = st.AttemptTimestamp
+		}
+	}
 	dumps, err := in.Status.ListDumps(in.Target.ResourceID)
 	if err != nil {
 		return err
 	}
 	stamps, byStamp := groupDumps(dumps)
 	var errs []string
-	later := func(ts string) bool { return last != "" && ts > last }
+	stays := func(ts string) bool { return last != "" && (ts > last || ts == running) }
 	for _, ts := range stamps {
-		if later(ts) {
+		if stays(ts) {
 			continue
 		}
 		if err := deleteTimestamp(ctx, in, byStamp[ts]); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}
-	if err := deleteObjects(ctx, in, dumps, later); err != nil {
+	if err := deleteObjects(ctx, in, dumps, stays); err != nil {
 		errs = append(errs, err.Error())
 	}
 	if len(errs) > 0 {
