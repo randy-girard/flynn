@@ -70,8 +70,8 @@ sets `FLYNN_REDIS_AMBER_URL`. Attaching an existing resource does not set
 resource record. The instance also serves TLS on 16379, for clients in the
 cluster that trust `FLYNN_REDIS_TRUSTED_CERT`. In-cluster
 `REDIS_URL` is `redis://` on 6379 so Sidekiq and redis-rb do not need to
-trust Flynn's private CA. After a plugin update, leftover in-cluster
-`rediss://` URLs on attached apps are rewritten to `redis://`. When the plugin
+trust Flynn's private CA. An older in-cluster `rediss://` URL of the resource
+becomes `redis://` when a promote or an upgrade moves the app. When the plugin
 itself dials an instance over TLS (follower replication checks on 16379), it
 verifies the server against that instance's own CA and host name.
 
