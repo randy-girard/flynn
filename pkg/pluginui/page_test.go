@@ -10,6 +10,9 @@ func TestButtonsLookTheSameInEveryPlugin(t *testing.T) {
 	for _, c := range []struct{ got, want string }{
 		{AddLink("Add <app>", `new?a=1&b="2"`),
 			`<a class="btn btn-primary btn-sm" href="new?a=1&amp;b=&#34;2&#34;">Add &lt;app&gt;</a>`},
+		// Without an address it is still a link: a button would send the form around it.
+		{AddLink("Add app", ""),
+			`<a class="btn btn-primary btn-sm" href="#">Add app</a>`},
 		{SubmitButton("Save", ""),
 			`<button type="submit" class="btn btn-primary btn-sm">Save</button>`},
 		{SubmitButton("Create topic", "topic-form", [2]string{"data-name-submit"}, [2]string{"data-confirm", `Create "a"?`}),
@@ -50,6 +53,35 @@ func TestStyleHasEveryClassOfTheHelpers(t *testing.T) {
 			if !regexp.MustCompile(`\.` + class + `[ ,.:{]`).MatchString(CSS) {
 				t.Errorf("the stylesheet has no .%s", class)
 			}
+		}
+	}
+}
+
+// A name can have a quote, and what follows it must not get out of the text.
+func TestConfirmKeepsTheNameInTheQuestion(t *testing.T) {
+	for question, want := range map[string]string{
+		"Drop it?":                  `onsubmit="return confirm(&#34;Drop it?&#34;)"`,
+		"Delete bob's group?":       `onsubmit="return confirm(&#34;Delete bob&#39;s group?&#34;)"`,
+		`Delete "a"?`:               `onsubmit="return confirm(&#34;Delete \&#34;a\&#34;?&#34;)"`,
+		`x');alert(1);//`:           `onsubmit="return confirm(&#34;x&#39;);alert(1);//&#34;)"`,
+		`x");alert(1);//`:           `onsubmit="return confirm(&#34;x\&#34;);alert(1);//&#34;)"`,
+		"a\\\nb</form> &amp; &#34;": `onsubmit="return confirm(&#34;a\\\nb\u003c/form\u003e \u0026amp; \u0026#34;&#34;)"`,
+	} {
+		if got := Confirm(question); got != want {
+			t.Errorf("%q\ngot  %s\nwant %s", question, got, want)
+		}
+	}
+}
+
+// The actions of a section are at the right, also when it has no heading.
+func TestStylePutsTheActionsAtTheRight(t *testing.T) {
+	for class, want := range map[string]string{
+		"tab-toolbar": "flex-end", "tab-toolbar.is-spread": "space-between", "card-head-row": "space-between",
+		"table-actions": "flex-end", "side-panel-foot": "flex-end",
+	} {
+		m := regexp.MustCompile(`(?m)^\.`+regexp.QuoteMeta(class)+` \{([^}]*)\}`).FindAllStringSubmatch(CSS, -1)
+		if len(m) != 1 || !strings.Contains(m[0][1], " justify-content: "+want+";") {
+			t.Errorf(".%s is not one rule with justify-content: %s: %q", class, want, m)
 		}
 	}
 }

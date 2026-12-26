@@ -1,9 +1,8 @@
-// Package pluginuitest checks that the pages of a plugin look like those of the others.
+// Package pluginuitest checks that the pages of a plugin look like those of the others,
+// and that their forms send what they show.
 package pluginuitest
 
 import (
-	"encoding/xml"
-	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,81 +12,91 @@ import (
 const primaryClass = "btn btn-primary btn-sm"
 
 var (
-	notMarkup = regexp.MustCompile(`(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->|<!doctype[^>]*>`)
-	adds      = regexp.MustCompile(`^(Add|Create|New|Invite|Provision)\b`)
+	adds = regexp.MustCompile(`(?i)^(add|create|new|invite|provision)(\s|$)`)
+	// asks is a question that is one text, or texts with a + between them.
+	asks = regexp.MustCompile(`^\s*return confirm\(\s*` + jsText + `(\s*\+\s*` + jsText + `)*\s*\)\s*;?\s*$`)
 )
 
-// button is a button of a page, or a link that looks like one.
-type button struct {
-	label, class string
-	submit       bool
-	named        bool     // sends a value of its own, so it is not the one that saves
-	foot         int      // which foot of a side panel it is in, from 1, or 0
-	in           []string // the classes of the elements around it, the outermost first
-}
-
-func hasClass(classes, class string) bool { return slices.Contains(strings.Fields(classes), class) }
-
-func (b *button) has(class string) bool { return hasClass(b.class, class) }
-
-func (b *button) inside(class string) bool {
-	return slices.ContainsFunc(b.in, func(c string) bool { return hasClass(c, class) })
-}
+const jsText = `(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")`
 
 // topRight reports whether b is in the head of a section, where the actions are at the
 // right, or in the foot of a side panel.
-func (b *button) topRight() bool {
-	return b.foot > 0 || b.inside("page-toolbar") || b.inside("tab-toolbar-actions") ||
+func topRight(b *element) bool {
+	return b.foot != nil || b.inside("tab-toolbar-actions") && b.inside("tab-toolbar") ||
 		b.inside("table-actions") && b.inside("card-head-row")
+}
+
+// inSentence reports whether b is a link in a text, such as "No license. Add a license."
+// It leads to the place where something is added, so it may look like a link.
+func inSentence(b *element) bool {
+	return b.tag == "a" && !b.has("btn") && b.in != nil && strings.TrimSpace(b.in.text) != ""
 }
 
 // CheckButtons fails the test unless the buttons of page look as in every other plugin,
 // also in the dashboard, which drops the styles of a plugin:
-//   - A button has the class btn, or it is a part of a control that has its own class.
+//   - A button has the classes btn and btn-sm, or it is a part of a control that has its
+//     own class. An <input type="submit"> is a button too.
 //   - What adds something is btn btn-primary btn-sm and is at the top right of its
-//     section. So is each button of the page whose label is in primary.
-//   - A side panel has small buttons, and its submit button is btn btn-primary btn-sm.
+//     section. So is each button of the page whose label is in primary. Three are left
+//     out: a link in a sentence, the rows that a side panel adds to its own form, and
+//     the value that a rich select adds to its list.
+//   - A side panel has a foot, and there its submit button is btn btn-primary btn-sm.
 //     One that removes something is btn-danger.
+//   - A link that looks like a button has an address.
+//
+// It fails too unless the forms of the page work, which a browser does not tell:
+//   - Each submit button is in a form, or its attribute form is the id of one.
+//   - Each field with a name belongs to a form.
+//   - No form is inside of another one, and no two elements share the id of a form.
+//   - A question before a form is sent is a text that a name cannot end. Give the test a
+//     name with a ' in it, and write the question with pluginui.Confirm.
 func CheckButtons(t testing.TB, page string, primary ...string) {
 	t.Helper()
-	buttons, feet, err := parse(page)
+	doc, err := parse(page)
 	if err != nil {
 		t.Errorf("cannot read the page: %v", err)
 	}
 	found := map[string]bool{}
-	saves := map[int]bool{}
-	for i := range buttons {
-		b := &buttons[i]
-		found[b.label] = true
-		switch {
-		case b.class == "" && !(len(b.in) > 0 && b.in[len(b.in)-1] == "segmented"):
-			t.Errorf("%q has no class", b.label)
-		case b.has("primary") || b.has("danger"):
-			t.Errorf("%q has the class %q, which the dashboard does not know", b.label, b.class)
-		}
-		add := adds.MatchString(b.label) && !b.inside("side-panel-body") && !b.inside("rich-select")
-		if add || slices.Contains(primary, b.label) {
-			if b.class != primaryClass {
-				t.Errorf("%q has the class %q, not %q", b.label, b.class, primaryClass)
-			}
-			if !b.topRight() {
-				t.Errorf("%q is not at the top right of its section: it is in %q", b.label, b.in)
-			}
-		}
-		if b.foot == 0 {
+	saves := map[*element]bool{}
+	for _, b := range doc.controls {
+		label := b.label()
+		add := adds.MatchString(label) && !inSentence(b)
+		if !b.button() && !(b.tag == "a" && (b.has("btn") || add)) {
 			continue
 		}
-		if !b.has("btn") || !b.has("btn-sm") {
-			t.Errorf("%q in the foot of a side panel has the class %q", b.label, b.class)
+		found[label] = true
+		small := b.has("btn-sm")
+		switch {
+		case b.class() == "" && b.tag != "a" && !b.in.has("segmented"):
+			t.Errorf("%q has no class", label)
+		case b.has("primary") || b.has("danger"):
+			t.Errorf("%q has the class %q, which the dashboard does not know", label, b.class())
+		case b.has("btn") && !small || b.foot != nil && !b.has("btn"):
+			t.Errorf("%q is not small: it has the class %q", label, b.class())
 		}
-		if b.submit && !b.named {
-			if b.class != primaryClass && !b.has("btn-danger") {
-				t.Errorf("%q sends the side panel and has the class %q, not %q", b.label, b.class, primaryClass)
+		if href := b.attrs["href"]; b.tag == "a" && (href == "" || href == "#") {
+			t.Errorf("%q leads nowhere", label)
+		}
+		if add && !b.inside("side-panel-body") && !b.inside("rich-select") || slices.Contains(primary, label) {
+			if b.class() != primaryClass {
+				t.Errorf("%q has the class %q, not %q", label, b.class(), primaryClass)
+			}
+			if !topRight(b) {
+				t.Errorf("%q is not at the top right of its section: it is in %q", label, b.around())
+			}
+		}
+		// One with a name sends a value of its own, such as a preview.
+		if b.foot != nil && b.submit() && b.attrs["name"] == "" {
+			if b.class() != primaryClass && !b.has("btn-danger") {
+				t.Errorf("%q sends the side panel and has the class %q, not %q", label, b.class(), primaryClass)
 			}
 			saves[b.foot] = true
 		}
 	}
-	if len(saves) < feet {
+	if doc.panels > len(doc.feet) {
+		t.Errorf("a side panel has no foot")
+	}
+	if len(saves) < len(doc.feet) {
 		t.Errorf("a side panel has no submit button")
 	}
 	for _, label := range primary {
@@ -95,55 +104,42 @@ func CheckButtons(t testing.TB, page string, primary ...string) {
 			t.Errorf("the page has no button %q", label)
 		}
 	}
+	checkForms(t, doc)
 }
 
-// parse reads the buttons of a page and counts the feet of side panels.
-func parse(page string) (buttons []button, feet int, err error) {
-	d := xml.NewDecoder(strings.NewReader(notMarkup.ReplaceAllString(page, "")))
-	d.Strict = false
-	d.AutoClose = xml.HTMLAutoClose
-	d.Entity = xml.HTMLEntity
-	var open []string // the classes of the open elements
-	in := -1          // the button that is read now
-	depth, foot := 0, 0
-	for {
-		tok, err := d.Token()
-		if err == io.EOF {
-			return buttons, feet, nil
+func checkForms(t testing.TB, doc *document) {
+	t.Helper()
+	for _, fault := range doc.faults {
+		t.Errorf("%s", fault)
+	}
+	twice := map[string]bool{}
+	for _, f := range doc.forms {
+		if id := f.attrs["id"]; len(doc.ids[id]) > 1 && !twice[id] {
+			twice[id] = true
+			t.Errorf("%d elements have the id %q of a form", len(doc.ids[id]), id)
 		}
-		if err != nil {
-			return buttons, feet, err
+	}
+	for _, e := range slices.Concat(doc.forms, doc.controls) {
+		for _, script := range []string{e.attrs["onsubmit"], e.attrs["onclick"]} {
+			if strings.Contains(script, "confirm(") && !asks.MatchString(script) {
+				t.Errorf("this question is not one text: %s", script)
+			}
 		}
-		switch tok := tok.(type) {
-		case xml.StartElement:
-			attrs := map[string]string{}
-			for _, a := range tok.Attr {
-				attrs[strings.ToLower(a.Name.Local)] = a.Value
+	}
+	for _, e := range doc.controls {
+		owner, fault := doc.owner(e)
+		switch {
+		case e.button() && e.submit():
+			if fault != "" {
+				t.Errorf("%q %s", e.label(), fault)
+			} else if owner == nil {
+				t.Errorf("%q sends no form", e.label())
 			}
-			class := attrs["class"]
-			if hasClass(class, "side-panel-foot") {
-				feet++
-				foot = feet
-			}
-			name := strings.ToLower(tok.Name.Local)
-			if name == "button" || name == "a" && hasClass(class, "btn") {
-				buttons = append(buttons, button{class: class, foot: foot, in: slices.Clone(open), named: attrs["name"] != "",
-					submit: name == "button" && attrs["type"] != "button"})
-				in, depth = len(buttons)-1, len(open)
-			}
-			open = append(open, class)
-		case xml.EndElement:
-			if hasClass(open[len(open)-1], "side-panel-foot") {
-				foot = 0
-			}
-			open = open[:len(open)-1]
-			if in >= 0 && len(open) == depth {
-				buttons[in].label = strings.Join(strings.Fields(buttons[in].label), " ")
-				in = -1
-			}
-		case xml.CharData:
-			if in >= 0 {
-				buttons[in].label += string(tok)
+		case e.field():
+			if fault != "" {
+				t.Errorf("the field %q %s", e.attrs["name"], fault)
+			} else if owner == nil {
+				t.Errorf("the field %q is in no form", e.attrs["name"])
 			}
 		}
 	}

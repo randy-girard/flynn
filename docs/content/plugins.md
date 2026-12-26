@@ -713,6 +713,16 @@ compiled-in list.
   `btn btn-primary btn-sm`; `pluginui.Button` makes the other small buttons. A
   `<button>` without a class has no style in the dashboard. In a test,
   `pluginuitest.CheckButtons(t, page, "Add follower")` checks a rendered page.
+- `CheckButtons` also checks the forms of the page, because a browser says nothing
+  about these faults. Each submit button is in a form or names one with the attribute
+  `form`. Each field with a name belongs to a form. No form is inside of another one:
+  a browser ends the outer form where the inner one ends and does not send the later
+  fields. `pluginuitest.Sent(t, page, "policy-form")` returns what a browser sends, so
+  a test can change one field and send the form. A handler must not take a missing
+  field for an empty one when empty allows more.
+- Write a question that contains a name with `pluginui.Confirm`, not with
+  `html.EscapeString` inside of `confirm('…')`: the name `bob's` ends that text, so
+  nobody is asked, and the rest of the name runs as a script.
 - Uninstalled plugins do not appear as a broken iframe; the dashboard shows
   an install hint (`sudo flynn-host plugin:install <name>`).
 - Datastore plugins emit **per-app resource metrics as events** (app id,

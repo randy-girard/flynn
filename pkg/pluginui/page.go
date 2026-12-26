@@ -2,6 +2,7 @@ package pluginui
 
 import (
 	_ "embed"
+	"encoding/json"
 	"html"
 	"strings"
 )
@@ -79,8 +80,13 @@ func (b Button) HTML() string {
 }
 
 // AddLink opens the page or the side panel that adds something. It belongs in the
-// actions of a Toolbar.
+// actions of a Toolbar. Without an address it is a link that leads nowhere, which
+// pluginuitest.CheckButtons refuses. It never is a button, because that would send the
+// form around it.
 func AddLink(label, href string) string {
+	if href == "" {
+		href = "#"
+	}
 	return Button{Label: label, Kind: Primary, Href: href}.HTML()
 }
 
@@ -88,6 +94,15 @@ func AddLink(label, href string) string {
 // the actions of a Toolbar. form is the id of its form, or "" when it is in the form.
 func SubmitButton(label, form string, attrs ...[2]string) string {
 	return Button{Label: label, Kind: Primary, Form: form, Attrs: attrs}.HTML()
+}
+
+// Confirm is the attribute of a form that asks the question before the form is sent. The
+// question is a text in a script in an attribute, so it is escaped for both. With HTML
+// alone the name bob's would end the text: then nobody is asked, and the rest of the name
+// runs as a script.
+func Confirm(question string) string {
+	text, _ := json.Marshal(question)
+	return `onsubmit="` + html.EscapeString("return confirm("+string(text)+")") + `"`
 }
 
 // Toolbar is the head of a section: left, which is HTML such as a heading, and at the
