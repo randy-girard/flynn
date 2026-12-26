@@ -2189,12 +2189,10 @@ func (s *Scheduler) handleMissingHostVolume(req *PlacementRequest, err error) bo
 		s.persistJob(job)
 		return false
 	}
-	log.Warn("host rejected job due to missing volume, marking volumes destroyed and retrying", "err", err)
+	log.Warn("host rejected job due to missing volume, retrying with new volumes", "err", err)
 	for _, vol := range job.Volumes {
 		if vol.GetState() != ct.VolumeStateDestroyed {
-			vol.SetState(ct.VolumeStateDestroyed)
-			vol.JobID = nil
-			s.persistVolume(vol)
+			s.dropScratchVolume(vol)
 		}
 	}
 	job.Volumes = nil

@@ -408,6 +408,18 @@ func (s *Scheduler) abandonBuildPlacement(job *Job) {
 	s.persistJob(job)
 }
 
+// dropScratchVolume takes a scratch volume from a job that is placed again. One
+// that its host has made is left to the reaper, which destroys it there.
+func (s *Scheduler) dropScratchVolume(vol *Volume) {
+	if vol.GetState() == ct.VolumeStatePending {
+		vol.SetState(ct.VolumeStateDestroyed)
+	}
+	vol.JobID = nil
+	if s.controllerPersist != nil {
+		s.persistVolume(vol)
+	}
+}
+
 func (s *Scheduler) dropForeignBuildVolumes(job *Job) {
 	if job == nil || s == nil {
 		return
@@ -438,11 +450,7 @@ func (s *Scheduler) dropForeignBuildVolumes(job *Job) {
 			next = append(next, vol)
 			continue
 		}
-		vol.SetState(ct.VolumeStateDestroyed)
-		vol.JobID = nil
-		if s.controllerPersist != nil {
-			s.persistVolume(vol)
-		}
+		s.dropScratchVolume(vol)
 	}
 	job.Volumes = next
 }

@@ -1,7 +1,8 @@
 package main
 
 import (
-	"fmt"
+	"errors"
+	"net"
 	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -51,6 +52,9 @@ func (s *Scheduler) reapDecommissionedVolumes(now time.Time) {
 			// JobID does not say that the job uses it: a job that was
 			// refused runs with the volume of a later attempt.
 			unused = vol.usedAt()
+			if unused.Before(vol.seenAt) {
+				unused = vol.seenAt
+			}
 		default:
 			continue
 		}
@@ -90,7 +94,10 @@ func (s *Scheduler) reapDecommissionedVolumes(now time.Time) {
 func (s *Scheduler) destroyVolumes(h *Host, vols []*Volume) {
 	log := s.logger.New("fn", "destroyVolumes", "host.id", h.ID)
 	used := make(map[string]string)
-	jobs, listErr := h.client.ListActiveJobs()
+	jobs, hostErr := h.client.ListActiveJobs()
+	if hostErr != nil {
+		log.Warn("could not list the jobs of the host, will retry", "volumes", len(vols), "err", hostErr)
+	}
 	for id, job := range jobs {
 		if job.Job == nil {
 			continue
@@ -101,18 +108,28 @@ func (s *Scheduler) destroyVolumes(h *Host, vols []*Volume) {
 	}
 	for _, vol := range vols {
 		vol := vol
-		err := listErr
-		if err == nil && used[vol.ID] != "" {
-			err = fmt.Errorf("job %s uses it", used[vol.ID])
-		}
-		if err == nil {
+		var err error
+		var gone bool
+		switch {
+		case hostErr != nil:
+		case used[vol.ID] != "":
+			// flynn-host run makes volumes that the scheduler knows no job of
+			log.Debug("a job uses the volume", "vol.id", vol.ID, "job.id", used[vol.ID])
+		default:
 			err = h.client.DestroyVolume(vol.ID)
+			gone = err == nil || err == cluster.ErrNotFound || httphelper.IsObjectNotFoundError(err)
+			if !gone {
+				log.Warn("could not destroy unused volume, will retry", "vol.id", vol.ID, "app.id", vol.AppID, "err", err)
+			}
+			var netErr net.Error
+			if errors.As(err, &netErr) {
+				// Do not wait for the timeout of each volume.
+				hostErr = err
+			}
 		}
-		gone := err == nil || err == cluster.ErrNotFound || httphelper.IsObjectNotFoundError(err)
 		s.onLoop(func() {
 			delete(s.volumeReaping, vol.ID)
 			if !gone {
-				log.Warn("could not destroy unused volume, will retry", "vol.id", vol.ID, "app.id", vol.AppID, "err", err)
 				return
 			}
 			msg := "destroyed decommissioned volume"

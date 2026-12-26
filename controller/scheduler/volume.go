@@ -19,6 +19,10 @@ type Volume struct {
 	// lastUsedAt is the most recent time a job was seen holding the
 	// volume, rebuilt from host job events when the scheduler starts
 	lastUsedAt time.Time
+
+	// seenAt is when this scheduler first knew of the volume. Unlike
+	// CreatedAt it does not depend on the clock of the host.
+	seenAt time.Time
 }
 
 // noteUsed records that a job held the volume at t.
@@ -70,6 +74,7 @@ func (v *Volume) ControllerVolume() *ct.Volume {
 
 func NewVolume(info *volume.Info, state ct.VolumeState, hostID string) *Volume {
 	return &Volume{
+		seenAt: time.Now(),
 		Volume: ct.Volume{
 			VolumeReq: ct.VolumeReq{
 				Path:         info.Meta["flynn-controller.path"],

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/host/volume"
+	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/random"
 )
 
@@ -221,6 +223,7 @@ func TestVolumeSyncReapsDecommissionedVolumes(t *testing.T) {
 func (fx *reapFixture) addScratch(jobID string, age time.Duration) *Volume {
 	vol := fx.addDecommissioned(age)
 	vol.CreatedAt, vol.DecommissionedAt = vol.DecommissionedAt, nil
+	vol.seenAt = *vol.CreatedAt
 	vol.DeleteOnStop = true
 	vol.JobID = &jobID
 	return vol
@@ -283,14 +286,129 @@ func TestReapKeepsAVolumeAJobOnTheHostUses(t *testing.T) {
 func TestReapWaitsForAHostThatCannotListItsJobs(t *testing.T) {
 	fx := newReapFixture(t)
 	fx.addDecommissioned(2 * decommissionedVolumeGrace)
-	fx.client.ListActiveJobsErr = errors.New("timeout")
-	fx.reap(t)
-	if got := fx.client.DestroyedVolumes(); len(got) != 0 {
-		t.Fatalf("destroyed %v without knowing the jobs", got)
+	for _, err := range []error{errors.New("timeout"), cluster.ErrNotFound} {
+		fx.client.ListActiveJobsErr = err
+		fx.reap(t)
+		if got := fx.client.DestroyedVolumes(); len(got) != 0 {
+			t.Fatalf("destroyed %v without knowing the jobs", got)
+		}
 	}
 	fx.client.ListActiveJobsErr = nil
 	fx.reap(t)
 	if got := fx.client.DestroyedVolumes(); len(got) != 1 {
 		t.Fatalf("destroyed %v on the next pass, want 1", got)
+	}
+}
+
+// The clock of the host can be behind, and a job can have had the volume a
+// moment ago.
+func TestReapCountsFromTheLastUse(t *testing.T) {
+	fx := newReapFixture(t)
+	seen := fx.addScratch("j1", 2*decommissionedVolumeGrace)
+	seen.seenAt = time.Now()
+	used := fx.addScratch("j2", 2*decommissionedVolumeGrace)
+	used.noteUsed(time.Now())
+	fx.reap(t)
+	if got := fx.client.DestroyedVolumes(); len(got) != 0 {
+		t.Fatalf("destroyed %v at once", got)
+	}
+	if NewVolume(&volume.Info{}, ct.VolumeStateCreated, "h1").seenAt.IsZero() {
+		t.Fatal("a new volume was never seen")
+	}
+}
+
+// With a running loop the destroys run beside it, one batch for each host, and
+// only the loop changes the volumes.
+func TestReapBesideTheLoop(t *testing.T) {
+	fx := newReapFixture(t)
+	fx.s.loopActive, fx.s.loopApply, fx.s.stop = true, make(chan func()), make(chan struct{})
+	h2 := testutils.NewFakeHostClient("h2", false)
+	fx.s.hosts["h2"] = NewHost(h2, fx.s.logger)
+	first := fx.addScratch("j1", 2*decommissionedVolumeGrace)
+	second := fx.addScratch("j2", 2*decommissionedVolumeGrace)
+	fx.client.RemoveVolume(second.ID)
+	h2.PutVolume(second.Info())
+	second.HostID = "h2"
+
+	fx.s.reapDecommissionedVolumes(time.Now())
+	fx.s.reapDecommissionedVolumes(time.Now()) // the next sync, while it runs
+	for i := 0; i < 2; i++ {
+		select {
+		case apply := <-fx.s.loopApply:
+			apply()
+		case <-time.After(5 * time.Second):
+			t.Fatal("no result for the loop")
+		}
+	}
+	done := make(chan struct{})
+	go func() { fx.s.volumeReaps.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-fx.s.loopApply:
+		t.Fatal("destroyed twice")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reap did not end")
+	}
+	if got := fx.client.DestroyedVolumes(); len(got) != 1 || got[0] != first.ID {
+		t.Fatalf("h1 destroyed %v, want [%s]", got, first.ID)
+	}
+	if got := h2.DestroyedVolumes(); len(got) != 1 || got[0] != second.ID {
+		t.Fatalf("h2 destroyed %v, want [%s]", got, second.ID)
+	}
+	if len(fx.s.volumeReaping) != 0 || first.GetState() != ct.VolumeStateDestroyed || second.GetState() != ct.VolumeStateDestroyed {
+		t.Fatalf("still reaping %v", fx.s.volumeReaping)
+	}
+}
+
+// A host that is gone costs one timeout, not one for each volume.
+func TestReapStopsAtAHostThatDoesNotAnswer(t *testing.T) {
+	fx := newReapFixture(t)
+	for i := 0; i < 3; i++ {
+		fx.addDecommissioned(2 * decommissionedVolumeGrace)
+	}
+	calls := 0
+	fx.client.OnDestroyVolume = func(string) error { calls++; return &net.OpError{Op: "dial", Err: errors.New("timeout")} }
+	fx.reap(t)
+	if calls != 1 {
+		t.Fatalf("asked %d times", calls)
+	}
+	fx.client.OnDestroyVolume = nil
+	fx.reap(t)
+	if got := fx.client.DestroyedVolumes(); len(got) != 3 {
+		t.Fatalf("destroyed %v on the next pass, want 3", got)
+	}
+}
+
+// A job that is placed again gets new scratch volumes. Those that a host has
+// made already are still there.
+func TestScratchVolumesOfAJobPlacedAgainAreReaped(t *testing.T) {
+	drop := map[string]func(s *Scheduler, job *Job){
+		"build": func(s *Scheduler, job *Job) { s.dropForeignBuildVolumes(job) },
+		"volume missing on the host": func(s *Scheduler, job *Job) {
+			job.JobID = "h1-j1"
+			req := &PlacementRequest{Job: job, Config: &host.Job{ID: job.JobID}}
+			if !s.handleMissingHostVolume(req, errors.New("missing volume")) {
+				t.Fatal("not placed again")
+			}
+		},
+	}
+	for name, drop := range drop {
+		t.Run(name, func(t *testing.T) {
+			fx := newReapFixture(t)
+			made := fx.addScratch("j1", 2*decommissionedVolumeGrace)
+			planned := fx.addScratch("j1", 2*decommissionedVolumeGrace)
+			fx.client.RemoveVolume(planned.ID)
+			planned.SetState(ct.VolumeStatePending)
+			job := &Job{ID: "j1", State: JobStatePending, Volumes: []*Volume{made, planned}}
+			fx.s.jobs = Jobs{"j1": job}
+			drop(fx.s, job)
+			if len(job.Volumes) != 0 || planned.GetState() != ct.VolumeStateDestroyed {
+				t.Fatalf("job has %v, planned volume %s", job.Volumes, planned.GetState())
+			}
+			fx.reap(t)
+			if got := fx.client.DestroyedVolumes(); len(got) != 1 || got[0] != made.ID || made.GetState() != ct.VolumeStateDestroyed {
+				t.Fatalf("destroyed %v, want [%s]", got, made.ID)
+			}
+		})
 	}
 }
