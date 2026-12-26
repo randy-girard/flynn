@@ -240,12 +240,12 @@ or `--all`. A resource that is already current is reported as
 
 The Overview page of the resource in the dashboard says whether it needs maintenance.
 
-Both run `/bin/flynn-mongodb-api maintenance` in the plugin's current image with only the plugin's
-API key: the `flynn` form on your app (it reads the key from the `mongodb-plugin`
-release, so it needs a cluster admin login), the `flynn-host` form on
-`mongodb-plugin`. The task asks `leader.mongodb-plugin.discoverd`, the only instance that
-starts maintenance. Set `MAINTENANCE_AUTO=true` on the plugin app to run
-maintenance when the plugin starts.
+Both run `/bin/flynn-mongodb-api maintenance` in the plugin's current image:
+the `flynn` form on your app with a token for that one job (it needs
+`app:resources:write` on the app), the `flynn-host` form on `mongodb-plugin`
+with the plugin's API key. The task asks `leader.mongodb-plugin.discoverd`, the
+only instance that starts maintenance. Set `MAINTENANCE_AUTO=true` on the
+plugin app to run maintenance when the plugin starts.
 
 #### Resources made by an older plugin
 

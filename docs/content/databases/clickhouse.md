@@ -339,6 +339,19 @@ the app), the `flynn-host` form on `clickhouse-plugin` with the plugin's API key
 starts maintenance. Set `MAINTENANCE_AUTO=true` on the plugin app to run
 maintenance when the plugin starts.
 
+Run maintenance after every plugin update, also when the engine version stays
+the same. `plugin:update` does not touch running instances, and fixes in the
+code around the engine come with the image.
+
+Images of plugin releases up to v20261126.0.0 put the superuser password in the
+arguments of `clickhouse-client` every minute, where the host's process list
+shows it, and as plain text in `flynn.xml`, which every user in the container
+can read. On its first start the new image writes `flynn.xml` with only a hash
+of the password, and ClickHouse then replaces its own copy in
+`preprocessed_configs/`. Maintenance ends this, but it does not change a
+password. If someone may have seen one, make a new resource and move the data
+there.
+
 #### Resources made by an older plugin
 
 `clickhouse:maintenance` also adds what such a resource lacks. A resource that lacks

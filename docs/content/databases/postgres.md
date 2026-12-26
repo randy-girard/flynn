@@ -462,11 +462,21 @@ or `--all`. A resource that is already current is reported as
 The `image` line of `flynn pg:info` and the Overview page of the resource in the
 dashboard say whether it needs maintenance.
 
-Both run `/bin/flynn-postgres-api task maintenance` in the plugin's current image with only the plugin's
-API key: the `flynn` form on your app (it reads the key from the `postgres-plugin`
-release, so it needs a cluster admin login), the `flynn-host` form on
-`postgres-plugin`. Set `MAINTENANCE_AUTO=true` on the plugin app to run
+Both run `/bin/flynn-postgres-api task maintenance` in the plugin's current
+image: the `flynn` form on your app with a token for that one job (it needs
+`app:resources:write` on the app), the `flynn-host` form on `postgres-plugin`
+with the plugin's API key. Set `MAINTENANCE_AUTO=true` on the plugin app to run
 maintenance when the plugin starts.
+
+Run maintenance after every plugin update, also when the engine version stays
+the same. `plugin:update` does not touch running instances, and fixes in the
+code around the engine come with the image.
+
+Images of plugin releases up to v20261126.0.0 put the URL of the primary, with
+its password, in the arguments of `pg_basebackup` while a new follower copies.
+The host's process list shows it. Maintenance ends this, but it does not change
+a password. If someone may have seen one, make a new resource and move the data
+there.
 
 #### Resources made by an older plugin
 
