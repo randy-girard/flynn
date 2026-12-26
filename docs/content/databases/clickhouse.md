@@ -257,10 +257,14 @@ flynn addons:expose clickhouse
 # The cluster firewall will open that one port. Do not open 10000–29999 as a range.
 ```
 
-Default TLS mode is passthrough: the appliance serves TLS on the native port
-9440, so external clients use `clickhouse-client --secure --port PORT` and trust
-`FLYNN_CLICKHOUSE_TRUSTED_CERT` (skip hostname verification if the route hostname is
-not on the certificate).
+This route carries no TLS. It leads to the plaintext native port 9000, so external
+clients use `clickhouse-client --port PORT` without `--secure`, and the password
+and the rows cross the network in clear text. Limit the port to trusted networks
+or use a VPN. Jobs in the cluster use TLS on 9440.
+
+For TLS, let the router do it: `flynn addons:expose clickhouse --auto-tls` (needs
+ACME), or `--tls-mode terminate` with `-c` and `-k`. Clients then
+use `--secure`.
 
 You can still create the route yourself:
 

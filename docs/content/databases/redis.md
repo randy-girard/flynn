@@ -67,8 +67,8 @@ release. A new provision sets `REDIS_URL` when that key is free, plus
 `FLYNN_REDIS_<COLOR>_URL`. `--as CACHE` sets `CACHE_URL`. `--as AMBER`
 sets `FLYNN_REDIS_AMBER_URL`. Attaching an existing resource does not set
 `REDIS_URL`. `FLYNN_REDIS` (the Redis app name) and `FLYNN_REDIS_ROLE` stay on the
-resource record. TLS for `addons:expose` is on 16379 by default, so
-external clients use `rediss://` and `FLYNN_REDIS_TRUSTED_CERT`. In-cluster
+resource record. The instance also serves TLS on 16379, for clients in the
+cluster that trust `FLYNN_REDIS_TRUSTED_CERT`. In-cluster
 `REDIS_URL` is `redis://` on 6379 so Sidekiq and redis-rb do not need to
 trust Flynn's private CA. After a plugin update, leftover in-cluster
 `rediss://` URLs on attached apps are rewritten to `redis://`. When the plugin
@@ -249,8 +249,13 @@ flynn addons:expose redis
 ```
 
 The default hostname is the Redis app name on the cluster domain (from
-`flynn redis`). Default TLS mode is passthrough: the appliance speaks
-TLS on 16379, so external clients connect with TLS.
+`flynn redis`). This route carries no TLS. It leads to the plaintext port 6379,
+so external clients use `redis://`, and the password and the data cross the
+network in clear text. Limit the port to trusted networks or use a VPN.
+
+For TLS, let the router do it: `flynn addons:expose redis --auto-tls` (needs
+ACME), or `--tls-mode terminate` with `-c` and `-k`. Clients then
+use `rediss://`.
 
 You can still create the route yourself:
 

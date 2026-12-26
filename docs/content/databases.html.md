@@ -199,14 +199,15 @@ One live route is one UFW allow.
 
 Default hostname is `<service>.<cluster-domain>` (for example
 `postgres.example.com`). Default TLS mode is **passthrough**: the router
-forwards bytes and the appliance speaks TLS (required for Postgres/MySQL
-SSLRequest). **terminate** wraps TLS at the router (`--auto-tls` or a manual
-cert) and is for TLS-first protocols when the backend is still plaintext.
+forwards bytes, and TLS is up to the client and the instance (required for
+Postgres/MySQL SSLRequest). **terminate** wraps TLS at the router (`--auto-tls`
+or a manual cert) and is for TLS-first protocols when the backend is plaintext.
+With passthrough, a route to Redis or ClickHouse leads to their plaintext port.
 
 In-cluster jobs keep using the `*.discoverd` names in `DATABASE_URL` /
 `REDIS_URL` / similar. Those names do not need a TCP route. New provisioned
-Postgres URLs use `sslmode=require`; plaintext `sslmode=disable` still works
-inside the overlay.
+Postgres URLs use `sslmode=require`; plaintext `sslmode=disable` still works,
+also through a TCP route.
 
 Remove the route with `flynn addons:unexpose <provider>`. The host daemon
 closes that port. Run `sudo flynn-host firewall:unexpose PORT` only if you
