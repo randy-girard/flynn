@@ -654,6 +654,15 @@ compiled-in list.
   `onsubmit="return confirm('…')"` is read as the same). Forms, `data-name-check`
   and `data-provision-advance` may only name paths of the plugin itself; use
   relative ones.
+- All plugin pages share one stylesheet and one set of buttons, in
+  `github.com/randy-girard/flynn/pkg/pluginui`. Put `pluginui.Style()` in the
+  head of the page, not a copy of the CSS. `pluginui.AddLink` opens the page or
+  side panel that adds something, `pluginui.SubmitButton` sends a form, and
+  `pluginui.Toolbar(left, actions...)` is the head of a section with its actions
+  at the top right. What adds something and what sends a side panel is
+  `btn btn-primary btn-sm`; `pluginui.Button` makes the other small buttons. A
+  `<button>` without a class has no style in the dashboard. In a test,
+  `pluginuitest.CheckButtons(t, page, "Add follower")` checks a rendered page.
 - Uninstalled plugins do not appear as a broken iframe; the dashboard shows
   an install hint (`sudo flynn-host plugin:install <name>`).
 - Datastore plugins emit **per-app resource metrics as events** (app id,
