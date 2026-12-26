@@ -117,6 +117,8 @@ func (s *stubProductionAPI) Get(path string, out interface{}) error {
 		}
 		*dst = s.engineResources[engine]
 		return nil
+	case "/apps":
+		return nil
 	case "/tenant-backups":
 		if s.backupsErr != nil {
 			return s.backupsErr
@@ -727,7 +729,7 @@ func TestProductionCheckSelfHostedPostgresWarnsAndExitsZero(t *testing.T) {
 	if f.api.profileReads != 1 || f.hostCalls != 1 || f.metaCalls != 1 || f.zpoolCalls != 1 {
 		t.Fatalf("calls profiles=%d hosts=%d meta=%d zpool=%d", f.api.profileReads, f.hostCalls, f.metaCalls, f.zpoolCalls)
 	}
-	if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/sinks" || strings.Join(f.api.releases, ",") != "blobstore,billing-plugin,letsencrypt-plugin" {
+	if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/sinks,/apps" || strings.Join(f.api.releases, ",") != "blobstore,billing-plugin,letsencrypt-plugin" {
 		t.Fatalf("gets %v releases %v", f.api.gets, f.api.releases)
 	}
 	if strings.Join(f.zpoolPools, ",") != "flynn-default" {
@@ -1403,7 +1405,7 @@ func TestProductionCheckBackupLine(t *testing.T) {
 			got, err := f.run(t)
 			assertFailed(t, err)
 			mustCheck(t, got, "fail", "backup", "postgres primaries missing a current dump: 1")
-			if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/tenant-backups,/sinks" {
+			if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/tenant-backups,/sinks,/apps" {
 				t.Fatalf("gets %v", f.api.gets)
 			}
 		})

@@ -27,6 +27,9 @@ func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) error {
 	operator := tok == nil || tok.ClusterKey || tok.HasClusterAdmin()
 	if !operator {
 		app.CreatedBy = tok.UserID
+		if err := c.pluginServiceError(ctx, "app name", app.Name); err != nil {
+			return err
+		}
 	}
 	if tok != nil && tok.UserID != "" && app.CreatedBy == "" {
 		app.CreatedBy = tok.UserID

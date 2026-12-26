@@ -292,10 +292,14 @@ event stream or a service, a token with app grants and no user, and a token whos
 user was deleted. The
 controller forwards the arguments to that one path of the plugin, with a signed
 caller identity that holds what the token may do and no more, and without the
-token or a controller key. An app that is not an installed plugin is never
-called; only a cluster admin can mark an app as one. The plugin decides what the
-caller may see and change. The controller's audit log has these calls as
-`plugin.command`, with the plugin's name and without the arguments. For a plugin
+token or a controller key. The identity is good for these arguments and for one
+use: a plugin refuses it the second time. An app that is not an installed plugin is
+never called; only a cluster admin can mark an app as one. No user app may take
+the discoverd name that the plugin is called by, and while an older app has it
+no command is sent (see [Service names](plugins.md#service-names)). The router
+drops `X-Flynn-Caller` from every request, so nobody outside the cluster can
+present one. The plugin decides what the caller may see and change. The
+controller's audit log has these calls as `plugin.command`. For a plugin
 without `account_api` these commands run on the plugin's own app and stay
 cluster-admin commands; a tenant uses the plugin's dashboard page.
 
@@ -1005,7 +1009,9 @@ is a prefix (`controller`, `controller-scheduler`, `blobstore`,
 `acme-challenge`, `postgres`, `postgres-api`, `router-api`, `status-web`,
 `flynn-host`, `flynn-net-*`, isolated datastore and appliance names), and so
 is a name a more specific existing app owns (`shop` may not declare
-`shop-admin-web` while an app `shop-admin` exists). The controller checks this
+`shop-admin-web` while an app `shop-admin` exists). A service of an installed
+plugin (`pipeline`, `scheduler`) is refused too, except to a cluster admin. The
+controller checks this
 on `POST /releases`, gRPC `CreateRelease`, and `PUT /apps/:id/release`, for
 every caller including the cluster key. flynn-host enforces the same prefix
 rule when it accepts a user job and again before it registers the job's
@@ -1162,9 +1168,13 @@ The controller records privileged actions in its `core_audit` table: who
 `cluster.runtime_settings.set`, `policy.set`, `collaborator.add`,
 `tenancy.update`, `tenancy.force_self_hosted`, `tenancy.force_hosted`), the
 app it touched, and when. Only successful requests are recorded, from
-both the HTTP API and the gRPC API.
+both the HTTP API and the gRPC API, and every plugin command that was sent.
 Request bodies are not stored, so env values and keys never land in the
-log; entries keep the method, path, and status. Every row also passes
+log; entries keep the method, path, and status. A `plugin.command` row has
+`plugin`, `command` (the subcommand, such as `create`, or `(unknown)` when the
+plugin has none of that name) and `result`: `ok`, `failed` (the command ran and
+reported an error), `refused` (the plugin did not take it) or `no answer` (it may
+have run). It never has the arguments. Every row also passes
 through one redaction step before it is written: a field whose name looks
 like a password, key, token, secret, or credential is stored as
 `[redacted]` at any depth (booleans such as `password_changed` are kept),

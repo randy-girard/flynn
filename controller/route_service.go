@@ -64,25 +64,8 @@ func releaseDeclaresService(release *ct.Release, service string) bool {
 	return false
 }
 
-// serviceOwnerNameCandidates lists possible owning app names for a discoverd
-// service, longest first. Flynn services are "<appName>" or
-// "<appName>-<processType>", and app names themselves may contain hyphens.
-func serviceOwnerNameCandidates(service string) []string {
-	if service == "" {
-		return nil
-	}
-	out := make([]string, 0, strings.Count(service, "-")+1)
-	out = append(out, service)
-	for i := len(service) - 1; i > 0; i-- {
-		if service[i] == '-' {
-			out = append(out, service[:i])
-		}
-	}
-	return out
-}
-
 func platformAppOwnsService(service string) bool {
-	for _, name := range serviceOwnerNameCandidates(service) {
+	for _, name := range ct.ServiceOwnerNames(service) {
 		if authz.IsPlatformAppName(name) {
 			return true
 		}
@@ -108,7 +91,7 @@ func (c *controllerAPI) currentAppRelease(app *ct.App) (*ct.Release, error) {
 // lookupServiceOwnerApp returns the app that most specifically owns service
 // (longest matching app name), or nil if none exists.
 func (c *controllerAPI) lookupServiceOwnerApp(service string) (*ct.App, error) {
-	for _, cand := range serviceOwnerNameCandidates(service) {
+	for _, cand := range ct.ServiceOwnerNames(service) {
 		obj, err := c.appRepo.Get(cand)
 		if err == data.ErrNotFound {
 			continue
@@ -124,6 +107,9 @@ func (c *controllerAPI) lookupServiceOwnerApp(service string) (*ct.App, error) {
 func (c *controllerAPI) routeServiceOwnershipError(ctx context.Context, app *ct.App, service string) error {
 	if routeServiceCallerIsAdmin(authz.TokenFromContext(ctx)) {
 		return nil
+	}
+	if err := c.pluginServiceError(ctx, "service", service); err != nil {
+		return err
 	}
 	release, err := c.currentAppRelease(app)
 	if err != nil {

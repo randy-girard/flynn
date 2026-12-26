@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -82,7 +81,9 @@ func (c *controllerAPI) resolvePluginJob(app *ct.App, newJob *ct.NewJob, tok *au
 	}
 	if releaseApp != pluginApp {
 		// The stored manifest decides (NEW-97): an older CLI sends no
-		// minimum, and no CLI can lower it.
+		// minimum, and a lower one in the request does not count. Which
+		// action it is comes from the request, so this helps users and
+		// guards nothing.
 		cli := plugin.CLIFromApp(pluginApp)
 		need := max(req.MinImageVersion, cli.ResourceImageMinimum(req.Action, newJob.Args))
 		hint := ""
@@ -361,9 +362,6 @@ func (c *controllerAPI) pluginAPIProxy(ctx context.Context, w http.ResponseWrite
 	})
 }
 
-// maxPluginCommand bounds the body of an account command.
-const maxPluginCommand = 64 << 10
-
 // RunPluginAccountCommand is POST /plugin-api/:plugin/cli: a plugin that sets
 // cli.account_api runs one of its account commands for the caller (NEW-92).
 // The route requirement refuses every token that is not a user's own login or
@@ -395,8 +393,7 @@ func (c *controllerAPI) RunPluginAccountCommand(ctx context.Context, w http.Resp
 				httphelper.ValidationError(w, "args", err.Error())
 				return
 			}
-			req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-			c.forwardToPlugin(w, req, pluginApp, false, "/cli", *caller)
+			c.runPluginCommand(w, req, pluginApp, cli, authz.TokenFromContext(ctx), *caller, body)
 			return
 		}
 	}
@@ -428,15 +425,16 @@ func (c *controllerAPI) forwardToPlugin(w http.ResponseWriter, req *http.Request
 		return
 	}
 	plugincaller.SetHeader(out.Header, v)
-	client := c.pluginHTTP
-	if client == nil {
-		// No timeout: a dump streams for as long as it takes. The job's
-		// request context ends it.
-		client = &http.Client{}
-	}
-	res, err := client.Do(out)
-	if err != nil {
-		httphelper.ServiceUnavailableError(w, fmt.Sprintf("%s API: %s", pluginApp.Name, err))
+	res, sent := c.sendToPlugin(w, pluginApp, out)
+	if res == nil {
+		if sent {
+			// The plugin may have done it: only a read is safe to repeat.
+			httphelper.Error(w, httphelper.JSONError{
+				Code:    httphelper.ServiceUnavailableErrorCode,
+				Message: fmt.Sprintf("the API of %s did not answer: the request may have run", pluginApp.Name),
+				Retry:   out.Method == http.MethodGet || out.Method == http.MethodHead,
+			})
+		}
 		return
 	}
 	defer res.Body.Close()

@@ -157,6 +157,7 @@ func Collect(cfg Config) []Row {
 		cfg.Overlay(add)
 	}
 	addServiceTokenLine(add, api, now)
+	addPluginServiceLine(add, api)
 	return rows
 }
 

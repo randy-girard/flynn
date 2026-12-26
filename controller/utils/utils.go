@@ -14,6 +14,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/attempt"
 	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/netpolicy"
+	"github.com/randy-girard/flynn/pkg/plugin"
 	"github.com/randy-girard/flynn/pkg/stream"
 )
 
@@ -499,6 +500,20 @@ func init() {
 		"terms", "terms-of-service", "tos", "trust", "try",
 	} {
 		reservedAppNames[name] = struct{}{}
+	}
+	// A plugin's app is <name>-plugin and its service is one of the two.
+	for _, p := range plugin.KnownPlugins() {
+		reservePluginNames(p.Names()...)
+	}
+	for _, p := range plugin.PrivatePlugins() {
+		reservePluginNames(p.Name)
+	}
+}
+
+func reservePluginNames(names ...string) {
+	for _, name := range names {
+		reservedAppNames[name] = struct{}{}
+		reservedAppNames[name+"-plugin"] = struct{}{}
 	}
 }
 

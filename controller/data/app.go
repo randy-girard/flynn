@@ -298,6 +298,36 @@ func (r *AppRepo) ListPlugins() ([]*ct.App, error) {
 	return r.listApps("app_list_plugins")
 }
 
+// PluginRelease is an installed plugin with the services and processes of its
+// current release.
+type PluginRelease struct {
+	App     *ct.App
+	Release *ct.Release
+}
+
+// PluginReleases lists the live plugin apps that have a current release. The
+// app has only its id and name, the release only its id and processes.
+func (r *AppRepo) PluginReleases() ([]PluginRelease, error) {
+	rows, err := r.db.Query(`
+SELECT a.app_id, a.name, r.release_id, r.processes FROM apps a
+JOIN releases r ON r.release_id = a.release_id
+WHERE a.deleted_at IS NULL AND a.meta->>'flynn-plugin' = 'true'
+ORDER BY a.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PluginRelease
+	for rows.Next() {
+		p := PluginRelease{App: &ct.App{}, Release: &ct.Release{}}
+		if err := rows.Scan(&p.App.ID, &p.App.Name, &p.Release.ID, &p.Release.Processes); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // GetMany resolves app references the way Get does, in one query: a ref
 // shaped like an app id matches that id first, then a name. The result maps
 // each ref that resolved to its app; missing and deleted apps are left out.

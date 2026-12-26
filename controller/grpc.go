@@ -260,7 +260,7 @@ func (g *grpcAPI) unaryInterceptor(ctx context.Context, req interface{}, info *g
 		return nil, status.Error(codes.PermissionDenied, "insufficient scopes for this gRPC method (dashboard app-scoped tokens use controller HTTP)")
 	}
 
-	res, err = handler(ctx, req)
+	res, err = handler(context.WithValue(ctx, authz.TokenContextKey, tok), req)
 	if err == nil {
 		g.auditGRPC(tok, info.FullMethod, req)
 	}
@@ -798,7 +798,7 @@ func (g *grpcAPI) CreateRelease(ctx context.Context, req *api.CreateReleaseReque
 		if err != nil {
 			return nil, api.NewError(err, "%s", err.Error())
 		}
-		if err := g.releaseServiceError(a.(*ct.App), ctRelease); err != nil {
+		if err := g.releaseServiceError(ctx, a.(*ct.App), ctRelease); err != nil {
 			return nil, api.NewError(err, "%s", err.Error())
 		}
 		if err := g.enforceClusterPolicy(a.(*ct.App), ctRelease); err != nil {

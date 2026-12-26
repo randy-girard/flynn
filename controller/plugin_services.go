@@ -1,0 +1,65 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/randy-girard/flynn/controller/authz"
+	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
+	"golang.org/x/net/context"
+)
+
+// The controller calls a plugin at http://<service>.discoverd and tells it who
+// the user is (forwardToPlugin). The service is not always named after the
+// plugin's app: pipeline-plugin serves "pipeline". A user app of that name
+// would own the service too, and discoverd would send some calls there
+// (NEW-92).
+
+// pluginServices maps every service that an installed plugin's current release
+// declares to the plugin app.
+func (c *controllerAPI) pluginServices() (map[string]*ct.App, error) {
+	plugins, err := c.appRepo.PluginReleases()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*ct.App{}
+	for _, p := range plugins {
+		for _, name := range p.Release.ServiceNames() {
+			out[name] = p.App
+		}
+	}
+	return out, nil
+}
+
+// pluginServiceError refuses names that are a service of an installed plugin,
+// unless the caller is a cluster admin. what is the kind of name, for the
+// message.
+func (c *controllerAPI) pluginServiceError(ctx context.Context, what string, names ...string) error {
+	if len(names) == 0 || routeServiceCallerIsAdmin(authz.TokenFromContext(ctx)) {
+		return nil
+	}
+	services, err := c.pluginServices()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if p := services[strings.TrimSpace(name)]; p != nil {
+			return httphelper.JSONError{
+				Code:    httphelper.ForbiddenErrorCode,
+				Message: fmt.Sprintf("%s %q is a service of the plugin %s: use another name", what, name, p.Name),
+			}
+		}
+	}
+	return nil
+}
+
+// pluginServiceTaken returns the user app that may also serve service, which
+// belongs to pluginApp. Such an app is older than the plugin.
+func (c *controllerAPI) pluginServiceTaken(pluginApp *ct.App, service string) (*ct.App, error) {
+	owner, err := c.lookupServiceOwnerApp(service)
+	if err != nil || owner == nil || owner.ID == pluginApp.ID || owner.System() {
+		return nil, err
+	}
+	return owner, nil
+}

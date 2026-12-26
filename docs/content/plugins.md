@@ -510,7 +510,9 @@ the job hung; an older `flynn-clickhouse-cli` still put the password on the
 argv). Such an action sets `min_image_version`. The CLI sends the action's name
 with the job (`"plugin": {"plugin": ..., "resource": ..., "action": "client",
 "min_image_version": 1}`), and the controller takes the minimum from the
-plugin's stored manifest (or the one in the request, if that is higher).
+plugin's stored manifest (or the one in the request, if that is higher). The
+action in the request decides which minimum that is: the check spares users a
+job that cannot work, it is not an access check.
 The controller reads the image the resource runs now (its current release's
 first artifact) and, when that image's `flynn.plugin.image_version` is lower
 or missing (installed before image versions), refuses the job with `412
@@ -727,7 +729,8 @@ adds two headers:
   the request method and URI and valid for two minutes. The value is
   authenticated with HMAC-SHA256 keyed by the controller key, so only a holder
   of that key can mint one, and a value copied from one request does not
-  verify on another route.
+  verify on another route. It does verify again on the same route until it
+  expires; [account commands](#account-commands) use a stricter one.
 
 The controller drops any client-supplied `X-Flynn-Origin` or `X-Flynn-Caller`
 before it forwards, so a client cannot claim to be someone else. A plugin reads
@@ -783,8 +786,9 @@ controller then:
   credential (the cluster key too), refuses the token once its job is down, and
   forwards the request to `http://<service>.discoverd/<path>` (the service the
   plugin's web process registers, such as `scheduler` or `redis-plugin`; the
-  plugin app's name when it names none) with no
-  controller key and an `X-Flynn-Caller` whose `plugin_job` names the app, its
+  plugin app's name when it names none) with the request's `Content-Type`,
+  `Accept` and `Last-Event-Id` headers, no controller key, and an
+  `X-Flynn-Caller` whose `plugin_job` names the app, its
   owner account, the job, the plugin app id and the starter (`user_id`,
   `started_by_admin`), and whose one app grant is `plugin:job` plus the
   starter's permissions on that app (so `caller.Can(appID, "app:scale:write")`
@@ -795,7 +799,10 @@ controller then:
   maintenance and scale);
 - streams both bodies without buffering or a timeout, so a dump or a restore
   of any size passes through and progress lines reach the job as they are
-  written.
+  written;
+- answers `503` when the plugin does not. The error has `retry: true` when the
+  plugin cannot have got the request, or when it was a `GET` or `HEAD`. The
+  reason is in the controller's log, not in the answer.
 
 A task uses `github.com/randy-girard/flynn/pkg/pluginjob` so the same binary
 works with a job token and with the plugin key (`flynn-host`):
@@ -844,12 +851,27 @@ command failed). The controller:
 - forwards the arguments, at most 64 KiB, to `POST /cli` of the plugin's API with
   a signed `X-Flynn-Caller` and nothing else of the request. The caller is
   `plugincaller.FromToken`: `user_id`, `account` and the app grants of that user,
-  or `admin`. No other path of the plugin's API can be reached this way.
+  or `admin`. No other path of the plugin's API can be reached this way;
+- sends a command one time. When the connection breaks after that, the user is
+  told that the command may have run. Only a plugin that does not listen gives a
+  `503` with `retry: true`, and the CLI then tries again for 10 seconds;
+- waits 9 minutes and 30 seconds. The router waits 10 minutes for an answer to
+  begin, so let a command that waits for a job give up before that. A command
+  that takes longer goes on in the plugin and the user is told so;
+- records `plugin.command` in the [audit log](security.md#controller-audit-log).
+
+The value of this `X-Flynn-Caller` comes from `plugincaller.SignOnce`. It also
+covers the body and holds a nonce, so whoever receives a command cannot run it
+again or run another one with it. `plugincaller.FromRequest` refuses such a value.
+It names a permission set once for all the apps that have it: about 5,000 apps
+fit. A user with more gets a `412` that says so.
 
 The plugin has to check the caller itself:
 
 ```go
-c, err := plugincaller.FromRequest(r, controllerKey)
+// use records a nonce where every instance of the plugin sees it, and reports
+// whether it is new. plugincaller.Nonces does that in the memory of one process.
+c, err := plugincaller.FromRequestOnce(r, controllerKey, 64<<10, use)
 if err != nil {
 	// 401. The key alone or an access token does not open /cli.
 }
@@ -864,6 +886,28 @@ For a plugin without it (blueprint, enterprise) account actions keep running as 
 job on the plugin's own app with its key. They need a cluster admin; a tenant is
 told to use the plugin's dashboard page. A `flynn` CLI from before `account_api`
 does the same for every plugin.
+
+### Service names
+
+The controller calls a plugin at `http://<service>.discoverd`, where `<service>` is
+what the plugin's current release declares. It is often not the name of the
+plugin's app (`pipeline-plugin` serves `pipeline`). An app may declare a service with
+its own name, so a user app `pipeline` would get some of the calls. The controller
+prevents that:
+
+- the names, aliases and `<name>-plugin` of all known plugins are reserved: no user
+  app can be created with one or renamed to one;
+- a service that an installed plugin's current release declares is refused as an app
+  name, in a release and in a route. A cluster admin may still use it. This also
+  covers a plugin that Flynn does not know;
+- an app that had the name first keeps running, but its owner cannot create or set a
+  release, or create a route, that uses the service. While such an app exists the
+  plugin's account commands and CLI jobs get a `409`, and nothing is sent.
+
+`flynn-host production:check` lists such apps (`plugin-service`), also those that
+have the name of a known plugin that is not installed yet. Look at it before you
+install a plugin. An app that was deployed cannot be renamed: its owner deploys it
+under another name and deletes the old app.
 
 ## Shared datastore helpers
 

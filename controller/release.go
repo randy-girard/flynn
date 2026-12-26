@@ -65,7 +65,7 @@ func (c *controllerAPI) CreateRelease(ctx context.Context, w http.ResponseWriter
 		respondWithError(w, err)
 		return
 	}
-	if err := c.releaseServiceError(app, release); err != nil {
+	if err := c.releaseServiceError(ctx, app, release); err != nil {
 		respondWithError(w, err)
 		return
 	}
@@ -129,7 +129,7 @@ func (c *controllerAPI) SetAppRelease(ctx context.Context, w http.ResponseWriter
 		httphelper.Forbidden(w, "release does not belong to this app")
 		return
 	}
-	if err := c.releaseServiceError(app, release); err != nil {
+	if err := c.releaseServiceError(ctx, app, release); err != nil {
 		respondWithError(w, err)
 		return
 	}

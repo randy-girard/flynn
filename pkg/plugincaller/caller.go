@@ -159,16 +159,24 @@ type envelope struct {
 	Method string `json:"method"`
 	URI    string `json:"uri"`
 	Exp    int64  `json:"exp"`
+	// The rest is from SignOnce.
+	GrantSets  []grantSet `json:"grant_sets,omitempty"`
+	BodySHA256 string     `json:"body_sha256,omitempty"`
+	Nonce      string     `json:"nonce,omitempty"`
 }
 
 // Sign returns the Header value for c on a method request to uri (path and
 // query, as http.Request.URL.RequestURI returns it). key is the controller key
 // the plugin will verify with.
 func Sign(key string, c Caller, method, uri string, now time.Time) (string, error) {
+	return sign(key, envelope{Caller: c, Method: method, URI: uri, Exp: now.Add(TTL).Unix()})
+}
+
+func sign(key string, env envelope) (string, error) {
 	if strings.TrimSpace(key) == "" {
 		return "", errors.New("plugincaller: no controller key")
 	}
-	raw, err := json.Marshal(envelope{Caller: c, Method: method, URI: uri, Exp: now.Add(TTL).Unix()})
+	raw, err := json.Marshal(env)
 	if err != nil {
 		return "", err
 	}
@@ -187,12 +195,19 @@ func SetHeader(h http.Header, value string) {
 
 // FromRequest verifies the Header on r with the controller key. It returns
 // ErrNoCaller when the header is absent and ErrInvalid when it does not verify
-// for this request.
+// for this request, or needs FromRequestOnce.
 func FromRequest(r *http.Request, key string) (*Caller, error) {
-	return verify(r, key, time.Now())
+	env, err := open(r, key, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if env.Nonce != "" {
+		return nil, ErrInvalid
+	}
+	return &env.Caller, nil
 }
 
-func verify(r *http.Request, key string, now time.Time) (*Caller, error) {
+func open(r *http.Request, key string, now time.Time) (*envelope, error) {
 	vals := r.Header.Values(Header)
 	if len(vals) == 0 {
 		return nil, ErrNoCaller
@@ -222,8 +237,7 @@ func verify(r *http.Request, key string, now time.Time) (*Caller, error) {
 	if env.Method != r.Method || env.URI != r.URL.RequestURI() {
 		return nil, ErrInvalid
 	}
-	c := env.Caller
-	return &c, nil
+	return &env, nil
 }
 
 func mac(key, payload string) []byte {

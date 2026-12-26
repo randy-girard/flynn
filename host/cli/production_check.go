@@ -117,6 +117,11 @@ app) to move them. A primary on another release while the current release
 also runs engines warns. Both shapes also appear while a deploy of that app
 is running. Release ids are shortened to 8 characters.
 
+Plugin service: the controller calls a plugin by its discoverd service
+name. A user app that owns such a name (the app is older than the plugin)
+fails: the controller then does not call the plugin. A user app with the name
+of a known plugin that is not installed warns. No such app adds no row.
+
 Overlay prints the live flannel NETWORK and subnet length. It does not
 hardcode a network. This line is informational.
 

@@ -67,9 +67,9 @@ func TestServiceOwnerNameCandidates(t *testing.T) {
 		{service: "controller-web", want: []string{"controller-web", "controller"}},
 	}
 	for _, tc := range cases {
-		got := serviceOwnerNameCandidates(tc.service)
+		got := ct.ServiceOwnerNames(tc.service)
 		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("serviceOwnerNameCandidates(%q) = %v, want %v", tc.service, got, tc.want)
+			t.Errorf("ct.ServiceOwnerNames(%q) = %v, want %v", tc.service, got, tc.want)
 		}
 	}
 }

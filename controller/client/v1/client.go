@@ -1193,10 +1193,18 @@ func (c *Client) RunJobDetached(appID string, req *ct.NewJob) (*ct.Job, error) {
 }
 
 // RunPluginCommand has a plugin run one of its account commands for the
-// caller (NEW-92).
+// caller (NEW-92). The answer begins when the command is done, which may take
+// minutes, so this does not use the client's limit on that. The controller
+// asks for a retry only when the plugin did not get the command.
 func (c *Client) RunPluginCommand(plugin string, cmd *ct.PluginCommand) (*ct.PluginCommandResult, error) {
 	res := &ct.PluginCommandResult{}
-	return res, c.Post("/plugin-api/"+url.PathEscape(plugin)+"/cli", cmd, res)
+	slow := httphelper.ClientForProvision(c.HTTP)
+	return res, retry(func() error {
+		_, err := c.RawReqWithHTTP("POST", "/plugin-api/"+url.PathEscape(plugin)+"/cli", http.Header{
+			"Accept": []string{"application/json"},
+		}, cmd, res, slow)
+		return err
+	})
 }
 
 // CreateBuild enqueues a compile. The scheduler places it. A full cap is a 429.
@@ -1885,9 +1893,13 @@ func (c *Client) Delete(path string, out interface{}) error {
 	return c.send("DELETE", path, nil, out)
 }
 
-func (c *Client) send(method, path string, in, out interface{}) (err error) {
+func (c *Client) send(method, path string, in, out interface{}) error {
+	return retry(func() error { return c.Send(method, path, in, out) })
+}
+
+func retry(send func() error) (err error) {
 	for startTime := time.Now(); time.Since(startTime) < 10*time.Second; time.Sleep(100 * time.Millisecond) {
-		err = c.Send(method, path, in, out)
+		err = send()
 		if !httphelper.IsRetryableError(err) {
 			break
 		}

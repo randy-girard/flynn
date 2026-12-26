@@ -49,6 +49,18 @@ func (c *controllerAPI) UpdateApp(ctx context.Context, rw http.ResponseWriter, r
 		return
 	}
 
+	if name, ok := data["name"].(string); ok {
+		// An app that has the name keeps it; its owner may still update it.
+		current, err := c.appRepo.Get(params.ByName("apps_id"))
+		if err == nil && current.(*ct.App).Name != strings.TrimSpace(name) {
+			err = c.pluginServiceError(ctx, "app name", name)
+		}
+		if err != nil {
+			respondWithError(rw, err)
+			return
+		}
+	}
+
 	app, err := c.appRepo.Update(params.ByName("apps_id"), data)
 	if err != nil {
 		respondWithError(rw, err)

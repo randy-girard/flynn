@@ -10,6 +10,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/host/volume"
+	"github.com/randy-girard/flynn/pkg/plugin"
 	"github.com/randy-girard/flynn/pkg/stream"
 )
 
@@ -238,9 +239,18 @@ func TestReservedAppName(t *testing.T) {
 		"bootstrap", "github", "volume", "log-sink", "change-password",
 		"login", "signup", "sign-up", "auth",
 		"kubernetes", "cron", "blog", "tos", "security", "docs", "privacy",
+		// NEW-92: the plugins' own services and apps.
+		"pipeline", "autoscale", "blueprint", "pipeline-plugin", "redis-plugin", "billing-plugin",
 	} {
 		if !ReservedAppName(name) {
 			t.Fatalf("%q should be reserved", name)
+		}
+	}
+	for _, p := range plugin.KnownPlugins() {
+		for _, name := range append(p.Names(), p.Name+"-plugin") {
+			if !ReservedAppName(name) {
+				t.Errorf("plugin name %q should be reserved", name)
+			}
 		}
 	}
 	for _, name := range []string{"demo", "brand-new", "my-plugins", "myapp", ""} {

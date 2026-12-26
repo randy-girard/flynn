@@ -493,4 +493,12 @@ func (s *S) TestRunJobResourceImageMinimumComesFromTheStoredManifest(c *C) {
 		rec := s.runJobWithToken(c, f.tenant, admin, job)
 		c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
 	}
+
+	// Only a plugin's manifest counts: any app may have this meta.
+	s.setResourceImage(c, f, map[string]string{"flynn.plugin.image_version": "1"})
+	c.Assert(s.hc.db.Exec("UPDATE apps SET meta = meta - 'flynn-plugin' WHERE app_id = $1", f.plugin.ID), IsNil)
+	job := byRelease()
+	job.Args = []string{"/bin/cache-cli", "client"}
+	rec := s.runJobWithToken(c, f.tenant, admin, job)
+	c.Assert(rec.Code, Equals, 200, Commentf("%s", rec.Body.String()))
 }

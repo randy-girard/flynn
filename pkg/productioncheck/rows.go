@@ -17,6 +17,7 @@ import (
 	"github.com/randy-girard/flynn/controller/tenancy"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/cluster"
+	"github.com/randy-girard/flynn/pkg/plugin"
 	"github.com/randy-girard/flynn/pkg/updaterdeploy"
 )
 
@@ -952,4 +953,57 @@ func placementMismatches(api API, jobs []PlacementJob) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// addPluginServiceLine fails for each user app that owns a service of an
+// installed plugin, and warns for one that has the name of a known plugin
+// that is not installed (NEW-92). The controller refuses such a name now, so
+// these apps are older. No such app adds no row.
+func addPluginServiceLine(add func(Row), api API) {
+	const check = "plugin-service"
+	var apps []*ct.App
+	if err := api.Get("/apps", &apps); err != nil {
+		add(Row{Status: "fail", Check: check, Detail: "error=" + err.Error(), Action: "Fix the controller, then rerun."})
+		return
+	}
+	byName := make(map[string]*ct.App, len(apps))
+	for _, a := range apps {
+		byName[a.Name] = a
+	}
+	user := func(a *ct.App) bool { return a != nil && !a.System() && !a.Plugin() }
+	ownerOf := func(service string) *ct.App {
+		for _, name := range ct.ServiceOwnerNames(service) {
+			if a := byName[name]; a != nil {
+				return a
+			}
+		}
+		return nil
+	}
+	for _, p := range apps {
+		if !p.Plugin() {
+			continue
+		}
+		release, err := api.GetAppRelease(p.ID)
+		if err != nil || release == nil {
+			continue
+		}
+		for _, service := range release.ServiceNames() {
+			if owner := ownerOf(service); user(owner) {
+				add(Row{
+					Status: "fail", Check: check,
+					Detail: "app " + owner.Name + " has the service name of " + p.Name + " (" + service + ")",
+					Action: "Some calls to the plugin would reach this app, so the controller does not call the plugin. Ask the owner to deploy the app under another name, then delete this one.",
+				})
+			}
+		}
+	}
+	for _, known := range plugin.KnownPlugins() {
+		if a := byName[known.Name]; user(a) && byName[known.Name+"-plugin"] == nil {
+			add(Row{
+				Status: "warn", Check: check,
+				Detail: "app " + a.Name + " has the name of a plugin that is not installed",
+				Action: "Have the app moved to another name before you install the plugin.",
+			})
+		}
+	}
 }

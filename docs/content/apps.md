@@ -751,9 +751,10 @@ buildpack `web` / `*-web` process types as `$APPNAME-$TYPE` and docker
 container deploys as `$APPNAME-web`. A custom `service` (or port service
 name) on the app's current release is also allowed. A release may only
 declare service names the app owns: `$APPNAME` or `$APPNAME-*`, not a
-platform service (`controller`, `blobstore`, `acme-challenge`, ...) or a name
-another app owns. The controller rejects any other name with a validation
-error, and flynn-host refuses to start a user job that declares one.
+platform service (`controller`, `blobstore`, `acme-challenge`, ...), a service
+of an installed plugin (`pipeline`, `scheduler`, ...) or a name another app
+owns. The controller rejects any other name. flynn-host also refuses to start a
+user job that declares one, except that it does not know the plugins' services.
 
 Renaming an app (`POST /apps/:id` with a new `name`; there is no CLI verb)
 follows the same rule. The controller refuses the rename with a 400 on
