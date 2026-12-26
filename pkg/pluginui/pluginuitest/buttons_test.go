@@ -91,6 +91,8 @@ func TestCheckButtonsRefuses(t *testing.T) {
 		"a wanted button with another look": {page: top(`<a class="btn btn-sm" href="x">Connect</a>`), primary: []string{"Connect"}, want: `"Connect" has the class`},
 		"a name that ends the question": {page: `<form onsubmit="return confirm('Delete bob&#39;s group?')">` + pluginui.Button{Label: "Delete"}.HTML() + `</form>`,
 			want: "confirm('Delete bob's group?')"},
+		"a second question, which a browser ignores": {page: `<form onsubmit="return confirm('Delete bob&#39;s group?')" ` + pluginui.Confirm("Delete it?") + `>` + pluginui.Button{Label: "Delete"}.HTML() + `</form>`,
+			want: "confirm('Delete bob's group?')"},
 		"a question of a button":     {page: form(`<button class="btn btn-sm" onclick="return confirm('Drop bob&#39;s?')">Drop</button>`), want: "confirm('Drop bob's?')"},
 		"a page that cannot be read": {page: form(`<button class="btn btn-sm" onclick="return confirm("Drop?")">Drop</button>`), want: "cannot read the page"},
 

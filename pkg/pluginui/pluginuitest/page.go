@@ -128,7 +128,10 @@ func parse(page string) (*document, error) {
 		case xml.StartElement:
 			e := &element{tag: strings.ToLower(tok.Name.Local), attrs: map[string]string{}, in: at}
 			for _, a := range tok.Attr {
-				e.attrs[strings.ToLower(a.Name.Local)] = a.Value
+				// Of two with the same name a browser takes the first.
+				if name := strings.ToLower(a.Name.Local); !e.attr(name) {
+					e.attrs[name] = a.Value
+				}
 			}
 			e.attrs["type"] = strings.ToLower(e.attrs["type"])
 			if at != nil {
