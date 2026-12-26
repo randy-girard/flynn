@@ -231,54 +231,6 @@ func appResourcesOrNil(client controller.Client, app string) []*ct.Resource {
 	return list
 }
 
-// resolveRemoveTarget accepts provider+NAME/ID, a unique provider, or a unique
-// resource NAME/ID with no provider (flynn resource:remove postgresql-concave-48291).
-func resolveRemoveTarget(client controller.Client, app, provider, resource string) (*ct.Resource, string, error) {
-	provider = strings.TrimSpace(provider)
-	resource = strings.TrimSpace(resource)
-	if provider == "" && resource == "" {
-		return nil, "", fmt.Errorf("resource NAME or ID is required; see flynn resource")
-	}
-	if resource != "" {
-		if provider == "" {
-			res, err := lookupAppResource(client, app, resource)
-			if err != nil {
-				return nil, "", err
-			}
-			p, err := client.GetProvider(res.ProviderID)
-			if err != nil {
-				return nil, "", err
-			}
-			return res, p.Name, nil
-		}
-		res, err := lookupProviderResource(client, app, provider, resource)
-		if err != nil {
-			return nil, "", err
-		}
-		return res, provider, nil
-	}
-	if p, err := client.GetProvider(provider); err == nil && p != nil {
-		id, err := resolveResource(provider, client)
-		if err != nil {
-			return nil, "", err
-		}
-		res, err := lookupProviderResource(client, app, provider, id)
-		if err != nil {
-			return nil, "", err
-		}
-		return res, provider, nil
-	}
-	res, err := lookupAppResource(client, app, provider)
-	if err != nil {
-		return nil, "", err
-	}
-	p, err := client.GetProvider(res.ProviderID)
-	if err != nil {
-		return nil, "", err
-	}
-	return res, p.Name, nil
-}
-
 // normalizeResourceArgs treats a single positional as the resource NAME or ID.
 // docopt assigns that token to <provider> when <resource> is empty.
 func normalizeResourceArgs(provider, resource string) (string, string, error) {
@@ -292,35 +244,6 @@ func normalizeResourceArgs(provider, resource string) (string, string, error) {
 		return "", "", fmt.Errorf("resource NAME or ID is required; see flynn resource")
 	}
 	return provider, resource, nil
-}
-
-// resolveNamedResource finds a resource by provider plus NAME/ID, or by a
-// unique NAME/ID alone (flynn resource:attach mysql-valley-77924).
-func resolveNamedResource(client controller.Client, app, provider, resource string) (*ct.Resource, string, error) {
-	provider, resource, err := normalizeResourceArgs(provider, resource)
-	if err != nil {
-		return nil, "", err
-	}
-	if provider != "" {
-		res, err := lookupProviderResource(client, app, provider, resource)
-		if err != nil {
-			return nil, "", err
-		}
-		return res, provider, nil
-	}
-	res, err := lookupResourceByRef(client, resource)
-	if err != nil {
-		return nil, "", err
-	}
-	p, err := client.GetProvider(res.ProviderID)
-	if err != nil {
-		return nil, "", err
-	}
-	name := strings.TrimSpace(p.Name)
-	if name == "" {
-		name = p.ID
-	}
-	return res, name, nil
 }
 
 func lookupResourceByRef(client controller.Client, ref string) (*ct.Resource, error) {
@@ -358,8 +281,7 @@ func (e *ambiguousResourceError) Error() string {
 	return fmt.Sprintf("multiple resources match %q (%s); pass the ID from flynn resource", e.ref, strings.Join(e.ids, ", "))
 }
 
-// lookupAppResourceStrict is lookupAppResource with a typed ambiguity error
-// that names every matching ID.
+// lookupAppResourceStrict finds one of the app's resources by NAME or ID.
 func lookupAppResourceStrict(client controller.Client, app, ref string) (*ct.Resource, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -394,30 +316,6 @@ func lookupAppResourceStrict(client controller.Client, app, ref string) (*ct.Res
 	return nil, e
 }
 
-func lookupAppResource(client controller.Client, app, ref string) (*ct.Resource, error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return nil, fmt.Errorf("resource is required")
-	}
-	list, err := client.AppResourceList(app)
-	if err != nil {
-		return nil, err
-	}
-	var got []*ct.Resource
-	for _, r := range list {
-		if resourceMatchesRef(r, ref) {
-			got = append(got, r)
-		}
-	}
-	if len(got) == 1 {
-		return got[0], nil
-	}
-	if len(got) > 1 {
-		return nil, fmt.Errorf("multiple resources match %q; use the ID from flynn resource", ref)
-	}
-	return nil, fmt.Errorf("resource %q not found; see flynn resource", ref)
-}
-
 func resourceFollowerNames(leader *ct.Resource, list []*ct.Resource, keys []string) []string {
 	if leader == nil || len(keys) == 0 {
 		return nil
@@ -450,27 +348,6 @@ func resourceFollowsLeader(res *ct.Resource, leaderName string, keys []string) b
 		}
 	}
 	return false
-}
-
-func resolveResource(provider string, client controller.Client) (string, error) {
-	resources, err := client.AppResourceList(mustApp())
-	if err != nil {
-		return "", err
-	}
-	var matched []*ct.Resource
-	for _, r := range resources {
-		p, err := client.GetProvider(r.ProviderID)
-		if err != nil {
-			return "", err
-		}
-		if r.ProviderID == provider || p.Name == provider {
-			matched = append(matched, r)
-		}
-	}
-	if len(matched) != 1 {
-		return "", fmt.Errorf("App has more than one resource for %s, specify NAME or ID from flynn resource", provider)
-	}
-	return matched[0].ID, nil
 }
 
 func lookupAttachedResource(client controller.Client, app, ref string) (*ct.Resource, error) {

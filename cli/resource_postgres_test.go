@@ -163,26 +163,6 @@ func TestLookupProviderResourceFromAccountList(t *testing.T) {
 	}
 }
 
-func TestResolveRemoveTargetByNameOnly(t *testing.T) {
-	res := &ct.Resource{
-		ID:         "919a764d-863d-4629-aa23-76248728dcbc",
-		ProviderID: "prov-1",
-		Env:        map[string]string{"FLYNN_POSTGRES": "pg-orchid-xkhthp"},
-	}
-	c := resourceLookupClient{
-		provider: &ct.Provider{ID: "prov-1", Name: "postgres"},
-		appList:  []*ct.Resource{res},
-	}
-	got, provider, err := resolveRemoveTarget(c, "shop", "pg-orchid-xkhthp", "")
-	if err != nil || got == nil || got.ID != res.ID || provider != "postgres" {
-		t.Fatalf("name only: %+v %q %v", got, provider, err)
-	}
-	got, provider, err = resolveRemoveTarget(c, "shop", "postgres", "pg-orchid-xkhthp")
-	if err != nil || got == nil || got.ID != res.ID || provider != "postgres" {
-		t.Fatalf("provider+name: %+v %q %v", got, provider, err)
-	}
-}
-
 func TestResourceFollowerNamesBlockLeader(t *testing.T) {
 	leader := &ct.Resource{
 		ID:  "leader",
