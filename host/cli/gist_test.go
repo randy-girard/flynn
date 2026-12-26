@@ -384,19 +384,22 @@ func TestCollectDebugInfoFlags(t *testing.T) {
 
 // EDGE-55: --github-token=TOKEN shows the token in ps for as long as the
 // collection runs and leaves it in the shell history. The token is read
-// from the environment or from stdin; the flag still works and warns.
+// from stdin or, for one run, from the environment; the flag still works
+// and warns.
 func TestGitHubTokenReadFromEnvOrStdin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	stdin := func(s string) func() (string, error) { return func() (string, error) { return s, nil } }
+	noStdin := func() (string, error) { t.Fatal("stdin was read"); return "", nil }
 
-	// stdin wins, takes the first line, and is saved owner-only
-	var warn bytes.Buffer
-	tok, err := resolveGitHubToken("", true, strings.NewReader("  from-stdin \nsecond line\n"), env(map[string]string{"GITHUB_TOKEN": "from-env"}), true, &warn)
+	// stdin wins over everything and is saved owner-only
+	var out bytes.Buffer
+	tok, err := resolveGitHubToken("", true, stdin("  from-stdin \r\n"), env(map[string]string{"GITHUB_TOKEN": "from-env"}), true, &out)
 	if err != nil || tok != "from-stdin" {
 		t.Fatalf("stdin: token %q err %v", tok, err)
 	}
-	if warn.Len() != 0 {
-		t.Fatalf("stdin form warned: %q", warn.String())
+	if strings.Contains(out.String(), "WARNING") || !strings.Contains(out.String(), "saved to") {
+		t.Fatalf("stdin form output: %q", out.String())
 	}
 	fi, err := os.Stat(githubTokenPath())
 	if err != nil {
@@ -409,58 +412,107 @@ func TestGitHubTokenReadFromEnvOrStdin(t *testing.T) {
 		t.Fatalf("saved token = %q", got)
 	}
 
-	// the environment, FLYNN_GITHUB_TOKEN before GITHUB_TOKEN
-	tok, err = resolveGitHubToken("", false, nil, env(map[string]string{"GITHUB_TOKEN": "from-env"}), true, &warn)
-	if err != nil || tok != "from-env" || loadGitHubToken() != "from-env" {
-		t.Fatalf("env: token %q saved %q err %v", tok, loadGitHubToken(), err)
+	// for an upload: FLYNN_GITHUB_TOKEN, then the stored token, then
+	// GITHUB_TOKEN; nothing from the environment is saved
+	tok, _ = resolveGitHubToken("", false, noStdin, env(map[string]string{"GITHUB_TOKEN": "generic", "FLYNN_GITHUB_TOKEN": "flynn"}), true, &out)
+	if tok != "flynn" || loadGitHubToken() != "from-stdin" {
+		t.Fatalf("FLYNN_GITHUB_TOKEN: token %q, stored %q", tok, loadGitHubToken())
 	}
-	tok, _ = resolveGitHubToken("", false, nil, env(map[string]string{"GITHUB_TOKEN": "generic", "FLYNN_GITHUB_TOKEN": "flynn"}), true, &warn)
-	if tok != "flynn" {
-		t.Fatalf("FLYNN_GITHUB_TOKEN does not win: %q", tok)
+	tok, _ = resolveGitHubToken("", false, noStdin, env(map[string]string{"GITHUB_TOKEN": "for-other-tools"}), true, &out)
+	if tok != "from-stdin" || loadGitHubToken() != "from-stdin" {
+		t.Fatalf("a GITHUB_TOKEN set for other tools replaced the stored gist token: token %q, stored %q", tok, loadGitHubToken())
 	}
-	if warn.Len() != 0 {
-		t.Fatalf("env form warned: %q", warn.String())
+	if err := os.Remove(githubTokenPath()); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ = resolveGitHubToken("", false, noStdin, env(map[string]string{"GITHUB_TOKEN": "generic"}), true, &out)
+	if tok != "generic" {
+		t.Fatalf("GITHUB_TOKEN with nothing stored: %q", tok)
+	}
+	if _, err := os.Stat(githubTokenPath()); !os.IsNotExist(err) {
+		t.Fatalf("a token from the environment was saved (%v)", err)
 	}
 
 	// the flag still works, and says why not to use it, without the token
-	tok, err = resolveGitHubToken("from-flag", false, nil, env(nil), true, &warn)
-	if err != nil || tok != "from-flag" {
-		t.Fatalf("flag: token %q err %v", tok, err)
+	out.Reset()
+	tok, err = resolveGitHubToken("from-flag", false, noStdin, env(nil), false, &out)
+	if err != nil || tok != "from-flag" || loadGitHubToken() != "from-flag" {
+		t.Fatalf("flag: token %q stored %q err %v", tok, loadGitHubToken(), err)
 	}
-	if !strings.Contains(warn.String(), "--github-token-stdin") || !strings.Contains(warn.String(), "GITHUB_TOKEN") {
-		t.Fatalf("no warning that names the safer forms: %q", warn.String())
+	if !strings.Contains(out.String(), "WARNING") || !strings.Contains(out.String(), "--github-token-stdin") {
+		t.Fatalf("no warning that names the safer form: %q", out.String())
 	}
-	if strings.Contains(warn.String(), "from-flag") {
-		t.Fatalf("the warning prints the token: %q", warn.String())
-	}
-
-	// nothing given: no token, nothing saved over the stored one
-	tok, err = resolveGitHubToken("", false, nil, env(nil), true, &warn)
-	if err != nil || tok != "" || loadGitHubToken() != "from-flag" {
-		t.Fatalf("none: token %q saved %q err %v", tok, loadGitHubToken(), err)
+	if strings.Contains(out.String(), "from-flag") {
+		t.Fatalf("the output prints the token: %q", out.String())
 	}
 
-	// without --upload the environment's token is not taken or saved
-	tok, err = resolveGitHubToken("", false, nil, env(map[string]string{"GITHUB_TOKEN": "for-other-tools"}), false, &warn)
-	if err != nil || tok != "" || loadGitHubToken() != "from-flag" {
-		t.Fatalf("no upload: token %q saved %q err %v", tok, loadGitHubToken(), err)
+	// without --upload nothing is taken from the environment or the store
+	tok, err = resolveGitHubToken("", false, noStdin, env(map[string]string{"GITHUB_TOKEN": "x", "FLYNN_GITHUB_TOKEN": "y"}), false, &out)
+	if err != nil || tok != "" {
+		t.Fatalf("no upload: token %q err %v", tok, err)
 	}
-	// a stored token file that was readable by others is tightened
+
+	// a stored token file readable by others, or a symlink, is replaced
 	if err := os.Chmod(githubTokenPath(), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveGitHubToken("", true, strings.NewReader("again\n"), env(nil), false, &warn); err != nil {
+	if _, err := resolveGitHubToken("", true, stdin("again"), env(nil), false, &out); err != nil {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(githubTokenPath()); fi.Mode().Perm() != 0600 {
 		t.Fatalf("mode after rewrite = %o", fi.Mode().Perm())
 	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(githubTokenPath())
+	if err := os.Symlink(victim, githubTokenPath()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveGitHubToken("", true, stdin("via-link"), env(nil), false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatalf("the save wrote through a symlink: %q", b)
+	}
+	if loadGitHubToken() != "via-link" {
+		t.Fatalf("stored = %q", loadGitHubToken())
+	}
+
+	// a save that fails is said so, not reported as saved
+	out.Reset()
+	t.Setenv("HOME", "/proc/nonexistent-home")
+	tok, err = resolveGitHubToken("", true, stdin("unsaved"), env(nil), true, &out)
+	if err != nil || tok != "unsaved" {
+		t.Fatalf("unsaved: %q %v", tok, err)
+	}
+	if !strings.Contains(out.String(), "was not saved") || strings.Contains(out.String(), "saved to") {
+		t.Fatalf("output after a failed save: %q", out.String())
+	}
 
 	// mistakes are refused
-	if _, err := resolveGitHubToken("x", true, strings.NewReader("y\n"), env(nil), true, &warn); err == nil {
+	if _, err := resolveGitHubToken("x", true, stdin("y"), env(nil), true, &out); err == nil {
 		t.Fatal("--github-token with --github-token-stdin was accepted")
 	}
-	if _, err := resolveGitHubToken("", true, strings.NewReader("\n"), env(nil), true, &warn); err == nil {
+	if _, err := resolveGitHubToken("", true, stdin(" \n"), env(nil), true, &out); err == nil {
 		t.Fatal("an empty stdin token was accepted")
+	}
+}
+
+// The usage text must parse the way it reads: a description line that
+// starts with a dash is taken for another option.
+func TestCollectDebugInfoTokenFlagsParse(t *testing.T) {
+	args := parseHostCLI(t, "collect-debug-info", []string{"collect-debug-info", "--upload", "--github-token-stdin"})
+	if !args.Bool["--github-token-stdin"] || !args.Bool["--upload"] || args.String["--github-token"] != "" {
+		t.Fatalf("parsed %v / %v", args.Bool, args.String)
+	}
+	args = parseHostCLI(t, "collect-debug-info", []string{"collect-debug-info", "--github-token=x"})
+	if args.String["--github-token"] != "x" || args.Bool["--github-token-stdin"] {
+		t.Fatalf("parsed %v / %v", args.Bool, args.String)
+	}
+	args = parseHostCLI(t, "collect-debug-info", []string{"collect-debug-info", "--github-token", "x"})
+	if args.String["--github-token"] != "x" {
+		t.Fatalf("parsed %v", args.String)
 	}
 }
