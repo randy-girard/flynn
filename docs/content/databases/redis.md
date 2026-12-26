@@ -357,8 +357,19 @@ the host ends the job. It gets 75% of that, 768 MB for a limit of 512 MB, or
 75% of its new limit when that is more. A follower or upgrade copy gets at least the
 `maxmemory` of its leader. Maintenance reads `used_memory` first: the data and a
 quarter more must fit. When it does not fit, or cannot be read, maintenance changes
-nothing and says so. Give the instance a larger runtime then, which restarts it
-(`flynn -a <instance> limit:runtime redis <runtime>`), and run maintenance again.
+nothing and says so, with the smallest database runtime that is large enough, if
+there is one. Move to it:
+
+```text
+flynn addons:create redis --follow <instance> --runtime <name>
+flynn redis:wait <follower>
+flynn redis:promote <follower>
+```
+
+A cluster admin can give the instance a larger app runtime instead, which restarts
+it (`flynn -a <instance> limit:runtime redis <runtime>`), and run maintenance again.
+Tenants cannot: an instance is a system app.
+A `FLYNN_DB_MAXMEMORY` that is not a number of bytes above 0 is no limit.
 
 When an instance is not brought up to date, the answer says why, for example
 because the runtimes could not be read. Run maintenance again then.
