@@ -110,7 +110,8 @@ leader). The follower's resource env never contains the leader's credentials.
 After an auto-failover promote the leader's apps keep their URL, which the
 promoted host now answers, with the leader's login (replication copies it).
 Apps attached to the follower keep the read-only login after a failover or
-unfollow. A follower created before per-follower logins used the leader's
+unfollow; attach the resource again for a writable URL. An unfollowed copy has
+its own password: its login does not open the leader. A follower created before per-follower logins used the leader's
 login, and the releases of its apps may still carry
 `FLYNN_POSTGRES_PRIMARY_URL`; `flynn pg:maintenance` (or plugin start with
 `MAINTENANCE_AUTO=true`) gives it its own read-only login, moves its apps
