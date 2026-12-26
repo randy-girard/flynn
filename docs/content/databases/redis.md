@@ -94,10 +94,10 @@ belongs to the same app. Another tenant's resource is refused as not found.
 Each follower has its own password. The leader's password is used only for
 replication and is not in the follower's attachment env. After a keep-service
 failover the promoted primary also accepts the old leader's password, so the
-old leader's apps keep working. Followers created before per-follower
-passwords keep their leader's password until an upgrade replaces them; to
-move one by hand, follow the leader again, wait, `addons:attach` the new
-follower to each app, then destroy the old one.
+old leader's apps keep working. A follower created before per-follower
+passwords has its leader's password until you run `flynn redis:maintenance
+<follower>`: it restarts the follower once with a password of its own and deploys
+the apps attached to it. Apps on the leader do not change.
 
 `flynn redis:promote [--force] <follower>` (and the dashboard Promote button) is a
 switchover. It pauses writes on the primary, waits until the follower has
