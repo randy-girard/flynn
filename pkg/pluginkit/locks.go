@@ -73,11 +73,7 @@ func NewLocks(service string, client *discoverd.Client) *Locks {
 	if l := processLocks[service]; l != nil {
 		return l
 	}
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "3000"
-	}
-	l := NewLocksWith(service, discoverdLocks{client}, ":"+port, 10*time.Second, 200*time.Millisecond)
+	l := NewLocksWith(service, discoverdLocks{client}, jobAddr(), 10*time.Second, 200*time.Millisecond)
 	processLocks[service] = l
 	return l
 }
