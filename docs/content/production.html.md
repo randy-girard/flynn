@@ -1293,9 +1293,9 @@ the app has for it. When that login cannot read something in the resource, or wh
 a new resource could not load it, the export fails and says what. A MySQL server
 does not show a login the databases on which it has no right, so the export does not
 know about them. What is not in a database, such as its other users, is left out with
-a warning. A follower of such an add-on is not exported, because
-a copy of it would not follow anything: the export fails and names it. Add a
-follower to the new app after the import.
+a warning. A follower of such an add-on is not exported, because a copy of it would
+not follow anything: the export fails and names it. Add a follower to the new app
+after the import.
 
 To export the app anyway, back those databases up with the printed commands
 and rerun with `--skip-databases`. The export then prints a warning for each
@@ -1344,10 +1344,11 @@ release and the new resource can have a part of the data. Delete the app with
 `--skip-databases` goes on without the data that does not load: the import warns,
 deletes the new resource, and the app has no connection env for it. When the
 installed plugins cannot restore a resource at all, the import says so before it
-makes the app. A new resource has the default runtime of its type. The import cannot read
-how much space its volume has, so data that does not fit fills the volume, and the
-database stops. The new app
-never gets the source app's database connection env: `DATABASE_URL`,
+makes the app. A new resource has the default runtime of its type. The import cannot
+read how much space its volume has, so data that does not fit fills the volume, and
+the database stops. The Postgres plugin also keeps the dump of a database on the
+volume of the import job, which has 20 GiB: a larger dump cannot be imported. The new
+app never gets the source app's database connection env: `DATABASE_URL`,
 `REDIS_URL`, `FLYNN_POSTGRES*`, the `FLYNN_<ENGINE>_<COLOR>_URL` attachment
 variables and the other keys `resources.json` lists for each resource are
 dropped with a warning, and the new resources add their own.
@@ -1363,8 +1364,8 @@ import.
 For an archive made before `resources.json` existed, the import drops every
 database connection variable (database URL schemes, `PG*`, `MYSQL_*`,
 `FLYNN_POSTGRES*` and the other add-on keys). A resource that was left out with
-`--skip-databases`, by the export or by the import, has no copy in the new app; create one with
-`flynn addons:create` and restore your own backup into it. Pass
+`--skip-databases`, by the export or by the import, has no copy in the new app;
+create one with `flynn addons:create` and restore your own backup into it. Pass
 `--keep-database-env` only when the copy should share the source app's
 databases: the env is then copied as is and plugin dumps are not restored.
 
