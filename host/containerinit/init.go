@@ -117,6 +117,7 @@ type StateChange struct {
 	ExitStatus int
 }
 
+// StreamState follows the state, and gives signs of life until the client is closed.
 func (c *Client) StreamState() <-chan *StateChange {
 	// use a buffered channel otherwise the rpc client will block sending a
 	// reply if the client is in the process of making another rpc call in
@@ -124,7 +125,21 @@ func (c *Client) StreamState() <-chan *StateChange {
 	ch := make(chan *StateChange, 3)
 
 	c.c.StreamGo("ContainerInit.StreamState", struct{}{}, ch)
+	go func() {
+		// The container of an older version does not know the call.
+		for c.alive() == nil {
+			time.Sleep(aliveEvery)
+		}
+	}()
 	return ch
+}
+
+// aliveEvery is how often flynn-host gives the container a sign of life.
+var aliveEvery = 15 * time.Second
+
+// alive tells the container that this flynn-host does not hang.
+func (c *Client) alive() error {
+	return c.c.Call("ContainerInit.Alive", struct{}{}, &struct{}{})
 }
 
 func (c *Client) GetState() (State, error) {
@@ -204,6 +219,9 @@ type ContainerInit struct {
 
 	streams    map[chan StateChange]struct{}
 	streamsMtx sync.RWMutex
+	// lastAlive is when flynn-host gave the last sign of life. It is zero for one that
+	// gives none (from before NEW-235). streamsMtx guards it.
+	lastAlive time.Time
 
 	deregister     chan struct{}
 	deregisterOnce sync.Once
@@ -278,6 +296,14 @@ func (c *ContainerInit) GetStdin(arg struct{}, f *os.File) error {
 	return nil
 }
 
+// Alive is the sign of life of flynn-host.
+func (c *ContainerInit) Alive(arg, res *struct{}) error {
+	c.streamsMtx.Lock()
+	defer c.streamsMtx.Unlock()
+	c.lastAlive = time.Now()
+	return nil
+}
+
 func (c *ContainerInit) StreamState(arg struct{}, stream rpcplus.Stream) error {
 	log := logger.New("fn", "StreamState")
 	log.Debug("starting to stream state")
@@ -305,6 +331,9 @@ func (c *ContainerInit) StreamState(arg struct{}, stream rpcplus.Stream) error {
 		}()
 		c.streamsMtx.Lock()
 		delete(c.streams, ch)
+		if len(c.streams) == 0 {
+			c.lastAlive = time.Time{} // the next flynn-host may be an older one
+		}
 		c.streamsMtx.Unlock()
 		close(ch)
 	}()

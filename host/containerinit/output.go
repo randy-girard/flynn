@@ -16,24 +16,24 @@ import (
 // (NEW-219).
 const noHostWait = 2 * time.Second
 
-// hungHostWait is how long the output waits for a flynn-host that is connected and takes
-// nothing at all.
+// hungHostWait is how long flynn-host may give no sign of life before it counts as not
+// connected (NEW-235). That it reads nothing says little: it passes the output of a
+// flynn run and of a database dump on to a client, and that one may pause.
 var hungHostWait = time.Minute
 
 const outputChunk = 65535
 
-// connected is whether a flynn-host follows this container. It does from the start of
-// the job to its end, and begins again when it was restarted.
+// connected is whether a flynn-host follows this container and does not hang. It follows
+// from the start of the job to its end, and begins again when it was restarted.
 func (c *ContainerInit) connected() bool {
 	c.streamsMtx.RLock()
 	defer c.streamsMtx.RUnlock()
-	return len(c.streams) > 0
+	return len(c.streams) > 0 && (c.lastAlive.IsZero() || time.Since(c.lastAlive) < hungHostWait)
 }
 
 // forwardOutput copies what the job writes to pipe into a socket, and returns the end
 // of it that flynn-host reads. The job waits for a flynn-host that is slow, and loses
-// output when there is none for longer than noHostWait, or one that hangs for
-// hungHostWait.
+// output when there is none, or one that hangs, for longer than noHostWait.
 func forwardOutput(pipe *os.File, name string, connected func() bool) (*os.File, error) {
 	sockR, sockW, err := newSocketPair(name)
 	if err != nil {
@@ -50,7 +50,7 @@ func forwardOutput(pipe *os.File, name string, connected func() bool) (*os.File,
 	go func() {
 		defer pipe.Close()
 		defer sockW.Close()
-		(&output{sock: int(sockW.Fd()), pipe: int(pipe.Fd()), reader: sockR, connected: connected}).copy()
+		(&output{sock: int(sockW.Fd()), pipe: int(pipe.Fd()), connected: connected}).copy()
 	}()
 	return sockR, nil
 }
@@ -58,11 +58,7 @@ func forwardOutput(pipe *os.File, name string, connected func() bool) (*os.File,
 // output copies from pipe to sock.
 type output struct {
 	sock, pipe int
-	// reader is the end of the socket that flynn-host reads.
-	reader    *os.File
-	connected func() bool
-	// hung is set while the flynn-host that is connected takes nothing.
-	hung bool
+	connected  func() bool
 }
 
 func (o *output) copy() {
@@ -83,34 +79,14 @@ func (o *output) copy() {
 }
 
 // room waits until the socket has room. It is false when nobody makes any: no flynn-host
-// for noHostWait, or one that took nothing for hungHostWait.
+// is connected for noHostWait.
 func (o *output) room() bool {
-	left, since := o.unread(), time.Now()
 	for !ready(o.sock, unix.POLLOUT, noHostWait) {
-		o.hung = false
 		if !o.connected() {
 			return false
 		}
-		// The socket has room when most of it was read. A slow flynn-host needs long
-		// for that.
-		if n := o.unread(); n != left {
-			left, since = n, time.Now()
-		} else if time.Since(since) >= hungHostWait {
-			o.hung = true
-			return false
-		}
 	}
-	o.hung = false
 	return true
-}
-
-// unread is how much of the output flynn-host has not taken yet.
-func (o *output) unread() int {
-	n := -1
-	if c, err := o.reader.SyscallConn(); err == nil {
-		c.Control(func(fd uintptr) { n, _ = unix.IoctlGetInt(int(fd), unix.SIOCINQ) })
-	}
-	return n
 }
 
 // drop reads what the job writes and forgets it until the socket has room or a
@@ -122,11 +98,7 @@ func (o *output) drop() bool {
 		// Wait for the job first: the flynn-host that comes back meanwhile gets what the
 		// job writes next.
 		ready(o.pipe, unix.POLLIN, -1)
-		there := o.connected()
-		if !there {
-			o.hung = false // the next one is another
-		}
-		if ready(o.sock, unix.POLLOUT, 0) || there && !o.hung {
+		if ready(o.sock, unix.POLLOUT, 0) || o.connected() {
 			if dropped == 0 {
 				return true
 			}
@@ -134,7 +106,7 @@ func (o *output) drop() bool {
 			if told || err != nil {
 				return err == nil
 			}
-			continue // the flynn-host is gone again, or hangs
+			continue // the flynn-host is gone again
 		}
 		n, err := unix.Read(o.pipe, buf)
 		if err == unix.EINTR || err == unix.EAGAIN {

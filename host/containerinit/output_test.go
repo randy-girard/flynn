@@ -25,17 +25,23 @@ import (
 // must be able to go on while host is false and nobody reads.
 func outputRig(t *testing.T) (job, reader *os.File, host *atomic.Bool) {
 	t.Helper()
+	host = &atomic.Bool{}
+	job, reader = outputRigOf(t, host.Load)
+	return job, reader, host
+}
+
+func outputRigOf(t *testing.T, connected func() bool) (job, reader *os.File) {
+	t.Helper()
 	pipeR, pipeW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	host = &atomic.Bool{}
-	sockR, err := forwardOutput(pipeR, "stdout", host.Load)
+	sockR, err := forwardOutput(pipeR, "stdout", connected)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pipeW.Close(); sockR.Close() })
-	return pipeW, sockR, host
+	return pipeW, sockR
 }
 
 // writes sends lines first..last and tells on the channel when the job is through.
@@ -191,89 +197,6 @@ func TestASlowFlynnHostLosesNothing(t *testing.T) {
 	within(t, done, time.Second, "the job")
 }
 
-// NEW-235: a flynn-host that hangs keeps its connection. The job runs on after a while,
-// and what was lost is told when flynn-host reads again.
-func TestAJobRunsOnWhenFlynnHostHangs(t *testing.T) {
-	defer func(d time.Duration) { hungHostWait = d }(hungHostWait)
-	hungHostWait = 3 * time.Second
-	job, reader, host := outputRig(t)
-	host.Store(true)
-	const lines = 5000
-	begin := time.Now()
-	within(t, writes(job, 1, lines), 20*time.Second, "a job with a flynn-host that hangs")
-	if d := time.Since(begin); d < hungHostWait {
-		t.Errorf("output was dropped after %s", d)
-	}
-	// It is dropped at once from now on.
-	within(t, writes(job, lines+1, lines+1000), 2*time.Second, "the job later")
-
-	got, lost, notes, last := 0, 0, 0, make(chan error, 1)
-	go func() {
-		for s := bufio.NewScanner(reader); s.Scan(); {
-			if m := noteLine.FindStringSubmatch(s.Text()); m != nil {
-				notes++
-				fmt.Sscan(m[1], &lost)
-				continue
-			}
-			got += len(s.Text()) + 1
-			if strings.HasPrefix(s.Text(), "line 900000") {
-				last <- nil
-				return
-			}
-		}
-	}()
-	time.Sleep(200 * time.Millisecond)
-	within(t, writes(job, 900000, 900000), time.Second, "one line")
-	within(t, last, 5*time.Second, "the line after flynn-host reads again")
-	if sum := got + lost - (lines+1001)*99; notes != 1 || sum < 0 || sum > 1 {
-		t.Errorf("%d notes, %d bytes came and %d are noted as dropped", notes, got, lost)
-	}
-}
-
-// A flynn-host that takes a little now and then does not hang: nothing is lost, also
-// when it needs longer than hungHostWait for the whole socket.
-func TestAVerySlowFlynnHostLosesNothing(t *testing.T) {
-	defer func(d time.Duration) { hungHostWait = d }(hungHostWait)
-	hungHostWait = 3 * time.Second
-	job, reader, host := outputRig(t)
-	host.Store(true)
-	const lines = 3000
-	done := writes(job, 1, lines)
-	in := bufio.NewReaderSize(reader, 16)
-	for i := 1; i <= lines; i++ {
-		l, err := in.ReadString('\n')
-		if err != nil || !strings.HasPrefix(l, fmt.Sprintf("line %06d ", i)) || len(l) != 99 {
-			t.Fatalf("line %d is %q (%v)", i, l, err)
-		}
-		if i <= 6 {
-			time.Sleep(2 * time.Second)
-		}
-	}
-	within(t, done, time.Second, "the job")
-}
-
-// A flynn-host that was restarted because it hung is another one.
-func TestANewFlynnHostAfterOneThatHung(t *testing.T) {
-	defer func(d time.Duration) { hungHostWait = d }(hungHostWait)
-	hungHostWait = 3 * time.Second
-	job, reader, host := outputRig(t)
-	host.Store(true)
-	within(t, writes(job, 1, 5000), 20*time.Second, "a job with a flynn-host that hangs")
-	host.Store(false)
-	within(t, writes(job, 5001, 5001), time.Second, "without one")
-	time.Sleep(200 * time.Millisecond) // the line is read, and nobody was there
-	host.Store(true)
-	// It has not read yet, and the job waits for it.
-	done := writes(job, 5002, 5002+2000)
-	select {
-	case <-done:
-		t.Fatal("the job did not wait for the new flynn-host")
-	case <-time.After(time.Second):
-	}
-	go io.Copy(io.Discard, reader)
-	within(t, done, 5*time.Second, "the job")
-}
-
 // NEW-235: the note comes also when the job ends while its output is dropped.
 func TestTheEndSaysWhatWasLost(t *testing.T) {
 	job, reader, _ := outputRig(t)
@@ -388,15 +311,35 @@ var served = sync.OnceValues(func() (*ContainerInit, error) {
 	return c, rpcplus.Register(c)
 })
 
-// Real RPC: flynn-host counts as connected for as long as it follows the state.
-func TestConnected(t *testing.T) {
+// followed serves the container over real RPC, and waits for what connected says.
+func followed(t *testing.T) (c *ContainerInit, dial func() *Client, wait func(want bool)) {
+	t.Helper()
 	c, err := served()
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "init.sock")
+	dir, err := os.MkdirTemp("", "init") // a socket path has 108 characters at most
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "init.sock")
 	go fdrpc.ListenAndServe(path)
-	wait := func(want bool) {
+	dial = func() *Client {
+		t.Helper()
+		for j := 0; ; j++ {
+			client, err := NewClient(path)
+			if err == nil {
+				t.Cleanup(client.Close)
+				return client
+			}
+			if j == 100 {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	wait = func(want bool) {
 		t.Helper()
 		for i := 0; i < 100; i++ {
 			if c.connected() == want {
@@ -407,21 +350,123 @@ func TestConnected(t *testing.T) {
 		t.Fatalf("connected is not %v after 5 s", want)
 	}
 	wait(false)
+	return c, dial, wait
+}
+
+// signs sets how often flynn-host gives a sign of life, and how long it may give none.
+func signs(t *testing.T, every, limit time.Duration) {
+	e, l := aliveEvery, hungHostWait
+	aliveEvery, hungHostWait = every, limit
+	t.Cleanup(func() { aliveEvery, hungHostWait = e, l })
+}
+
+// Real RPC: flynn-host counts as connected for as long as it follows the state.
+func TestConnected(t *testing.T) {
+	_, dial, wait := followed(t)
 	for i := 0; i < 2; i++ {
-		var client *Client
-		for j := 0; ; j++ {
-			var err error
-			if client, err = NewClient(path); err == nil {
-				break
-			}
-			if j == 100 {
-				t.Fatal(err)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+		client := dial()
 		client.StreamState()
 		wait(true)
 		client.Close()
 		wait(false)
+	}
+}
+
+// NEW-235: a flynn-host that hangs keeps its connection, and gives no sign of life. The
+// job runs on after a while, and what was lost is told when flynn-host is back.
+func TestAJobRunsOnWhenFlynnHostHangs(t *testing.T) {
+	c, dial, wait := followed(t)
+	signs(t, time.Hour, 2*time.Second)
+	client := dial()
+	client.StreamState()
+	wait(true)
+	job, reader := outputRigOf(t, c.connected)
+	const lines = 5000
+	begin := time.Now()
+	within(t, writes(job, 1, lines), 20*time.Second, "a job with a flynn-host that hangs")
+	if d := time.Since(begin); d < noHostWait {
+		t.Errorf("output was dropped after %s", d)
+	}
+
+	// The same flynn-host goes on.
+	if err := client.alive(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.connected() {
+		t.Fatal("a flynn-host that gives a sign of life again is not connected")
+	}
+	got, lost, notes, last := 0, 0, 0, make(chan error, 1)
+	go func() {
+		for s := bufio.NewScanner(reader); s.Scan(); {
+			if m := noteLine.FindStringSubmatch(s.Text()); m != nil {
+				notes++
+				fmt.Sscan(m[1], &lost)
+				continue
+			}
+			got += len(s.Text()) + 1
+			if strings.HasPrefix(s.Text(), "line 900000") {
+				last <- nil
+				return
+			}
+		}
+	}()
+	within(t, writes(job, 900000, 900000), time.Second, "one line")
+	within(t, last, 5*time.Second, "the line after flynn-host reads again")
+	if sum := got + lost - (lines+1)*99; notes != 1 || sum < 0 || sum > 1 {
+		t.Errorf("%d notes, %d bytes came and %d are noted as dropped", notes, got, lost)
+	}
+
+	// Another one takes over: it counts from its first moment.
+	wait(false)
+	client.Close()
+	signs(t, 100*time.Millisecond, 2*time.Second)
+	dial().StreamState()
+	wait(true)
+	time.Sleep(3 * time.Second)
+	if !c.connected() {
+		t.Error("a flynn-host that gives signs of life is not connected")
+	}
+}
+
+// NEW-235: flynn-host passes the output of `flynn run` and of a dump on to the client
+// itself. A client that takes nothing for a long time (an import that is busy, a pager)
+// is no flynn-host that hangs: the dump stays whole.
+func TestAClientThatPausesLosesNothing(t *testing.T) {
+	c, dial, wait := followed(t)
+	signs(t, 100*time.Millisecond, time.Second)
+	dial().StreamState()
+	wait(true)
+	job, reader := outputRigOf(t, c.connected)
+	const lines = 10000
+	done, read := writes(job, 1, lines), make(chan error, 1)
+	go func() {
+		in := bufio.NewReader(reader)
+		for i := 1; i <= lines; i++ {
+			if i == 1 || i == 3000 {
+				time.Sleep(noHostWait + 3*time.Second)
+			}
+			l, err := in.ReadString('\n')
+			if err != nil || !strings.HasPrefix(l, fmt.Sprintf("line %06d ", i)) || len(l) != 99 {
+				read <- fmt.Errorf("line %d is %q (%v)", i, l, err)
+				return
+			}
+		}
+		read <- nil
+	}()
+	within(t, read, 30*time.Second, "the client")
+	within(t, done, time.Second, "the job")
+}
+
+// A flynn-host from before NEW-235 (after a rollback) gives no signs of life. It counts
+// as connected while it follows the state.
+func TestAFlynnHostWithoutSignsOfLife(t *testing.T) {
+	c, dial, wait := followed(t)
+	signs(t, time.Hour, 500*time.Millisecond)
+	client := dial()
+	client.c.StreamGo("ContainerInit.StreamState", struct{}{}, make(chan *StateChange, 3))
+	wait(true)
+	time.Sleep(time.Second)
+	if !c.connected() {
+		t.Error("it does not count as connected")
 	}
 }
