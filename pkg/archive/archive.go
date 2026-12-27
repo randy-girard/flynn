@@ -11,8 +11,11 @@
 // layer (/bin/sh -> /bin/busybox, or a link that points above the root):
 // a link is data and only matters when something resolves it, and the
 // unpack resolves every path inside the destination. Code that reads the
-// unpacked tree afterwards must resolve paths in it the same way (see
-// pkg/dockerimage resolveInRoot), never with the host's own lookup.
+// unpacked tree afterwards must resolve paths in it the same way (as
+// Tree.Resolve does), never with the host's own lookup.
+//
+// Tree applies the same rules without a directory, for a machine whose file
+// system cannot hold the image as it is.
 //
 // An entry replaces an existing file or symlink (it is removed first and
 // the new node is created with O_EXCL, never written through), owner, mode
@@ -25,6 +28,7 @@ package archive
 import (
 	"archive/tar"
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -264,20 +268,22 @@ func unpack(decompressedArchive io.Reader, dest string, lchown bool, whiteoutCon
 
 	for _, hdr := range dirs {
 		// looked up again: a later entry may have replaced the directory
-		// (with a symlink, say), and times are never set through a link
+		// or one above it (with a symlink or a file, say), and times are
+		// never set through a link
 		d, err := r.lookup(path.Dir(hdr.Name), false)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
 				continue
 			}
 			return fmt.Errorf("archive: %s: %w", hdr.Name, err)
 		}
-		err = setTimes(d, path.Base(hdr.Name), hdr.AccessTime, hdr.ModTime)
+		var st unix.Stat_t
+		err = unix.Fstatat(d.fd, path.Base(hdr.Name), &st, unix.AT_SYMLINK_NOFOLLOW)
+		if err == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			err = setTimes(d, path.Base(hdr.Name), hdr.AccessTime, hdr.ModTime)
+		}
 		d.close()
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
+		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}

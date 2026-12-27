@@ -2,14 +2,11 @@ package dockerimage
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -42,54 +39,26 @@ func BuildFromSaveDir(tarClient *tarclient.Client, saveDir string) (*BuildResult
 		return nil, err
 	}
 
-	mergedDir := filepath.Join(saveDir, "merged")
-	if err := os.MkdirAll(mergedDir, 0755); err != nil {
-		return nil, fmt.Errorf("error creating merged rootfs directory: %s", err)
+	rootfs, err := flatten(saveDir, manifest.Layers)
+	if err != nil {
+		return nil, err
 	}
-	for _, path := range manifest.Layers {
-		f, err := openLayer(filepath.Join(saveDir, path))
-		if err != nil {
-			return nil, fmt.Errorf("error opening docker layer %s: %s", path, err)
-		}
-		if err := archive.UnpackFlat(f, mergedDir, false); err != nil {
-			f.Close()
-			return nil, fmt.Errorf("error applying docker layer %s: %s", path, err)
-		}
-		f.Close()
-	}
+	defer rootfs.Close()
 
 	// check the entrypoint before anything is uploaded, so a refused push
 	// leaves no layer behind
-	args := ResolveArgs(mergedDir, config.Config.Entrypoint, config.Config.Cmd)
+	args := ResolveArgs(rootfs.Tree, config.Config.Entrypoint, config.Config.Cmd)
 	if len(args) > 0 && !strings.Contains(args[0], "/") {
 		return nil, fmt.Errorf("image entrypoint %q not found in merged rootfs; verify the Docker image includes its runtime", args[0])
 	}
 
-	mergedTarPath := filepath.Join(saveDir, "merged.tar")
-	cmd := exec.Command("tar", "-cf", mergedTarPath, "-C", mergedDir, ".")
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("error creating merged layer tar: %s", err)
-	}
-
-	mergedTar, err := os.Open(mergedTarPath)
+	layerID, size, err := rootfs.layerID()
 	if err != nil {
-		return nil, err
-	}
-	defer mergedTar.Close()
-
-	tarHash := sha256.New()
-	if _, err := io.Copy(tarHash, mergedTar); err != nil {
 		return nil, fmt.Errorf("error hashing merged layer tar: %s", err)
 	}
-	layerID := hex.EncodeToString(tarHash.Sum(nil))
-	if _, err := mergedTar.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("error seeking merged layer tar: %s", err)
-	}
-
 	layer, err := tarClient.GetLayer(layerID)
 	if err == tarclient.ErrNotFound {
-		layer, err = tarClient.CreateFlatLayer(layerID, mergedTar)
+		layer, err = tarClient.CreateFlatLayerFrom(layerID, size, rootfs.openTar)
 		if err != nil {
 			return nil, err
 		}

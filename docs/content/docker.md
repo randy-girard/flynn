@@ -53,10 +53,12 @@ root stays at the image root, as in the container. More than 40 links in one
 lookup count as a loop. An absolute command (`/bin/sh`) is passed on
 unchecked.
 
-To flatten the image, the CLI unpacks each layer into a temporary directory
-on the machine that pushes, and tarreceive (or dockerbuilder) unpacks the
-result again. Each unpack stays inside its directory whatever the layer
-holds. A symlink is kept as it is in the image, including an absolute one
+To flatten the image, the CLI (or dockerbuilder) reads the names of all layers
+and writes the files that are left as one tar. It makes no directory of the
+image on its machine, so names that differ only in case (`terminfo/E` and
+`terminfo/e`) stay apart on a Mac too. tarreceive unpacks the tar into a
+directory of its own and never writes outside of it, whatever the layers hold.
+A symlink is kept as it is in the image, including an absolute one
 (`/var/run -> /run`) or one whose `..` goes above the root. Later entries
 that pass through a symlink, in the same layer or a later one, are resolved
 the way the container resolves them: a layer with `x -> /home/me/.ssh`
@@ -66,8 +68,23 @@ whose name leaves the image with `..` (`../x`), a hardlink whose target is
 not a file in the image (its target is looked up the same way), a whiteout
 that names its own directory or the one above (`.wh..`, `.wh...`), and a
 symlink loop refuse the push. Device
-nodes, FIFOs and setuid bits are kept (the CLI skips device nodes it is not
-allowed to create).
+nodes, FIFOs and setuid bits are kept. Extended attributes, such as file
+capabilities, are not.
+
+Every file keeps the owner and group id it has in the image, whoever pushes it
+and from which machine. An id above 65535 becomes 65534 (`nobody`), because a
+container has only 65536 ids. Flynn does not read `USER`: the process starts as
+root in the container, and root can write every file. An image whose entrypoint
+changes to another user (`gosu`, `su-exec`, nginx workers) finds the owners it
+has in Docker. Before this rule, all files belonged to the user id that ran
+`docker:push`, or to root after a `git push` of a `Dockerfile`; an image that
+only worked because of that needs a `chown` in its `Dockerfile`.
+
+The same image always gives the same layer, also from another machine, so a
+second push of an unchanged image uploads nothing. The first push after an
+update of the CLI can upload the image once more. The CLI needs disk space in
+its temporary directory for the output of `docker save`, and for the unpacked
+files of the layers that `docker save` compresses.
 
 The CLI flattens the image into one uncompressed tar. tarreceive refuses one
 over `MAX_LAYER_SIZE` (default 32 GiB) with `layer exceeds the tarreceive

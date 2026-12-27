@@ -69,15 +69,7 @@ func TestListenPort(t *testing.T) {
 }
 
 func TestResolveArgs(t *testing.T) {
-	root := t.TempDir()
-	binDir := filepath.Join(root, "usr", "local", "bin")
-	if err := os.MkdirAll(binDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := ioutil.WriteFile(filepath.Join(binDir, "myapp"), []byte{0}, 0755); err != nil {
-		t.Fatal(err)
-	}
-
+	root := writeRoot(t, rfile("usr/local/bin/myapp"))
 	args := ResolveArgs(root, []string{"myapp"}, []string{"start"})
 	if len(args) != 2 || args[0] != "/usr/local/bin/myapp" || args[1] != "start" {
 		t.Fatalf("ResolveArgs() = %#v", args)

@@ -181,3 +181,48 @@ func TestCreateLayerRetriesBusyTarreceive(t *testing.T) {
 		t.Fatalf("sent %d times, want %d", len(bodies), maxBusyRetries+1)
 	}
 }
+
+// EDGE-107: a layer that is made while it is sent starts again for each
+// attempt, and every start is closed, also when the server did not read it.
+func TestCreateFlatLayerFromStartsAgain(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("X-Flynn-Flattened-Layer") != "1" || r.ContentLength != 5 {
+			t.Errorf("header %v, length %d", r.Header, r.ContentLength)
+		}
+		if requests == 1 {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		if b, _ := io.ReadAll(r.Body); string(b) != "layer" {
+			t.Errorf("body = %q", b)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"abc"}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "key")
+	c.retrySleep = func(time.Duration) {}
+	opened, closed := 0, 0
+	layer, err := c.CreateFlatLayerFrom("abc", 5, func() (io.ReadCloser, error) {
+		opened++
+		return closeFunc{strings.NewReader("layer"), func() { closed++ }}, nil
+	})
+	if err != nil || layer.ID != "abc" {
+		t.Fatalf("layer %+v, %v", layer, err)
+	}
+	if opened != 2 || closed != 2 {
+		t.Errorf("opened %d times, closed %d times, want 2 and 2", opened, closed)
+	}
+	if _, err := c.CreateFlatLayerFrom("abc", 5, func() (io.ReadCloser, error) { return nil, io.ErrUnexpectedEOF }); err != io.ErrUnexpectedEOF {
+		t.Errorf("err = %v, want the one of open", err)
+	}
+}
+
+type closeFunc struct {
+	io.Reader
+	close func()
+}
+
+func (c closeFunc) Close() error { c.close(); return nil }

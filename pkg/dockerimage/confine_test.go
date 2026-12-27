@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// EDGE-106: docker:push unpacks every layer on the pushing machine. A layer
+// EDGE-106: docker:push flattens the layers on the pushing machine. A layer
 // that makes x -> /some/dir and a later layer with x/planted must not write
 // into /some/dir on that machine; the file goes into the merged rootfs at
 // some/dir/planted, where the container would see it.
@@ -40,15 +40,14 @@ func TestBuildFromSaveDirKeepsLayersInsideMergedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tc, _ := fakeTarreceive(t)
+	tc, uploads := recordUploads(t, 0)
 	if _, err := BuildFromSaveDir(tc, saveDir); err != nil {
 		t.Fatal(err)
 	}
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Fatalf("layer wrote %d entries into %s on the pushing machine", len(entries), outside)
 	}
-	got, err := os.ReadFile(filepath.Join(saveDir, "merged", outside, "planted"))
-	if err != nil || string(got) != "planted" {
-		t.Fatalf("merged rootfs %s/planted = %q, %v", outside, got, err)
+	if got := (*uploads)[0].body[outside[1:]+"/planted"]; got != "planted" {
+		t.Fatalf("merged rootfs %s/planted = %q", outside, got)
 	}
 }

@@ -601,6 +601,20 @@ func TestUnpackOrdinaryLayers(t *testing.T) {
 	}
 }
 
+// The parent directory of the last entry is reused for the next one, but not
+// when an entry can change where its path leads: here a is the root itself.
+func TestUnpackThroughASymlinkToTheRoot(t *testing.T) {
+	dest := t.TempDir()
+	if err := UnpackFlat(layer(t, dir("b"), symlink("a", "/"), file("a/.wh..wh..opq", ""), file("a/b", "1"), file("b/d", "2")), dest, false); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"a/b": "1", "b/d": "2"} {
+		if got := readIn(t, filepath.Join(dest, name)); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
 // A whiteout names one file of its own directory. ".wh..." and ".wh.." name
 // the parent and the directory itself: the first one removed everything next
 // to the directory the layer is unpacked into.

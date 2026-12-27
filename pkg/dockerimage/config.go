@@ -3,6 +3,8 @@ package dockerimage
 import (
 	"strconv"
 	"strings"
+
+	"github.com/randy-girard/flynn/pkg/archive"
 )
 
 // ListenPort returns the TCP port the container listens on. It prefers
@@ -49,27 +51,27 @@ func ListenPort(exposed map[string]interface{}) int {
 // ResolveArgs builds container command args from a Docker image config and
 // resolves the entrypoint binary to an absolute path when it exists in the
 // merged rootfs.
-func ResolveArgs(root string, entrypoint, cmd []string) []string {
+func ResolveArgs(rootfs *archive.Tree, entrypoint, cmd []string) []string {
 	args := append(append([]string{}, entrypoint...), cmd...)
 	if len(args) == 0 || strings.Contains(args[0], "/") {
 		return args
 	}
-	if p := findExecutableInRoot(root, args[0]); p != "" {
+	if p := findExecutable(rootfs, args[0]); p != "" {
 		args[0] = p
 	}
 	return args
 }
 
-// findExecutableInRoot looks a bare command name up in the standard
-// directories of the image rootfs at root (not the image's PATH) and returns
+// findExecutable looks a bare command name up in the standard
+// directories of the image rootfs (not the image's PATH) and returns
 // its path inside the image, or "" when none has it. A symlink on the way is
 // resolved inside the image (EDGE-39: Alpine's /bin/sleep -> /bin/busybox);
 // the path returned is the one searched, not the link's target, since a
 // multi-call binary such as busybox picks its applet from argv[0]. Anything
 // but a directory counts, as before.
-func findExecutableInRoot(root, name string) string {
+func findExecutable(rootfs *archive.Tree, name string) string {
 	for _, dir := range []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"} {
-		if _, st, err := resolveInRoot(root, dir+"/"+name); err == nil && !st.IsDir() {
+		if _, isDir, err := rootfs.Resolve(dir + "/" + name); err == nil && !isDir {
 			return dir + "/" + name
 		}
 	}

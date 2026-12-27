@@ -859,15 +859,16 @@ unsets both URLs before any buildpack runs, so buildpack code never sees them. T
 app's `.slugignore` is applied by the unprivileged build user, never as root,
 and only to paths inside the build directory (`..` patterns and symlink escapes
 are skipped). Image layers are unpacked confined to their directory
-(EDGE-106): by the CLI for `flynn docker:push` (as the user, on their
-machine), by dockerbuilder, and by tarreceive (as root, one directory per
-upload). Each path in a layer is resolved inside that directory the way the
-kernel resolves it in the container: an absolute symlink target starts again
+(EDGE-106) by tarreceive (as root, one directory per upload). The CLI for
+`flynn docker:push` and dockerbuilder unpack no layer: they apply the same
+rules to a list of the names in memory (EDGE-107). Each path in a layer is
+resolved inside that directory the way the kernel resolves it in the
+container: an absolute symlink target starts again
 at the image root and `..` stops there (`openat2` with `RESOLVE_IN_ROOT` on
 Linux 5.6 and later, an `O_NOFOLLOW` walk one directory at a time
 elsewhere). So a layer cannot create, write, hardlink, chmod, chown or
-mknod anything outside the directory, for example in the pusher's `~/.ssh`
-or in another upload's directory on tarreceive. Symlinks themselves are
+mknod anything outside the directory, for example in another upload's
+directory on tarreceive. Symlinks themselves are
 kept, since images rely on them; an entry replaces an existing symlink
 rather than writing through it. A scoped
 `build:artifacts` token (the same one create-artifact uses for the

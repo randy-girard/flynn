@@ -2,6 +2,7 @@ package dockerimage
 
 import (
 	"archive/tar"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/randy-girard/flynn/pkg/archive"
 	tarclient "github.com/randy-girard/flynn/tarreceive/client"
 )
 
@@ -29,28 +31,37 @@ type rootEntry struct {
 func rfile(path string) rootEntry     { return rootEntry{path: path} }
 func rdir(path string) rootEntry      { return rootEntry{path: path, dir: true} }
 func rlink(path, to string) rootEntry { return rootEntry{path: path, link: to} }
-func writeRoot(t *testing.T, entries ...rootEntry) string {
+
+// writeRoot is the rootfs of an image whose only layer has the entries.
+func writeRoot(t *testing.T, entries ...rootEntry) *archive.Tree {
 	t.Helper()
-	root := t.TempDir()
+	f, err := os.CreateTemp(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	var layer bytes.Buffer
+	tw := tar.NewWriter(&layer)
 	for _, e := range entries {
-		p := filepath.Join(root, e.path)
-		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-			t.Fatal(err)
-		}
-		var err error
+		hdr := &tar.Header{Name: e.path, Mode: 0755, Typeflag: tar.TypeReg}
 		switch {
 		case e.dir:
-			err = os.MkdirAll(p, 0755)
+			hdr.Typeflag = tar.TypeDir
 		case e.link != "":
-			err = os.Symlink(e.link, p)
-		default:
-			err = ioutil.WriteFile(p, []byte("#!/bin/true\n"), 0755)
+			hdr.Typeflag, hdr.Linkname = tar.TypeSymlink, e.link
 		}
-		if err != nil {
+		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return root
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tree := archive.NewTree(f)
+	if err := tree.AddLayer(&layer); err != nil {
+		t.Fatal(err)
+	}
+	return tree
 }
 
 // hostSentinel is a file on the host, outside any image root, so a lookup
@@ -108,8 +119,8 @@ func TestFindExecutableFollowsSymlinkInsideRoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeRoot(t, tc.entries...)
-			if got := findExecutableInRoot(root, tc.exe); got != tc.want {
-				t.Fatalf("findExecutableInRoot(%q) = %q, want %q", tc.exe, got, tc.want)
+			if got := findExecutable(root, tc.exe); got != tc.want {
+				t.Fatalf("findExecutable(%q) = %q, want %q", tc.exe, got, tc.want)
 			}
 		})
 	}
@@ -262,6 +273,7 @@ func TestBuildFromSaveDirKeepsAbsoluteEntrypoint(t *testing.T) {
 }
 
 func TestResolveInRoot(t *testing.T) {
+	const maxSymlinkHops = 40
 	sentinel := hostSentinel(t)
 	up := strings.Repeat("../", strings.Count(sentinel, "/")+3)
 	var chain []rootEntry
@@ -274,7 +286,7 @@ func TestResolveInRoot(t *testing.T) {
 		name    string
 		entries []rootEntry
 		path    string
-		want    string // under root; "" for an error
+		want    string // without the "/"
 		errno   syscall.Errno
 	}{
 		{"absolute link", []rootEntry{rfile("bin/busybox"), rlink("bin/sh", "/bin/busybox")}, "/bin/sh", "bin/busybox", 0},
@@ -283,7 +295,7 @@ func TestResolveInRoot(t *testing.T) {
 		{"dot-dot after a link", []rootEntry{rfile("a/x"), rdir("b/c"), rlink("l", "/b/c")}, "/l/../../a/x", "a/x", 0},
 		{"dot-dot clamps at the root", []rootEntry{rfile("bin/busybox"), rlink("bin/up", up+"bin/busybox")}, "/bin/up", "bin/busybox", 0},
 		{"absolute host path stays in the root", []rootEntry{rfile(sentinel[1:])}, sentinel, sentinel[1:], 0},
-		{"root", nil, "/", ".", 0},
+		{"root", nil, "/", "", 0},
 		{"40 links", chain, "/l/1", "bin/busybox", 0},
 		{"41 links", append(chain, rlink("l/x", "/l/1")), "/l/x", "", syscall.ELOOP},
 		{"loop", []rootEntry{rlink("a", "b"), rlink("b", "a")}, "/a", "", syscall.ELOOP},
@@ -296,18 +308,18 @@ func TestResolveInRoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeRoot(t, tc.entries...)
-			got, fi, err := resolveInRoot(root, tc.path)
-			if tc.want == "" {
+			got, _, err := root.Resolve(tc.path)
+			if tc.errno != 0 {
 				if err == nil || !errors.Is(err, tc.errno) {
-					t.Fatalf("resolveInRoot(%q) = %q, %v; want %v", tc.path, got, err, tc.errno)
+					t.Fatalf("Resolve(%q) = %q, %v; want %v", tc.path, got, err, tc.errno)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := filepath.Join(root, tc.want); got != want || fi == nil || fi.Mode()&os.ModeSymlink != 0 {
-				t.Fatalf("resolveInRoot(%q) = %q (%v), want %q", tc.path, got, fi, want)
+			if want := "/" + tc.want; got != want {
+				t.Fatalf("Resolve(%q) = %q, want %q", tc.path, got, want)
 			}
 		})
 	}

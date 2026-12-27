@@ -4,18 +4,12 @@
 package archive
 
 import (
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
-
-// maxSymlinks is how many symlinks one lookup follows, the limit Linux
-// applies (ELOOP after 40).
-const maxSymlinks = 40
 
 // root is the directory a tar is unpacked into. Every path of the tar is
 // looked up inside it the way the kernel looks it up in a container whose
@@ -34,7 +28,8 @@ type root struct {
 
 	// the parent directory of the last entry, reused while entries stay in
 	// the same directory. An entry only changes its own name inside that
-	// directory, which cannot change how the directory itself resolves.
+	// directory, which cannot change how the directory itself resolves,
+	// unless a symlink on the way leads back up: such a one is not reused.
 	lastName string
 	last     *dirHandle
 }
@@ -86,6 +81,9 @@ func (r *root) dir(name string) (*dirHandle, error) {
 		return nil, err
 	}
 	r.last, r.lastName = d, name
+	if d.path != r.path+"/"+name {
+		r.lastName = ""
+	}
 	return d, nil
 }
 
@@ -210,35 +208,6 @@ func readlinkat(dirfd int, name string) (string, error) {
 			return string(buf[:n]), nil
 		}
 	}
-}
-
-// splitPath splits a path inside the root (or a symlink target) into its
-// components.
-func splitPath(p string) []string {
-	var out []string
-	for _, c := range strings.Split(p, "/") {
-		if c != "" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-// entryName turns a tar entry name into a clean path relative to the root:
-// an absolute name is taken from the root ("/etc/x" is etc/x), a name that
-// leaves the root with ".." is refused. The root itself is ".".
-func entryName(name, dest string) (string, error) {
-	n := filepath.Clean(name)
-	if filepath.IsAbs(n) {
-		// Clean already dropped any ".." right after the "/"
-		n = strings.TrimLeft(n, "/")
-		if n == "" {
-			n = "."
-		}
-	} else if n == ".." || strings.HasPrefix(n, "../") {
-		return "", fmt.Errorf("archive: %q is outside of %q", name, dest)
-	}
-	return n, nil
 }
 
 // removeAllAt removes name in dirfd and, for a directory, everything below

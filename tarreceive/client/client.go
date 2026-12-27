@@ -104,38 +104,63 @@ func (c *Client) CreateFlatLayer(id string, src io.Reader) (*ct.ImageLayer, erro
 	return c.createLayer(id, src, true)
 }
 
+// CreateFlatLayerFrom is CreateFlatLayer for a tar of size bytes that is made
+// while it is sent. open starts it from the beginning, once for each attempt,
+// and the reader is closed after the attempt.
+func (c *Client) CreateFlatLayerFrom(id string, size int64, open func() (io.ReadCloser, error)) (*ct.ImageLayer, error) {
+	return c.sendLayer(id, true, size, open)
+}
+
 func (c *Client) createLayer(id string, src io.Reader, flat bool) (*ct.ImageLayer, error) {
+	size, sized := remaining(src)
+	if !sized {
+		var layer ct.ImageLayer
+		_, err := c.RawReq("POST", c.path("/layer/"+id), layerHeader(flat), src, &layer)
+		return &layer, err
+	}
+	f := src.(*os.File)
+	start, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	return c.sendLayer(id, flat, size, func() (io.ReadCloser, error) {
+		_, err := f.Seek(start, io.SeekStart)
+		// the file must stay open for a retry
+		return io.NopCloser(f), err
+	})
+}
+
+// sendLayer uploads a layer of size bytes that open gives from its start.
+func (c *Client) sendLayer(id string, flat bool, size int64, open func() (io.ReadCloser, error)) (*ct.ImageLayer, error) {
+	for attempt := 0; ; attempt++ {
+		src, err := open()
+		if err != nil {
+			return nil, err
+		}
+		var layer ct.ImageLayer
+		// send the length so tarreceive can refuse an oversize layer before
+		// the upload (EDGE-08)
+		body := httpclient.SizedBody{Reader: struct{ io.Reader }{src}, Size: size}
+		res, err := c.RawReq("POST", c.path("/layer/"+id), layerHeader(flat), body, &layer)
+		src.Close()
+		// EDGE-36: tarreceive is receiving MAX_CONCURRENT_UPLOADS layers or
+		// its temp disk is reserved (a JSON 503), or the router gave up on
+		// it while it waited for a slot without reading the body (a plain
+		// 503). A layer is named by its hash, so it can be sent again.
+		if attempt < maxBusyRetries && busy(res, err) {
+			c.sleep(retryDelay(res))
+			continue
+		}
+		return &layer, err
+	}
+}
+
+func layerHeader(flat bool) http.Header {
 	header := http.Header{}
 	if flat {
 		header.Set("X-Flynn-Flattened-Layer", "1")
 	}
-	size, sized := remaining(src)
-	var start int64
-	if sized {
-		start, _ = src.(*os.File).Seek(0, io.SeekCurrent)
-	}
-	for attempt := 0; ; attempt++ {
-		var layer ct.ImageLayer
-		var body interface{} = src
-		if sized {
-			// send the length so tarreceive can refuse an oversize layer
-			// before the upload (EDGE-08). The transport closes a body
-			// that is a Closer; the file must stay open for a retry.
-			body = httpclient.SizedBody{Reader: struct{ io.Reader }{src}, Size: size}
-		}
-		res, err := c.RawReq("POST", c.path("/layer/"+id), header, body, &layer)
-		// EDGE-36: tarreceive is receiving MAX_CONCURRENT_UPLOADS layers or
-		// its temp disk is reserved (a JSON 503), or the router gave up on
-		// it while it waited for a slot without reading the body (a plain
-		// 503). A layer is named by its hash, so a file can be sent again.
-		if sized && attempt < maxBusyRetries && busy(res, err) {
-			c.sleep(retryDelay(res))
-			if _, serr := src.(*os.File).Seek(start, io.SeekStart); serr == nil {
-				continue
-			}
-		}
-		return &layer, err
-	}
+	return header
 }
 
 // busy reports whether the answer was a 503 (tarreceive's retryable one,
