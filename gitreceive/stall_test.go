@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -135,8 +136,8 @@ func testPostRPCStalledBody(t *testing.T, caps string) {
 	if !strings.Contains(string(msg), "PUSH_IDLE_TIMEOUT") {
 		t.Fatalf("error does not name the setting: %q", msg)
 	}
-	if _, err := br.ReadByte(); err == nil {
-		t.Fatal("the connection of a timed out push is still open")
+	if _, err := br.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection of a timed out push is still open: %v", err)
 	}
 
 	waitFor("the lease release", func() bool { return !locks.held("app-1") })

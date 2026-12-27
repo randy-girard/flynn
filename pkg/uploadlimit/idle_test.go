@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -106,8 +107,8 @@ func TestIdleBodyCutsStalledBody(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("cut off only after %s", d)
 	}
-	if _, err := br.ReadByte(); err == nil {
-		t.Fatal("the connection is still open")
+	if _, err := br.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection is still open: %v", err)
 	}
 	if err := <-results; !errors.Is(err, ErrIdle) {
 		t.Fatalf("handler read ended with %v", err)

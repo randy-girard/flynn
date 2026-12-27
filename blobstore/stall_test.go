@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -411,8 +412,8 @@ func TestPutWithStalledBodyFailsWithinTimeout(t *testing.T) {
 		t.Fatalf("the stalled PUT was cut off only after %s", d)
 	}
 	// the server closes the connection
-	if _, err := br.ReadByte(); err == nil {
-		t.Fatal("the connection of a timed out PUT is still open")
+	if _, err := br.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection of a timed out PUT is still open: %v", err)
 	}
 	if got := readBlob(t, r, name); got != "old" {
 		t.Fatalf("expected the old content after the stalled overwrite, got %q", got)

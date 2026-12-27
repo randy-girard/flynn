@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -127,8 +128,8 @@ func TestCreateLayerStalledBodyTimesOut(t *testing.T) {
 	if !strings.Contains(body, "UPLOAD_IDLE_TIMEOUT") {
 		t.Fatalf("error does not name the setting: %s", body)
 	}
-	if _, err := br.ReadByte(); err == nil {
-		t.Fatal("the connection of a timed out layer is still open")
+	if _, err := br.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection of a timed out layer is still open: %v", err)
 	}
 	if left := tempEntries(t, s); len(left) != 0 {
 		t.Fatalf("temp files left after the timeout: %v", left)

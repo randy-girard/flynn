@@ -76,7 +76,7 @@ func ApplyServerTimeouts(s *http.Server) {
 // IdleBody sets a read deadline on the connection before each read of a
 // request body, so a body that stops arriving fails with ErrIdle after its
 // timeout while one that keeps sending, however slowly, does not. The
-// deadline is cleared when the body ends (EOF or an error) and by Done, so
+// deadline is cleared when the body ends (EOF or another error) and by Done, so
 // the work after the body (unpacking a layer, a git hook) and the response
 // are not cut off: the server's background read would otherwise hit the
 // deadline and cancel the request.
@@ -109,8 +109,10 @@ func (b *IdleBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			b.timedOut = true
-			err = ErrIdle
+			// The deadline stays: the server reads the rest of the body after the
+			// handler, and would wait for it as long as the client stays connected.
+			b.timedOut, b.off = true, true
+			return n, ErrIdle
 		}
 		b.Done()
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -676,9 +677,14 @@ func mustGit(t *testing.T, dir string, args ...string) []byte {
 	return out
 }
 
+// gitCmd ends after two minutes: a git that waits for the server for ever would
+// take the whole test run with it.
 func gitCmd(dir string, args ...string) *exec.Cmd {
-	cmd := exec.Command("git", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	context.AfterFunc(ctx, cancel)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	cmd.WaitDelay = time.Second // its children keep the output open
 	return cmd
 }
 
