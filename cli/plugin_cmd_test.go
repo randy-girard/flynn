@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1461,6 +1462,30 @@ func TestPluginFollowForwardsRuntime(t *testing.T) {
 				t.Errorf("job token %v, %s: args %q, want %q", jobToken, tc.line, got, tc.want)
 			}
 		}
+	}
+}
+
+// NEW-175: after a failover the resource names the instance that serves, and its URLs
+// keep the name of the first primary. That is one instance, and the first is stopped.
+func TestOwnedInstanceThatServesTheNameOfAnother(t *testing.T) {
+	const first, serving = "postgresql-harbor-12345", "postgresql-meadow-10001"
+	env := map[string]string{"FLYNN_POSTGRES": serving, "DATABASE_URL": "postgres://u:p@leader." + first + ".discoverd:5432/db"}
+	list := []*ct.Resource{{Env: env}}
+	app := &ct.Release{Env: env}
+	for _, all := range []bool{false, true} {
+		got, err := ownedInstanceNames(pgPluginCLI(), app, list, &docopt.Args{Bool: map[string]bool{"--all": all}})
+		if err != nil || !slices.Equal(got, []string{serving}) {
+			t.Errorf("all %v: %v %v", all, got, err)
+		}
+	}
+	for name, want := range map[string]string{serving: serving, first: first} {
+		got, err := ownedInstanceNames(pgPluginCLI(), app, list, &docopt.Args{String: map[string]string{"<instances>": name}})
+		if err != nil || !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+	if got, err := ownedInstanceNames(pgPluginCLI(), app, nil, &docopt.Args{Bool: map[string]bool{"--all": true}}); err != nil || len(got) != 2 {
+		t.Errorf("without a resource: %v %v", got, err)
 	}
 }
 

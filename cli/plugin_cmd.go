@@ -1187,9 +1187,16 @@ func ownedInstanceNames(spec *plugin.CLI, appRelease *ct.Release, resources []*c
 	if appRelease != nil && appRelease.Env != nil {
 		env = appRelease.Env
 	}
-	owned := pluginInstanceNames(spec, env, pluginMatchingResources(spec, resources))
-	if len(owned) == 0 {
+	matched := pluginMatchingResources(spec, resources)
+	named := pluginInstanceNames(spec, env, matched)
+	if len(named) == 0 {
 		return nil, pluginResourceMissingErr(spec)
+	}
+	// After a failover the URLs still have the name of the first primary, which is
+	// stopped. The resource names the instance that serves it.
+	owned := pluginInstanceNames(spec, nil, matched)
+	if len(owned) == 0 {
+		owned = named
 	}
 	if args != nil && args.Bool["--all"] {
 		return owned, nil
@@ -1208,7 +1215,7 @@ func ownedInstanceNames(spec *plugin.CLI, appRelease *ct.Release, resources []*c
 		return nil, fmt.Errorf("%w\nOr pass --all to maintain every %s resource on this app", pluginMultipleInstances(spec, owned), spec.Command)
 	}
 	have := map[string]string{}
-	for _, n := range owned {
+	for _, n := range named {
 		have[strings.ToLower(n)] = n
 	}
 	var out []string

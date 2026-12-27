@@ -162,9 +162,10 @@ out. The same goes for a follower that the primary refused before it stopped. Th
 When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
 The failover follows about 30 seconds later, and not before the follower has noticed
 that its connection is dead (up to 60 seconds after the power failure). When only
-`flynn-host` does not answer, the primary can still run. As long as the plugin
-reaches it, nothing is promoted and the plugin log says `the primary still runs`:
-repair `flynn-host`, and do not force a promote. A host that is cut off from the
+`flynn-host` does not answer, the primary can still run. As long as the plugin or the
+follower reaches it, nothing is promoted, and `mysql:promote`, also with `--force`, and
+`mysql:upgrade` are refused with `still runs`: repair `flynn-host`, or switch that host
+off. A host that is cut off from the
 plugin and from the follower looks the same as one without power. If your apps still
 reach the primary there, what they write after that is only on the old primary. That
 one is stopped when its host is back, and keeps its data.
