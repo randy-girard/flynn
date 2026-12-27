@@ -297,8 +297,10 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 			return
 		}
 		auth, err := authorizer.AuthorizeRequest(r)
+		byPAT := false
 		if err != nil && api != nil {
 			auth, err = api.authenticatePAT(r)
+			byPAT = err == nil
 		}
 		if err != nil {
 			w.WriteHeader(401)
@@ -317,7 +319,11 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 				return
 			}
 		}
+		signed := auth
 		if api != nil {
+			if authz.UserBound(auth) {
+				signed = auth.Clone()
+			}
 			if err := api.expandToken(auth); err != nil {
 				w.WriteHeader(401)
 				return
@@ -328,6 +334,7 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 			return
 		}
 		var resolveApp func(string) string
+		appID := ""
 		if api != nil && api.appRepo != nil {
 			resolveApp = func(ref string) string {
 				v, err := api.appRepo.Get(ref)
@@ -335,6 +342,7 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 					return ""
 				}
 				if app, ok := v.(*ct.App); ok && app != nil {
+					appID = app.ID
 					return app.ID
 				}
 				return ""
@@ -362,6 +370,7 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 		if isRW {
 			ctx := context.WithValue(rw.Context(), authz.TokenContextKey, auth)
 			ctx = context.WithValue(ctx, apiContextKey{}, api)
+			ctx = context.WithValue(ctx, accessCheckKey{}, api.requestCheck(r, signed, byPAT, appID, resolveApp))
 			rw.SetContext(ctx)
 		}
 		if auth.ID != "" {
@@ -433,6 +442,9 @@ type controllerAPI struct {
 	// patLifetime bounds personal access token expiry (CORE-50). The zero
 	// value is the shipped default (90 days, at most 365).
 	patLifetime patLifetimePolicy
+	// accessRecheck is how often, in nanoseconds, the caller of an open stream
+	// is checked again. Zero is defaultAccessRecheck; tests set less.
+	accessRecheck atomic.Int64
 	// lookupTXT resolves domain verification records. Nil uses the system
 	// resolver. Tests replace it so they do not need live DNS.
 	lookupTXT func(ctx context.Context, name string) ([]string, error)

@@ -75,6 +75,7 @@ func (c *controllerAPI) streamSinks(ctx context.Context, w http.ResponseWriter, 
 			stream.CloseWithError(err)
 		}
 	}()
+	defer endWithAccess(ctx, stream)()
 
 	since, err := time.Parse(time.RFC3339Nano, req.FormValue("since"))
 	if err != nil {

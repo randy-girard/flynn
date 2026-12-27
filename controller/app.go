@@ -193,6 +193,7 @@ func (c *controllerAPI) AppLog(ctx context.Context, w http.ResponseWriter, req *
 			wf.Flush()
 		}
 
+		defer watchRequest(ctx, func(error) { rc.Close() })()
 		fw := httphelper.FlushWriter{Writer: w, Enabled: opts.Follow}
 		io.Copy(fw, rc)
 		return
@@ -203,6 +204,7 @@ func (c *controllerAPI) AppLog(ctx context.Context, w http.ResponseWriter, req *
 	s := sse.NewStream(w, ch, l)
 	defer s.Close()
 	s.Serve()
+	defer endWithAccess(ctx, s)()
 
 	msgc := make(chan *json.RawMessage)
 	go func() {

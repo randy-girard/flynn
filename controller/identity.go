@@ -76,7 +76,7 @@ var errUserDeleted = errors.New("the user of this credential was deleted")
 // credentialRefused reports whether err, from expandToken, says that the
 // credential is not valid any more. Any other error is a check that failed.
 func credentialRefused(err error) bool {
-	return err == errCredentialRevoked || err == errUserDeleted
+	return errors.Is(err, errCredentialRevoked) || errors.Is(err, errUserDeleted)
 }
 
 func (c *controllerAPI) expandToken(tok *authorizer.Token) error {
@@ -190,9 +190,19 @@ func unionGrant(grants []authorizer.AppGrant, appID string, perms []string) []au
 }
 
 func (c *controllerAPI) authenticatePAT(r *http.Request) (*authorizer.Token, error) {
-	if c == nil || c.tenancy == nil {
+	hash := patHash(r)
+	if c == nil || c.tenancy == nil || hash == "" {
 		return nil, authorizer.ErrInvalid
 	}
+	tok, err := c.patToken(hash)
+	if err != nil {
+		return nil, authorizer.ErrInvalid
+	}
+	return tok, nil
+}
+
+// patHash is the stored form of the personal access token on r, or "".
+func patHash(r *http.Request) string {
 	secret := ""
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 		secret = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
@@ -202,12 +212,18 @@ func (c *controllerAPI) authenticatePAT(r *http.Request) (*authorizer.Token, err
 		secret = password
 	}
 	if !strings.HasPrefix(secret, "flynn_pat_") {
-		return nil, authorizer.ErrInvalid
+		return ""
 	}
 	sum := sha256.Sum256([]byte(secret))
-	p, err := c.tenancy.LookupPAT(hex.EncodeToString(sum[:]), time.Now())
+	return hex.EncodeToString(sum[:])
+}
+
+// patToken loads the personal access token with this hash. It returns
+// data.ErrNotFound for one that is revoked, has expired or was never made.
+func (c *controllerAPI) patToken(hash string) (*authorizer.Token, error) {
+	p, err := c.tenancy.LookupPAT(hash, time.Now())
 	if err != nil {
-		return nil, authorizer.ErrInvalid
+		return nil, err
 	}
 	// A row written before the allowlist may carry cluster:admin or a service
 	// scope. Only allowlisted scopes reach the token.

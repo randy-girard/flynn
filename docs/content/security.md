@@ -118,9 +118,19 @@ The gRPC API (`StreamApps` and the other controller RPCs, including
 grpc-web) checks the user row the same way on every call: a demoted admin
 gets `PermissionDenied`, a disabled or suspended user or account gets
 `PermissionDenied` ("this account is suspended"), and a login token signed
-before a password change, or of a deleted user, gets `Unauthenticated`. A stream is checked when it
-opens; one already open keeps running until it ends. gRPC does not accept
-personal access tokens.
+before a password change, or of a deleted user, gets `Unauthenticated`. gRPC
+does not accept personal access tokens.
+
+An open stream is checked again every 15 seconds: the gRPC streams, the HTTP
+event streams (`/events`, `/formations`, `/volumes`, `/sinks`,
+`/managed-certificates`) and a followed app log. It ends when the same user
+could not open it any more: the user was demoted, suspended, disabled or
+deleted, lost their role on the app, changed their password or revoked the
+personal access token. A gRPC stream ends with the status that a new call
+would get, an event stream with an `error` event. An open stream does not end
+because its login token expires, or while the database does not answer. A
+deployment that `CreateDeployment` has started, and a command that `flynn run`
+is attached to, run to their end.
 
 Personal access tokens (`POST /tokens`, `flynn token:create`) accept only the
 scope `user` (or none). `cluster:admin`, `*`, `account:quota`, `acme:issue`,

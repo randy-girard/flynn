@@ -145,6 +145,76 @@ func (s *GRPCSuite) TestGRPCRejectsDeletedUser(c *C) {
 	c.Assert(stream, Equals, codes.Unauthenticated)
 }
 
+// An open stream ends when its user loses the access (CORE-48-F1). Before, it
+// went on until the client closed it.
+func (s *GRPCSuite) TestGRPCOpenStreamEndsWithTheAccess(c *C) {
+	defer s.api.recheckOften()()
+	type stream interface{ RecvMsg(m interface{}) error }
+	streams := map[string]func(context.Context, api.ControllerClient) (stream, interface{}, error){
+		"StreamApps": func(ctx context.Context, cl api.ControllerClient) (stream, interface{}, error) {
+			st, err := cl.StreamApps(ctx, &api.StreamAppsRequest{StreamUpdates: true})
+			return st, &api.StreamAppsResponse{}, err
+		},
+		"StreamReleases": func(ctx context.Context, cl api.ControllerClient) (stream, interface{}, error) {
+			st, err := cl.StreamReleases(ctx, &api.StreamReleasesRequest{StreamUpdates: true})
+			return st, &api.StreamReleasesResponse{}, err
+		},
+		"StreamScales": func(ctx context.Context, cl api.ControllerClient) (stream, interface{}, error) {
+			st, err := cl.StreamScales(ctx, &api.StreamScalesRequest{StreamUpdates: true})
+			return st, &api.StreamScalesResponse{}, err
+		},
+		"StreamDeployments": func(ctx context.Context, cl api.ControllerClient) (stream, interface{}, error) {
+			st, err := cl.StreamDeployments(ctx, &api.StreamDeploymentsRequest{StreamUpdates: true})
+			return st, &api.StreamDeploymentsResponse{}, err
+		},
+	}
+	ends := []struct {
+		name string
+		end  func(u *ct.User)
+		code codes.Code
+	}{
+		{"suspended", func(u *ct.User) { u.Suspended = true; c.Assert(s.api.tenancy.UpdateUser(u), IsNil) }, codes.PermissionDenied},
+		{"demoted", func(u *ct.User) { u.ClusterAdmin = false; c.Assert(s.api.tenancy.UpdateUser(u), IsNil) }, codes.PermissionDenied},
+		{"disabled", func(u *ct.User) { u.Disabled = true; c.Assert(s.api.tenancy.UpdateUser(u), IsNil) }, codes.PermissionDenied},
+		{"deleted", func(u *ct.User) { c.Assert(s.api.tenancy.DeleteUser(u.ID), IsNil) }, codes.Unauthenticated},
+	}
+	i := 0
+	for name, open := range streams {
+		for _, tc := range ends {
+			what := name + " " + tc.name
+			i++
+			u := s.grpcUser(c, true)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*streamEndTimeout)
+			defer cancel()
+			st, msg, err := open(ctx, s.grpcClientFor(c, u, time.Now()))
+			c.Assert(err, IsNil)
+			c.Assert(st.RecvMsg(msg), IsNil, Commentf(what))
+			ended := make(chan error, 1)
+			go func() {
+				for {
+					if err := st.RecvMsg(msg); err != nil {
+						ended <- err
+						return
+					}
+				}
+			}()
+			select {
+			case err := <-ended:
+				c.Fatalf("%s: the stream ended before: %v", what, err)
+			case <-time.After(10 * testRecheck):
+			}
+			tc.end(u)
+			select {
+			case err := <-ended:
+				c.Assert(status.Code(err), Equals, tc.code, Commentf("%s: %v", what, err))
+			case <-time.After(streamEndTimeout):
+				c.Fatalf("%s: the stream did not end", what)
+			}
+		}
+	}
+	c.Assert(i, Equals, len(streams)*len(ends))
+}
+
 // The suite's own token names no user id, so expandToken leaves its signed
 // scopes alone, as on HTTP.
 func (s *GRPCSuite) TestGRPCTokenWithoutUserRowKeepsScopes(c *C) {

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	fmt "fmt"
 	"net"
 	"strings"
@@ -18,7 +20,6 @@ import (
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
-	"golang.org/x/net/context"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -147,7 +148,8 @@ func (g *grpcAPI) logRequest(ctx context.Context, rpcMethod string) (context.Con
 	}
 }
 
-func (g *grpcAPI) subscribeEvents(appIDs []string, objectTypes []ct.EventType, objectIDs []string) (*data.EventSubscriber, error) {
+// subscribeEvents subscribes until ctx is done or the subscriber is closed.
+func (g *grpcAPI) subscribeEvents(ctx context.Context, appIDs []string, objectTypes []ct.EventType, objectIDs []string) (*data.EventSubscriber, error) {
 	eventListener, err := g.maybeStartEventListener()
 	if err != nil {
 		return nil, api.NewError(err, "%s", err.Error())
@@ -160,6 +162,7 @@ func (g *grpcAPI) subscribeEvents(appIDs []string, objectTypes []ct.EventType, o
 	if err != nil {
 		return nil, api.NewError(err, "%s", err.Error())
 	}
+	context.AfterFunc(ctx, func() { sub.CloseWithError(ctx.Err()) })
 	return sub, nil
 }
 
@@ -208,6 +211,7 @@ func (g *grpcAPI) streamInterceptor(srv interface{}, stream grpc.ServerStream, i
 	if err := g.limitBearer(ctx, tok); err != nil {
 		return err
 	}
+	check := g.tokenCheck(tok, func(tok *authorizer.Token) bool { return authz.GRPCAllowed(tok, info.FullMethod) })
 	if err := g.expandToken(ctx, tok); err != nil {
 		return err
 	}
@@ -216,15 +220,35 @@ func (g *grpcAPI) streamInterceptor(srv interface{}, stream grpc.ServerStream, i
 	}
 
 	wrappedStream := middleware.WrapServerStream(stream)
-	wrappedStream.WrappedContext = ctx
 	if _, ok := auditGRPCActions[info.FullMethod]; !ok {
-		return handler(srv, wrappedStream)
+		// CreateDeployment, the other branch, is not watched: a deployment
+		// that was allowed runs to its end.
+		watched, end := context.WithCancelCause(ctx)
+		defer end(nil)
+		wrappedStream.WrappedContext = watched
+		stop := g.watch(check, end)
+		err = handler(srv, wrappedStream)
+		stop()
+		if lost := context.Cause(watched); errors.Is(lost, errAccessLost) {
+			return accessLostStatus(lost)
+		}
+		return err
 	}
+	wrappedStream.WrappedContext = ctx
 	audited := &auditServerStream{ServerStream: wrappedStream}
 	if err = handler(srv, audited); err == nil && audited.first != nil {
 		g.auditGRPC(tok, info.FullMethod, audited.first)
 	}
 	return err
+}
+
+// accessLostStatus is what expandToken and streamInterceptor would answer a new
+// call with.
+func accessLostStatus(lost error) error {
+	if credentialRefused(lost) {
+		return status.Error(codes.Unauthenticated, lost.Error())
+	}
+	return status.Error(codes.PermissionDenied, lost.Error())
 }
 
 // auditServerStream keeps the first request message for auditGRPC.
@@ -328,7 +352,7 @@ func (g *grpcAPI) StreamApps(req *api.StreamAppsRequest, stream api.Controller_S
 	if !unary {
 		appIDs := api.ParseIDsFromNameFilters(req.GetNameFilters(), "apps")
 		var err error
-		sub, err = g.subscribeEvents(appIDs, []ct.EventType{ct.EventTypeApp, ct.EventTypeAppDeletion, ct.EventTypeAppRelease}, nil)
+		sub, err = g.subscribeEvents(stream.Context(), appIDs, []ct.EventType{ct.EventTypeApp, ct.EventTypeAppDeletion, ct.EventTypeAppRelease}, nil)
 		if err != nil {
 			return api.NewError(err, "%s", err.Error())
 		}
@@ -467,7 +491,7 @@ func (g *grpcAPI) createScale(req *api.CreateScaleRequest) (*api.ScaleRequest, e
 		}
 	}
 
-	sub, err := g.subscribeEvents([]string{appID}, []ct.EventType{ct.EventTypeScaleRequest, ct.EventTypeScaleRequestCancelation}, nil)
+	sub, err := g.subscribeEvents(context.Background(), []string{appID}, []ct.EventType{ct.EventTypeScaleRequest, ct.EventTypeScaleRequestCancelation}, nil)
 	if err != nil {
 		return nil, api.NewError(err, "%s", err.Error())
 	}
@@ -554,7 +578,7 @@ func (g *grpcAPI) StreamScales(req *api.StreamScalesRequest, stream api.Controll
 		streamAppIDs = nil
 		streamScaleIDs = nil
 	}
-	sub, err := g.subscribeEvents(streamAppIDs, []ct.EventType{ct.EventTypeScaleRequest, ct.EventTypeScaleRequestCancelation}, streamScaleIDs)
+	sub, err := g.subscribeEvents(stream.Context(), streamAppIDs, []ct.EventType{ct.EventTypeScaleRequest, ct.EventTypeScaleRequestCancelation}, streamScaleIDs)
 	if err != nil {
 		return api.NewError(err, "%s", err.Error())
 	}
@@ -704,7 +728,7 @@ func (g *grpcAPI) StreamReleases(req *api.StreamReleasesRequest, stream api.Cont
 	appIDs := api.ParseIDsFromNameFilters(req.NameFilters, "apps")
 	releaseIDs := api.ParseIDsFromNameFilters(req.NameFilters, "releases")
 
-	sub, err := g.subscribeEvents(appIDs, []ct.EventType{ct.EventTypeRelease}, releaseIDs)
+	sub, err := g.subscribeEvents(stream.Context(), appIDs, []ct.EventType{ct.EventTypeRelease}, releaseIDs)
 	if err != nil {
 		return api.NewError(err, "%s", err.Error())
 	}
@@ -899,7 +923,7 @@ func (g *grpcAPI) StreamDeployments(req *api.StreamDeploymentsRequest, stream ap
 
 	var wg sync.WaitGroup
 
-	sub, err := g.subscribeEvents(appIDs, []ct.EventType{ct.EventTypeDeployment}, deploymentIDs)
+	sub, err := g.subscribeEvents(stream.Context(), appIDs, []ct.EventType{ct.EventTypeDeployment}, deploymentIDs)
 	if err != nil {
 		return api.NewError(err, "%s", err.Error())
 	}
@@ -1014,7 +1038,9 @@ func (g *grpcAPI) CreateDeployment(req *api.CreateDeploymentRequest, ds api.Cont
 
 	// Wait for deployment to complete and perform scale
 
-	sub, err := g.subscribeEvents([]string{appID}, []ct.EventType{ct.EventTypeDeployment}, []string{d.ID})
+	// Not ds.Context(): the scale below has to follow also when the client has
+	// gone.
+	sub, err := g.subscribeEvents(context.Background(), []string{appID}, []ct.EventType{ct.EventTypeDeployment}, []string{d.ID})
 	if err != nil {
 		return api.NewError(err, "%s", err.Error())
 	}

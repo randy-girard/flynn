@@ -207,7 +207,12 @@ func (e *EventSubscriber) loop() {
 		case <-e.stop:
 			return
 		case event := <-e.queue:
-			e.Events <- event
+			// The reader may be gone when the subscriber is closed.
+			select {
+			case e.Events <- event:
+			case <-e.stop:
+				return
+			}
 		}
 	}
 }

@@ -51,6 +51,21 @@ type Token struct {
 	IssuedAt time.Time
 }
 
+// Clone returns a copy that shares nothing with t.
+func (t *Token) Clone() *Token {
+	if t == nil {
+		return nil
+	}
+	out := *t
+	out.Scopes = append([]string(nil), t.Scopes...)
+	out.AppGrants = make([]AppGrant, 0, len(t.AppGrants))
+	for _, g := range t.AppGrants {
+		g.Permissions = append([]string(nil), g.Permissions...)
+		out.AppGrants = append(out.AppGrants, g)
+	}
+	return &out
+}
+
 // HasClusterAdmin reports full cluster access: the cluster install key, or an
 // explicit cluster:admin / * scope. A nil token is treated as admin only for
 // legacy internal callers; HTTP middleware never authorizes a nil token

@@ -244,6 +244,7 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 			s.CloseWithError(err)
 		}
 	}()
+	defer endWithAccess(ctx, s)()
 
 	var currID int64
 	if past == "true" || lastID > 0 {
