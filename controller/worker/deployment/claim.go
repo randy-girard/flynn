@@ -2,6 +2,7 @@ package deployment
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -16,7 +17,8 @@ import (
 // worker that is gone.
 //
 // A worker that cannot reach the database goes on: it may be the platform Postgres itself that
-// is deployed.
+// is deployed. Only before the last step, the new app release, it needs an answer. Without one it
+// leaves the deployment as it is, and the next run finishes it. It never rolls back for that.
 var (
 	claimRefreshEvery  = 5 * time.Second
 	claimTakeoverAfter = data.DeploymentClaimTimeout
@@ -102,7 +104,7 @@ func (c *claim) refresh() {
 }
 
 // check refreshes the claim. It returns errDeploymentClaimed when another worker has it, and
-// another error when the database does not say so in time.
+// errNoClaimAnswer when the database does not say so, or not in time.
 func (c *claim) check() error {
 	select {
 	case c.asking <- struct{}{}:
@@ -113,7 +115,9 @@ func (c *claim) check() error {
 	go func() {
 		defer func() { <-c.asking }()
 		ok, err := c.store.KeepClaim(c.deployment, c.worker)
-		if err == nil && !ok {
+		if err != nil {
+			err = fmt.Errorf("%w: %v", errNoClaimAnswer, err)
+		} else if !ok {
 			err = errDeploymentClaimed
 			c.lostOnce.Do(func() { // also when nobody waits for the answer any more
 				close(c.lost)

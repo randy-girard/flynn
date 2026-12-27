@@ -299,7 +299,11 @@ deployment alone until the claim is 30 seconds old, and then goes on with the
 deploy. A worker looks at its claim again before it makes the new release
 current. One that finds that it lost its claim stops: it does not change the
 app's release, roll back or finish the deployment. One that is told to stop
-gives the claim back. `flynn-host update`, `flynn release deploy`, `git push` and the
+gives the claim back. When the database does not say in time who has the claim,
+the worker rolls nothing back: the deployment stays `running`, and the job is
+tried again after about 19 seconds.
+
+`flynn-host update`, `flynn release deploy`, `git push` and the
 other deploy commands succeed only on `complete` and fail on `failed`. A
 controller from before this change set `finished_at` before the rollback;
 against one, a deployment with `finished_at` and no outcome is waited on for

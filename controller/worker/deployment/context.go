@@ -56,8 +56,9 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 	log.Info("handling deployment", "job_id", job.ID, "error_count", job.ErrorCount)
 	defer func() {
 		// que waits for (ErrorCount+1)^4+3 seconds, over 10 minutes after the fifth error. The
-		// other worker can be gone long before that, so the job is tried again after 19.
-		if e == errDeploymentClaimed || e == errRollbackInProgress {
+		// other worker can be gone long before that, and the database be back, so the job is
+		// tried again after 19.
+		if e == errDeploymentClaimed || e == errRollbackInProgress || errors.Is(e, errNoClaimAnswer) {
 			job.ErrorCount = 1
 		}
 	}()
@@ -212,13 +213,19 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 	log.Info("setting the app release")
 	// Every process has rolled by now: a transient error here must not roll
 	// the finished deploy back (EDGE-65).
+	var noAnswer bool
 	if err := retryAPICall("set the app release", apiRetryBudget, claim.stop, log, func() error {
 		// A worker that took over has perhaps finished this deployment, and the next one too.
 		if err := claim.check(); err != nil {
+			noAnswer = noAnswer || errors.Is(err, errNoClaimAnswer)
 			return err
 		}
 		return c.client.SetAppRelease(deployment.AppID, deployment.NewReleaseID)
 	}); err != nil {
+		if noAnswer && !permanentAPIError(err) && !errors.Is(err, errNoClaimAnswer) {
+			// The wait for the database took the time that the controller had for its answer.
+			err = fmt.Errorf("%w, and then: %v", errNoClaimAnswer, err)
+		}
 		log.Error("error setting the app release", "err", err)
 		return err
 	}
