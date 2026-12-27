@@ -107,12 +107,13 @@ slugignore() {
   ln -s "${outside}" "${build_dir}/link"
   ln -s "${outside}/x" "${build_dir}/filelink"
   ln -s "${work}/build" "${build_dir}/up"
-  slugignore 'link/*' 'link/' 'link/x' 'up/sibling' 'up/outside/*' 'filelink'
+  ln -s "${outside}/missing" "${build_dir}/dangling"
+  slugignore 'link/*' 'link/' 'link/x' 'up/sibling' 'up/outside/*' 'filelink' 'dangling'
   run slugignore_prune "${build_dir}"
   assert_success
   [[ -f "${outside}/x" && -f "${work}/build/sibling" ]]
   # a matched symlink itself is removed, not what it points at
-  [[ ! -L "${build_dir}/filelink" ]]
+  [[ ! -L "${build_dir}/filelink" && ! -L "${build_dir}/dangling" ]]
 }
 
 @test "a .slugignore symlink is not followed" {
@@ -141,6 +142,59 @@ slugignore() {
   [[ -f "${build_dir}/my" && -f "${build_dir}/file.txt" && -f "${build_dir}/quoted" ]]
   [[ -f "${build_dir}/keep.txt" && -f "${outside}/x" ]]
   [[ ! -e "${work}/pwned" && ! -e "${work}/pwned2" ]]
+}
+
+# EDGE-57: 10,000 matches took 25 s in each build, for a process or two for each of them.
+@test "many matches are removed with a few processes" {
+  local i
+  for i in {1..150}; do
+    mkdir -p "${build_dir}/pkg ${i}/node_modules/a/node_modules"
+    echo a > "${build_dir}/pkg ${i}/one.md"
+    echo a > "${build_dir}/pkg ${i}/two.md"
+    echo a > "${build_dir}/pkg ${i}/node_modules/a/node_modules/in.md"
+    echo a > "${build_dir}/pkg ${i}/code.rb"
+  done
+  mkdir "${work}/bin"
+  printf '#!/bin/bash\necho run >> "%s"\nexec %s "$@"\n' "${work}/runs" "$(command -v rm)" > "${work}/bin/rm"
+  chmod +x "${work}/bin/rm"
+  slugignore 'node_modules' '*.md'
+  PATH="${work}/bin:${PATH}" run slugignore_prune "${build_dir}"
+  assert_success
+  # what is in a directory that goes is not counted
+  [[ "${output}" == *"Deleting 450 files matching .slugignore patterns."* ]]
+  [[ "$(find "${build_dir}" -name '*.md' -o -name node_modules | wc -l)" -eq 0 ]]
+  [[ "$(find "${build_dir}" -name code.rb | wc -l)" -eq 150 ]]
+  [[ "$(wc -l < "${work}/runs")" -le 4 ]]
+}
+
+@test "matches with any name are removed whole, and only those" {
+  local name names=($'new\nline.log' '-rf.log' '--help.log' ' lead and trail .log' "quote'\".log" '$(touch pwned).log' 'back\slash.log' '*.log' '@.log')
+  mkdir -p "${build_dir}/-dir" "${build_dir}/"$'d\n' "${build_dir}/"'$(touch pwned)]"/x.log/in'
+  for name in "${names[@]}"; do
+    echo a > "${build_dir}/${name}"
+    echo a > "${build_dir}/-dir/${name}"
+    echo a > "${build_dir}/"$'d\n'"/${name}"
+  done
+  echo a > "${build_dir}/line"
+  echo a > "${build_dir}/new"
+  slugignore '*.log'
+  run slugignore_prune "${build_dir}"
+  assert_success
+  [[ "${output}" == *"Deleting 28 files matching .slugignore patterns."* ]]
+  [[ -z "$(find "${build_dir}" -name '*.log')" ]]
+  [[ -d "${build_dir}/"'$(touch pwned)]"' && -d "${build_dir}/-dir" && -d "${build_dir}/"$'d\n' && -f "${build_dir}/line" && -f "${build_dir}/new" ]]
+  [[ -f "${build_dir}/keep.txt" && ! -e pwned && ! -e "${build_dir}/pwned" ]]
+}
+
+@test "a file that cannot be removed fails the build" {
+  [[ "$(id -u)" -ne 0 ]] || skip "root removes everything"
+  mkdir "${build_dir}/locked"
+  echo a > "${build_dir}/locked/a.md"
+  chmod 555 "${build_dir}/locked"
+  slugignore '*.md'
+  run bash "${ROOT}/slugbuilder/builder/slugignore.sh" "${build_dir}"
+  chmod 755 "${build_dir}/locked"
+  [[ "${status}" -ne 0 ]]
 }
 
 @test "unsafe patterns are reported in the build output" {

@@ -27,26 +27,17 @@ slugignore_trim() {
   printf '%s' "${var}"
 }
 
-# slugignore_inside succeeds if path $2 stays inside directory $1 (already
-# resolved): its parent must resolve to $1 or below, and its last component
-# must not be "." or "..".
-slugignore_inside() {
-  local root="$1" path="$2" parent base
-  # drop trailing slashes so "link/" is the symlink, not its target
-  while [[ "${path}" == */ && "${path}" != / ]]; do
-    path="${path%/}"
-  done
-  base="${path##*/}"
-  if [[ "${base}" == "." || "${base}" == ".." || -z "${base}" ]]; then
-    return 1
-  fi
-  parent="$(cd -P -- "${path%/*}" 2>/dev/null && pwd)" || return 1
-  [[ "${parent}" == "${root}" || "${parent}" == "${root}/"* ]]
+# slugignore_enter changes to directory $2 and succeeds if that resolves (symlinks
+# followed) to $1, a resolved directory, or below.
+slugignore_enter() {
+  cd -P -- "$2" 2>/dev/null && [[ "${PWD}" == "$1" || "${PWD}" == "$1/"* ]]
 }
 
-slugignore_prune() {
-  local build_dir="$1"
-  local file="${build_dir}/.slugignore"
+# slugignore_prune is a subshell, so its options and directory stay in it. It starts a few
+# processes for each pattern and none for a match: a pattern can have thousands of them.
+slugignore_prune() (
+  build_dir="$1"
+  file="${build_dir}/.slugignore"
   if [[ -L "${file}" ]]; then
     slugignore_say "Ignoring .slugignore: it is a symlink."
     return 0
@@ -55,25 +46,20 @@ slugignore_prune() {
     return 0
   fi
 
-  local root
   root="$(cd -P -- "${build_dir}" && pwd)" || return 1
 
-  local restore_nullglob restore_dotglob restore_globstar
-  restore_nullglob="$(shopt -p nullglob)" || true
-  restore_dotglob="$(shopt -p dotglob)" || true
-  restore_globstar="$(shopt -p globstar)" || true
   # `**` does not follow symlinks (bash 4.3)
   shopt -s nullglob dotglob globstar
 
-  local lines=() line glob match deleted=0
-  local IFS=$'\n'
+  deleted=0
+  IFS=$'\n'
   mapfile -t lines < "${file}"
   for line in "${lines[@]}"; do
     glob="$(slugignore_trim "${line}")"
     if [[ -z "${glob}" || "${glob:0:1}" == "#" ]]; then
       continue
     fi
-    local anywhere=1
+    anywhere=1
     if [[ "${glob%"${glob##*[!/]}"}" == */* ]]; then
       anywhere=
     fi
@@ -89,27 +75,50 @@ slugignore_prune() {
     if [[ -n "${anywhere}" ]]; then
       glob="**/${glob}"
     fi
+
+    matches=() last= remove=
+    unset gone
+    declare -A gone
     # IFS is a newline (never in a line), so this expands the glob without
     # splitting it on spaces; the build directory part is quoted.
     for match in "${root}"/${glob}; do
-      if ! slugignore_inside "${root}" "${match}"; then
-        continue
-      fi
+      # "link/" is the symlink, not its target
       while [[ "${match}" == */ ]]; do
         match="${match%/}"
       done
-      if [[ -e "${match}" || -L "${match}" ]]; then
-        rm -rf -- "${match}"
-        deleted=$((deleted + 1))
+      if [[ "${match##*/}" == "." || "${match##*/}" == ".." ]]; then
+        continue
+      fi
+      parent="${match%/*}"
+      # The matches are sorted, so those of one directory are mostly together, and a
+      # directory comes before what is in it.
+      if [[ "${parent}" != "${last}" ]]; then
+        last="${parent}" remove=
+        if slugignore_enter "${root}" "${parent}"; then
+          remove=1
+          while [[ "${parent}" == "${root}/"* ]]; do
+            if [[ -n "${gone["${parent}"]}" ]]; then
+              remove= # with that directory
+              break
+            fi
+            parent="${parent%/*}"
+          done
+        fi
+      fi
+      if [[ -n "${remove}" && ( -e "${match}" || -L "${match}" ) ]]; then
+        matches+=("${match}")
+        gone["${match}"]=1
       fi
     done
+    if [[ "${#matches[@]}" -gt 0 ]]; then
+      cd -- "${root}" || return 1
+      printf '%s\0' "${matches[@]}" | xargs -0 rm -rf -- || return 1
+      deleted=$((deleted + ${#matches[@]}))
+    fi
   done
 
-  eval "${restore_nullglob}"
-  eval "${restore_dotglob}"
-  eval "${restore_globstar}"
   slugignore_say "Deleting ${deleted} files matching .slugignore patterns."
-}
+)
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   set -eo pipefail
