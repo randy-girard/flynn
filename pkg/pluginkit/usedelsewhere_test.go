@@ -2,6 +2,7 @@ package pluginkit
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -44,7 +45,7 @@ func TestUsedElsewhere(t *testing.T) {
 	}
 	moved := func(id string, apps ...string) *ct.Resource {
 		r := res(id, apps...)
-		r.Env = map[string]string{"FLYNN_DB": "db-pond-22222"}
+		r.Env = map[string]string{"FLYNN_DB": "db-pond-22222", "DB_URL": copied["MY_URL"]}
 		return r
 	}
 	for name, c := range map[string]struct {
@@ -53,19 +54,22 @@ func TestUsedElsewhere(t *testing.T) {
 		prep func(*users)
 		says string // "" when the instance can go
 	}{
-		"only its app":                           {id: "/clusters/ext-r1", list: []*ct.Resource{res("r1", "shop")}},
-		"an app that is not attached":            {id: "/clusters/ext-r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("copycat", "", nil, copied) }, says: "copycat-app"},
-		"the same in the first branch":           {id: "r1", list: []*ct.Resource{res("r1")}, prep: func(c *users) { c.add("copycat", "", nil, names) }, says: "copycat-app"},
-		"an app of a tenant that names it":       {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("evil", "user:x", nil, copied) }},
-		"a follower or another platform app":     {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("follower", "", system, names) }},
-		"an app that is being deleted":           {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("going", "", map[string]string{ct.AppMetaDeleting: "now"}, names) }},
-		"its deletion failed once":               {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("going", "", map[string]string{ct.AppMetaDeletionError: "x"}, names) }},
-		"an app of another add-on":               {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "blog")}, prep: func(c *users) { c.add("blog", "user:x", nil, names) }, says: "blog-app"},
-		"its app has another add-on of it":       {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "shop")}, says: "shop-app"},
-		"the other add-on is destroyed already":  {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "shop")}, prep: func(c *users) { c.apps[0].Meta = map[string]string{"flynn-system-app": "true", MetaDestroyed: "r2"} }},
-		"by the name of the instance":            {id: db, list: []*ct.Resource{res("r1", "shop"), nil}},
-		"by the name, with two add-ons":          {id: db, list: []*ct.Resource{res("r1", "shop"), res("r2", "blog")}, says: "shop-app"},
-		"a failover moved its add-on":            {id: "r1", list: []*ct.Resource{moved("r1", "shop")}, prep: func(c *users) { c.apps[1].OwnerAccount = "" }},
+		"only its app":                          {id: "/clusters/ext-r1", list: []*ct.Resource{res("r1", "shop")}},
+		"an app that is not attached":           {id: "/clusters/ext-r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("copycat", "", nil, copied) }, says: "app of another account"},
+		"the same in the first branch":          {id: "r1", list: []*ct.Resource{res("r1")}, prep: func(c *users) { c.add("copycat", "", nil, names) }, says: "copycat-app"},
+		"an app of a tenant that names it":      {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("evil", "user:x", nil, copied) }},
+		"a follower or another platform app":    {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("follower", "", system, names) }},
+		"an app that is being deleted":          {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("going", "", map[string]string{ct.AppMetaDeleting: "now"}, names) }},
+		"its deletion failed once":              {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("going", "", map[string]string{ct.AppMetaDeletionError: "x"}, names) }},
+		"an app of another add-on":              {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "blog")}, prep: func(c *users) { c.add("blog", "user:x", nil, names) }, says: "app of another account"},
+		"its app has another add-on of it":      {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "shop")}, says: "shop-app"},
+		"the other add-on is destroyed already": {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "shop")}, prep: func(c *users) { c.apps[0].Meta = map[string]string{"flynn-system-app": "true", MetaDestroyed: "r2"} }},
+		"by the name of the instance":           {id: db, list: []*ct.Resource{res("r1", "shop"), nil}},
+		"by the name, with two add-ons":         {id: db, list: []*ct.Resource{res("r1", "shop"), res("r2", "blog")}, says: "shop-app"},
+		"a failover moved its add-on": {id: "r1", list: []*ct.Resource{moved("r1", "shop")}, prep: func(c *users) {
+			c.apps[1].OwnerAccount = ""
+			c.env["shop"] = map[string]string{"DB_URL": copied["MY_URL"]}
+		}},
 		"and an add-on of it stays with its app": {id: "r1", list: []*ct.Resource{moved("r1", "shop"), res("r2", "shop")}, prep: func(c *users) { c.apps[1].OwnerAccount = "" }, says: "shop-app"},
 		"the add-on is gone already":             {id: "r9", prep: func(c *users) { c.env["shop"] = nil }},
 		"the instance is gone already":           {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.apps[0].Name = "db-other"; c.add("copycat", "", nil, names) }},
@@ -87,6 +91,114 @@ func TestUsedElsewhere(t *testing.T) {
 		}
 		// The controller tries another ID of the add-on after such an answer.
 		if err != nil && (strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "404")) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The clients take the variables of the destroyed add-on from its app, and no others. One
+// that the user made stays, so the controller refuses the deletion (DATA-89).
+func TestUsedElsewhereByAVariableOfItsOwn(t *testing.T) {
+	const db = "redis-cove-11111"
+	keys := AddOns{AppKey: "FLYNN_REDIS", IDKey: "FLYNN_RESOURCE_ID"}
+	url := "redis://:pw@leader." + db + ".discoverd:6379"
+	row := map[string]string{"FLYNN_REDIS": db, "REDIS_URL": url, "REDIS_HOST": "leader." + db + ".discoverd", "REDIS_PASSWORD": "pw"}
+	for name, c := range map[string]struct {
+		env   map[string]string // what the user added
+		owner string            // of the app
+		meta  map[string]string // of the app
+		list  []*ct.Resource    // the other add-ons
+		says  []string          // nil when the instance can go
+		not   string
+	}{
+		"only what the add-on gave":     {},
+		"a URL that the clients take":   {env: map[string]string{"CACHE_URL": url}},
+		"a host":                        {env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}, says: []string{"shop-app", "DB_HOST", "of its own", "flynn -a shop-app env:unset DB_HOST"}, not: "other add-on"},
+		"a DSN and a JDBC URL":          {env: map[string]string{"MY_DSN": url + "/1", "SPRING_DATASOURCE": "jdbc:redis://leader." + db + ".discoverd/x"}, says: []string{"env:unset MY_DSN SPRING_DATASOURCE`"}},
+		"a name that no shell may see":  {env: map[string]string{"a;reboot": "leader." + db + ".discoverd"}, says: []string{"a;reboot"}, not: "env:unset"},
+		"an app of a tenant":            {owner: "user:o", env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}},
+		"the app is being deleted":      {meta: map[string]string{ct.AppMetaDeleting: "now"}, env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}},
+		"its deletion was refused once": {meta: map[string]string{ct.AppMetaDeletionError: "x"}, env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}},
+		"an add-on of another database": {list: []*ct.Resource{{ID: "r2", Apps: []string{"shop"}, Env: map[string]string{"FLYNN_REDIS": "redis-pond-22222"}}}},
+		"another add-on of it":          {list: []*ct.Resource{{ID: "r2", Apps: []string{"shop"}, Env: row}}, says: []string{"shop-app", "add-on r2", "apps:delete"}, not: "env:unset"},
+	} {
+		ctl := &users{env: map[string]map[string]string{}}
+		ctl.add("db", "", map[string]string{"flynn-system-app": "true"}, map[string]string{"FLYNN_REDIS": db})
+		ctl.apps[0].Name = db
+		env := maps.Clone(row)
+		maps.Copy(env, c.env)
+		ctl.add("shop", c.owner, c.meta, env)
+		list := append([]*ct.Resource{{ID: "r1", ExternalID: "x1", Env: row, Apps: []string{"shop"}}}, c.list...)
+		for _, id := range []string{"x1", db} {
+			if id == db && len(c.list) > 0 {
+				continue
+			}
+			err := keys.Destroy(list, id).UsedElsewhere(ctl, db)
+			if (err == nil) != (c.says == nil) {
+				t.Errorf("%s, by %s: %v, want %q", name, id, err, c.says)
+			}
+			for _, part := range c.says {
+				if err != nil && !strings.Contains(err.Error(), part) {
+					t.Errorf("%s, by %s: no %q in %v", name, id, part, err)
+				}
+			}
+			if err != nil && c.not != "" && strings.Contains(err.Error(), c.not) {
+				t.Errorf("%s, by %s: %q in %v", name, id, c.not, err)
+			}
+		}
+	}
+}
+
+// A tenant does not learn the names of the apps of others.
+func TestUsedElsewhereNamesNoAppOfAnotherAccount(t *testing.T) {
+	const db = "db-cove-11111"
+	names := map[string]string{"FLYNN_DB": db}
+	for i, row := range []*ct.Resource{
+		{ID: "r1", Env: names, OwnerAccount: "user:o"},
+		{ID: "r1", Env: names, Apps: []string{"shop"}},
+		{ID: "r1", Env: names, Apps: []string{"shop"}}, // apps:info shows the answer then.
+	} {
+		for owner, want := range map[string]string{"": "an app of another account", "user:o": "mine-app"} {
+			ctl := &users{env: map[string]map[string]string{}}
+			ctl.add("db", owner, map[string]string{"flynn-system-app": "true"}, names)
+			ctl.apps[0].Name = db
+			ctl.add("shop", "user:o", nil, nil)
+			if i == 2 {
+				ctl.apps[1].Meta = map[string]string{ct.AppMetaDeleting: "now"}
+			}
+			ctl.add("mine", owner, nil, map[string]string{"SECRET_PLAN": db})
+			err := AddOns{AppKey: "FLYNN_DB"}.Destroy([]*ct.Resource{row, {ID: "r9", OwnerAccount: "user:p"}}, "r1").UsedElsewhere(ctl, db)
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), want) || owner == "" && (strings.Contains(err.Error(), "mine") || strings.Contains(err.Error(), "SECRET_PLAN")) {
+				t.Errorf("the owner %q: %v", owner, err)
+			}
+		}
+	}
+}
+
+// The promoted primary serves the name of the old one, so the controller deletes the old
+// one although an app has that name in its env. Not when the promoted one goes too.
+func TestUsedElsewhereWhileThePromotedOneServesTheName(t *testing.T) {
+	const old, now = "db-cove-11111", "db-pond-22222"
+	system := map[string]string{"flynn-system-app": "true"}
+	moved := func(id string) *ct.Resource { return &ct.Resource{ID: id, Env: map[string]string{"FLYNN_DB": now}} }
+	for name, c := range map[string]struct {
+		alias string
+		list  []*ct.Resource
+		free  bool
+	}{
+		"it serves the name":     {old, []*ct.Resource{moved("r1"), moved("r2")}, true},
+		"it goes too":            {old, []*ct.Resource{moved("r1")}, false},
+		"it does not serve it":   {"", []*ct.Resource{moved("r1"), moved("r2")}, false},
+		"it serves another name": {"db-reef-33333", []*ct.Resource{moved("r1"), moved("r2")}, false},
+	} {
+		ctl := &users{env: map[string]map[string]string{}}
+		ctl.add("old", "", system, map[string]string{"FLYNN_DB": old, "FLYNN_DB_ROLE": "follower", "FLYNN_DB_LEADER": now})
+		ctl.add("now", "", system, map[string]string{"FLYNN_DB": now, "FLYNN_DB_ROLE": "primary", "FLYNN_DB_SERVICE_ALIAS": c.alias})
+		ctl.add("fol", "", system, map[string]string{"FLYNN_DB": "db-fern-44444", "FLYNN_DB_LEADER": old}) // The plugin refuses for it.
+		ctl.apps[0].Name, ctl.apps[1].Name, ctl.apps[2].Name = old, now, "db-fern-44444"
+		c.list = append(c.list, &ct.Resource{ID: "r3", Env: map[string]string{"FLYNN_DB": "db-fern-44444"}})
+		ctl.add("copycat", "", nil, map[string]string{"MY_HOST": "leader." + old + ".discoverd"})
+		if err := (AddOns{AppKey: "FLYNN_DB"}).Destroy(c.list, "r1").UsedElsewhere(ctl, old); (err == nil) != c.free {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

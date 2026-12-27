@@ -219,9 +219,10 @@ func (d Destroy) InUse(c ReleaseGetter, all Places) error {
 // refuses it later (datastoreguard), after the answer of the plugin: the database would
 // run on, without its add-on and its backups. So ask before anything is deleted.
 //
-// The apps of the destroyed add-on do not count, because they lose its variables, unless
-// another add-on of the instance stays with them. Nor do an app that is being deleted,
-// and the platform's apps: the plugin knows whether a follower holds the instance back.
+// It looks at the env that the apps have when the clients took the variables of the
+// destroyed add-on. A variable that the user made stays (DB_HOST). An app that is being
+// deleted does not count. Nor do the platform's apps: the plugin knows whether a
+// follower holds the instance back.
 func (d Destroy) UsedElsewhere(c datastoreguard.Controller, instance string) error {
 	apps, err := c.AppList()
 	if err != nil {
@@ -231,44 +232,154 @@ func (d Destroy) UsedElsewhere(c datastoreguard.Controller, instance string) err
 	if i < 0 {
 		return nil // It is gone.
 	}
-	stay := d.staying(apps[i], []string{instance})
-	if d.row == nil && len(stay) == 1 {
-		stay = nil // The destroy names the instance, and this is its only add-on.
+	if stay := d.staying(apps[i], []string{instance}); d.row == nil && len(stay) == 1 {
+		d.row = stay[0] // The destroy names the instance, and this is its only add-on.
 	}
-	has := func(r *ct.Resource, app *ct.App) bool {
-		return r != nil && (slices.Contains(r.Apps, app.ID) || slices.Contains(r.Apps, app.Name))
+	left := remainingUsers{Controller: c, instance: instance}
+	for _, r := range d.list {
+		if r == d.row || slices.Contains(destroyedOf(apps[i]), r.ID) {
+			left.going = append(left.going, r)
+		} else {
+			left.list = append(left.list, r)
+		}
 	}
-	left := remainingUsers{Controller: c, list: d.list}
 	for j, app := range apps {
-		if app == nil || j != i && (app.System() || app.Meta[ct.AppMetaDeleting] != "" || app.Meta[ct.AppMetaDeletionError] != "") {
-			continue
+		if app != nil && (j == i || !app.System() && app.Meta[ct.AppMetaDeleting] == "" && app.Meta[ct.AppMetaDeletionError] == "") {
+			left.apps = append(left.apps, app)
 		}
-		// After a failover the destroyed one can name another instance than this one.
-		named := func(r *ct.Resource) bool { return has(r, app) && (r == d.row || d.keys.name(r, []string{instance})) }
-		if j != i && slices.ContainsFunc(d.list, named) && !slices.ContainsFunc(stay, named) {
-			continue
-		}
-		left.apps = append(left.apps, app)
 	}
 	who, err := datastoreguard.ReferencingApp(datastoreguard.NewControllerSource(left), instance)
+	if err == nil && who != "" {
+		// The name of an old primary is free while the promoted one serves it and stays.
+		for j, app := range apps {
+			if app != nil && j != i && app.System() && len(d.staying(app, []string{app.Name})) > 0 {
+				left.apps = append(left.apps, app)
+			}
+		}
+		who, err = datastoreguard.ReferencingApp(datastoreguard.NewControllerSource(left), instance)
+	}
 	if err != nil {
 		return fmt.Errorf("look for the apps that use %s: %w", instance, err)
 	}
-	if who == "" {
+	k := slices.IndexFunc(left.apps, func(app *ct.App) bool { return who != "" && (app.Name == who || app.ID == who) })
+	if k < 0 {
 		return nil
 	}
-	return &InUseError{fmt.Sprintf("The app %s still names %s in its env, and Flynn deletes no database that an app names. Nothing was deleted. Destroy the other add-on that %s has of it, or unset the variables with flynn -a %s env:unset. Then destroy this add-on again.", who, instance, who, who)}
+	release, err := left.GetAppRelease(left.apps[k].ID)
+	if err != nil {
+		return fmt.Errorf("read the release of the app %s: %w", who, err)
+	}
+	return &InUseError{d.usedBy(left, apps, left.apps[k], release.Env)}
 }
 
-// remainingUsers is the controller with only the apps that keep their variables.
+// usedBy is the answer about app, which keeps env. all is every app.
+func (d Destroy) usedBy(left remainingUsers, all []*ct.App, app *ct.App, env map[string]string) string {
+	var keys, others []string
+	for _, key := range slices.Sorted(maps.Keys(env)) {
+		if datastoreguard.References(map[string]string{key: env[key]}, left.instance) {
+			keys = append(keys, key)
+		}
+	}
+	for _, r := range left.list {
+		if attached(r, app) && datastoreguard.References(r.Env, left.instance) {
+			others = append(others, r.ID)
+		}
+	}
+	unset := "take " + listed(keys) + " from its env"
+	if !slices.ContainsFunc(keys, func(key string) bool { return !variableName.MatchString(key) }) {
+		unset = fmt.Sprintf("run `flynn -a %s env:unset %s`", app.Name, strings.Join(keys, " "))
+	}
+	var why, first string
+	switch {
+	case d.foreign(all, app):
+		why, first = "An app of another account still names %s in its env", "ask the operator of the cluster to change that app"
+	case len(others) > 0:
+		why = fmt.Sprintf("The app %s has %%s with its add-on %s too", app.Name, listed(others))
+		first = "detach or destroy that one"
+	case slices.ContainsFunc(left.going, func(r *ct.Resource) bool { return attached(r, app) }):
+		why = fmt.Sprintf("The app %s has %%s in a variable of its own (%s), which a destroy does not take away", app.Name, listed(keys))
+		first = unset
+	default:
+		why = fmt.Sprintf("The app %s, which does not have this add-on, names %%s in its env (%s)", app.Name, listed(keys))
+		first = unset
+	}
+	// An older controller tries another ID after a 404 in a name, but not when the text
+	// has the word follower (resource.DeprovisionAny).
+	return fmt.Sprintf(why, left.instance) + ". Flynn deletes no database that an app names, so nothing was deleted, no follower and no backup. First " + first +
+		". Then destroy this add-on again. If you see this for apps:delete, the first step is enough: the controller tries again and then goes on."
+}
+
+// foreign is whether app is not of the account that the destroyed add-on is of.
+func (d Destroy) foreign(apps []*ct.App, app *ct.App) bool {
+	rows := d.list
+	if d.row != nil {
+		rows = []*ct.Resource{d.row}
+	}
+	for _, r := range rows {
+		owner := r.OwnerAccount
+		for _, a := range apps {
+			if owner == "" && attached(r, a) {
+				owner = a.OwnerAccount
+			}
+		}
+		if owner != "" && owner != app.OwnerAccount {
+			return true
+		}
+	}
+	return false
+}
+
+func attached(r *ct.Resource, app *ct.App) bool {
+	return slices.Contains(r.Apps, app.ID) || slices.Contains(r.Apps, app.Name)
+}
+
+// remainingUsers is the controller as it is after the destroy: without the add-ons that
+// go, and with the env that their apps have then.
 type remainingUsers struct {
 	datastoreguard.Controller
-	apps []*ct.App
-	list []*ct.Resource
+	instance    string
+	apps        []*ct.App
+	list, going []*ct.Resource
 }
 
 func (c remainingUsers) AppList() ([]*ct.App, error)              { return c.apps, nil }
 func (c remainingUsers) ResourceListAll() ([]*ct.Resource, error) { return c.list, nil }
+
+func (c remainingUsers) GetAppRelease(id string) (*ct.Release, error) {
+	release, err := c.Controller.GetAppRelease(id)
+	i := slices.IndexFunc(c.apps, func(app *ct.App) bool { return app.ID == id })
+	if err != nil || release == nil || i < 0 || c.apps[i].Name == c.instance {
+		return release, err
+	}
+	app, next := c.apps[i], *release
+	next.Env = maps.Clone(release.Env)
+	if app.System() {
+		// Only the names that it serves: it is here for them.
+		maps.DeleteFunc(next.Env, func(key, _ string) bool { return !strings.HasSuffix(key, "_SERVICE_ALIAS") })
+		return &next, nil
+	}
+	var remaining []map[string]string
+	for _, r := range c.list {
+		if attached(r, app) {
+			remaining = append(remaining, r.Env)
+		}
+	}
+	for _, r := range c.going {
+		if !attached(r, app) {
+			continue
+		}
+		for key, value := range resname.UnsetAttachmentKeeping(next.Env, r.Env, remaining) {
+			given := slices.ContainsFunc(remaining, func(env map[string]string) bool { return env[key] == next.Env[key] })
+			switch {
+			case value != nil:
+				next.Env[key] = *value
+			case !given: // resname knows only the variables of Flynn's own engines.
+				delete(next.Env, key)
+			}
+		}
+	}
+	return &next, nil
+}
 
 // leadsTo is whether a value of env is a URL of an instance with one of names.
 func leadsTo(env map[string]string, names ...string) bool {

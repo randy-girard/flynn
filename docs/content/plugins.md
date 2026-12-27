@@ -1360,8 +1360,11 @@ framing).
     variables only after the plugin has answered its own `DELETE`, so do not wait
     for the deletion there. Ask `AddOns.Destroy(resources, id).UsedElsewhere` first
     and answer 409 with its `InUseError`: an app that is not attached, or that has
-    another add-on of the instance, keeps its variables. Then ask for the deletion
-    with `AppToDelete.Request`, and delete the backups only when that gave no error.
+    another add-on of the instance, keeps its variables, and so does an attached app
+    with a variable of its own (`DB_HOST=leader.<instance>.discoverd`). It names no
+    app of another account. Then ask for the deletion with `AppToDelete.Request`, and
+    delete the backups only when that gave no error for any instance that goes. The
+    controller does not send the `DELETE` with the next ID after a 409.
   - Instance releases (`Releases`): each API process has its own memory, and
     what another one did to an instance (promote, unfollow, failover) is only in
     the instance's release. `Reader` lists the apps and reads only the releases
