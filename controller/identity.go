@@ -73,21 +73,32 @@ var errCredentialRevoked = errors.New("credential revoked by a password change")
 // middleware answers 401.
 var errUserDeleted = errors.New("the user of this credential was deleted")
 
-// credentialRefused reports whether err, from expandToken, says that the
-// credential is not valid any more. Any other error is a check that failed.
+// errTokenExpired is a login token whose time is over. A new request with it
+// fails before expandToken; an open stream meets it in userCheck.
+var errTokenExpired = errors.New("the login token has expired")
+
+// credentialRefused reports whether err says that the credential is not valid
+// any more. Any other error is a check that failed.
 func credentialRefused(err error) bool {
-	return errors.Is(err, errCredentialRevoked) || errors.Is(err, errUserDeleted)
+	return errors.Is(err, errCredentialRevoked) || errors.Is(err, errUserDeleted) || errors.Is(err, errTokenExpired)
 }
 
 func (c *controllerAPI) expandToken(tok *authorizer.Token) error {
+	if c == nil || c.tenancy == nil {
+		return nil
+	}
+	return expandTokenFrom(c.tenancy, tok)
+}
+
+func expandTokenFrom(users *data.TenancyRepo, tok *authorizer.Token) error {
 	// A compile credential carries the owner only as a rate-limit identity.
 	// Expanding it would hand a build the owner's other apps, cluster:admin
 	// for an admin owner, and PAT minting. It, and the token of one app's
 	// events, keep the one grant they were minted with.
-	if c == nil || c.tenancy == nil || tok == nil || tok.ClusterKey || !authz.UserBound(tok) {
+	if tok == nil || tok.ClusterKey || !authz.UserBound(tok) {
 		return nil
 	}
-	user, err := c.tenancy.GetUser(tok.UserID)
+	user, err := users.GetUser(tok.UserID)
 	if err == data.ErrNotFound {
 		// Every users.id is a UUID, so a UUID without a row was a user once.
 		// The dashboard also signs tokens for people who have no user here
@@ -112,7 +123,7 @@ func (c *controllerAPI) expandToken(tok *authorizer.Token) error {
 		tok.IssuedAt.Add(credentialRevokeSkew).Before(*user.TokensValidAfter) {
 		return errCredentialRevoked
 	}
-	suspended, err := c.tenancy.AccountSuspended("user:" + user.ID)
+	suspended, err := users.AccountSuspended("user:" + user.ID)
 	if err != nil {
 		return err
 	}
@@ -129,7 +140,7 @@ func (c *controllerAPI) expandToken(tok *authorizer.Token) error {
 		tok.Scopes = append(tok.Scopes, "cluster:admin")
 		return nil
 	}
-	rows, err := c.tenancy.AccessibleApps(user.ID)
+	rows, err := users.AccessibleApps(user.ID)
 	if err != nil {
 		return err
 	}
@@ -194,7 +205,7 @@ func (c *controllerAPI) authenticatePAT(r *http.Request) (*authorizer.Token, err
 	if c == nil || c.tenancy == nil || hash == "" {
 		return nil, authorizer.ErrInvalid
 	}
-	tok, err := c.patToken(hash)
+	tok, err := patToken(c.tenancy, hash)
 	if err != nil {
 		return nil, authorizer.ErrInvalid
 	}
@@ -220,8 +231,8 @@ func patHash(r *http.Request) string {
 
 // patToken loads the personal access token with this hash. It returns
 // data.ErrNotFound for one that is revoked, has expired or was never made.
-func (c *controllerAPI) patToken(hash string) (*authorizer.Token, error) {
-	p, err := c.tenancy.LookupPAT(hash, time.Now())
+func patToken(users *data.TenancyRepo, hash string) (*authorizer.Token, error) {
+	p, err := users.LookupPAT(hash, time.Now())
 	if err != nil {
 		return nil, err
 	}

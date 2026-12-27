@@ -46,9 +46,15 @@ type Token struct {
 	Blocked   bool
 	Scopes    []string
 	AppGrants []AppGrant
-	// IssuedAt is a signed login token's issue time. It is zero for the
-	// cluster key and personal access tokens.
-	IssuedAt time.Time
+	// IssuedAt and ExpiresAt are a signed login token's times. They are zero
+	// for the cluster key and personal access tokens.
+	IssuedAt  time.Time
+	ExpiresAt time.Time
+}
+
+// Expired is true for a signed token whose time is over.
+func (t *Token) Expired() bool {
+	return t != nil && !t.ExpiresAt.IsZero() && time.Now().After(t.ExpiresAt)
 }
 
 // Clone returns a copy that shares nothing with t.
@@ -236,6 +242,7 @@ func (a *Authorizer) AuthorizeToken(token string) (*Token, error) {
 		Scopes:     scopes,
 		AppGrants:  grants,
 		IssuedAt:   iss,
+		ExpiresAt:  exp,
 	}, nil
 }
 

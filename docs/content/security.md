@@ -126,11 +126,19 @@ event streams (`/events`, `/formations`, `/volumes`, `/sinks`,
 `/managed-certificates`) and a followed app log. It ends when the same user
 could not open it any more: the user was demoted, suspended, disabled or
 deleted, lost their role on the app, changed their password or revoked the
-personal access token. A gRPC stream ends with the status that a new call
-would get, an event stream with an `error` event. An open stream does not end
-because its login token expires, or while the database does not answer. A
-deployment that `CreateDeployment` has started, and a command that `flynn run`
-is attached to, run to their end.
+personal access token. The scopes and app roles that are signed into a login
+token count until it expires. After that the stream goes on only while the user
+has the access in the controller. A role that only the dashboard knows is no
+such access: that stream ends, and the user opens it again with a new token,
+unless the role was taken away. A gRPC stream ends with the status that a new
+call would get, an event stream with an `error` event.
+
+These checks run one at a time in each controller process and give up on a
+query after 2 seconds, so they never use more than one database connection. A
+stream does not end while the database does not answer, and with thousands of
+open streams a check can come later than after 15 seconds. A deployment that
+`CreateDeployment` has started, and a command that `flynn run` is attached to,
+run to their end.
 
 Personal access tokens (`POST /tokens`, `flynn token:create`) accept only the
 scope `user` (or none). `cluster:admin`, `*`, `account:quota`, `acme:issue`,

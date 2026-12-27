@@ -19,6 +19,15 @@ import (
 // this long after its user was demoted, suspended, disabled or deleted.
 const defaultAccessRecheck = 15 * time.Second
 
+// accessCheckTimeout is how long one query of a check may take. A lock on the
+// users must not keep a connection from the requests.
+var accessCheckTimeout = 2 * time.Second
+
+// accessCheckSlot is held while a check runs. One check runs at a time in this
+// process, so that the checks of all open streams use one connection of the
+// small pool.
+var accessCheckSlot = make(chan struct{}, 1)
+
 // errAccessLost is why a stream ended whose caller may not open it any more.
 var errAccessLost = errors.New("this stream ended because your access changed")
 
@@ -31,95 +40,145 @@ type accessCheck func() error
 // expandToken. It is nil for a credential that speaks for no user (the cluster
 // key, service, compile and event tokens): no user row can take its access
 // away.
-func (c *controllerAPI) tokenCheck(signed *authorizer.Token, allowed func(*authorizer.Token) bool) accessCheck {
+//
+// The scopes and grants that were signed into the token count until it expires,
+// as for a new request. After that the stream goes on only with the access that
+// the user has in the controller.
+func (c *controllerAPI) tokenCheck(signed *authorizer.Token, appRef, appID string, allowed func(tok *authorizer.Token, appID string) bool) accessCheck {
 	if c == nil || c.tenancy == nil || !authz.UserBound(signed) {
 		return nil
 	}
 	signed = signed.Clone()
-	return c.userCheck(func() (*authorizer.Token, error) { return signed.Clone(), nil }, allowed)
+	return c.userCheck(func(*data.TenancyRepo) (*authorizer.Token, error) {
+		tok := signed.Clone()
+		if tok.Expired() {
+			tok.Scopes, tok.AppGrants = nil, nil
+		}
+		return tok, nil
+	}, appRef, appID, allowed)
 }
 
 // patCheck is the accessCheck of the personal access token with this hash.
-func (c *controllerAPI) patCheck(hash string, allowed func(*authorizer.Token) bool) accessCheck {
-	return c.userCheck(func() (*authorizer.Token, error) { return c.patToken(hash) }, allowed)
+func (c *controllerAPI) patCheck(hash, appRef, appID string, allowed func(tok *authorizer.Token, appID string) bool) accessCheck {
+	return c.userCheck(func(users *data.TenancyRepo) (*authorizer.Token, error) {
+		tok, err := patToken(users, hash)
+		if err == data.ErrNotFound {
+			return nil, fmt.Errorf("%w: the token was revoked or has expired", errAccessLost)
+		}
+		return tok, err
+	}, appRef, appID, allowed)
 }
 
 // requestCheck is the accessCheck of an HTTP request that muxHandler lets
 // through: may the caller still use its route? signed is the token before
 // expandToken. appID is the app that the path named then, if it was looked up:
-// a rename does not end the stream, and neither does a lookup that fails.
-func (c *controllerAPI) requestCheck(r *http.Request, signed *authorizer.Token, byPAT bool, appID string, resolveApp func(string) string) accessCheck {
+// a rename does not end the stream.
+func (c *controllerAPI) requestCheck(r *http.Request, signed *authorizer.Token, byPAT bool, appID string) accessCheck {
 	method, path := r.Method, r.URL.Path
-	allowed := func(tok *authorizer.Token) bool {
-		return routeAllowed(tok, method, path, func(ref string) string {
-			if appID == "" && resolveApp != nil {
-				appID = resolveApp(ref)
-			}
-			return appID
-		})
+	_, appRef, _ := controllerRoutes.Lookup(method, path)
+	allowed := func(tok *authorizer.Token, appID string) bool {
+		return routeAllowed(tok, method, path, func(string) string { return appID })
 	}
 	if byPAT {
-		return c.patCheck(patHash(r), allowed)
+		return c.patCheck(patHash(r), appRef, appID, allowed)
 	}
-	return c.tokenCheck(signed, allowed)
+	return c.tokenCheck(signed, appRef, appID, allowed)
 }
 
-func (c *controllerAPI) userCheck(load func() (*authorizer.Token, error), allowed func(*authorizer.Token) bool) accessCheck {
+// userCheck is the accessCheck of the token that load returns. appRef names the
+// app of the request, or is "", and appID is its id when that is known.
+func (c *controllerAPI) userCheck(load func(*data.TenancyRepo) (*authorizer.Token, error), appRef, appID string, allowed func(tok *authorizer.Token, appID string) bool) accessCheck {
 	return func() error {
-		tok, err := load()
-		if err == data.ErrNotFound {
-			return fmt.Errorf("%w: the token was revoked or has expired", errAccessLost)
-		}
-		if err == nil {
-			err = c.expandToken(tok)
-		}
+		err := c.tenancy.BoundedCheck(accessCheckTimeout, func(users *data.TenancyRepo) error {
+			if appRef != "" && appID == "" {
+				// Before the user: the id of a user that only the dashboard
+				// has is no UUID, and asking for it ends the transaction.
+				id, err := users.AppID(appRef)
+				if err != nil && err != data.ErrNotFound {
+					return err
+				}
+				appID = id
+			}
+			tok, err := load(users)
+			if err != nil {
+				return err
+			}
+			if err := expandTokenFrom(users, tok); err != nil {
+				return err
+			}
+			switch {
+			case tok.Blocked:
+				return fmt.Errorf("%w: this account is suspended", errAccessLost)
+			case allowed(tok, appID):
+				return nil
+			case tok.Expired():
+				return errTokenExpired
+			}
+			return fmt.Errorf("%w: this credential may not read this any more", errAccessLost)
+		})
 		switch {
+		case err == nil || errors.Is(err, errAccessLost):
+			return err
 		case credentialRefused(err):
 			return fmt.Errorf("%w: %w", errAccessLost, err)
-		case err != nil:
-			logger.Error("could not check the caller of an open stream again", "err", err)
-			return nil
-		case tok.Blocked:
-			return fmt.Errorf("%w: this account is suspended", errAccessLost)
-		case !allowed(tok):
-			return fmt.Errorf("%w: this credential may not read this any more", errAccessLost)
 		}
+		logger.Error("could not check the caller of an open stream again", "err", err)
 		return nil
 	}
 }
 
+func (c *controllerAPI) recheckEvery() time.Duration {
+	if every := time.Duration(c.accessRecheck.Load()); every > 0 {
+		return every
+	}
+	return defaultAccessRecheck
+}
+
 // watch runs check until stop is called, and calls end once with the first
 // errAccessLost. When stop returns, end has returned or will never be called.
+// stop does not wait for a check that runs.
 func (c *controllerAPI) watch(check accessCheck, end func(error)) (stop func()) {
 	if check == nil {
 		return func() {}
 	}
-	every := time.Duration(c.accessRecheck.Load())
-	if every <= 0 {
-		every = defaultAccessRecheck
-	}
-	stopped, returned := make(chan struct{}), make(chan struct{})
+	var mtx sync.Mutex // held while end runs
+	isStopped := false
+	stopped := make(chan struct{})
 	go func() {
-		defer close(returned)
-		tick := time.NewTicker(every)
+		tick := time.NewTicker(c.recheckEvery())
 		defer tick.Stop()
 		for {
 			select {
 			case <-stopped:
 				return
 			case <-tick.C:
-				if err := check(); err != nil {
-					logger.Info("ending an open stream", "reason", err)
-					end(err)
-					return
-				}
 			}
+			select {
+			case <-stopped:
+				return
+			case accessCheckSlot <- struct{}{}:
+			}
+			err := check()
+			<-accessCheckSlot
+			if err == nil {
+				continue
+			}
+			mtx.Lock()
+			defer mtx.Unlock()
+			if !isStopped {
+				logger.Info("ending an open stream", "reason", err)
+				end(err)
+			}
+			return
 		}
 	}()
-	var once sync.Once
 	return func() {
-		once.Do(func() { close(stopped) })
-		<-returned
+		mtx.Lock()
+		defer mtx.Unlock()
+		if !isStopped {
+			isStopped = true
+			close(stopped)
+		}
 	}
 }
 

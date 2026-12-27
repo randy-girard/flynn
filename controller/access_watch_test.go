@@ -5,17 +5,21 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	. "github.com/flynn/go-check"
 	"github.com/jackc/pgx"
+	"github.com/randy-girard/flynn/controller/api"
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
 	logaggc "github.com/randy-girard/flynn/logaggregator/client"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
@@ -28,6 +32,26 @@ const (
 func (c *controllerAPI) recheckOften() (restore func()) {
 	c.accessRecheck.Store(int64(testRecheck))
 	return func() { c.accessRecheck.Store(0) }
+}
+
+// watchersEnd returns a check that no goroutine of watch is left but those that
+// run now: every handler has to stop its own.
+func watchersEnd(c *C) func() {
+	count := func() int {
+		buf := make([]byte, 16<<20)
+		return strings.Count(string(buf[:runtime.Stack(buf, true)]), "created by github.com/randy-girard/flynn/controller.(*controllerAPI).watch in ")
+	}
+	before := count()
+	return func() {
+		left := 0
+		for i := 0; i < 150; i++ {
+			if left = count() - before; left <= 0 {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		c.Errorf("%d streams are watched after their end", left)
+	}
 }
 
 // openStream is one open HTTP stream. ended yields what was read when the
@@ -75,6 +99,7 @@ func (st *openStream) mustGoOn(c *C, what string) {
 // (CORE-48-F1). Before, it went on until the client closed it.
 func (s *S) TestEventStreamsEndWithTheAccess(c *C) {
 	defer s.api.recheckOften()()
+	defer watchersEnd(c)()
 	const sse = "text/event-stream"
 	since := "?since=" + time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	other := s.createLoginUser(c, "core48-other@flynn.test", "core48-other", "pw", true)
@@ -114,6 +139,7 @@ func (s *S) TestEventStreamsEndWithTheAccess(c *C) {
 // SSE stream and the plain one of the flynn CLI.
 func (s *S) TestFollowedLogEndsWithTheAccess(c *C) {
 	defer s.api.recheckOften()()
+	defer watchersEnd(c)()
 	owner := s.createLoginUser(c, "core48-owner@flynn.test", "core48-owner", "pw", false)
 	app := s.createTestApp(c, &ct.App{Name: "core48-log", OwnerAccount: "user:" + owner.ID})
 	subc := make(chan *logaggc.Message)
@@ -152,24 +178,230 @@ func (s *S) TestFollowedLogEndsWithTheAccess(c *C) {
 // again for them.
 func (s *S) TestStreamsWithoutAUserAreNotWatched(c *C) {
 	for _, tok := range []*authorizer.Token{nil, {ClusterKey: true}, {UserID: "x", Scopes: []string{"events:read"}}} {
-		c.Assert(s.api.tokenCheck(tok, func(*authorizer.Token) bool { return false }), IsNil)
+		c.Assert(s.api.tokenCheck(tok, "", "", func(*authorizer.Token, string) bool { return false }), IsNil)
 	}
+}
+
+func (s *S) dbConfig(c *C) pgx.ConnConfig {
+	cfg, err := pgtestutils.ConnConfigForDatabase("controllertest")
+	c.Assert(err, IsNil)
+	return cfg
 }
 
 // A database that does not answer says nothing about the caller, so an open
 // stream goes on.
 func (s *S) TestFailedCheckKeepsTheStream(c *C) {
-	cfg, err := pgtestutils.ConnConfigForDatabase("controllertest")
-	c.Assert(err, IsNil)
-	pool, err := pgx.NewConnPool(pgx.ConnPoolConfig{ConnConfig: cfg})
+	pool, err := pgx.NewConnPool(pgx.ConnPoolConfig{ConnConfig: s.dbConfig(c)})
 	c.Assert(err, IsNil)
 	broken := &controllerAPI{tenancy: data.NewTenancyRepo(postgres.New(pool, nil))}
 	u := s.createLoginUser(c, "core48-broken@flynn.test", "core48-broken", "pw", true)
 	allowed := true
-	check := broken.tokenCheck(&authorizer.Token{UserID: u.ID}, func(tok *authorizer.Token) bool { return allowed && tok.HasClusterAdmin() })
+	check := broken.tokenCheck(&authorizer.Token{UserID: u.ID}, "", "", func(tok *authorizer.Token, _ string) bool { return allowed && tok.HasClusterAdmin() })
 	c.Assert(check(), IsNil)
 	allowed = false
 	c.Assert(errors.Is(check(), errAccessLost), Equals, true)
 	pool.Close()
 	c.Assert(check(), IsNil)
+}
+
+// signUntil signs a token of a user that expires at exp.
+func (s *S) signUntil(c *C, userID string, exp time.Time, scopes []string, grants ...*api.AppGrant) string {
+	tok, err := s.tokenSigner.Sign(&api.AccessToken{
+		UserId:     userID,
+		IssueTime:  timestamppb.New(exp.Add(-10 * time.Minute)),
+		ExpireTime: timestamppb.New(exp),
+		Scopes:     scopes,
+		AppGrants:  grants,
+	})
+	c.Assert(err, IsNil)
+	return tok
+}
+
+// The dashboard signs the roles that it knows into the token of a user. When
+// that token has expired, only the roles in the controller keep a stream open:
+// before, a collaborator who was removed in the dashboard could follow the log
+// for as long as they liked (CORE-48-F1).
+func (s *S) TestSignedGrantsEndWithTheToken(c *C) {
+	defer s.api.recheckOften()()
+	defer watchersEnd(c)()
+	app := s.createTestApp(c, &ct.App{Name: "core48-signed", OwnerAccount: "org:core48-signed"})
+	subc := make(chan *logaggc.Message)
+	defer close(subc)
+	s.flac.setSub(app.ID, subc)
+	defer s.flac.setSub(app.ID, nil)
+	path := "/apps/" + app.Name + "/log?follow=true"
+	grant := &api.AppGrant{AppId: app.ID, Permissions: []string{"app:logs:read"}}
+	const sso = "pXw3kq0Hn8vG1mZt7uYb5cRd2eFa9sLj4oIiQhTgNfM"
+
+	signed := s.createLoginUser(c, "core48-signed@flynn.test", "core48-signed", "pw", false)
+	role := s.createLoginUser(c, "core48-role@flynn.test", "core48-role", "pw", false)
+	c.Assert(s.api.tenancy.UpsertAppCollaborator(app.ID, role.ID, "view"), IsNil)
+	admin := s.createLoginUser(c, "core48-radmin@flynn.test", "core48-radmin", "pw", true)
+
+	exp := time.Now().Add(2 * time.Second)
+	open := func(id string, scopes []string, grants ...*api.AppGrant) *openStream {
+		return s.openStream(c, s.signUntil(c, id, exp, scopes, grants...), path, "text/event-stream")
+	}
+	ends := map[string]*openStream{
+		"a role of the dashboard":            open(signed.ID, nil, grant),
+		"a user that only the dashboard has": open(sso, nil, grant),
+		"an administrator of the dashboard":  open(sso, []string{"cluster:admin"}),
+	}
+	stays := map[string]*openStream{
+		"a role in the controller": open(role.ID, nil, grant),
+		"an administrator":         open(admin.ID, []string{"cluster:admin"}),
+	}
+	for what, st := range ends {
+		defer st.res.Body.Close()
+		select {
+		case got := <-st.ended:
+			c.Fatalf("%s: ended before the token did: %q", what, got)
+		default:
+		}
+	}
+	for what, st := range ends {
+		got := st.mustEnd(c, what)
+		c.Check(time.Now().Before(exp), Equals, false, Commentf(what))
+		c.Check(strings.Contains(got, "expired"), Equals, true, Commentf("%s: %q", what, got))
+	}
+	for what, st := range stays {
+		defer st.res.Body.Close()
+		st.mustGoOn(c, what)
+	}
+}
+
+func inTime(c *C, what string, d time.Duration, do func()) {
+	done := make(chan struct{})
+	go func() { defer close(done); do() }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		c.Errorf("%s took more than %s", what, d)
+	}
+}
+
+// Many open streams must not take the connections of the requests: the checks
+// of all of them use one, and give up on a query that hangs (CORE-48-F1).
+func (s *S) TestAccessChecksLeaveThePoolAlone(c *C) {
+	defer s.api.recheckOften()()
+	watchersGone := watchersEnd(c)
+	defer func(d time.Duration) { accessCheckTimeout = d }(accessCheckTimeout)
+	accessCheckTimeout = 300 * time.Millisecond
+	u := s.createLoginUser(c, "core48-many@flynn.test", "core48-many", "pw", true)
+
+	list := func() {
+		inTime(c, "GET /apps", time.Second, func() {
+			code, body := s.domainReq(c, http.MethodGet, authKey, "/apps", "")
+			c.Check(code, Equals, http.StatusOK, Commentf("%s", body))
+		})
+	}
+	list()
+	var ended atomic.Int32
+	var stops []func()
+	for i := 0; i < 20; i++ {
+		stops = append(stops, s.api.watch(s.api.tokenCheck(&authorizer.Token{UserID: u.ID}, "", "", func(tok *authorizer.Token, _ string) bool {
+			return tok.HasClusterAdmin()
+		}), func(error) { ended.Add(1) }))
+	}
+	time.Sleep(10 * testRecheck)
+	c.Assert(ended.Load(), Equals, int32(0))
+
+	conn, err := pgx.Connect(s.dbConfig(c))
+	c.Assert(err, IsNil)
+	defer conn.Close()
+	lock, err := conn.Begin()
+	c.Assert(err, IsNil)
+	defer lock.Rollback()
+	_, err = lock.Exec(`LOCK TABLE account_state IN ACCESS EXCLUSIVE MODE`)
+	c.Assert(err, IsNil)
+	time.Sleep(10 * testRecheck)
+	var waiting int
+	c.Assert(conn.QueryRow(`SELECT count(*) FROM pg_locks l JOIN pg_class r ON r.oid = l.relation WHERE r.relname = 'account_state' AND NOT l.granted`).Scan(&waiting), IsNil)
+	c.Check(waiting <= 1, Equals, true, Commentf("%d checks at once", waiting))
+	for i := 0; i < 5; i++ {
+		list()
+		time.Sleep(testRecheck)
+	}
+	// More than a check takes: one that gives up says nothing about the user.
+	time.Sleep(2 * accessCheckTimeout)
+	c.Check(ended.Load(), Equals, int32(0))
+
+	// Nobody waits for a check that hangs.
+	inTime(c, "stop", 100*time.Millisecond, func() {
+		for _, stop := range stops {
+			stop()
+		}
+	})
+	watchersGone() // the lock is still held
+}
+
+// When stop returns, end has returned or is never called.
+func (s *S) TestStopWaitsForTheEnd(c *C) {
+	defer s.api.recheckOften()()
+	inEnd, release, checking := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+	var ended atomic.Bool
+	stop := s.api.watch(func() error { return errAccessLost }, func(error) {
+		close(inEnd)
+		<-release
+		ended.Store(true)
+	})
+	<-inEnd
+	time.AfterFunc(50*time.Millisecond, func() { close(release) })
+	stop()
+	c.Assert(ended.Load(), Equals, true)
+	stop()
+
+	answer := make(chan struct{})
+	stop = s.api.watch(func() error { checking <- struct{}{}; <-answer; return errAccessLost }, func(error) { c.Error("ended after stop") })
+	<-checking
+	inTime(c, "stop", time.Second, stop)
+	close(answer)
+	time.Sleep(4 * testRecheck)
+}
+
+// The app of a stream may be named by its name, and roles are kept by id. An
+// administrator's request does not look it up, so the check does.
+func (s *S) TestAccessCheckFindsTheApp(c *C) {
+	defer s.api.recheckOften()()
+	defer func(d time.Duration) { accessCheckTimeout = d }(accessCheckTimeout)
+	accessCheckTimeout = 200 * time.Millisecond
+	app := s.createTestApp(c, &ct.App{Name: "core48-named", OwnerAccount: "org:core48-named"})
+	subc := make(chan *logaggc.Message)
+	defer close(subc)
+	s.flac.setSub(app.ID, subc)
+	defer s.flac.setSub(app.ID, nil)
+	u := s.createLoginUser(c, "core48-named@flynn.test", "core48-named", "pw", true)
+	c.Assert(s.api.tenancy.UpsertAppCollaborator(app.ID, u.ID, "view"), IsNil)
+	st := s.openStream(c, s.signLogin(c, u.ID, []string{"cluster:admin"}), "/apps/"+app.Name+"/log?follow=true", "text/event-stream")
+	defer st.res.Body.Close()
+	u.ClusterAdmin = false
+	c.Assert(s.api.tenancy.UpdateUser(u), IsNil)
+	st.mustGoOn(c, "a former administrator with a role on the app")
+	c.Assert(s.api.tenancy.DeleteAppCollaborator(app.ID, u.ID), IsNil)
+	st.mustEnd(c, "without the role")
+
+	// A lookup that fails says nothing about the caller.
+	check := func(ref string) error {
+		return s.api.tokenCheck(&authorizer.Token{UserID: u.ID}, ref, "", func(_ *authorizer.Token, id string) bool { return id == app.ID })()
+	}
+	c.Assert(check(app.Name), IsNil)
+	c.Assert(errors.Is(check("core48-nothing"), errAccessLost), Equals, true)
+	conn, err := pgx.Connect(s.dbConfig(c))
+	c.Assert(err, IsNil)
+	defer conn.Close()
+	lock, err := conn.Begin()
+	c.Assert(err, IsNil)
+	defer lock.Rollback()
+	_, err = lock.Exec(`LOCK TABLE apps IN ACCESS EXCLUSIVE MODE`)
+	c.Assert(err, IsNil)
+	c.Assert(check(app.Name), IsNil)
+	c.Assert(check("core48-nothing"), IsNil)
+}
+
+// Without a setting an open stream is checked every 15 seconds, as
+// docs/content/security.md says.
+func (s *S) TestDefaultAccessRecheck(c *C) {
+	c.Assert((&controllerAPI{}).recheckEvery(), Equals, 15*time.Second)
+	defer s.api.recheckOften()()
+	c.Assert(s.api.recheckEvery(), Equals, testRecheck)
 }

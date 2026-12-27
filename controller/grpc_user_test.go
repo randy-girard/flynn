@@ -149,6 +149,7 @@ func (s *GRPCSuite) TestGRPCRejectsDeletedUser(c *C) {
 // went on until the client closed it.
 func (s *GRPCSuite) TestGRPCOpenStreamEndsWithTheAccess(c *C) {
 	defer s.api.recheckOften()()
+	defer watchersEnd(c)()
 	type stream interface{ RecvMsg(m interface{}) error }
 	streams := map[string]func(context.Context, api.ControllerClient) (stream, interface{}, error){
 		"StreamApps": func(ctx context.Context, cl api.ControllerClient) (stream, interface{}, error) {
@@ -213,6 +214,13 @@ func (s *GRPCSuite) TestGRPCOpenStreamEndsWithTheAccess(c *C) {
 		}
 	}
 	c.Assert(i, Equals, len(streams)*len(ends))
+
+	// The check ends with the stream when the client closes it, too.
+	ctx, cancel := context.WithCancel(context.Background())
+	st, msg, err := streams["StreamApps"](ctx, s.grpcClientFor(c, s.grpcUser(c, true), time.Now()))
+	c.Assert(err, IsNil)
+	c.Assert(st.RecvMsg(msg), IsNil)
+	cancel()
 }
 
 // The suite's own token names no user id, so expandToken leaves its signed

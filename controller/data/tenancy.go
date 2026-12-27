@@ -21,10 +21,39 @@ var ErrConflict = errors.New("tenancy: conflict")
 // TenancyRepo stores users, memberships, quotas, and tenancy settings.
 type TenancyRepo struct {
 	db *postgres.DB
+	// caller serves the queries that check a caller: db, or the transaction
+	// of BoundedCheck.
+	caller callerQuerier
+}
+
+type callerQuerier interface {
+	rowsQuerier
+	rowQueryer
 }
 
 func NewTenancyRepo(db *postgres.DB) *TenancyRepo {
-	return &TenancyRepo{db: db}
+	return &TenancyRepo{db: db, caller: db}
+}
+
+// BoundedCheck runs check with a repo whose queries about a caller (GetUser,
+// AccountSuspended, AccessibleApps, LookupPAT, AppID) use one connection
+// together. Each fails after d.
+func (r *TenancyRepo) BoundedCheck(d time.Duration, check func(*TenancyRepo) error) error {
+	tx, err := beginBoundedRead(r.db, d)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return check(&TenancyRepo{db: r.db, caller: tx})
+}
+
+// AppID is the id of the app with this name or id.
+func (r *TenancyRepo) AppID(ref string) (string, error) {
+	app, err := selectApp(r.caller, ref, false)
+	if err != nil {
+		return "", err
+	}
+	return app.ID, nil
 }
 
 // AppAccess is one app the caller might see, plus the roles used to resolve it.
@@ -100,7 +129,7 @@ func scanUser(s postgres.Scanner) (*ct.User, error) {
 const userCols = `id, handle, email, password_hash, cluster_admin, disabled, suspended, email_verified, created_at, updated_at, tokens_valid_after`
 
 func (r *TenancyRepo) GetUser(id string) (*ct.User, error) {
-	return scanUser(r.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = $1`, id))
+	return scanUser(r.caller.QueryRow(`SELECT `+userCols+` FROM users WHERE id = $1`, id))
 }
 
 func (r *TenancyRepo) GetUserByEmail(email string) (*ct.User, error) {
@@ -374,7 +403,7 @@ type PATPrincipal struct {
 func (r *TenancyRepo) LookupPAT(hash string, now time.Time) (*PATPrincipal, error) {
 	p := &PATPrincipal{}
 	var disabled, suspended bool
-	err := r.db.QueryRow(`
+	err := r.caller.QueryRow(`
 		SELECT u.id, u.email, t.scopes, u.disabled, u.suspended
 		FROM personal_access_tokens t
 		JOIN users u ON u.id = t.user_id
@@ -473,7 +502,7 @@ func (r *TenancyRepo) SetAccountSuspended(account string, suspended bool) error 
 
 func (r *TenancyRepo) AccountSuspended(account string) (bool, error) {
 	var suspended bool
-	err := r.db.QueryRow(`SELECT suspended FROM account_state WHERE account=$1`, account).Scan(&suspended)
+	err := r.caller.QueryRow(`SELECT suspended FROM account_state WHERE account=$1`, account).Scan(&suspended)
 	if err == pgx.ErrNoRows {
 		return false, nil
 	}
@@ -772,7 +801,7 @@ func (r *TenancyRepo) PruneAudit(before time.Time, maxID int64) (int64, error) {
 }
 
 func (r *TenancyRepo) AccessibleApps(userID string) ([]AppAccess, error) {
-	rows, err := r.db.Query(`
+	rows, err := r.caller.Query(`
 		SELECT a.app_id, a.name, COALESCE(a.owner_account, ''),
 			COALESCE(ac.role, ''), COALESCE(ap.role, ''),
 			COALESCE(m.role, ''), COALESCE(am.role, ''),

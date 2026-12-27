@@ -372,7 +372,7 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 		if isRW {
 			ctx := context.WithValue(rw.Context(), authz.TokenContextKey, auth)
 			ctx = context.WithValue(ctx, apiContextKey{}, api)
-			ctx = context.WithValue(ctx, accessCheckKey{}, api.requestCheck(r, signed, byPAT, appID, resolveApp))
+			ctx = context.WithValue(ctx, accessCheckKey{}, api.requestCheck(r, signed, byPAT, appID))
 			rw.SetContext(ctx)
 		}
 		if auth.ID != "" {
