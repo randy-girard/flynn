@@ -137,6 +137,50 @@ func TestBeginCrashFailoverMarksBoth(t *testing.T) {
 	}
 }
 
+// deployed is a controller that also lists the deployments of the primary.
+type deployed struct {
+	crashApps
+	list []*ct.Deployment
+	err  error
+}
+
+func (d deployed) DeploymentList(app string) ([]*ct.Deployment, error) {
+	if app != "db" {
+		return nil, errors.New("asked for " + app)
+	}
+	return d.list, d.err
+}
+
+// A promote changes the release of the app without a restart, so the job stays on an older
+// one. In a deploy it can be on one that the app does not have yet.
+func TestACrashLoopOnAnotherReleaseThanTheAppHas(t *testing.T) {
+	done := secs(0)
+	for name, tc := range map[string]struct {
+		list  []*ct.Deployment
+		err   error
+		inUse []string
+		want  error
+	}{
+		"never deployed":                    {inUse: []string{"old"}},
+		"all deploys ended":                 {list: []*ct.Deployment{{Status: "failed"}, {Status: "complete"}, {FinishedAt: &done}}, inUse: []string{"old"}},
+		"a deploy runs":                     {list: []*ct.Deployment{{Status: "complete"}, {Status: "running"}}, inUse: []string{"next"}, want: ErrNoCrashLoop},
+		"a deploy waits":                    {list: []*ct.Deployment{{Status: "pending"}}, inUse: []string{"next"}, want: ErrNoCrashLoop},
+		"the deployments cannot be read":    {err: ErrAnswered, inUse: []string{"old"}, want: ErrAnswered},
+		"two releases, and no open deploy":  {inUse: []string{"old", "next"}, want: ErrNoCrashLoop},
+		"no release has a job or formation": {want: ErrNoCrashLoop},
+	} {
+		l := newLoop(t)
+		l.look(l.x, 58, "100", nil, upJob("a"))
+		l.look(l.x, 65, "", errors.New("refused"), upJob("b"))
+		jobs := ends()
+		_ = l.ask(l.x, 200, jobs...)
+		_, err := l.x.CrashFailover(deployed{newCrashApps(), tc.list, tc.err}, "db", "copy", jobs, uses(tc.inUse...), secs(210), 30*time.Second)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
 // The next run can begin while the failover stops the primary.
 func TestAPrimaryOfACrashLoopThatIsStopped(t *testing.T) {
 	gone, full := errors.New("refused"), ErrNoPosition

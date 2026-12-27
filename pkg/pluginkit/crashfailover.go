@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -30,8 +31,10 @@ type CrashClient interface {
 // target. Call it with the locks of both, right before the failover stops the primary, and
 // BeginCrashFailover after it: a switch, an upgrade or maintenance holds these locks.
 //
-// inUse gives the releases that have a job or a formation. When that is not only the one of
-// the app, a deploy runs: it can be the repair, and goes back by itself when it fails.
+// inUse gives the releases that have a job or a formation. With more than one a deploy runs:
+// it can be the repair, and goes back by itself when it fails. With one that is not the
+// release of the app, only the deployments tell: a deploy sets the release of the app at its
+// end, and a promote changes it without a restart.
 func (s *Sightings) CrashFailover(c CrashClient, app, target string, jobs []*ct.Job, inUse func(string) (map[string]struct{}, error), now time.Time, maxAge time.Duration) (Sighting, error) {
 	if !CrashLoops(jobs) {
 		return Sighting{}, ErrNoCrashLoop
@@ -45,14 +48,42 @@ func (s *Sightings) CrashFailover(c CrashClient, app, target string, jobs []*ct.
 		if err != nil {
 			return Sighting{}, fmt.Errorf("read %s: %w", name, err)
 		}
-		if _, uses := releases[a.ReleaseID]; name == app && (!uses || len(releases) > 1) {
-			return Sighting{}, ErrNoCrashLoop
+		if name == app {
+			if err := refuseDeploy(c, a, releases); err != nil {
+				return Sighting{}, err
+			}
 		}
 		if !crashFailoverUntil(a, now).IsZero() {
 			return Sighting{}, ErrCrashedAgain
 		}
 	}
 	return s.CrashLoop(app, jobs, now, maxAge)
+}
+
+// refuseDeploy is ErrNoCrashLoop while app, which has jobs on releases, is deployed.
+func refuseDeploy(c CrashClient, app *ct.App, releases map[string]struct{}) error {
+	if len(releases) != 1 {
+		return ErrNoCrashLoop
+	}
+	if _, uses := releases[app.ReleaseID]; uses {
+		return nil
+	}
+	lister, ok := c.(interface { // controller.Client has it.
+		DeploymentList(string) ([]*ct.Deployment, error)
+	})
+	if !ok {
+		return ErrNoCrashLoop
+	}
+	list, err := lister.DeploymentList(app.Name)
+	if err != nil {
+		return fmt.Errorf("list the deployments of %s: %w", app.Name, err)
+	}
+	if slices.ContainsFunc(list, func(d *ct.Deployment) bool {
+		return d.FinishedAt == nil && d.Status != "complete" && d.Status != "failed"
+	}) {
+		return ErrNoCrashLoop
+	}
+	return nil
 }
 
 // crashFailoverUntil is until when there is no other failover from app for a crash loop,
