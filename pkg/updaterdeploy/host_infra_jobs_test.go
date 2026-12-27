@@ -33,6 +33,8 @@ type fakeInfraHost struct {
 	// listErrs are returned, one per call, by ListJobs once a job was
 	// added (EDGE-65: the host API stalls while the job starts).
 	listErrs []error
+	// addErr is what AddJob always answers.
+	addErr error
 }
 
 func (f *fakeInfraHost) ID() string { return f.id }
@@ -87,6 +89,9 @@ func (f *fakeInfraHost) StopJob(id string) error {
 }
 
 func (f *fakeInfraHost) AddJob(job *host.Job) error {
+	if f.addErr != nil {
+		return f.addErr
+	}
 	f.added = append(f.added, job)
 	if f.lagLists > 0 {
 		f.hidden = append(f.hidden, job)
@@ -991,6 +996,19 @@ func TestReplaceHostInfraListJobsDeadlineNamesTheLastError(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
+	}
+}
+
+// CORE-72: the host said why it does not start the job, 90 seconds long.
+func TestReplaceHostInfraDeadlineNamesWhyTheJobDoesNotStart(t *testing.T) {
+	old := hostInfraReplaceTimeout
+	hostInfraReplaceTimeout = 300 * time.Millisecond
+	defer func() { hostInfraReplaceTimeout = old }()
+	h := flannelHost("devnode2")
+	h.addErr = errors.New("volumes_in_use: volume v1 is used by job old")
+	err := replaceHostInfraJobs([]hostInfraHost{h}, map[string]*ct.Artifact{"flannel": squashArtifact(t, "layer-new")}, nil, false, nil)
+	if !errors.Is(err, h.addErr) || !strings.Contains(err.Error(), "flannel on devnode2") {
+		t.Fatalf("error %v", err)
 	}
 }
 

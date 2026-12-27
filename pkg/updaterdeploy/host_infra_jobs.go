@@ -210,6 +210,7 @@ func replaceHostInfraOnHost(h hostInfraHost, name string, image *ct.Artifact, r 
 	// until the deadline (EDGE-65): the old job is already stopped, so
 	// giving up here leaves the host without it.
 	var listErr error
+	var addErr error // of the last AddJob
 	listFailures := 0
 	for time.Now().Before(deadline) {
 		jobs, err := h.ListJobs()
@@ -306,15 +307,23 @@ func replaceHostInfraOnHost(h hostInfraHost, name string, image *ct.Artifact, r 
 			if volumeMissing(err) {
 				return fmt.Errorf("%s on %s: %w", name, h.ID(), err)
 			}
+			if log != nil && (addErr == nil || addErr.Error() != err.Error()) {
+				log.Error("host does not start the host-infra job, trying again", "host", h.ID(), "app", name, "job", job.ID, "err", err)
+			}
+			addErr = err
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		pendingID = job.ID
+		pendingID, addErr = job.ID, nil
 		time.Sleep(100 * time.Millisecond)
 	}
 	if listErr != nil {
 		return fmt.Errorf("%s on %s did not become running on pulled image after %s: list jobs failed %d times, after %s; last error: %w",
 			name, h.ID(), hostInfraReplaceTimeout, listFailures, time.Since(start).Round(time.Millisecond), listErr)
+	}
+	if addErr != nil {
+		return fmt.Errorf("%s on %s did not become running on pulled image after %s: the host does not start the job; last error: %w",
+			name, h.ID(), hostInfraReplaceTimeout, addErr)
 	}
 	return fmt.Errorf("%s on %s did not become running on pulled image after %s", name, h.ID(), hostInfraReplaceTimeout)
 }
