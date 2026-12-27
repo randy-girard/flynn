@@ -26,6 +26,19 @@ func ReleasesToStop(c interface {
 	return ids, nil
 }
 
+// NeverUp tells whether an instance with these jobs, all that its app has had, never
+// served. The process of an instance has a service, so its job is up only once it has
+// registered, which it does after its first copy or initdb. So such an instance has no data
+// that another one does not have. One without a job tells nothing.
+func NeverUp(jobs []*ct.Job) bool {
+	for _, j := range jobs {
+		if j == nil || j.State != ct.JobStatePending && j.State != ct.JobStateBlocked && j.State != ct.JobStateStarting {
+			return false
+		}
+	}
+	return len(jobs) > 0
+}
+
 // DeployedBy runs move and returns the names of those apps that have another
 // current release after it, sorted, and the error of move.
 func DeployedBy(c interface {

@@ -59,3 +59,29 @@ func TestDeployedBy(t *testing.T) {
 		t.Errorf("%v %v", got, err)
 	}
 }
+
+func TestNeverUp(t *testing.T) {
+	for _, c := range []struct {
+		states []ct.JobState
+		want   bool
+	}{
+		{nil, false},
+		{[]ct.JobState{ct.JobStateStarting}, true},
+		{[]ct.JobState{ct.JobStatePending, ct.JobStateBlocked, ct.JobStateStarting}, true},
+		{[]ct.JobState{ct.JobStateUp}, false},
+		{[]ct.JobState{ct.JobStateStarting, ct.JobStateDown}, false}, // it has the volume of the one that ended
+		{[]ct.JobState{ct.JobStateStarting, ct.JobStateCrashed}, false},
+		{[]ct.JobState{ct.JobStateStopping}, false},
+	} {
+		var jobs []*ct.Job
+		for _, s := range c.states {
+			jobs = append(jobs, &ct.Job{State: s})
+		}
+		if got := NeverUp(jobs); got != c.want {
+			t.Errorf("%v: %v", c.states, got)
+		}
+	}
+	if NeverUp([]*ct.Job{nil}) {
+		t.Error("an unreadable job")
+	}
+}
