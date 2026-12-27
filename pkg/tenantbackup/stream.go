@@ -30,6 +30,12 @@ type Stream struct {
 	// resource can have another name for it, so Import loads the first
 	// database of the stream into Main.
 	ConnURL, Main string
+	// Login is the one that Export reads with, if the import has to know it: the
+	// privileges and settings in a dump name it.
+	Login string
+	// Source gets the Login of the export before the first database is loaded. It is
+	// empty in the export of a plugin that did not set it. Source can be nil.
+	Source func(login string)
 	// Check is an error if a new resource could not load the database, or if
 	// its dump would leave something out. It can be nil.
 	Check func(ctx context.Context, database string) error
@@ -52,6 +58,8 @@ const (
 type streamHeader struct {
 	Version   int      `json:"version"`
 	Databases []string `json:"databases"`
+	// Login is missing in an older export, and an older plugin ignores it.
+	Login string `json:"login,omitempty"`
 }
 
 func piece(database, n int) string { return fmt.Sprintf("%d/%09d", database, n) }
@@ -88,7 +96,7 @@ func (s Stream) Export(ctx context.Context, w io.Writer) error {
 			}
 		}
 	}
-	head, err := json.Marshal(streamHeader{Version: 1, Databases: names})
+	head, err := json.Marshal(streamHeader{Version: 1, Databases: names, Login: s.Login})
 	if err != nil {
 		return err
 	}
@@ -195,6 +203,9 @@ func (s Stream) Import(ctx context.Context, r io.Reader) error {
 	}
 	if err := pr.next(); err != nil {
 		return err
+	}
+	if s.Source != nil {
+		s.Source(head.Login)
 	}
 	for i, name := range names {
 		pr.database, pr.n = i, 0

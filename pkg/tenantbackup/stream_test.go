@@ -95,6 +95,33 @@ func TestStreamCarriesEveryDatabase(t *testing.T) {
 	}
 }
 
+// The privileges and settings in a dump name the login of the source, and only the export
+// knows it.
+func TestStreamCarriesTheLogin(t *testing.T) {
+	for _, login := range []string{"app_1", ""} {
+		src := &streamDB{data: map[string][]byte{"b_main": []byte("a dump")}}
+		s := src.stream("b_main")
+		s.Login = login
+		var raw bytes.Buffer
+		if err := s.Export(context.Background(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		// An export without one is that of an older plugin.
+		if strings.Contains(raw.String(), `"login"`) != (login != "") {
+			t.Errorf("login %q: export.json has it: %v", login, login == "")
+		}
+		dst := &streamDB{data: map[string][]byte{"c_main": nil}}
+		s = dst.stream("c_main")
+		s.Source = func(login string) { dst.calls = append(dst.calls, "login "+login) }
+		if err := s.Import(context.Background(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.Join(dst.calls, ","), "ready,empty c_main,login "+login+",url restore c_main"; got != want {
+			t.Errorf("calls %s\nwant  %s", got, want)
+		}
+	}
+}
+
 func TestStreamExportFails(t *testing.T) {
 	for _, tc := range []struct {
 		name string
