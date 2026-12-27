@@ -201,9 +201,12 @@ the next copy waits longer, up to 6 hours. A follower that has changes which its
 stays, for example when the primary came back with an older volume. A restart of that
 follower can destroy the changes. The plugin does not restart it, but a reboot of its host
 does. So dump it first: `flynn pg:dump <follower>`. To use its data, then run
-`flynn pg:promote --force <follower>`, which restarts it, and compare it with the dump. To give
-them up, remove the follower and add a new one. For the platform replica a cluster admin does
-this; the plugin's README has the commands. A one-host cluster stays unprotected. The watch
+`flynn pg:promote --force <follower>`, which restarts it, and compare it with the dump. When that
+promote fails, the follower stays stopped and keeps its data: run the command again. To give
+them up, remove the follower and add a new one. `flynn pg:unfollow` refuses such a follower.
+For the platform replica a cluster admin does this; the plugin's README has the commands. After
+a failover, a follower that had more than the promoted one gets a new copy after 10 minutes:
+what only it had is lost. A one-host cluster stays unprotected. The watch
 runs on one plugin process, fences the running primary before promotion, and
 creates at most one new platform replica every five seconds.
 
