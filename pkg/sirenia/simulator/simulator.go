@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -539,6 +540,8 @@ func (d *discoverdSimulator) NewClient(inst *discoverd.Instance) *discoverdSimul
 }
 
 func (d *discoverdSimulator) PeerJoined(inst *discoverd.Instance) {
+	notify := func() {}
+	defer func() { notify() }() // after the lock is released, see peersChanged
 	d.Lock()
 	defer d.Unlock()
 
@@ -555,9 +558,7 @@ func (d *discoverdSimulator) PeerJoined(inst *discoverd.Instance) {
 	}
 	inst = inst.Clone()
 	d.peers = append(d.peers, inst)
-	for _, c := range d.clients {
-		c.notifyPeersChanged()
-	}
+	notify = d.peersChanged()
 }
 
 // PeerReplaced swaps the instance registered under name for inst in a single
@@ -565,6 +566,8 @@ func (d *discoverdSimulator) PeerJoined(inst *discoverd.Instance) {
 // address without an intermediate "peer missing" state (as in the real world
 // when the replacement registers before the old registration expires).
 func (d *discoverdSimulator) PeerReplaced(name string, inst *discoverd.Instance) {
+	notify := func() {}
+	defer func() { notify() }() // after the lock is released, see peersChanged
 	d.Lock()
 	defer d.Unlock()
 
@@ -584,12 +587,12 @@ func (d *discoverdSimulator) PeerReplaced(name string, inst *discoverd.Instance)
 	if !replaced {
 		d.peers = append(d.peers, inst)
 	}
-	for _, c := range d.clients {
-		c.notifyPeersChanged()
-	}
+	notify = d.peersChanged()
 }
 
 func (d *discoverdSimulator) PeerRemoved(name string) {
+	notify := func() {}
+	defer func() { notify() }() // after the lock is released, see peersChanged
 	d.Lock()
 	defer d.Unlock()
 
@@ -605,12 +608,24 @@ func (d *discoverdSimulator) PeerRemoved(name string) {
 		d.log.Error("peer not present", "name", name)
 		return
 	}
-	for _, c := range d.clients {
-		c.notifyPeersChanged()
+	notify = d.peersChanged()
+}
+
+// peersChanged returns what tells the clients about the peers of now. A client takes an
+// event only when its peer is ready for one, and the peer may ask for the cluster state
+// before that. So it must run without the lock (CORE-38-F3).
+func (d *discoverdSimulator) peersChanged() func() {
+	clients, peers := slices.Clone(d.clients), d._peers()
+	return func() {
+		for _, c := range clients {
+			c.notifyPeersChanged(peers)
+		}
 	}
 }
 
 func (d *discoverdSimulator) SetClusterState(s *state.DiscoverdState, async bool) {
+	notify := func() {}
+	defer func() { notify() }() // after the lock is released, see peersChanged
 	d.Lock()
 	defer d.Unlock()
 
@@ -620,11 +635,14 @@ func (d *discoverdSimulator) SetClusterState(s *state.DiscoverdState, async bool
 	d.state.Index++
 	d.state.State = s.State.Clone()
 	s.Index = d.state.Index
-	for _, c := range d.clients {
-		if async {
-			go c.notifyStateChanged(d._clusterState())
-		} else {
-			c.notifyStateChanged(d._clusterState())
+	clients, current := slices.Clone(d.clients), d._clusterState()
+	notify = func() {
+		for _, c := range clients {
+			if async {
+				go c.notifyStateChanged(current)
+			} else {
+				c.notifyStateChanged(current)
+			}
 		}
 	}
 }
@@ -672,7 +690,7 @@ func (d *discoverdSimulatorClient) Events() <-chan *state.DiscoverdEvent {
 	return d.events
 }
 
-func (d *discoverdSimulatorClient) notifyPeersChanged() {
+func (d *discoverdSimulatorClient) notifyPeersChanged(peers []*discoverd.Instance) {
 	d.RLock()
 	defer d.RUnlock()
 
@@ -683,7 +701,7 @@ func (d *discoverdSimulatorClient) notifyPeersChanged() {
 		select {
 		case d.events <- &state.DiscoverdEvent{
 			Kind:  state.DiscoverdEventPeers,
-			Peers: d.d._peers(),
+			Peers: peers,
 		}:
 			return
 		case <-d.d.restCh:
