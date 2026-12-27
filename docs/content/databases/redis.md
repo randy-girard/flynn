@@ -245,6 +245,32 @@ the plugin and from the follower looks the same as one without power. If your ap
 still reach the primary there, what they write after that is lost: the old primary
 becomes a follower and copies the new one.
 
+A primary that starts and ends again and again has a job for most of the time, so it
+does not count as down. Flynn promotes its follower when all of this is true:
+
+- the scheduler has restarted the primary at least three times in a row, and its job
+  waits for the next start;
+- no plugin process has got a position from it for two minutes;
+- nobody deploys, upgrades or restarts it;
+- the follower has all that the primary had when a plugin process last read its position, no
+  more than 30 seconds before the end of that run.
+
+A primary that needs long to load its data does not count: its job runs. What can be lost is
+what the primary acknowledged after that position, and in later runs that were too short for
+a read. This happens at most once an hour for a database. A new primary that crashes too
+likely has the same cause, for example too little memory for the data, so look at
+`flynn -a <name> log`. The line `crash_loop` of `flynn redis:info` shows how often the
+instance was restarted, and until when there is no other failover.
+
+The cause can also be on the volume of the old primary, for example a damaged file or a full
+disk. So Flynn keeps that volume until the new primary has run for five minutes, then gives
+it up, and the old primary becomes a follower with a new volume. In those minutes the
+database has no follower.
+
+Flynn does not promote for a primary that gives its position in each of its short runs, for
+one that answered in a later run and did not say its position, and for one whose job stays up
+and does not answer. `flynn redis:promote --force` is the way out.
+
 Promotion restarts the follower's job
 as a writable primary and the fenced old primary rejoins as its follower.
 The rejoined old primary registers in discoverd as `<old-name>-follower`, so
