@@ -73,7 +73,7 @@ func exported(t *testing.T, d *streamDB, main string) []byte {
 func TestStreamCarriesEveryDatabase(t *testing.T) {
 	big := make([]byte, 3*pieceSize+17)
 	rand.New(rand.NewSource(1)).Read(big)
-	src := &streamDB{data: map[string][]byte{"b_main": big, "analytics": []byte("events"), "system": []byte("not mine"), "z": make([]byte, pieceSize)}}
+	src := &streamDB{data: map[string][]byte{"b_main": big, "analytics": []byte("events"), "z": make([]byte, pieceSize)}}
 	raw := exported(t, src, "b_main")
 
 	dst := &streamDB{data: map[string][]byte{"c_main": nil}}
@@ -102,6 +102,9 @@ func TestStreamExportFails(t *testing.T) {
 		want string
 	}{
 		{"a name that the import cannot create", &streamDB{data: map[string][]byte{"main": []byte("a"), "my shop": []byte("b")}}, `"my shop"`},
+		// Postgres has a database "Postgres" next to its own postgres.
+		{"a name of the engine", &streamDB{data: map[string][]byte{"main": []byte("a"), "System": []byte("b")}}, `"System"`},
+		{"a name that starts with a space", &streamDB{data: map[string][]byte{"main": []byte("a"), "shop": []byte("b"), " shop": []byte("c")}}, `" shop"`},
 		{"a dump that fails", &streamDB{data: map[string][]byte{"main": []byte("a")}, dumpErr: errors.New("permission denied")}, "main: permission denied"},
 		{"no dump", &streamDB{data: map[string][]byte{"main": nil}}, "main: the dump is empty"},
 		{"the login does not see its own database", &streamDB{data: map[string][]byte{"other": []byte("a")}}, "does not see its database main"},
@@ -115,6 +118,28 @@ func TestStreamExportFails(t *testing.T) {
 		if err := dst.stream("main").Import(context.Background(), &b); err == nil {
 			t.Errorf("%s: what was written before the failure can be imported", tc.name)
 		}
+	}
+}
+
+// What cannot be imported is found before the first byte of a long dump.
+func TestStreamExportChecksEveryDatabaseFirst(t *testing.T) {
+	d := &streamDB{data: map[string][]byte{"main": []byte("a"), "shop": []byte("b")}}
+	s := d.stream("main")
+	var checked []string
+	s.Check = func(_ context.Context, name string) error {
+		checked = append(checked, name)
+		if name == "shop" {
+			return errors.New("it has a subscription")
+		}
+		return nil
+	}
+	var b bytes.Buffer
+	err := s.Export(context.Background(), &b)
+	if err == nil || !strings.Contains(err.Error(), "shop: it has a subscription") {
+		t.Errorf("error %v", err)
+	}
+	if b.Len() != 0 || len(d.calls) != 0 || !slices.Equal(checked, []string{"main", "shop"}) {
+		t.Errorf("%d bytes are written, calls %v, checked %v", b.Len(), d.calls, checked)
 	}
 }
 
@@ -167,6 +192,7 @@ func TestStreamImportRefuses(t *testing.T) {
 		{"no database", entries(streamHead, `{"version":1}`), nil, "main", "no database"},
 		{"a system database", entries(streamHead, head("main", "system")), nil, "main", "system"},
 		{"a name that cannot be created", entries(streamHead, head("main", "my shop")), nil, "main", "my shop"},
+		{"a list of databases without an end", entries(streamHead, strings.Repeat(" ", maxStreamHead)+head("main")), nil, "main", streamHead},
 		{"a name twice", entries(streamHead, head("main", "a", "a")), nil, "main", `"a"`},
 		{"a piece is missing", entries(streamHead, head("main"), piece(0, 0), "a", piece(0, 2), "b", streamEnd, ""), nil, "main", "unexpected"},
 		{"a database is missing", entries(streamHead, head("main", "b"), piece(0, 0), "a", streamEnd, ""), nil, "main", "unexpected"},
@@ -216,6 +242,18 @@ func TestStreamImportDoesNotTouchTheDatabasesOfTheEngine(t *testing.T) {
 	s := d.stream("main")
 	s.Policy = PolicyFuncs{Valid: ValidCatalogName, Ignore: func(name string) bool { return name == "admin" }}
 	if err := s.Import(context.Background(), bytes.NewReader(raw)); err == nil || len(d.calls) != 0 {
+		t.Errorf("error %v, calls %v", err, d.calls)
+	}
+}
+
+// A policy that takes every name does not let a crafted export use one.
+func TestStreamImportTakesNoNameOfAPath(t *testing.T) {
+	raw := exported(t, &streamDB{data: map[string][]byte{"main": []byte("a"), "shop": []byte("b")}}, "main")
+	raw = bytes.Replace(raw, []byte(`"shop"`), []byte(`"../s"`), 1)
+	d := &streamDB{data: map[string][]byte{}}
+	s := d.stream("main")
+	s.Policy = PolicyFuncs{Valid: func(string) error { return nil }}
+	if err := s.Import(context.Background(), bytes.NewReader(raw)); err == nil || !strings.Contains(err.Error(), "../s") || len(d.calls) != 0 {
 		t.Errorf("error %v, calls %v", err, d.calls)
 	}
 }

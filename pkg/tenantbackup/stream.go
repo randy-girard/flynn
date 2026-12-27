@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 )
 
 // Stream copies a whole resource, with every database in it, through one
@@ -21,14 +22,17 @@ import (
 // each one in pieces, because its size is not known before it ends, and an
 // entry that says that the export is complete.
 type Stream struct {
+	// Dump lists the databases without those of the engine itself.
 	Dump DumpClient
-	// Policy says which names can be created again. A name that it ignores
-	// is one of the engine's own databases, which are not exported.
+	// Policy says which names can be created again.
 	Policy Policy
 	// ConnURL is the URL of the app, and Main is the database in it. A new
 	// resource can have another name for it, so Import loads the first
 	// database of the stream into Main.
 	ConnURL, Main string
+	// Check is an error if a new resource could not load the database, or if
+	// its dump would leave something out. It can be nil.
+	Check func(ctx context.Context, database string) error
 	// Ready waits until a new instance answers.
 	Ready func(context.Context) error
 	// Empty is an error if the database exists and has something in it.
@@ -62,11 +66,28 @@ func (s Stream) Export(ctx context.Context, w io.Writer) error {
 	if !slices.Contains(all, s.Main) {
 		return fmt.Errorf("the login does not see its database %s", s.Main)
 	}
-	names, refused := FilterNames(s.Policy, slices.DeleteFunc(all, func(name string) bool { return name == s.Main }))
+	names := []string{s.Main}
+	var refused []string
+	slices.Sort(all)
+	for _, name := range slices.Compact(all) {
+		if name == s.Main {
+			continue
+		}
+		if s.canCreate(name) != nil {
+			refused = append(refused, name)
+		}
+		names = append(names, name)
+	}
 	if len(refused) > 0 {
 		return fmt.Errorf("the import could not create a database with the name %q again: rename or drop it", refused)
 	}
-	names = append([]string{s.Main}, names...)
+	if s.Check != nil {
+		for _, name := range names {
+			if err := s.Check(ctx, name); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	}
 	head, err := json.Marshal(streamHeader{Version: 1, Databases: names})
 	if err != nil {
 		return err
@@ -93,6 +114,18 @@ func (s Stream) Export(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	return tw.Close()
+}
+
+// canCreate is an error if Import does not create a database with this name.
+func (s Stream) canCreate(name string) error {
+	if s.Policy.IgnoreName(name) {
+		return errors.New("it is a database of the engine")
+	}
+	// The rules for a name do not look at the space around it.
+	if strings.TrimSpace(name) != name {
+		return errors.New("it starts or ends with a space")
+	}
+	return errors.Join(s.Policy.ValidName(name), ValidCatalogName(name))
 }
 
 func writeEntry(tw *tar.Writer, name string, data []byte) error {
@@ -145,10 +178,7 @@ func (s Stream) Import(ctx context.Context, r io.Reader) error {
 	names := slices.Clone(head.Databases)
 	names[0] = s.Main
 	for i, name := range names[1:] {
-		if s.Policy.IgnoreName(name) {
-			return fmt.Errorf("%q is a database of the engine", name)
-		}
-		if err := errors.Join(s.Policy.ValidName(name), ValidCatalogName(name)); err != nil {
+		if err := s.canCreate(name); err != nil {
 			return fmt.Errorf("%q: %w", name, err)
 		}
 		if slices.Contains(names[:i+1], name) {
