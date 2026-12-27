@@ -1777,6 +1777,10 @@ users sign in from behind one NAT, raise the per-address burst:
 
     flynn -a controller env:set CONTROLLER_LOGIN_IP_BURST=200
 
+Postgres ends the session of a controller transaction that does nothing for 5
+minutes (`idle_in_transaction_session_timeout`), so one that was forgotten does not
+keep its connection and its locks. A statement that runs longer is not affected.
+
 ## Controller Keys
 
 The Flynn CLI requires a controller authentication key to interact with

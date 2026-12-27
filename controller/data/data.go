@@ -85,6 +85,17 @@ type rowQueryer interface {
 	QueryRow(query string, args ...interface{}) postgres.Scanner
 }
 
+// idleTxTimeout is far more than any transaction of the controller waits between two
+// statements. One that was forgotten ends then, with its locks (CORE-22-F2).
+const idleTxTimeout = 5 * time.Minute
+
+// Conf is how the web and worker processes of the controller open their database.
+func Conf() *postgres.Conf {
+	conf := postgres.ConfFromEnv()
+	conf.IdleTxTimeout = idleTxTimeout
+	return conf
+}
+
 func OpenAndMigrateDB(conf *postgres.Conf) *postgres.DB {
 	db := postgres.Wait(conf, nil)
 

@@ -38,7 +38,7 @@ func main() {
 	}
 
 	log.Info("connecting to postgres")
-	db := postgres.Wait(nil, data.PrepareStatements)
+	db := postgres.Wait(data.Conf(), data.PrepareStatements)
 
 	shutdown.BeforeExit(func() { db.Close() })
 

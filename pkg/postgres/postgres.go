@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +58,10 @@ type Conf struct {
 	User      string
 	Password  string
 	Database  string
+
+	// IdleTxTimeout ends the session of a transaction that does nothing for this long,
+	// which gives its locks free. 0 is no limit.
+	IdleTxTimeout time.Duration
 
 	// SingletonCluster is set by Wait from discoverd service meta when the
 	// cluster runs in Sirenia singleton mode (typical single-host Flynn). It is
@@ -308,6 +313,8 @@ func Open(conf *Conf, afterConn func(*pgx.Conn) error) (*DB, error) {
 		Database: conf.Database,
 		Password: conf.Password,
 		Dial:     retryingLeaderDial(conf),
+
+		RuntimeParams: sessionSettings(conf),
 	}
 	connPool, err := pgx.NewConnPool(pgx.ConnPoolConfig{
 		ConnConfig:     connConfig,
@@ -317,6 +324,15 @@ func Open(conf *Conf, afterConn func(*pgx.Conn) error) (*DB, error) {
 	})
 	db := &DB{connPool, conf, host}
 	return db, err
+}
+
+// sessionSettings are what each connection of conf sets at its start.
+func sessionSettings(conf *Conf) map[string]string {
+	s := map[string]string{}
+	if conf.IdleTxTimeout > 0 {
+		s["idle_in_transaction_session_timeout"] = strconv.FormatInt(conf.IdleTxTimeout.Milliseconds(), 10)
+	}
+	return s
 }
 
 type DB struct {
@@ -457,6 +473,9 @@ func IsPostgresCode(err error, code string) bool {
 // attachments no longer copy PGUSER onto the app (MergeAttachment keeps
 // connection info in *_URL), so blobstore/controller must read DATABASE_URL
 // or they connect as the container user (root) and panic on 28P01.
+// ConfFromEnv is the database that the environment of the app names.
+func ConfFromEnv() *Conf { return confFromEnv() }
+
 func confFromEnv() *Conf {
 	conf := &Conf{
 		Service:  os.Getenv("FLYNN_POSTGRES"),

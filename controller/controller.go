@@ -88,7 +88,7 @@ func main() {
 		log.Fatalln("error parsing ACCESS_TOKEN_MAX_VALIDITY:", err)
 	}
 
-	db := data.OpenAndMigrateDB(nil)
+	db := data.OpenAndMigrateDB(data.Conf())
 	shutdown.BeforeExit(func() { db.Close() })
 
 	tokenSigner, err := tokenSignerFromEnvAndDB(db)
