@@ -25,6 +25,10 @@ func TestTheRuntimesCannotBeRead(t *testing.T) {
 	if _, err := databaseRuntimeCatalog(runtimesClient{err: down}); !errors.Is(err, down) {
 		t.Errorf("error %v, want %v", err, down)
 	}
+	// A controller from before the runtimes.
+	if cat, err := databaseRuntimeCatalog(runtimesClient{err: controller.ErrNotFound}); err != nil || len(cat.Runtimes) != 0 {
+		t.Errorf("%+v, %v", cat, err)
+	}
 	// A cluster that publishes none yet.
 	if cat, err := databaseRuntimeCatalog(runtimesClient{cat: &dbruntime.Catalog{}}); err != nil || len(cat.Runtimes) != 0 {
 		t.Errorf("%+v, %v", cat, err)

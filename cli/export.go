@@ -144,8 +144,12 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 	}
 	// Decide what happens to every attached resource before writing, so an
 	// export that would leave out a database fails before it starts.
-	var plan *exportPlan
-	if release != nil {
+	plan := &exportPlan{}
+	if release == nil {
+		if err := planExportAddons(client, mustApp(), plan, opts); err != nil {
+			return err
+		}
+	} else {
 		if plan, err = planExport(client, mustApp(), release, opts); err != nil {
 			return err
 		}
@@ -161,6 +165,11 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 	if err := tw.WriteJSON("routes.json", routes); err != nil {
 		return fmt.Errorf("error exporting routes: %s", err)
 	}
+	if len(plan.addons.AddonsSkipped) > 0 {
+		if err := tw.WriteJSON(exportAddonsEntry, &plan.addons); err != nil {
+			return fmt.Errorf("error exporting the list of skipped add-ons: %s", err)
+		}
+	}
 	if release == nil {
 		// if the app has no release then there is nothing more to export
 		return nil
@@ -174,11 +183,6 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 	if len(plan.manifest.Resources) > 0 {
 		if err := tw.WriteJSON(exportManifestEntry, &plan.manifest); err != nil {
 			return fmt.Errorf("error exporting resources: %s", err)
-		}
-	}
-	if len(plan.addons.AddonsSkipped) > 0 {
-		if err := tw.WriteJSON(exportAddonsEntry, &plan.addons); err != nil {
-			return fmt.Errorf("error exporting the list of skipped add-ons: %s", err)
 		}
 	}
 

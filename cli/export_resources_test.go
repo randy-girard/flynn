@@ -325,6 +325,28 @@ func TestExportOfAnAppWithoutARelease(t *testing.T) {
 	}
 }
 
+type emptyAddonClient struct{ emptyAppClient }
+
+func (emptyAddonClient) ListPluginAddons(string) ([]*ct.PluginAddon, error) {
+	return []*ct.PluginAddon{{Type: "scheduler"}}, nil
+}
+
+// Its plugin add-ons were left out without a word.
+func TestExportOfAnAppWithoutAReleaseNamesItsAddons(t *testing.T) {
+	withExportApp(t, "empty")
+	var logs, out bytes.Buffer
+	withLogOutput(t, &logs)
+	if err := exportApp(emptyAddonClient{}, io.Discard, nil, exportOptions{}); err == nil || !strings.Contains(err.Error(), "scheduler") {
+		t.Fatalf("error %v", err)
+	}
+	if err := exportApp(emptyAddonClient{}, &out, nil, exportOptions{SkipAddons: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "empty/"+exportAddonsEntry) || !strings.Contains(logs.String(), "scheduler") {
+		t.Errorf("the export does not say what it leaves out: %s", logs.String())
+	}
+}
+
 func TestExportSkipDatabasesWarnsAndRecordsSkipped(t *testing.T) {
 	withExportApp(t, "demo")
 	withCatalog(t, e49Catalog())

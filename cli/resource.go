@@ -27,7 +27,8 @@ func databaseRuntimeCatalog(client controller.Client) (dbruntime.Catalog, error)
 		if err == nil && got != nil && len(got.Runtimes) > 0 {
 			return *got, nil
 		}
-		if err != nil && len(file.Runtimes) == 0 {
+		// A controller from before them (v20261002) has none.
+		if err != nil && !errors.Is(err, controller.ErrNotFound) && len(file.Runtimes) == 0 {
 			return dbruntime.Catalog{}, fmt.Errorf("error reading the database runtimes: %w", err)
 		}
 	}
