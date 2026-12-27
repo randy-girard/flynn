@@ -24,6 +24,11 @@ volume, and one process. The app strategy is `one-down-one-up`. One node does
 not fail over, and a third Flynn host does not add peers. There is no
 `mysql:scale`.
 
+A login has rights on its own database only. In older versions of the plugin a
+database whose name has a `_` in some places, such as `m_sql`, gave its login
+rights on the system tables of the same instance. The first start on the current
+image repairs that: run `mysql:maintenance` after an update of the plugin.
+
 A follower is another resource (`flynn mysql:follow` or
 `flynn addons:create mysql --follow`). It is an async read-only replica of
 that leader. It has its own read-only login (`ro_<id>`), which the plugin
