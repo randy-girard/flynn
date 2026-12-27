@@ -862,7 +862,8 @@ compiled-in list.
   host returns. Their
   topology changes appear as events `P19` (node added), `P20` (node removed),
   and `P21` (node rejoined); MongoDB adds `P22` (primary elected) and Kafka
-  adds `P22` (active controller changed). Their pages show Overview (with
+  adds `P22` (active controller changed) and `P24` (the broker of a destroyed
+  resource could not be removed yet). Their pages show Overview (with
   Nodes or Brokers), Metrics, Databases or Topics/Groups, Users (MongoDB
   only), and Backup.
 - Metrics charts mark each deployment with a dashed line. Hovering the line
