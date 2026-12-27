@@ -292,11 +292,12 @@ func (s *Sightings) jobs(app string, list func() ([]*ct.Job, error)) (jobs []*ct
 	s.mu.Unlock()
 	listed := make(chan []*ct.Job, 1)
 	go func() {
-		defer ended()
 		defer close(listed)
-		defer func() { <-slots }()
-		defer close(l.done)
-		if l.jobs, l.err = list(); l.err == nil {
+		l.jobs, l.err = list()
+		<-slots
+		ended() // before the answer: the next look can come at once
+		close(l.done)
+		if l.err == nil {
 			listed <- l.jobs
 		}
 	}()

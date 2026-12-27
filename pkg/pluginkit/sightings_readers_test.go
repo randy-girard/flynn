@@ -378,3 +378,14 @@ func TestTheLastLookWaitsForNoOther(t *testing.T) {
 		t.Errorf("got %+v", seen)
 	}
 }
+
+// A list that has answered does not hang: the next look has the jobs too. Without them it
+// takes a primary that answers for one that outlives its job.
+func TestAListThatAnsweredDoesNotHang(t *testing.T) {
+	s := &Sightings{}
+	for i := range 20000 {
+		if _, ok := s.jobs("redis-harbor-11111", func() ([]*ct.Job, error) { return nil, nil }); !ok {
+			t.Fatalf("look %d has no jobs", i)
+		}
+	}
+}
