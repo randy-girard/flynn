@@ -298,6 +298,31 @@ func TestExportFailsWhenCatalogIsUnavailable(t *testing.T) {
 	}
 }
 
+// emptyAppClient has an app that nobody has pushed to. The real client returns an empty
+// release beside the error, and asks for all formations when it gets no release ID.
+type emptyAppClient struct{ dbExportClient }
+
+func (emptyAppClient) GetAppRelease(string) (*ct.Release, error) {
+	return &ct.Release{}, controller.ErrNotFound
+}
+
+func (emptyAppClient) GetFormation(string, string) (*ct.Formation, error) {
+	return nil, errors.New("json: cannot unmarshal array into Go value of type types.Formation")
+}
+
+func TestExportOfAnAppWithoutARelease(t *testing.T) {
+	withExportApp(t, "empty")
+	withCatalog(t, e49Catalog())
+	path := filepath.Join(t.TempDir(), "app.tar")
+	if err := runExport(exportDBArgs(path, false), emptyAppClient{}); err != nil {
+		t.Fatal(err)
+	}
+	files := tarFiles(t, path)
+	if _, ok := files["empty/app.json"]; !ok || len(files) != 2 {
+		t.Errorf("files %v", len(files))
+	}
+}
+
 func TestExportSkipDatabasesWarnsAndRecordsSkipped(t *testing.T) {
 	withExportApp(t, "demo")
 	withCatalog(t, e49Catalog())

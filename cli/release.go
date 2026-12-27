@@ -13,6 +13,7 @@ import (
 	"github.com/flynn/go-docopt"
 	"github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 func init() {
@@ -141,7 +142,8 @@ func runReleaseShow(args *docopt.Args, client controller.Client) error {
 	var release *ct.Release
 	var err error
 	if args.String["<id>"] != "" {
-		release, err = client.GetRelease(args.String["<id>"])
+		name, _ := app() // a cluster admin needs none
+		release, err = appRelease(client, name, args.String["<id>"])
 	} else {
 		release, err = client.GetAppRelease(mustApp())
 	}
@@ -154,6 +156,10 @@ func runReleaseShow(args *docopt.Args, client controller.Client) error {
 	var artifacts []string
 	for _, id := range release.ArtifactIDs {
 		artifact, err := client.GetArtifact(id)
+		if httphelper.IsForbidden(err) { // only a cluster admin may read where the image is
+			artifacts = append(artifacts, id)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -227,7 +233,7 @@ func runReleaseUpdate(args *docopt.Args, client controller.Client) error {
 	}
 	var release *ct.Release
 	if args.String["<id>"] != "" {
-		release, err = client.GetRelease(args.String["<id>"])
+		release, err = appRelease(client, app.ID, args.String["<id>"])
 	} else {
 		release, err = controller.HeadRelease(client, app.ID)
 	}

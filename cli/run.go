@@ -164,7 +164,7 @@ func runJob(client controller.Client, config runConfig) error {
 	// names no release: the controller picks a plugin or resource image,
 	// never a slug.
 	if req.Plugin == nil {
-		release, err := client.GetRelease(req.ReleaseID)
+		release, err := appRelease(client, config.App, req.ReleaseID)
 		if err != nil {
 			return err
 		}

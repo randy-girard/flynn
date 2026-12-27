@@ -137,7 +137,9 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 	if err != nil && err != controller.ErrNotFound {
 		return fmt.Errorf("error retrieving app: %s", err)
 	}
-	if err := refuseReleaseOfAnotherApp(app, release); err != nil {
+	if err != nil { // the client returns an empty release beside the error
+		release = nil
+	} else if err := refuseReleaseOfAnotherApp(app, release); err != nil {
 		return err
 	}
 	// Decide what happens to every attached resource before writing, so an
