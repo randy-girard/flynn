@@ -3,7 +3,10 @@ package pluginhttptest
 
 import (
 	"bytes"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +41,38 @@ func child(t *testing.T, env []string) (*exec.Cmd, *bytes.Buffer) {
 	cmd.Env = append(append(os.Environ(), inChild+"=1"), env...)
 	cmd.Stdout, cmd.Stderr = out, out
 	return cmd, out
+}
+
+// BodyIsLimited sends r to h with a body of 8 MiB. h must read some of it, and must stop early
+// (pluginhttp.LimitBody).
+func BodyIsLimited(t *testing.T, h http.Handler, r *http.Request) {
+	t.Helper()
+	body := &counter{Reader: io.LimitReader(io.MultiReader(strings.NewReader(`{"pad":"`), endless{}), 8<<20)}
+	r.Body, r.ContentLength = io.NopCloser(body), -1
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	if body.n == 0 || body.n > 2<<20 {
+		t.Errorf("%s %s has read %d bytes of the body", r.Method, r.URL.Path, body.n)
+	}
+}
+
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'a'
+	}
+	return len(p), nil
+}
+
+type counter struct {
+	io.Reader
+	n int
+}
+
+func (c *counter) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.n += n
+	return n, err
 }
 
 // UsesRun fails when the package under test serves without pluginhttp.Run. It is for a main

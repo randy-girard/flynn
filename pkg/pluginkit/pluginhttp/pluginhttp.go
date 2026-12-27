@@ -68,3 +68,11 @@ func serve(ctx context.Context, ln net.Listener, srv *http.Server, drain time.Du
 func KeyMatches(presented, key string) bool {
 	return key != "" && subtle.ConstantTimeCompare([]byte(presented), []byte(key)) == 1
 }
+
+// maxBody is far more than a request to a plugin has, dumps and uploads aside.
+const maxBody = 1 << 20
+
+// LimitBody lets the handler of r read at most 1 MiB of its body. More is an error.
+func LimitBody(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+}
