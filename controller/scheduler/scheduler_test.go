@@ -1590,6 +1590,11 @@ func (TestSuite) TestSireniaRollReusesVolumes(c *C) {
 		for roll := 1; roll <= 4; roll++ {
 			id := fmt.Sprintf("roll-%d", roll)
 			s.release(id)
+			s.onLoop(func() { // the last roll was long ago
+				for _, vol := range s.volumes {
+					vol.lastUsedAt = vol.lastUsedAt.Add(-30 * 24 * time.Hour)
+				}
+			})
 			for i := 1; i <= peers; i++ {
 				s.scale(id, i)
 				s.running(peers + 1)
@@ -1644,39 +1649,82 @@ func (TestSuite) TestFindVolumeSkipsHostWithFormationPeer(c *C) {
 	c.Assert(got.ID, Equals, "vol-h1")
 }
 
+// placementTest is a scheduler without a loop, for tests of one placement.
+type placementTest struct{ *Scheduler }
+
+// newSireniaPlacement has these healthy hosts and a peer on each host of peers. It
+// returns the next replica to place.
+func newSireniaPlacement(hosts, peers []string) (*placementTest, *Job) {
+	f := NewFormation(&ct.ExpandedFormation{
+		App:       &ct.App{ID: testAppID},
+		Release:   &ct.Release{ID: "r", Env: map[string]string{"SIRENIA_PROCESS": "postgres"}},
+		Processes: map[string]int{"postgres": len(peers) + 1},
+	})
+	s := &placementTest{&Scheduler{
+		volumes: make(map[string]*Volume), formations: make(Formations), jobs: make(Jobs), logger: log15.New(), hosts: make(map[string]*Host),
+	}}
+	s.formations.Add(f)
+	for _, id := range hosts {
+		s.hosts[id] = &Host{ID: id, Healthy: true}
+	}
+	add := func(id, host string, state JobState) *Job {
+		s.jobs[id] = &Job{ID: id, AppID: testAppID, ReleaseID: "r", Type: "postgres", HostID: host, State: state, Formation: f}
+		return s.jobs[id]
+	}
+	for i, h := range peers {
+		add(fmt.Sprintf("peer-%d", i), h, JobStateRunning)
+	}
+	return s, add("next", "", JobStatePending)
+}
+
+func (s *placementTest) addDataVolume(id, host string, used time.Time) {
+	s.volumes[id] = &Volume{lastUsedAt: used, Volume: ct.Volume{
+		VolumeReq: ct.VolumeReq{Path: "/data"}, ID: id, AppID: testAppID, ReleaseID: "r", JobType: "postgres", HostID: host, State: ct.VolumeStateCreated,
+	}}
+}
+
 // TestFindVolumeSharesHostWithPeer: a sirenia replica takes a free volume next to
 // another one only when it would get no better host without the volume.
 func (TestSuite) TestFindVolumeSharesHostWithPeer(c *C) {
-	host := func(id string) *Host { return &Host{ID: id, Healthy: true} }
-	refused := func(id string, n int) func(*Scheduler, *Job) {
-		return func(_ *Scheduler, j *Job) { j.addJobFailedHost, j.addJobFailures = id, n }
+	refused := func(id string, n int) func(*placementTest, *Job) {
+		return func(_ *placementTest, j *Job) { j.addJobFailedHost, j.addJobFailures = id, n }
 	}
-	on2 := func(change func(h *Host)) func(*Scheduler, *Job) {
-		return func(s *Scheduler, _ *Job) { change(s.hosts["h2"]) }
+	used := func(ago time.Duration) func(*placementTest, *Job) {
+		return func(s *placementTest, _ *Job) { s.volumes["vol"].lastUsedAt = time.Now().Add(-ago) }
 	}
-	on1 := func(change func(h *Host)) func(*Scheduler, *Job) {
-		return func(s *Scheduler, _ *Job) { change(s.hosts["h1"]) }
+	on2 := func(change func(h *Host)) func(*placementTest, *Job) {
+		return func(s *placementTest, _ *Job) { change(s.hosts["h2"]) }
+	}
+	on1 := func(change func(h *Host)) func(*placementTest, *Job) {
+		return func(s *placementTest, _ *Job) { change(s.hosts["h1"]) }
 	}
 	drain := func(h *Host) { h.Shutdown = true }
 	for _, t := range []struct {
 		name  string
 		peers []string // the host of each peer; the free volume is on h1
 		hosts []string
-		setup func(*Scheduler, *Job)
+		setup func(*placementTest, *Job)
 		takes bool
 	}{
 		{"one host", []string{"h1"}, []string{"h1"}, nil, true},
 		{"a host without a peer", []string{"h1"}, []string{"h1", "h2"}, nil, false},
 		{"a peer on each host", []string{"h1", "h2"}, []string{"h1", "h2"}, nil, true},
+		{"an old peer next to the volume", []string{"h1", "h2"}, []string{"h1", "h2"}, func(s *placementTest, _ *Job) {
+			s.jobs["old"] = &Job{ID: "old", AppID: testAppID, ReleaseID: "old", Type: "postgres", HostID: "h1", State: JobStateRunning, Formation: NewFormation(&ct.ExpandedFormation{
+				App: &ct.App{ID: testAppID}, Release: &ct.Release{ID: "old"},
+			})}
+		}, true},
 		{"fewer peers on the other host", []string{"h1", "h1", "h2"}, []string{"h1", "h2"}, nil, false},
 		{"more peers on the other host", []string{"h1", "h2", "h2"}, []string{"h1", "h2"}, nil, true},
+		{"used this day", []string{"h1"}, []string{"h1"}, used(23 * time.Hour), true},
+		{"used long ago", []string{"h1"}, []string{"h1"}, used(25 * time.Hour), false},
 		{"the other host drains", []string{"h1"}, []string{"h1", "h2"}, on2(drain), true},
 		{"the other host is down", []string{"h1"}, []string{"h1", "h2"}, on2(func(h *Host) { h.Healthy = false }), true},
-		{"the other host has other tags", []string{"h1"}, []string{"h1", "h2"}, func(s *Scheduler, j *Job) {
+		{"the other host has other tags", []string{"h1"}, []string{"h1", "h2"}, func(s *placementTest, j *Job) {
 			j.Formation.Tags = map[string]map[string]string{"postgres": {"disk": "ssd"}}
 			s.hosts["h1"].Tags = map[string]string{"disk": "ssd"}
 		}, true},
-		{"the other host is full", []string{"h1"}, []string{"h1", "h2"}, func(s *Scheduler, j *Job) {
+		{"the other host is full", []string{"h1"}, []string{"h1", "h2"}, func(s *placementTest, j *Job) {
 			s.hosts["h2"].Tags = map[string]string{ct.FormationMaxProcessesTag: "1"}
 			s.jobs["web"] = &Job{ID: "web", Type: "web", HostID: "h2", State: JobStateRunning, Formation: NewFormation(&ct.ExpandedFormation{
 				App: &ct.App{ID: "other"}, Release: &ct.Release{ID: "other"},
@@ -1691,27 +1739,8 @@ func (TestSuite) TestFindVolumeSharesHostWithPeer(c *C) {
 		{"the only host refuses it", []string{"h1"}, []string{"h1"}, refused("h1", maxSpreadRetriesOnRefusingHost), true},
 	} {
 		comment := Commentf(t.name)
-		f := NewFormation(&ct.ExpandedFormation{
-			App:       &ct.App{ID: testAppID},
-			Release:   &ct.Release{ID: "r", Env: map[string]string{"SIRENIA_PROCESS": "postgres"}},
-			Processes: map[string]int{"postgres": len(t.peers) + 1},
-		})
-		s := &Scheduler{
-			volumes: make(map[string]*Volume), formations: make(Formations), jobs: make(Jobs), logger: log15.New(), hosts: make(map[string]*Host),
-		}
-		s.formations.Add(f)
-		for _, id := range t.hosts {
-			s.hosts[id] = host(id)
-		}
-		s.volumes["vol"] = &Volume{Volume: ct.Volume{
-			VolumeReq: ct.VolumeReq{Path: "/data"}, ID: "vol", AppID: testAppID, ReleaseID: "r", JobType: "postgres", HostID: "h1", State: ct.VolumeStateCreated,
-		}}
-		for i, h := range t.peers {
-			id := fmt.Sprintf("peer-%d", i)
-			s.jobs[id] = &Job{ID: id, AppID: testAppID, ReleaseID: "r", Type: "postgres", HostID: h, State: JobStateRunning, Formation: f}
-		}
-		next := &Job{ID: "next", AppID: testAppID, ReleaseID: "r", Type: "postgres", State: JobStatePending, Formation: f}
-		s.jobs[next.ID] = next
+		s, next := newSireniaPlacement(t.hosts, t.peers)
+		s.addDataVolume("vol", "h1", time.Now())
 		if t.setup != nil {
 			t.setup(s, next)
 		}
@@ -1725,6 +1754,36 @@ func (TestSuite) TestFindVolumeSharesHostWithPeer(c *C) {
 			j.Type = "worker"
 		}
 		c.Assert(s.findVolume(next, &ct.VolumeReq{Path: "/data"}), NotNil, comment)
+	}
+}
+
+// TestFindVolumeWaitsForHostThatIsAway: a stacked replica stays stacked, so a volume
+// next to a peer does not win from a newer one whose host is only away.
+func (TestSuite) TestFindVolumeWaitsForHostThatIsAway(c *C) {
+	now := time.Now()
+	for _, t := range []struct {
+		name   string
+		away   *Host
+		shared time.Duration // the use of the volume next to a peer, after the other's
+		want   string
+	}{
+		{"silent", &Host{ID: "h3"}, -45 * time.Second, "vol-h3"},
+		{"drains", &Host{ID: "h3", Healthy: true, Shutdown: true}, -45 * time.Second, "vol-h3"},
+		{"gone", nil, -45 * time.Second, "vol-h3"},
+		{"freed together", nil, 20 * time.Second, "vol-h3"},
+		{"away for long", nil, 5 * time.Minute, "vol-h1"},
+	} {
+		s, next := newSireniaPlacement([]string{"h1", "h2"}, []string{"h1", "h2"})
+		if t.away != nil {
+			s.hosts["h3"] = t.away
+		}
+		s.addDataVolume("vol-h3", "h3", now.Add(-time.Hour))
+		s.addDataVolume("vol-h1", "h1", now.Add(-time.Hour+t.shared))
+		for i := 0; i < 20; i++ {
+			got := s.findVolume(next, &ct.VolumeReq{Path: "/data"})
+			c.Assert(got, NotNil, Commentf(t.name))
+			c.Assert(got.ID, Equals, t.want, Commentf(t.name))
+		}
 	}
 }
 

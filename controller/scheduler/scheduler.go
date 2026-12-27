@@ -1325,7 +1325,7 @@ func (s *Scheduler) findVolume(job *Job, req *ct.VolumeReq) *Volume {
 		// Only a sirenia replica can start empty, because it copies the
 		// primary. Any other job (a Kafka broker) has its data nowhere
 		// else, so its own volume wins over the spread.
-		if job.isSireniaReplica() && vol.HostID != "" && s.formationHasPeerOnHost(job, vol.HostID) && !s.staysNextToPeer(job, vol.HostID) {
+		if job.isSireniaReplica() && vol.HostID != "" && s.formationHasPeerOnHost(job, vol.HostID) && !s.staysNextToPeer(job, vol) {
 			continue
 		}
 
@@ -1336,11 +1336,14 @@ func (s *Scheduler) findVolume(job *Job, req *ct.VolumeReq) *Volume {
 	}
 	// Of equal ones, a host that can start the job goes first, then one without a
 	// peer, then the last use. A single process has no equal ones: only the last
-	// volume has its data.
+	// volume has its data. A sirenia replica next to a peer stays there, because
+	// nothing moves it, so it rather waits for a host that is away.
 	rank := func(vol *Volume) int {
 		switch {
 		case vol.HostID == "" || !job.spreadsAcrossHosts():
 			return 0
+		case job.isSireniaReplica() && s.formationHasPeerOnHost(job, vol.HostID):
+			return 3
 		case !hostCanPlace(s.hosts[vol.HostID]):
 			return 2
 		case s.formationHasPeerOnHost(job, vol.HostID):
@@ -1360,11 +1363,14 @@ func (s *Scheduler) findVolume(job *Job, req *ct.VolumeReq) *Volume {
 	return best
 }
 
-// staysNextToPeer reports whether a sirenia replica takes its volume on hostID, which
-// runs a peer: when that host can start it and pickHost knows none with fewer peers.
+// staysNextToPeer reports whether a sirenia replica takes vol, whose host runs a peer:
+// when that host can start it and pickHost knows none with fewer peers.
 // An empty volume would then cost a full copy, and leave this one behind, for nothing.
-func (s *Scheduler) staysNextToPeer(job *Job, hostID string) bool {
-	if !s.hostTakes(s.hosts[hostID], job) {
+// Data from long ago costs that copy too, or worse: a MongoDB member that is behind
+// the oplog of the others stays in RECOVERING.
+func (s *Scheduler) staysNextToPeer(job *Job, vol *Volume) bool {
+	hostID := vol.HostID
+	if time.Since(vol.usedAt()) > replicaCatchUpAge || !s.hostTakes(s.hosts[hostID], job) {
 		return false
 	}
 	key := job.Formation.key()
@@ -1378,6 +1384,10 @@ func (s *Scheduler) staysNextToPeer(job *Job, hostID string) bool {
 	peers := s.jobs.GetHostJobCounts(key, job.Type)
 	return peers[other.ID] >= peers[hostID]
 }
+
+// replicaCatchUpAge is how old the data of a replica may be to catch up from it. In a
+// rolling release the volume was used seconds ago; after a failed one, hours.
+const replicaCatchUpAge = 24 * time.Hour
 
 // volumesFreedTogether is how far apart the last uses of two volumes can be when
 // neither has newer data than the other. The use of a running job is noted every
