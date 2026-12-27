@@ -734,7 +734,9 @@ func TestEnsurePreviewShowsTheRouteError(t *testing.T) {
 		defer srv.Close()
 		t.Setenv("PIPELINE_URL", srv.URL)
 		var stdout, stderr strings.Builder
-		if err := runEnsurePreview([]string{shopID, "x", "abc"}, &stdout, &stderr); err != nil || stdout.String() != "shop-x\n" || stderr.String() != want {
+		cmd := exec.Command(os.Args[0], "-ensure-preview", shopID, "x", "abc") // main, as in the hook
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil || stdout.String() != "shop-x\n" || stderr.String() != want {
 			t.Errorf("%v, stdout %q, stderr %q", err, stdout.String(), stderr.String())
 		}
 	}
