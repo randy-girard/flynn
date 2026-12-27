@@ -145,7 +145,7 @@ func (r CopyReaper) unused(c RetiredController, app *ct.App, byName map[string]*
 	if who, err := datastoreguard.ReferencingApp(datastoreguard.NewControllerSource(c), app.Name); err != nil || who != "" {
 		return "", err
 	}
-	if up, err := appRuns(c, leader.ID, func(s ct.JobState) bool { return s == ct.JobStateUp }); err != nil || !up {
+	if up, err := appRuns(c, leader.ID, func(j *ct.Job) bool { return j.State == ct.JobStateUp }); err != nil || !up {
 		return "", err
 	}
 	if ok, err := r.Serving(leader); err != nil || !ok {
