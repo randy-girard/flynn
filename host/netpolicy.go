@@ -27,6 +27,8 @@ type pendingIP struct {
 	ip  net.IP
 	// since is when this flynn-host learned that the job has the address.
 	since time.Time
+	// services is the add-ons of a user job (netpolicy.AttachedDatastores).
+	services []string
 }
 
 type netPolicy struct {
@@ -71,6 +73,8 @@ type netPolicy struct {
 	// replaceEnginePorts is iptables.ReplaceSetPorts for the client ports of
 	// the engines that Flynn has no port list for; tests replace it.
 	replaceEnginePorts func(set string, ports []netpolicy.EnginePort) error
+	// userEngines is which user jobs may open which engines.
+	userEngines userEngines
 }
 
 func newNetPolicy(log log15.Logger) *netPolicy {
@@ -89,6 +93,11 @@ func newNetPolicy(log log15.Logger) *netPolicy {
 		replaceSetIPs:      iptables.ReplaceSetIPs,
 		replaceSetPairs:    iptables.ReplaceSetPairs,
 		replaceEnginePorts: iptables.ReplaceSetPorts,
+		userEngines: userEngines{
+			replace: iptables.ReplaceUserEngines,
+			drop:    iptables.DropUserEngines,
+			close:   iptables.CloseDatastores,
+		},
 	}
 }
 
@@ -150,7 +159,8 @@ func (p *netPolicy) syncDatastorePeersOnce(client *discoverd.Client) error {
 }
 
 // syncDatastorePeers replaces the datastore peer pair set, the platform
-// Postgres set and the client port set from the flynn-net-data registrations
+// Postgres set, the client port set and what the user jobs of this host may open
+// (iptables.UserEngineSet) from the flynn-net-data registrations
 // plus this host's own engines. A failed lookup leaves the live sets alone, and so
 // does a host whose network is not set up; a missing service (no engines
 // registered yet) uses the local engines only.
@@ -168,7 +178,7 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 		if e.job == nil || e.ip == nil || netpolicy.ClassifyJob(e.job) != netpolicy.ClassDatastore {
 			continue
 		}
-		peers = append(peers, netpolicy.DatastorePeer{IP: e.ip, App: netpolicy.DatastoreJobApp(e.job), Known: true, System: netpolicy.DatastoreJobSystem(e.job), Signed: true, Since: math.MaxInt64, Ports: netpolicy.DatastoreClientPorts(e.job)})
+		peers = append(peers, netpolicy.DatastorePeer{IP: e.ip, App: netpolicy.DatastoreJobApp(e.job), Known: true, System: netpolicy.DatastoreJobSystem(e.job), Signed: true, Since: math.MaxInt64, Ports: netpolicy.DatastoreClientPorts(e.job), Services: netpolicy.DatastoreServices(e.job)})
 	}
 	p.mu.Unlock()
 	key := p.hostKey()
@@ -193,13 +203,14 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 		if p.inOverlay(ip) && !p.isLocalIP(ip) {
 			peer.Ports = netpolicy.DatastorePortsFromMeta(inst.Meta, key, ip)
 		}
+		p.userEngines.services(&peer, inst.Meta, key)
 		peers = append(peers, peer)
 	}
 	p.unsigned = unsigned
 	peers = netpolicy.BelievedPeers(peers)
-	// Ports before the return below: an engine that is gone must lose its
-	// entry also when another set fails.
-	portErr := p.replaceEnginePorts(iptables.DataPortSet, netpolicy.EnginePorts(peers))
+	// Ports and jobs before the return below: an engine that is gone must lose its
+	// entries also when another set fails.
+	portErr := errors.Join(p.replaceEnginePorts(iptables.DataPortSet, netpolicy.EnginePorts(peers)), p.syncUserEngines(peers))
 	// Pairs first: a new platform peer must be paired before it is in the
 	// drop set, or its own peers would lose it.
 	if err := replace(iptables.DataPeerSet, netpolicy.DatastorePeerPairs(peers)); err != nil {
@@ -237,9 +248,15 @@ func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
 		}
 	}
 	p.mu.Lock()
-	e := pendingIP{job: job, ip: ip, since: time.Now()}
+	e := pendingIP{job: job, ip: ip, since: time.Now(), services: netpolicy.AttachedDatastores(job)}
 	p.pending[job.ID] = e
 	p.mu.Unlock()
+	if class == netpolicy.ClassUser {
+		if err := p.userJobChanged(ip); err != nil {
+			p.log.Error("open the attached datastores", "job.id", job.ID, "ip", ip, "err", err)
+			return fmt.Errorf("opening the datastores of job %s: %w", job.ID, err)
+		}
+	}
 	if class == netpolicy.ClassDatastore {
 		p.nudgeDatastorePeers()
 	}
@@ -346,8 +363,8 @@ func (p *netPolicy) inOverlay(ip net.IP) bool {
 }
 
 // engineIP is the address of a flynn-net-data registration, or nil when no job
-// can have it. An engine can register any address, and every address in
-// flynn-net-data is open to user jobs on the ports of the six engines: a node, or
+// can have it. An engine can register any address, and an address in
+// flynn-net-data can be open to user jobs on the ports of the six engines: a node, or
 // a server beside the cluster, must not get in. A job of another class that has
 // the address is left to the firewall (iptables.OtherClassDropRules).
 //
@@ -462,6 +479,12 @@ func (p *netPolicy) Untrack(job *host.Job, ip net.IP) {
 	delete(p.sent, job.ID)
 	delete(p.pending, job.ID)
 	p.mu.Unlock()
+	if class == netpolicy.ClassUser && ip != nil {
+		// Track and the next sync try again.
+		if err := p.userJobChanged(ip); err != nil {
+			p.log.Error("close the attached datastores", "job.id", job.ID, "ip", ip, "err", err)
+		}
+	}
 	if hb != nil {
 		p.unregister(hb, p.instance(e).Meta, ip)
 	}

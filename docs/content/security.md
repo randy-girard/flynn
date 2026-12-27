@@ -633,9 +633,9 @@ name. Only somebody who can redirect the traffic of that host can use it.
 
 Applications run in their own network namespace on the overlay. User jobs
 cannot open connections to other user jobs or to internal Flynn services
-(`controller`, `blobstore`, `postgres-api`, …). They may reach provisioned
-datastores only at the leader host Flynn put in **that app's**
-`DATABASE_URL` / `REDIS_URL` / etc. (not another app's datastore), and only
+(`controller`, `blobstore`, `postgres-api`, …). They may open only the
+datastores that are attached to **their app**, by name and by IP address (see
+[Attached datastores](#attached-datastores)), and only
 on the database protocol ports (Postgres
 5432, MariaDB 3306, MongoDB 27017, Redis 6379, Kafka 9092, ClickHouse
 9440/8443/8123/9000). Appliance admin HTTP on those same IPs (Postgres
@@ -679,8 +679,7 @@ flannel. The internet stays open. One-off jobs in a datastore app (the
 cluster backup's `pg_dumpall`, plugin `maintenance` and backup tasks) are
 system class on the network because they call the controller and
 blobstore; like the engines, they are not host-trusted and keep only the
-user-job capabilities. `/data` stays mounted. User jobs can still open the
-documented data-plane ports.
+user-job capabilities. `/data` stays mounted.
 
 Discoverd DNS answers a user job only for `leader.<service>.discoverd` names
 of datastores attached to its app, and a plugin CLI job with a job token also
@@ -724,6 +723,49 @@ on the host. A job then gets the answers for the newest registration of its addr
 what flynn-host said last about the address if that is newer. discoverd remembers a
 registration that expired, not one that flynn-host ended.
 
+### Attached datastores
+
+The firewall holds user jobs to the same list as discoverd DNS. Each flynn-host keeps the
+ipset `flynn-net-user-data` with pairs of addresses: a user job of this host, and an engine
+that is attached to its app. A new connection to any other engine is dropped, also when the
+job knows the address, and also to the platform Postgres.
+
+- An add-on opens every node of its instance on its client ports: the drivers of Kafka,
+  ClickHouse and MongoDB find the members by address. A follower is an instance of its own
+  and must be attached to be open.
+- `flynn run`, release commands, scheduled tasks and plugin commands such as `flynn pg:psql`
+  are user jobs of the app and have the same list. Build jobs can open no datastore.
+  Backups, metrics, the plugin APIs and the controller are system jobs, which this does not
+  limit. A job with host networking is always a system job.
+- After a failover, a scale or a restart of an engine, the pairs change as soon as
+  flynn-host learns the new address from discoverd, at the latest after 15 seconds. The new
+  primary is open under the name of the old one.
+- An attached add-on is open to the jobs that start after that, and a detached one is closed
+  to them. `flynn addons:attach` and `addons:detach` deploy such jobs. After a change over the
+  API alone, the jobs that run keep what they had at their start: deploy or restart the app.
+- The firewall looks at new connections. One that is open stays until one side closes it,
+  or the job ends.
+- `flynn addons:expose` opens a datastore to everybody on one port of the router, see
+  [Databases](databases.html.md#external-tls-access). Its own address stays closed.
+
+flynn-host publishes the services that an engine serves with its registration, signed with the
+host API key: the name of its app, the instance in its env, and the name that it took over in
+a failover (`*_SERVICE_ALIAS`). No engine can add itself to another app, or open the engine of
+another one. A signed registration from which an engine takes the services out counts as one
+from a flynn-host before them (see below), but only on a host that has not seen the services of
+that engine yet, until the flynn-host of the engine writes it again.
+
+Each host checks its own user jobs, and lets the user jobs of other hosts through to its
+engines on the client ports. So during a rolling `flynn-host update`:
+
+- the jobs on a host that is not updated yet can open every engine, as before;
+- an engine on a host that is not updated yet is open to every user job;
+- jobs that run on are not cut off. The old rules go only when flynn-host has filled the new
+  set. A job from a controller before the stamp keeps the list that is read from its env.
+
+When every host is updated, only attached apps can connect. While flynn-host is stopped the
+kernel keeps the set. When discoverd does not answer, flynn-host keeps the engines that it knew.
+
 The controller refuses to delete an app while another app still points at
 it (a consumer's `REDIS_URL`, a follower's `FLYNN_REDIS_LEADER`). Release env
 is tenant input, so only an app of the same owner account, or one attached
@@ -737,11 +779,12 @@ These rules match ipsets that hold the overlay IPs of each job class
 cluster node IPs (`flynn-net-nodes`), two per-service sets that flynn-host
 fills from discoverd: `flynn-net-build-svc` (the controller, blobstore and
 tarreceive instances) and `flynn-net-logagg` (the logaggregator instances),
-and three datastore sets: `flynn-net-data-peer`, a `hash:net,net` set of
+and four datastore sets: `flynn-net-user-data` ([above](#attached-datastores)),
+`flynn-net-data-peer`, a `hash:net,net` set of
 (source, destination) pairs of datastore engines of the same app,
 `flynn-net-data-sys`, the platform Postgres engines, and `flynn-net-data-port`, a
-`hash:ip,port` set of the client ports of engines that Flynn does not know. User
-jobs and other engines can open a port in this set. It has only the TCP ports that an engine
+`hash:ip,port` set of the client ports of engines that Flynn does not know. The user
+jobs of an app with the add-on and other engines can open a port in this set. It has only the TCP ports that an engine
 registers for the service with the name of its app, so an admin port under
 another service name stays closed. The six engines are never in it.
 
@@ -751,7 +794,7 @@ without that says nothing about the engine: while the flynn-host of a node is st
 starts again or hangs, its engines run on, no follower is promoted for that, and their
 registrations end after 5 to 11 seconds, before or after the one of flynn-host itself. So the
 other hosts keep these engines in `flynn-net-data`, `flynn-net-data-peer` and
-`flynn-net-data-port`, and user jobs on other nodes can still open connections to these
+`flynn-net-data-port`, and the jobs of attached apps on other nodes can still open connections to these
 databases. An engine leaves the sets when its flynn-host has been registered for 30 seconds
 without it, or a minute after flannel gives the network of the node back, which it does
 about 40 seconds after the whole node is gone. The first rule is also for an engine whose
@@ -774,7 +817,7 @@ signs what it registers for an engine (address, app, whether it is the platform
 Postgres, client ports, and since when it has the address) with the host API key,
 which no engine has. The other hosts believe the newest signed registration that
 they see for an address before any other. They ignore client ports without a valid
-signature. An
+signature. The services that the engine serves have a signature of their own. An
 app without one still counts while no signed registration has the address, because a
 flynn-host from before the signature does not sign; flynn-host logs each such
 registration once (`is not signed by a flynn-host`). During a rolling
@@ -796,7 +839,7 @@ and engines cannot connect to it, and a user job still gets only client ports.
   that Flynn generates is random. If you choose your own, make it long and random.
 
 flynn-host publishes each engine's app id (and whether it is the platform Postgres) and
-client ports in its `flynn-net-data` registration and rebuilds the three sets on
+client ports and services in its `flynn-net-data` registration and rebuilds the four sets on
 every change of that service and every 15 seconds; a failed lookup
 keeps the previous contents. A registration from a flynn-host that predates
 the app id (during a rolling `flynn-host update`) is paired with every

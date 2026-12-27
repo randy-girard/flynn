@@ -1263,7 +1263,8 @@ The names of the instances that a plugin makes are kept free in the same way:
 - when an instance also serves the name of another one, put that name in an environment
   variable of its release that ends in `_SERVICE_ALIAS`. The controller reads it from the
   current release, and gives the name to no app, service or route of a tenant, also when
-  the other instance is deleted;
+  the other instance is deleted. flynn-host reads it from the env of the job, and opens the
+  engine to the apps that have the other instance attached;
 - creating the app of an instance fails with a validation error when a user app has a
   service or a route with its name. Try again with another number.
 

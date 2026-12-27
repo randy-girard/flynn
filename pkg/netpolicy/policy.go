@@ -25,7 +25,8 @@ const (
 const DiscoverdHTTPPort = "1111"
 
 // UserDatastoreTCPPorts are the data-plane TCP ports user jobs may reach on
-// flynn-net-data IPs (the hosts in DATABASE_URL / REDIS_URL / KAFKA_URL / …).
+// flynn-net-data IPs (the hosts in DATABASE_URL / REDIS_URL / KAFKA_URL / …) that are
+// attached to their app (UserEngineAccess).
 // Admin HTTP is not listed: postgres :5433, mariadb :3307, mongodb :27018,
 // redis :6380, kafka :9095, clickhouse :9090. Kafka :9093/:9094 are the
 // KRaft controller and inter-broker listeners, not the client data plane

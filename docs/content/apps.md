@@ -961,7 +961,9 @@ User jobs may resolve **only the leader names attached to that app** — the
 hosts in its own env, not another app's Redis or Postgres. Internal names
 such as `postgres.discoverd`, `postgres-api.discoverd`,
 `postgres-plugin.discoverd`, `blobstore.discoverd`, and
-`$APP-$TYPE.discoverd` do not resolve for user jobs. Tenant Postgres is the
+`$APP-$TYPE.discoverd` do not resolve for user jobs. The firewall has the same list, so
+the IP address of another app's datastore does not help
+([Security](security.md#attached-datastores)). Tenant Postgres is the
 postgres plugin; its URL is not the platform appliance.
 
 System apps keep a full overlay mesh so appliances, the controller, and the

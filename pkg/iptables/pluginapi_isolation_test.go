@@ -12,7 +12,7 @@ import (
 // ControllerServiceSet. Everything else stays dropped for it, and a plain
 // user job still cannot open the controller.
 func TestPluginAPIJobsReachOnlyTheController(t *testing.T) {
-	chain := installed(JobIsolationForwardRules(testOverlay, testBridge))
+	chain := installed(JobIsolationForwardRules(testOverlay, testBridgeName, testBridge))
 	plugin := []string{netpolicy.ServiceUser, UserPluginAPISet}
 	user := []string{netpolicy.ServiceUser}
 	ctl := []string{netpolicy.ServiceSys, BuildServiceSet, ControllerServiceSet}
@@ -25,8 +25,8 @@ func TestPluginAPIJobsReachOnlyTheController(t *testing.T) {
 		{"plugin job → controller udp", packet{src: plugin, dst: ctl, dstIP: "100.64.12.5", proto: "udp", dport: "80"}, "DROP"},
 		{"plugin job → plugin api", packet{src: plugin, dst: []string{netpolicy.ServiceSys}, dstIP: "100.64.12.9", dport: "80"}, "DROP"},
 		{"plugin job → blobstore", packet{src: plugin, dst: []string{netpolicy.ServiceSys, BuildServiceSet}, dstIP: "100.64.13.9", dport: "80"}, "DROP"},
-		{"plugin job → datastore admin", packet{src: plugin, dst: []string{netpolicy.ServiceData}, dstIP: "100.64.14.2", dport: "6380"}, "DROP"},
-		{"plugin job → datastore data", packet{src: plugin, dst: []string{netpolicy.ServiceData}, dstIP: "100.64.14.2", dport: "6379"}, "ACCEPT"},
+		{"plugin job → datastore admin", packet{src: plugin, dst: []string{netpolicy.ServiceData}, pairs: []string{UserEngineSet}, dstIP: "100.64.14.2", dport: "6380"}, "DROP"},
+		{"plugin job → datastore data", packet{src: plugin, dst: []string{netpolicy.ServiceData}, pairs: []string{UserEngineSet}, dstIP: "100.64.14.2", dport: "6379"}, "ACCEPT"},
 		{"plugin job → node", packet{src: plugin, dst: []string{NodeSet}, dstIP: "192.168.57.21", dport: "443"}, "DROP"},
 		{"user job → controller", packet{src: user, dst: ctl, dstIP: "100.64.12.5", dport: "80"}, "DROP"},
 	} {

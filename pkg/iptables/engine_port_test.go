@@ -12,7 +12,7 @@ import (
 // NEW-161: user jobs may open the client port of an engine that Flynn has no
 // port list for, and nothing else of it. DataPortSet has 100.64.14.2:7654.
 func TestUserJobsOpenTheClientPortOfAPluginEngine(t *testing.T) {
-	chain := installed(JobIsolationForwardRules(testOverlay, testBridge))
+	chain := installed(JobIsolationForwardRules(testOverlay, testBridgeName, testBridge))
 	entry := []string{"100.64.14.2:7654/" + DataPortSet}
 	user, data, build := []string{netpolicy.ServiceUser}, []string{netpolicy.ServiceData}, []string{netpolicy.ServiceBuild}
 	for _, tc := range []struct {
@@ -52,6 +52,9 @@ func TestUserJobsOpenTheClientPortOfAPluginEngine(t *testing.T) {
 		{"admin port of a built-in engine", packet{src: user, dst: data, dstIP: "100.64.14.4", dport: "5433"}, "DROP"},
 	} {
 		tc.p.ports = entry
+		if tc.p.src != nil && tc.p.src[0] == netpolicy.ServiceUser {
+			tc.p.pairs = []string{UserEngineSet} // the add-on is attached (TestOnlyAttachedJobsOpenAnEngine)
+		}
 		if got := verdict(t, chain, tc.p); got != tc.want {
 			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
 		}
@@ -99,16 +102,16 @@ func TestEnableJobIsolationCreatesThePortSets(t *testing.T) {
 
 // An engine can register the address of a user or build job as an engine, of any
 // app. The address is then in flynn-net-data and in the pairs too, but its class
-// still decides: a user job gets the client ports and nothing else.
+// still decides: a user job gets the client ports of its add-ons and nothing else.
 func TestAJobRegisteredAsAnEngineGetsNoPeerPorts(t *testing.T) {
-	chain := installed(JobIsolationForwardRules(testOverlay, testBridge))
+	chain := installed(JobIsolationForwardRules(testOverlay, testBridgeName, testBridge))
 	engine := []string{netpolicy.ServiceData}
 	for _, tc := range []struct {
 		class, port, want string
 	}{
 		{netpolicy.ServiceUser, "9093", "DROP"}, // Kafka KRaft, no password
 		{netpolicy.ServiceUser, "5433", "DROP"}, // an admin port, open between engines
-		{netpolicy.ServiceUser, "5432", "ACCEPT"},
+		{netpolicy.ServiceUser, "5432", "DROP"}, // not attached
 		{netpolicy.ServiceBuild, "9093", "DROP"},
 		{netpolicy.ServiceBuild, "5432", "DROP"},
 	} {

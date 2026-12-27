@@ -16,6 +16,7 @@ type packet struct {
 	pairs    []string // pair sets (src,dst) the source/destination pair is in
 	ports    []string // "ip:port/set" entries of the port sets (dst,dst)
 	dstIP    string
+	from     string // the interface it comes from; "" is the bridge of the jobs of this host
 	proto    string
 	dport    string
 	state    string
@@ -31,6 +32,9 @@ func verdict(t *testing.T, chain [][]string, p packet) string {
 	}
 	if p.proto == "" {
 		p.proto = "tcp"
+	}
+	if p.from == "" {
+		p.from = testBridgeName
 	}
 	for _, rule := range chain {
 		if target, ok := matchRule(t, rule, p); ok {
@@ -58,10 +62,16 @@ func matchRule(t *testing.T, rule []string, p packet) (string, bool) {
 	for i := 1; i < len(rule); i++ {
 		switch rule[i] {
 		case "!":
-			if i+1 >= len(rule) || rule[i+1] != "--match-set" {
-				t.Fatalf("matcher only negates --match-set: %v", rule)
+			if i+1 >= len(rule) || rule[i+1] != "--match-set" && rule[i+1] != "-i" {
+				t.Fatalf("matcher only negates --match-set and -i: %v", rule)
 			}
 			negate = true
+		case "-i":
+			if (rule[i+1] == p.from) == negate {
+				return "", false
+			}
+			negate = false
+			i++
 		case "-m":
 			i++ // set / conntrack / comment: the option that follows does the match
 		case "--match-set":
@@ -140,8 +150,9 @@ func installed(rules [][]string) [][]string {
 }
 
 const (
-	testOverlay = "100.64.0.0/16"
-	testBridge  = "100.64.57.1"
+	testOverlay    = "100.64.0.0/16"
+	testBridge     = "100.64.57.1" // its address
+	testBridgeName = "flynnbr0"
 )
 
 // TestBuildJobsOnlyReachBuildServices (EDGE-04): slugbuilder and
@@ -149,7 +160,7 @@ const (
 // controller, blobstore and tarreceive; logaggregator, the system Postgres,
 // tenant datastores and user jobs are dropped. The internet stays open.
 func TestBuildJobsOnlyReachBuildServices(t *testing.T) {
-	chain := installed(JobIsolationForwardRules(testOverlay, testBridge))
+	chain := installed(JobIsolationForwardRules(testOverlay, testBridgeName, testBridge))
 	build := []string{netpolicy.ServiceBuild}
 	for _, tc := range []struct {
 		name string
@@ -185,7 +196,7 @@ func TestBuildJobsOnlyReachBuildServices(t *testing.T) {
 // other platform jobs still ship to it, and flynn-host traffic does not
 // traverse FORWARD.
 func TestOnlyHostAndPlatformJobsReachLogaggregator(t *testing.T) {
-	chain := installed(JobIsolationForwardRules(testOverlay, testBridge))
+	chain := installed(JobIsolationForwardRules(testOverlay, testBridgeName, testBridge))
 	logagg := []string{netpolicy.ServiceSys, LogaggregatorSet}
 	for _, tc := range []struct {
 		name string
@@ -206,7 +217,7 @@ func TestOnlyHostAndPlatformJobsReachLogaggregator(t *testing.T) {
 		}
 	}
 	// User jobs keep their attached datastore data plane.
-	p := packet{src: []string{netpolicy.ServiceUser}, dst: []string{netpolicy.ServiceData}, dstIP: "100.64.14.2", dport: "5432"}
+	p := packet{src: []string{netpolicy.ServiceUser}, dst: []string{netpolicy.ServiceData}, pairs: []string{UserEngineSet}, dstIP: "100.64.14.2", dport: "5432"}
 	if got := verdict(t, chain, p); got != "ACCEPT" {
 		t.Fatalf("user → datastore 5432: %q", got)
 	}
@@ -228,7 +239,7 @@ func TestEnableJobIsolationInstallsListedRules(t *testing.T) {
 	for _, s := range JobIsolationPortSets() {
 		portSets[s] = true
 	}
-	for _, rule := range append(JobIsolationForwardRules(testOverlay, testBridge), HostIsolationInputRules()...) {
+	for _, rule := range append(JobIsolationForwardRules(testOverlay, testBridgeName, testBridge), HostIsolationInputRules()...) {
 		for i, a := range rule {
 			if a != "--match-set" {
 				continue
@@ -251,7 +262,7 @@ func TestEnableJobIsolationInstallsListedRules(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range []string{BuildServiceSet, LogaggregatorSet, DataPeerSet, DataSystemSet, DataPortSet} {
+	for _, s := range []string{BuildServiceSet, LogaggregatorSet, DataPeerSet, DataSystemSet, DataPortSet, UserEngineSet} {
 		if len(s) > 31-len("-swap") {
 			t.Fatalf("ipset name %q too long for ReplaceSetIPs", s)
 		}
@@ -310,7 +321,7 @@ func TestApplyOverlayRulesWidensBuildDrop(t *testing.T) {
 // job, user job and unknown overlay IP is dropped, and on the node
 // underlay only discoverd is open.
 func TestDatastoreJobsOnlyReachPeersAndDiscoverd(t *testing.T) {
-	chain := installed(JobIsolationForwardRules(testOverlay, testBridge))
+	chain := installed(JobIsolationForwardRules(testOverlay, testBridgeName, testBridge))
 	data := []string{netpolicy.ServiceData}
 	sameApp := []string{DataPeerSet}
 	for _, tc := range []struct {
@@ -367,7 +378,7 @@ func TestDatastoreJobsOnlyReachPeersAndDiscoverd(t *testing.T) {
 		p    packet
 		want string
 	}{
-		{"user → data port", packet{src: []string{netpolicy.ServiceUser}, dst: data, dstIP: "100.64.14.2", dport: "5432"}, "ACCEPT"},
+		{"user → data port", packet{src: []string{netpolicy.ServiceUser}, dst: data, pairs: []string{UserEngineSet}, dstIP: "100.64.14.2", dport: "5432"}, "ACCEPT"},
 		{"user → admin port", packet{src: []string{netpolicy.ServiceUser}, dst: data, dstIP: "100.64.14.2", dport: "5433"}, "DROP"},
 		{"system → admin port", packet{src: []string{netpolicy.ServiceSys}, dst: data, dstIP: "100.64.14.2", dport: "5433"}, ""},
 	} {
@@ -444,6 +455,16 @@ func (c *fakeChain) run(args ...string) ([]byte, error) {
 		r := append([]string(nil), rest...)
 		c.rules = append(c.rules[:pos-1], append([][]string{r}, c.rules[pos-1:]...)...)
 		return nil, nil
+	case len(args) > 3 && (args[0] == "-C" || args[0] == "-D") && args[1] == c.name:
+		for i, r := range c.rules {
+			if ruleKey(r) == ruleKey(args[2:]) {
+				if args[0] == "-D" {
+					c.rules = append(c.rules[:i], c.rules[i+1:]...)
+				}
+				return nil, nil
+			}
+		}
+		return nil, fmt.Errorf("Bad rule (does a matching rule exist in that chain?)")
 	case len(args) == 3 && args[0] == "-D" && args[1] == c.name:
 		n, err := strconv.Atoi(args[2])
 		if err != nil || n < 1 || n > len(c.rules) {
@@ -564,13 +585,13 @@ func TestForwardUpgradeFromEDGE04Chain(t *testing.T) {
 		}
 		return false
 	}
-	rules := JobIsolationForwardRules(overlay, bridge)
+	rules := JobIsolationForwardRules(overlay, testBridgeName, bridge)
 	for _, r := range rules {
 		if !have(r) {
 			c.run(append([]string{"-I", "FORWARD"}, r[1:]...)...)
 		}
 	}
-	if err := EnsureRuleOrder(c.run, "FORWARD", rules); err != nil {
+	if err := EnsureRuleOrder(c.run, "FORWARD", forwardRuleOrder(overlay, testBridgeName, bridge)); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range legacyForwardRules() {
@@ -581,8 +602,22 @@ func TestForwardUpgradeFromEDGE04Chain(t *testing.T) {
 			}
 		}
 	}
-	chain := c.chain()
 	data, user, build := []string{netpolicy.ServiceData}, []string{netpolicy.ServiceUser}, []string{netpolicy.ServiceBuild}
+	// DATA-77: the jobs that run keep their databases until flynn-host knows which these are.
+	unattached := packet{src: user, dst: data, dstIP: "100.100.14.2", dport: "5432"}
+	if got := verdict(t, c.chain(), unattached); got != "ACCEPT" {
+		t.Errorf("user → datastore 5432 before UserEngineSet is filled: got %q", got)
+	}
+	n := len(c.rules)
+	for range 2 {
+		if err := closeDatastores(c.run); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.rules) != n-9 {
+			t.Fatalf("%d of %d rules left without those that open every datastore", len(c.rules), n)
+		}
+	}
+	chain := c.chain()
 	for _, tc := range []struct {
 		name string
 		p    packet
@@ -595,7 +630,8 @@ func TestForwardUpgradeFromEDGE04Chain(t *testing.T) {
 		{"data → system postgres", packet{src: data, dst: []string{netpolicy.ServiceData, DataSystemSet}, dstIP: "100.100.14.9", dport: "5432"}, "DROP"},
 		{"data → node discoverd", packet{src: data, dst: []string{NodeSet}, dstIP: "192.168.57.21", dport: "1111"}, "ACCEPT"},
 		{"data → node router api", packet{src: data, dst: []string{NodeSet}, dstIP: "192.168.57.21", dport: "5000"}, "DROP"},
-		{"user → datastore 5432", packet{src: user, dst: data, dstIP: "100.100.14.2", dport: "5432"}, "ACCEPT"},
+		{"user → attached datastore 5432", packet{src: user, dst: data, pairs: []string{UserEngineSet}, dstIP: "100.100.14.2", dport: "5432"}, "ACCEPT"},
+		{"user → another datastore 5432", unattached, "DROP"},
 		{"user → datastore admin", packet{src: user, dst: data, dstIP: "100.100.14.2", dport: "5433"}, "DROP"},
 		{"user → dns", packet{src: user, dstIP: bridge, proto: "udp", dport: "53"}, "ACCEPT"},
 		{"user → metadata", packet{src: user, dstIP: "169.254.169.254", dport: "80"}, "DROP"},
@@ -627,7 +663,7 @@ func TestEgressDenyCoversDatastoreEngines(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &fakeForward{}
-	for _, r := range installed(JobIsolationForwardRules(testOverlay, testBridge)) {
+	for _, r := range installed(JobIsolationForwardRules(testOverlay, testBridgeName, testBridge)) {
 		f.rules = append(f.rules, strings.Join(r[1:], " "))
 	}
 	f.rules = append(f.rules, "-i flynnbr0 ! -o flynnbr0 -j ACCEPT")

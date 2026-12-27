@@ -44,6 +44,13 @@ hostname Flynn puts in *that app's* URLs (`REDIS_URL`, `DATABASE_URL`, …).
 Another app's isolated datastore, internal names such as `postgres.discoverd`,
 and `$APP-$TYPE.discoverd` do not resolve from user jobs.
 
+Only the jobs of an app with the add-on can connect to it. The firewall drops every other
+connection from a user job, also one to the IP address of the database. To let another app
+in, attach the add-on to it, or [expose](#external-tls-access) it. Jobs that run when an
+add-on is attached or detached keep what they had: `flynn addons:attach` and
+`addons:detach` deploy new ones. See
+[Security](security.md#attached-datastores).
+
 | Provider | Engine | Topology |
 | --- | --- | --- |
 | platform `postgres` app | PostgreSQL 16 (PostGIS, pgRouting, TimescaleDB) | HA: primary + synchronous replica + async chain. **Not** `addons:create postgres`. System apps only |

@@ -217,20 +217,22 @@ func TestJobIsolationRuleOrder(t *testing.T) {
 	if strings.Contains(legacy, "ctstate") {
 		t.Fatalf("legacy overlay DROP must match all states (that is the bug): %s", legacy)
 	}
-	allowData := strings.Join(UserToDatastoreArgs("5432"), " ")
-	if !strings.Contains(allowData, "flynn-net-data dst") || !strings.Contains(allowData, "ACCEPT") {
-		t.Fatalf("user→data = %s", allowData)
-	}
-	if !strings.Contains(allowData, "-p tcp") || !strings.Contains(allowData, "--dport 5432") {
-		t.Fatal("user→data ACCEPT must be TCP and port-restricted so admin HTTP is not reachable")
-	}
 	legacyData := strings.Join(LegacyUserToDatastoreArgs(), " ")
 	if strings.Contains(legacyData, "dport") {
 		t.Fatalf("legacy user→data must accept every port (that is the bug): %s", legacyData)
 	}
 	seenPorts := map[string]bool{}
-	for _, rule := range UserToDatastoreRules() {
+	for _, rule := range UserToDatastoreRules("flynnbr0") {
 		joined := strings.Join(rule, " ")
+		if !strings.Contains(joined, "flynn-net-user src") || !strings.Contains(joined, "flynn-net-data dst") || !strings.HasSuffix(joined, "-j ACCEPT") {
+			t.Fatalf("user→data = %s", joined)
+		}
+		if !strings.Contains(joined, UserEngineSet+" src,dst") && !strings.Contains(joined, "! -i flynnbr0") {
+			t.Fatalf("user→data ACCEPT for a job of this host without the add-on (DATA-77): %s", joined)
+		}
+		if strings.Contains(joined, DataPortSet+" dst,dst -p tcp") {
+			continue
+		}
 		if !strings.Contains(joined, "--dport") || !strings.Contains(joined, "-p tcp") {
 			t.Fatalf("datastore ACCEPT must be one proto/port: %s", joined)
 		}
@@ -273,7 +275,7 @@ func TestJobIsolationRuleOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(src)
-	dataAt := strings.Index(body, "UserToDatastoreRules()")
+	dataAt := strings.Index(body, "UserToDatastoreRules(bridge)...")
 	dropAt := strings.Index(body, "UserOverlayDropArgs(overlay)")
 	if dataAt < 0 || dropAt < 0 || dataAt < dropAt {
 		// EnableJobIsolation inserts last-to-first; UserToDatastoreRules must
@@ -359,7 +361,7 @@ func TestEnableJobIsolationDeletesLegacyOverlayDrop(t *testing.T) {
 // TestDatastoreJobsOnlyOpenDNSAndDiscoverdOnTheirHost.
 func TestDatastoreUpgradeReplacesPerPortDrops(t *testing.T) {
 	current := map[string]bool{}
-	for _, r := range append(JobIsolationForwardRules("100.64.0.0/16", "100.64.57.1"), HostIsolationInputRules()...) {
+	for _, r := range append(JobIsolationForwardRules("100.64.0.0/16", "flynnbr0", "100.64.57.1"), HostIsolationInputRules()...) {
 		current[strings.Join(r, " ")] = true
 	}
 	legacy := append(legacyForwardRules(), DataToHostPortDropArgs("22"), DataToHostPortDropArgs("1113"))

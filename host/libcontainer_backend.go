@@ -342,7 +342,7 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 		log.Error("error reading FLYNN_JOB_EGRESS_DENY", "err", err)
 		return err
 	}
-	if err := iptables.EnableJobIsolation(overlay, l.bridgeAddr.String(), egressDeny); err != nil {
+	if err := iptables.EnableJobIsolation(overlay, l.BridgeName, l.bridgeAddr.String(), egressDeny); err != nil {
 		log.Error("error enabling job isolation", "err", err)
 		return err
 	}
@@ -409,6 +409,9 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 					func() error { return l.Stop(id) })
 			}
 		}
+	}
+	if l.netpol != nil {
+		l.netpol.jobsRestored()
 	}
 
 	// Keep addresses that the previous process released recently, or that

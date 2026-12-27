@@ -135,6 +135,13 @@ func (k *fakeIPSetKernel) apply(fields []string) error {
 
 func (k *fakeIPSetKernel) run(stdin []byte, args ...string) ([]byte, error) {
 	k.calls = append(k.calls, strings.Join(args, " "))
+	if args[0] == "save" {
+		out := fmt.Sprintf("create %s hash:net,net family inet hashsize 1024 maxelem 1048576\n", args[1])
+		for e := range k.sets[args[1]] {
+			out += "add " + args[1] + " " + e + "\n"
+		}
+		return []byte(out), nil
+	}
 	rest := args
 	for len(rest) > 0 && rest[0] == "-exist" {
 		rest = rest[1:]

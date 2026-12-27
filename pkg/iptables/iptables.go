@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,27 +178,59 @@ func LegacyUserToDatastoreArgs() []string {
 	return []string{"FORWARD", "-m", "set", "--match-set", netpolicy.ServiceUser, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst", "-j", "ACCEPT"}
 }
 
-// UserToDatastoreArgs allows user jobs to reach one TCP data-plane port on
-// appliance IPs (the hosts in DATABASE_URL / REDIS_URL / …).
-func UserToDatastoreArgs(dport string) []string {
-	return []string{"FORWARD", "-m", "set", "--match-set", netpolicy.ServiceUser, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst", "-p", "tcp", "--dport", dport, "-j", "ACCEPT"}
+// UserToDatastoreRules lets a user job open the client ports of the engines that are
+// attached to its app (UserEngineSet), and of no other (DATA-77). flynn-host knows this for
+// the jobs of its own host only. So what a user job of another host opens is accepted here
+// when it comes from there (not from bridge, where the jobs of this host are): that host
+// has the same rules for it, or is older and will have them.
+func UserToDatastoreRules(bridge string) [][]string {
+	attached := []string{"-m", "set", "--match-set", UserEngineSet, "src,dst"}
+	elsewhere := []string{"!", "-i", bridge}
+	return append(userToDatastoreRules(attached), userToDatastoreRules(elsewhere)...)
 }
 
-// UserToDatastoreRules is one ACCEPT per UserDatastoreTCPPorts entry.
-func UserToDatastoreRules() [][]string {
-	ports := netpolicy.UserDatastoreTCPPorts
-	rules := make([][]string, 0, len(ports))
-	for _, p := range ports {
-		rules = append(rules, UserToDatastoreArgs(p))
+// OpenUserToDatastoreRules are the rules until DATA-77, which let every user job open every
+// engine. An update must not cut off the jobs that run: CloseDatastores deletes them when
+// UserEngineSet is filled.
+func OpenUserToDatastoreRules() [][]string { return userToDatastoreRules(nil) }
+
+// userToDatastoreRules is one ACCEPT for each of netpolicy.UserDatastoreTCPPorts, and one
+// for the client port of an engine that these do not cover, for user jobs that match. The
+// address must be an engine at the time: an entry can outlive its engine for a moment.
+func userToDatastoreRules(match []string) [][]string {
+	rule := func(ports ...string) []string {
+		args := append([]string{"FORWARD"}, match...)
+		args = append(args, "-m", "set", "--match-set", netpolicy.ServiceUser, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst")
+		return append(append(args, ports...), "-j", "ACCEPT")
+	}
+	rules := [][]string{rule("-m", "set", "--match-set", DataPortSet, "dst,dst", "-p", "tcp")}
+	for _, p := range netpolicy.UserDatastoreTCPPorts {
+		rules = append(rules, rule("-p", "tcp", "--dport", p))
 	}
 	return rules
 }
 
-// UserToEnginePortArgs allows user jobs to reach the client port of an engine
-// that UserDatastoreTCPPorts does not cover. The address must be in the
-// datastore set too: an entry can outlive its engine for a moment.
-func UserToEnginePortArgs() []string {
-	return []string{"FORWARD", "-m", "set", "--match-set", netpolicy.ServiceUser, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst", "-m", "set", "--match-set", DataPortSet, "dst,dst", "-p", "tcp", "-j", "ACCEPT"}
+// CloseDatastores deletes OpenUserToDatastoreRules.
+func CloseDatastores() error { return closeDatastores(rawRunner) }
+
+func closeDatastores(run IPTables) error {
+	open := map[string]bool{}
+	for _, args := range OpenUserToDatastoreRules() {
+		open[ruleKey(args[1:])] = true
+	}
+	save, err := run("-S", "FORWARD")
+	if err != nil {
+		return fmt.Errorf("reading filter rules: %s", err)
+	}
+	for _, rule := range saveRules(string(save), "FORWARD") {
+		if !open[ruleKey(rule)] {
+			continue
+		}
+		if _, err := run(append([]string{"-D", "FORWARD"}, rule...)...); err != nil {
+			return fmt.Errorf("removing a rule that opens every datastore: %s", err)
+		}
+	}
+	return nil
 }
 
 // OtherClassDropRules drop NEW packets from user jobs and engines to an address
@@ -438,6 +471,9 @@ const (
 	// flynn-net-user instances marked netpolicy.MetaPluginAPI.
 	ControllerServiceSet = "flynn-net-ctl-svc"
 	UserPluginAPISet     = "flynn-net-user-plugin"
+	// UserEngineSet is a hash:net,net set of (user job of this host, engine that is
+	// attached to its app): netpolicy.UserEngineAccess.
+	UserEngineSet = "flynn-net-user-data"
 )
 
 // UserPluginAPIToControllerArgs lets a plugin API job (a user job started by
@@ -476,7 +512,7 @@ func JobIsolationSets() []string {
 // JobIsolationPairSets are the hash:net,net sets the rules match as
 // `src,dst`.
 func JobIsolationPairSets() []string {
-	return []string{DataPeerSet}
+	return []string{DataPeerSet, UserEngineSet}
 }
 
 // JobIsolationPortSets are the hash:ip,port sets the rules match as `dst,dst`.
@@ -497,12 +533,12 @@ func legacyForwardRules() [][]string {
 // JobIsolationForwardRules is the FORWARD rule list EnableJobIsolation
 // inserts, each at the head of the chain, so the kernel order is the
 // reverse: the drops for an address of another class (OtherClassDropRules),
-// datastore ACCEPTs (per port, then the port set), DNS ACCEPT,
+// datastore ACCEPTs (UserToDatastoreRules), DNS ACCEPT,
 // build→services ACCEPT,
 // the datastore engine rules (same-app peers, the platform Postgres drop,
 // authenticated datastore ports, discoverd on other nodes), then the drops, with the user, build
 // and datastore overlay drops last.
-func JobIsolationForwardRules(overlay, bridgeAddr string) [][]string {
+func JobIsolationForwardRules(overlay, bridge, bridgeAddr string) [][]string {
 	iso := [][]string{
 		UserOverlayDropArgs(overlay),
 		BuildOverlayDropArgs(overlay),
@@ -524,10 +560,17 @@ func JobIsolationForwardRules(overlay, bridgeAddr string) [][]string {
 		UserPluginAPIToControllerArgs(),
 		UserToBridgeDNSArgs(bridgeAddr, "tcp"),
 		UserToBridgeDNSArgs(bridgeAddr, "udp"),
-		UserToEnginePortArgs(),
 	)
-	iso = append(iso, UserToDatastoreRules()...)
+	iso = append(iso, UserToDatastoreRules(bridge)...)
 	return append(iso, OtherClassDropRules()...)
+}
+
+// forwardRuleOrder is JobIsolationForwardRules with the OpenUserToDatastoreRules that an
+// earlier version left. They must stay above JobToEngineDropRules, which an update can add.
+func forwardRuleOrder(overlay, bridge, bridgeAddr string) [][]string {
+	rules := JobIsolationForwardRules(overlay, bridge, bridgeAddr)
+	last := len(rules) - len(OtherClassDropRules())
+	return slices.Insert(rules, last, OpenUserToDatastoreRules()...)
 }
 
 // IsolationSets are the ipsets mirrored from discoverd netpolicy services.
@@ -540,8 +583,9 @@ func IsolationSets() []string {
 // node APIs. Call after EnableOutboundNAT. Requires ipset. Same-host L2
 // isolation also needs br_netfilter (caller). egressDeny (from
 // EgressDenyCIDRs) is dropped for user, build and datastore jobs ahead of the bridge
-// egress ACCEPT.
-func EnableJobIsolation(overlay, bridgeAddr string, egressDeny []string) error {
+// egress ACCEPT. OpenUserToDatastoreRules of an earlier version stay until
+// CloseDatastores.
+func EnableJobIsolation(overlay, bridge, bridgeAddr string, egressDeny []string) error {
 	if err := EnsureSets(JobIsolationSets()...); err != nil {
 		return err
 	}
@@ -563,12 +607,12 @@ func EnableJobIsolation(overlay, bridgeAddr string, egressDeny []string) error {
 	if Exists(legacyData...) {
 		_, _ = Raw(append([]string{"-D"}, legacyData...)...)
 	}
-	for _, args := range JobIsolationForwardRules(overlay, bridgeAddr) {
+	for _, args := range JobIsolationForwardRules(overlay, bridge, bridgeAddr) {
 		if err := insertIfMissing("FORWARD isolation", args); err != nil {
 			return err
 		}
 	}
-	if err := EnsureRuleOrder(rawRunner, "FORWARD", JobIsolationForwardRules(overlay, bridgeAddr)); err != nil {
+	if err := EnsureRuleOrder(rawRunner, "FORWARD", forwardRuleOrder(overlay, bridge, bridgeAddr)); err != nil {
 		return err
 	}
 	// Delete replaced rules only after their replacements are in place.

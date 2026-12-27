@@ -72,14 +72,17 @@ func bytesPreview(b []byte) string {
 
 // The types of the sets.
 const (
-	typeIP   = "hash:ip"
-	typePair = "hash:net,net" // matched as `src,dst`
-	typePort = "hash:ip,port" // matched as `dst,dst`
+	typeIP   = "hash:ip family inet"
+	typePair = "hash:net,net family inet" // matched as `src,dst`
+	typePort = "hash:ip,port family inet" // matched as `dst,dst`
+	// typeAccess is typePair for more than the 65536 entries that a set has room for
+	// unless told otherwise: 500 jobs with 200 engines are 100000. Only entries take memory.
+	typeAccess = typePair + " maxelem 1048576"
 )
 
 func ensureSets(typ string, names ...string) error {
 	for _, name := range names {
-		if err := ipset("create", name, typ, "family", "inet", "-exist"); err != nil {
+		if err := ipset(append(append([]string{"create", name}, strings.Fields(typ)...), "-exist")...); err != nil {
 			return err
 		}
 	}
@@ -90,7 +93,18 @@ func ensureSets(typ string, names ...string) error {
 func EnsureSets(names ...string) error { return ensureSets(typeIP, names...) }
 
 // EnsurePairSets creates hash:net,net sets if missing.
-func EnsurePairSets(names ...string) error { return ensureSets(typePair, names...) }
+func EnsurePairSets(names ...string) error {
+	for _, name := range names {
+		typ := typePair
+		if name == UserEngineSet {
+			typ = typeAccess
+		}
+		if err := ensureSets(typ, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // EnsurePortSets creates hash:ip,port sets if missing.
 func EnsurePortSets(names ...string) error { return ensureSets(typePort, names...) }
@@ -161,6 +175,44 @@ func ReplaceSetPairs(set string, pairs [][2]net.IP) error {
 	return replaceSet(set, typePair, entries)
 }
 
+// ReplaceUserEngines makes UserEngineSet contain exactly access.
+func ReplaceUserEngines(access []netpolicy.EngineAccess) error {
+	entries := make([]string, len(access))
+	for i, a := range access {
+		entries[i] = a.String()
+	}
+	return replaceSet(UserEngineSet, typeAccess, entries)
+}
+
+// DropUserEngines takes every engine of the job with this address out of UserEngineSet.
+func DropUserEngines(job net.IP) error {
+	if job == nil {
+		return nil
+	}
+	unlock := lockSet(UserEngineSet)
+	defer unlock()
+	if err := EnsurePairSets(UserEngineSet); err != nil {
+		return err
+	}
+	out, err := ipsetExec(nil, "save", UserEngineSet)
+	if err != nil {
+		return fmt.Errorf("ipset save %s: %s (%s)", UserEngineSet, bytesPreview(out), err)
+	}
+	var del strings.Builder
+	for _, line := range strings.Split(string(out), "\n") {
+		if entry, ok := strings.CutPrefix(line, "add "+UserEngineSet+" "+job.String()+","); ok {
+			fmt.Fprintf(&del, "del %s %s,%s\n", UserEngineSet, job, entry)
+		}
+	}
+	if del.Len() == 0 {
+		return nil
+	}
+	if out, err := ipsetExec([]byte(del.String()), "-exist", "restore"); err != nil {
+		return fmt.Errorf("ipset restore %s: %s (%s)", UserEngineSet, bytesPreview(out), err)
+	}
+	return nil
+}
+
 // ReplaceSetPorts makes the port set contain exactly the TCP ports.
 func ReplaceSetPorts(set string, ports []netpolicy.EnginePort) error {
 	var entries []string
@@ -186,7 +238,7 @@ func replaceSet(set, typ string, entries []string) error {
 	}
 	tmp := tempSetName(set)
 	var b strings.Builder
-	fmt.Fprintf(&b, "create %s %s family inet\n", tmp, typ)
+	fmt.Fprintf(&b, "create %s %s\n", tmp, typ)
 	fmt.Fprintf(&b, "flush %s\n", tmp)
 	for _, e := range entries {
 		fmt.Fprintf(&b, "add %s %s\n", tmp, e)
