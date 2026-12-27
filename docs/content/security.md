@@ -1221,7 +1221,9 @@ cluster key. Do not run untrusted code in Flynn.
 OAuth sessions, collaborator rows, memberships, and handle in one
 transaction. While the user still owns a live app (one in their personal
 account, or one with no owner account that they created) it answers `409`
-and deletes nothing; transfer or delete those apps first. Deleted apps keep
+and deletes nothing; transfer or delete those apps first. An app that is being
+created for the user or transferred to them at that moment counts too, and once
+the delete has begun the create or transfer is refused. Deleted apps keep
 their row, so the delete clears `created_by` on every app the user created,
 and an app they created in another account stays with that account. Any
 other row that still references the user is also a `409` naming the table,

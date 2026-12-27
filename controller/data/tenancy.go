@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx"
 	"github.com/randy-girard/flynn/controller/redact"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/host/resource"
 	"github.com/randy-girard/flynn/pkg/postgres"
 )
@@ -214,6 +215,14 @@ func (r *TenancyRepo) DeleteUser(id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	// lockAppOwner waits for this lock, and this waits for its lock, so the
+	// count below has every app that the user was given.
+	if err := tx.QueryRow(`SELECT id::text FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&id); err != nil {
+		if err == pgx.ErrNoRows {
+			return ErrNotFound
+		}
+		return err
+	}
 	var n int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM apps WHERE deleted_at IS NULL
 		AND (owner_account = $1 OR (COALESCE(owner_account, '') = '' AND created_by = $2))`, "user:"+id, id).Scan(&n); err != nil {
@@ -241,6 +250,26 @@ func (r *TenancyRepo) DeleteUser(id string) error {
 		return err
 	}
 	return userDeleteError(tx.Commit())
+}
+
+// lockAppOwner keeps the user that owner names from being deleted until tx
+// ends, and refuses an owner that is being deleted (CORE-51-F2). An owner that
+// has no users row is let through: apps may belong to accounts that only the
+// dashboard knows.
+func lockAppOwner(tx *postgres.DBTx, owner string) error {
+	id, ok := strings.CutPrefix(owner, "user:")
+	if !ok || !utils.AppIDPattern.MatchString(strings.ToLower(id)) {
+		return nil
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id = $1`, id).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	err := tx.QueryRow(`SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE`, id).Scan(&n)
+	if err == pgx.ErrNoRows {
+		return ct.ValidationError{Field: "owner_account", Message: "names a user that was deleted"}
+	}
+	return err
 }
 
 func userDeleteError(err error) error {
@@ -808,6 +837,9 @@ func (r *TenancyRepo) TransferApp(appID, owner string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockAppOwner(tx, owner); err != nil {
+		return err
+	}
 	if err := tx.Exec(`UPDATE apps SET owner_account=$2, updated_at=now() WHERE app_id=$1`, appID, owner); err != nil {
 		return err
 	}

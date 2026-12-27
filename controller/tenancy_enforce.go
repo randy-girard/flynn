@@ -46,6 +46,9 @@ func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) error {
 	}
 	if app.CreatedBy != "" {
 		if _, err := c.tenancy.GetUser(app.CreatedBy); err != nil {
+			if err == data.ErrNotFound && authz.UserBound(tok) && app.CreatedBy == tok.UserID {
+				return httphelper.JSONError{Code: httphelper.UnauthorizedErrorCode, Message: errUserDeleted.Error()}
+			}
 			app.CreatedBy = ""
 		}
 	}

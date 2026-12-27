@@ -70,6 +70,9 @@ func (r *AppRepo) Add(data interface{}) error {
 		app.DeployTimeout = ct.DefaultDeployTimeout
 	}
 
+	if err := lockAppOwner(tx, app.OwnerAccount); err != nil {
+		return err
+	}
 	var owner, createdBy *string
 	if app.OwnerAccount != "" {
 		owner = &app.OwnerAccount
