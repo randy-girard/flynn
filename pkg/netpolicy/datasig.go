@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net"
 	"strconv"
 	"time"
@@ -23,6 +24,11 @@ const MetaDatastoreSig = "flynn-datastore-sig"
 // its engine is gone, and everybody can keep the old registration with its
 // signature. The newest one for an address counts.
 const MetaDatastoreSince = "flynn-datastore-since"
+
+// MetaDatastoreEnded is flynn-net-data instance meta with a second signature. flynn-host
+// adds it just before it takes the registration away, because the engine has ended. A
+// registration that goes without it only was not renewed, or something else removed it.
+const MetaDatastoreEnded = "flynn-datastore-ended"
 
 // signedMeta is what the signature says besides the address.
 var signedMeta = []string{MetaDatastoreApp, MetaDatastoreSystem, MetaDatastorePorts, MetaDatastoreSince}
@@ -62,6 +68,33 @@ func datastoreSig(meta map[string]string, key string, ip net.IP) string {
 // registration of ip, and since when the engine has the address.
 func DatastoreSigned(meta map[string]string, key string, ip net.IP) (since int64, ok bool) {
 	if key == "" || meta[MetaDatastoreSig] == "" || !hmac.Equal([]byte(meta[MetaDatastoreSig]), []byte(datastoreSig(meta, key, ip))) {
+		return 0, false
+	}
+	since, err := strconv.ParseInt(meta[MetaDatastoreSince], 10, 64)
+	return since, err == nil
+}
+
+func datastoreEndSig(since, key string, ip net.IP) string {
+	mac := hmac.New(sha256.New, []byte(key))
+	fmt.Fprintf(mac, "%s %q %q", MetaDatastoreEnded, ip.String(), since)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// EndedDatastoreMeta is meta, which flynn-host registered for the engine with the address
+// ip, with the signature that the engine has ended. It is nil when meta is not signed.
+func EndedDatastoreMeta(meta map[string]string, key string, ip net.IP) map[string]string {
+	if key == "" || meta[MetaDatastoreSig] == "" {
+		return nil
+	}
+	ended := maps.Clone(meta)
+	ended[MetaDatastoreEnded] = datastoreEndSig(meta[MetaDatastoreSince], key, ip)
+	return ended
+}
+
+// DatastoreEnded reports whether a flynn-host with this key signed that the engine which had
+// the address ip since then has ended.
+func DatastoreEnded(meta map[string]string, key string, ip net.IP) (since int64, ok bool) {
+	if key == "" || meta[MetaDatastoreEnded] == "" || !hmac.Equal([]byte(meta[MetaDatastoreEnded]), []byte(datastoreEndSig(meta[MetaDatastoreSince], key, ip))) {
 		return 0, false
 	}
 	since, err := strconv.ParseInt(meta[MetaDatastoreSince], 10, 64)

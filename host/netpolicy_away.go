@@ -13,7 +13,9 @@ import (
 )
 
 // engineBackWait is how long the flynn-host of an engine must have been registered without
-// the engine before the engine is gone.
+// the engine before the engine is gone, when that flynn-host did not say so. It is longer than
+// the time between the ends of both registrations, and shorter than the two minutes for which
+// the address is held back from other jobs (ipReleaseQuarantine).
 const engineBackWait = 30 * time.Second
 
 // engineLeaseWait is how long an engine stays after flannel has lost the network of its host.
@@ -21,16 +23,18 @@ const engineBackWait = 30 * time.Second
 // within 30 seconds.
 const engineLeaseWait = time.Minute
 
-// engineRecheck is when a look tells whether the host of an engine went with it: both
-// registrations end 10 seconds after their last heartbeat, which are 5 seconds apart. Tests
-// shorten it.
-var engineRecheck = 7 * time.Second
-
 // awayEngines keeps the registrations of the engines whose flynn-host is away (NEW-256).
 // flynn-host registers an engine and renews that every few seconds. When it is stopped,
 // starts again or hangs, the registration ends, but the engine runs on, and no follower is
 // promoted for that. An address that is not in flynn-net-data is closed to user jobs, so
 // each new connection to the engine from another host would be dropped.
+//
+// The registration of the flynn-host ends too, but up to 7 seconds before or after: both end
+// 10 seconds after they were renewed, and each is renewed every 3 to 5 seconds. So a
+// registration that ends says nothing about the engine (NEW-258). An engine is gone when its
+// flynn-host signed that (netpolicy.MetaDatastoreEnded), or was there without it for
+// engineBackWait: one from before that signature, or one that could not write it, or this host
+// did not watch at that moment.
 //
 // Every engine can write and remove any registration, also one that flynn-host signed for
 // another engine or for an earlier one with the same address. So there is one entry for
@@ -39,6 +43,15 @@ var engineRecheck = 7 * time.Second
 type awayEngines struct {
 	mu    sync.Mutex
 	known map[string]*knownEngine // by IP
+	// last is the newest engine of each address, by IP. When it has ended, a list from a
+	// discoverd that is behind can still have its registration. An end from before it is a
+	// copy that somebody kept.
+	last map[string]lastEngine
+}
+
+type lastEngine struct {
+	since int64
+	ended bool
 }
 
 type knownEngine struct {
@@ -48,7 +61,7 @@ type knownEngine struct {
 	host  string // public IP of its host
 	// These are about the time since its registration ended.
 	away bool          // its host was not registered for a time
-	back time.Duration // how long its host was registered
+	back time.Duration // how long its host was registered, after that if it was away
 	seen time.Time     // the last look, if its host was registered then
 	lost time.Time     // since when no host has its network
 }
@@ -81,8 +94,12 @@ func (h *clusterHosts) of(ip net.IP) string {
 func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, signed func(*discoverd.Instance) (int64, bool), local func(net.IP) bool, now time.Time) []*discoverd.Instance {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	registered := make(map[string]bool, len(insts))
-	for _, inst := range insts {
+	out := slices.DeleteFunc(slices.Clone(insts), func(inst *discoverd.Instance) bool {
+		since, ok := signed(inst)
+		return ok && a.isEnded(overlayInstanceIP(inst), since)
+	})
+	registered := make(map[string]bool, len(out))
+	for _, inst := range out {
 		ip := overlayInstanceIP(inst)
 		if ip == nil || local(ip) {
 			continue
@@ -116,17 +133,13 @@ func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, sig
 			host:  host,
 		}
 	}
-	out := slices.Clone(insts)
 	for key, e := range a.known {
 		if registered[key] {
 			continue
 		}
 		if hosts == nil {
-			// Its host was there without it: that is no doubt about this engine.
-			if e.away || e.seen.IsZero() {
-				e.seen = time.Time{}
-				out = append(out, e.inst)
-			}
+			e.seen = time.Time{}
+			out = append(out, e.inst)
 			continue
 		}
 		switch host := hosts.of(e.ip); {
@@ -143,7 +156,10 @@ func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, sig
 		}
 		switch {
 		case !hosts.registered[e.host]:
-			e.away, e.seen = true, time.Time{}
+			if !e.away {
+				e.away, e.back = true, 0
+			}
+			e.seen = time.Time{}
 		default:
 			if !e.seen.IsZero() {
 				e.back += now.Sub(e.seen)
@@ -152,11 +168,50 @@ func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, sig
 		}
 		if e.back >= engineBackWait {
 			delete(a.known, key)
-		} else if e.away {
-			out = append(out, e.inst)
+			continue
 		}
+		out = append(out, e.inst)
 	}
 	return out
+}
+
+// saw notes a signed registration of the engine that has ip since then, and reports whether
+// that engine was the last one with the address and has ended.
+func (a *awayEngines) saw(ip net.IP, since int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key := ip.String()
+	if last, ok := a.last[key]; !ok || since > last.since {
+		a.setLast(key, lastEngine{since: since})
+	}
+	return a.isEnded(ip, since)
+}
+
+// end forgets the engine that had ip since then, and reports whether it did. An engine of
+// another host counts only when this one saw it, and no newer one with the address: every
+// engine can write the end of an earlier one over the registration of the one that runs.
+func (a *awayEngines) end(ip net.IP, since int64, own bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key := ip.String()
+	if last, ok := a.last[key]; !own && (!ok || since < last.since) {
+		return false
+	}
+	a.setLast(key, lastEngine{since: since, ended: true})
+	delete(a.known, key)
+	return true
+}
+
+// The caller of setLast and isEnded has the lock.
+func (a *awayEngines) setLast(key string, last lastEngine) {
+	if a.last == nil {
+		a.last = make(map[string]lastEngine)
+	}
+	a.last[key] = last
+}
+
+func (a *awayEngines) isEnded(ip net.IP, since int64) bool {
+	return a.last[ip.String()] == lastEngine{since: since, ended: true}
 }
 
 // clusterHosts asks discoverd for the hosts. It is nil without an answer.
@@ -195,45 +250,37 @@ func (p *netPolicy) engines(client *discoverd.Client) ([]*discoverd.Instance, er
 	if err != nil && !discoverd.IsNotFound(err) {
 		return nil, err
 	}
+	insts = slices.DeleteFunc(insts, p.engineOver)
 	key := p.hostKey()
 	signed := func(inst *discoverd.Instance) (int64, bool) {
+		if inst.Meta[netpolicy.MetaDatastoreEnded] != "" {
+			return 0, false // an end that does not count says nothing
+		}
 		return netpolicy.DatastoreSigned(inst.Meta, key, overlayInstanceIP(inst))
 	}
 	return p.away.with(insts, p.clusterHosts(client), signed, p.isLocalIP, p.now()), nil
 }
 
+// engineOver reports whether inst is the registration of an engine that has ended, as its
+// flynn-host signed here or before.
+func (p *netPolicy) engineOver(inst *discoverd.Instance) bool {
+	ip := overlayInstanceIP(inst)
+	if ip == nil {
+		return false
+	}
+	key := p.hostKey()
+	if since, ok := netpolicy.DatastoreEnded(inst.Meta, key, ip); ok {
+		return p.away.end(ip, since, false)
+	}
+	since, ok := netpolicy.DatastoreSigned(inst.Meta, key, ip)
+	return ok && p.away.saw(ip, since)
+}
+
 // engineEnded reports whether the address of an engine whose registration ended must leave
-// the sets. If its host is still there, that may only end a few seconds later: then a second
-// look puts the engine back.
+// the sets at once.
 func (p *netPolicy) engineEnded(client *discoverd.Client, inst *discoverd.Instance) bool {
 	ip := overlayInstanceIP(inst)
 	insts, err := p.engines(client)
-	if err != nil || slices.ContainsFunc(insts, func(i *discoverd.Instance) bool { return ip.Equal(overlayInstanceIP(i)) }) {
-		return false // the next sync says
-	}
-	p.recheckEngines(client)
-	return true
-}
-
-// recheckEngines looks at the engines again after engineRecheck, and once more when another
-// one ended before that.
-func (p *netPolicy) recheckEngines(client *discoverd.Client) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.rechecks++; p.rechecks > 1 {
-		return
-	}
-	time.AfterFunc(engineRecheck, func() {
-		p.mu.Lock()
-		more := p.rechecks > 1
-		p.rechecks = 0
-		p.mu.Unlock()
-		if more {
-			p.recheckEngines(client)
-		}
-		p.nudgeDatastorePeers()
-		if err := p.syncSet(client, netpolicy.ServiceData); err != nil {
-			p.log.Error("sync ipset", "service", netpolicy.ServiceData, "err", err)
-		}
-	})
+	// Without an answer the next sync says.
+	return err == nil && !slices.ContainsFunc(insts, func(i *discoverd.Instance) bool { return ip.Equal(overlayInstanceIP(i)) })
 }

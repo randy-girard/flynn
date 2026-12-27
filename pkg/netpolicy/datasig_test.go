@@ -52,6 +52,56 @@ func TestDatastoreSignature(t *testing.T) {
 	}
 }
 
+// The end of an engine is signed for one address and one time, and is no registration.
+func TestDatastoreEndSignature(t *testing.T) {
+	ip, since := net.ParseIP("100.64.2.3"), time.UnixMilli(1234)
+	meta := map[string]string{MetaDatastoreApp: "a", "job.id": "x"}
+	if EndedDatastoreMeta(meta, "k", ip) != nil {
+		t.Error("the end of an engine that nobody signed is signed")
+	}
+	SignDatastore(meta, "k", ip, since)
+	if _, ok := DatastoreEnded(meta, "k", ip); ok {
+		t.Error("an engine that runs has ended")
+	}
+	if EndedDatastoreMeta(meta, "", ip) != nil {
+		t.Error("signed without a key")
+	}
+	ended := EndedDatastoreMeta(meta, "k", ip)
+	if at, ok := DatastoreEnded(ended, "k", ip.To4()); !ok || at != 1234 {
+		t.Fatalf("ended %v, since %d", ok, at)
+	}
+	if meta[MetaDatastoreEnded] != "" || ended["job.id"] != "x" {
+		t.Errorf("registered %v, ended %v", meta, ended)
+	}
+	// A flynn-host from before this one still reads the registration.
+	if _, ok := DatastoreSigned(ended, "k", ip); !ok {
+		t.Error("the registration is not signed any more")
+	}
+	for name, bad := range map[string]func(m map[string]string) (string, net.IP){
+		"another key":     func(m map[string]string) (string, net.IP) { return "other", ip },
+		"no key":          func(m map[string]string) (string, net.IP) { return "", ip },
+		"another address": func(m map[string]string) (string, net.IP) { return "k", net.ParseIP("100.64.2.4") },
+		"another time":    func(m map[string]string) (string, net.IP) { m[MetaDatastoreSince] = "1235"; return "k", ip },
+		"the signature of the registration": func(m map[string]string) (string, net.IP) {
+			m[MetaDatastoreEnded] = m[MetaDatastoreSig]
+			return "k", ip
+		},
+	} {
+		m := EndedDatastoreMeta(meta, "k", ip)
+		key, at := bad(m)
+		if _, ok := DatastoreEnded(m, key, at); ok {
+			t.Errorf("%s: the end counts", name)
+		}
+	}
+	if _, ok := DatastoreEnded(nil, "k", ip); ok {
+		t.Error("no registration is an end")
+	}
+	bad := map[string]string{MetaDatastoreEnded: datastoreEndSig("", "k", ip)}
+	if _, ok := DatastoreEnded(bad, "k", ip); ok {
+		t.Error("an end without a time counts")
+	}
+}
+
 func TestBelievedPeers(t *testing.T) {
 	ip, other := net.ParseIP("100.64.2.3"), net.ParseIP("100.64.2.4")
 	legacy := DatastorePeer{IP: ip}

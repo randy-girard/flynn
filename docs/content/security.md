@@ -745,15 +745,23 @@ jobs and other engines can open a port in this set. It has only the TCP ports th
 registers for the service with the name of its app, so an admin port under
 another service name stays closed. The six engines are never in it.
 
-While the flynn-host of a node is stopped, starts again or hangs, its engines run on, and
-no follower is promoted for that. Their registrations end after 10 seconds, but the other
-hosts keep them in `flynn-net-data`, `flynn-net-data-peer` and `flynn-net-data-port` until
-that flynn-host has been back for 30 seconds, or until flannel gives the network of the
-node back, about 40 seconds after the whole node is gone. So user jobs on other nodes can
-still open connections to these databases. A flynn-host that itself starts while the other
-one is away does not know them, and drops new connections to them until the other one is
-back. Only the newest registration of an address with a valid signature is kept, so a
-cluster without a host API key keeps none.
+When an engine ends, its flynn-host signs that in the registration before it removes it,
+and the other hosts take the address out of these sets at once. A registration that ends
+without that says nothing about the engine: while the flynn-host of a node is stopped,
+starts again or hangs, its engines run on, no follower is promoted for that, and their
+registrations end after 5 to 11 seconds, before or after the one of flynn-host itself. So the
+other hosts keep these engines in `flynn-net-data`, `flynn-net-data-peer` and
+`flynn-net-data-port`, and user jobs on other nodes can still open connections to these
+databases. An engine leaves the sets when its flynn-host has been registered for 30 seconds
+without it, or a minute after flannel gives the network of the node back, which it does
+about 40 seconds after the whole node is gone. The first rule is also for an engine whose
+signed end did not arrive: its flynn-host is from before that or did not reach discoverd, or
+the other host was just connecting to discoverd again. Its address then stays in the sets for
+up to a minute. A new job gets the address of an ended one after two minutes, or earlier when
+the node has no other address left. A flynn-host that itself starts while the other one is
+away does not know its engines, and drops new connections to them until the other one is
+back. Only the newest registration of an address with a valid signature is kept, so a cluster
+without a host API key keeps none.
 
 A user, build or engine job whose IP cannot be added to its set does not start. A job
 that ran on while flynn-host was away is tried again for a minute and then stopped; if
@@ -775,8 +783,8 @@ wrote over its registration, or its host has another host API key. Until a later
 release requires the signature, such an engine is still paired with the engines of
 the app that it names. A signature does not expire: discoverd has one registration for
 an address and port, so an engine that kept an old signed one can write it over the
-live one. It counts until the host of the address registers its engine again, which it
-does every few seconds. flynn-host also keeps an address outside the overlay out of `flynn-net-data`, so an engine cannot
+live one. The flynn-host of the engine sees that and writes its registration again within 15
+seconds. An end that is older than the engine does not count. flynn-host also keeps an address outside the overlay out of `flynn-net-data`, so an engine cannot
 open a node. If a job of another class has an address in `flynn-net-data`, user jobs
 and engines cannot connect to it, and a user job still gets only client ports.
 

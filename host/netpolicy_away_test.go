@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/randy-girard/flynn/discoverd/client"
+	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/netpolicy"
 )
@@ -92,6 +94,7 @@ func newAwayCluster(t *testing.T, hosts ...int) *awayCluster {
 		c.sets["ports"] = fmt.Sprint(len(ports))
 		return nil
 	}
+	c.follow()
 	c.leases = hosts
 	c.up(hosts...)
 	return c
@@ -138,6 +141,66 @@ func (c *awayCluster) pairs() (n int) {
 	return n
 }
 
+// follow makes the sets follow the events too, not only the looks at the whole list.
+func (c *awayCluster) follow() {
+	change := func(set string, ip net.IP, in bool) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		s := slices.DeleteFunc(strings.Fields(c.sets[set]), func(s string) bool { return s == ip.String() })
+		if in {
+			s = append(s, ip.String())
+		}
+		slices.Sort(s)
+		c.sets[set] = strings.Join(s, " ")
+		return nil
+	}
+	c.p.addSetIP = func(set string, ip net.IP) error { return change(set, ip, true) }
+	c.p.delSetIP = func(set string, ip net.IP) error { return change(set, ip, false) }
+}
+
+// event is what discoverd tells of the registration of an engine.
+func (c *awayCluster) event(kind discoverd.EventKind, inst *discoverd.Instance) {
+	c.p.handleEvent(c.client, netpolicy.ServiceData, &discoverd.Event{Kind: kind, Instance: inst})
+}
+
+// expire is the registration of an engine that ends because nobody renewed it, or because
+// something else than its flynn-host removed it.
+func (c *awayCluster) expire(inst *discoverd.Instance) {
+	c.mu.Lock()
+	c.engines = slices.DeleteFunc(slices.Clone(c.engines), func(i *discoverd.Instance) bool { return i.Addr == inst.Addr })
+	c.mu.Unlock()
+	c.event(discoverd.EventKindDown, inst)
+}
+
+// over is the registration of an engine that has ended, as its flynn-host leaves it.
+func over(inst *discoverd.Instance) *discoverd.Instance {
+	ended := inst.Clone()
+	ended.Meta = netpolicy.EndedDatastoreMeta(inst.Meta, testHostKey, overlayInstanceIP(inst))
+	return ended
+}
+
+// end is an engine that ends while its flynn-host is there.
+func (c *awayCluster) end(inst *discoverd.Instance) {
+	ended := over(inst)
+	c.mu.Lock()
+	for i, e := range c.engines {
+		if e.Addr == inst.Addr {
+			c.engines = slices.Clone(c.engines)
+			c.engines[i] = ended
+		}
+	}
+	c.mu.Unlock()
+	c.event(discoverd.EventKindUpdate, ended)
+	c.expire(ended)
+}
+
+// open is the engines in the set now, without a look.
+func (c *awayCluster) open() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sets[netpolicy.ServiceData]
+}
+
 const engineOne, engineTwo = "100.64.1.3", "100.64.2.3"
 
 // engineAt is the registration of an engine of app that has ip since the given time.
@@ -145,6 +208,41 @@ func engineAt(ip, app string, since int64) *discoverd.Instance {
 	p := testNetPolicy()
 	p.hostKey = func() string { return testHostKey }
 	return p.instance(pendingIP{job: frobJob("host-"+app, app), ip: net.ParseIP(ip), since: time.UnixMilli(since)})
+}
+
+// The order of a stop of 52 seconds on a live cluster: the registration of the engine ends some
+// seconds before the one of its flynn-host. Every second in between a new connection to the
+// database was dropped (NEW-258).
+func TestAnEngineIsOpenInEverySecondOfAStop(t *testing.T) {
+	const app = "frobdb-harbor-48291"
+	e1, e2 := engineAt(engineOne, app, 1000), engineAt(engineTwo, app, 1000)
+	c := newAwayCluster(t, 1, 2)
+	c.register(e1, e2)
+	c.want("both run", 0, engineOne, engineTwo)
+	for second := range 120 {
+		c.now = c.now.Add(time.Second)
+		switch second {
+		case 6:
+			c.expire(e2)
+		case 13:
+			c.up(1)
+		case 52:
+			c.up(1, 2)
+		case 55:
+			e2 = engineAt(engineTwo, app, 5000)
+			c.register(e1, e2)
+			c.event(discoverd.EventKindUp, e2)
+		}
+		if got, want := c.open(), engineOne+" "+engineTwo; got != want {
+			t.Fatalf("second %d after the stop: engines %q, want %q", second, got, want)
+		}
+		if n := c.pairs(); n != 2 || c.sets["ports"] != "2" {
+			t.Fatalf("second %d after the stop: %d pairs, client ports of %s engines", second, n, c.sets["ports"])
+		}
+		if second%15 == 10 {
+			c.want(fmt.Sprintf("the look in second %d after the stop", second), 0, engineOne, engineTwo)
+		}
+	}
 }
 
 // A flynn-host registers its engines and renews that every few seconds. While it is
@@ -159,14 +257,15 @@ func TestAnEngineStaysOpenWhileItsHostIsAway(t *testing.T) {
 	if n := c.pairs(); n != 2 || c.sets["ports"] != "2" {
 		t.Fatalf("%d pairs, client ports of %s engines", n, c.sets["ports"])
 	}
-	c.register(e1)
+	c.end(e2)
 	c.want("an engine ends", 0, engineOne)
+	e2 = engineAt(engineTwo, app, 1100)
 	c.register(e1, e2)
-	c.want("it is back", 0, engineOne, engineTwo)
+	c.want("another one starts", 0, engineOne, engineTwo)
 
 	// The registrations of a host and its engines do not end in the same second.
 	c.register(e1)
-	c.want("host2 hangs: first the engine", 0, engineOne)
+	c.want("host2 hangs: first the engine", 0, engineOne, engineTwo)
 	c.up(1)
 	c.want("then the host", 5*time.Second, engineOne, engineTwo)
 	c.want("two days later", 48*time.Hour, engineOne, engineTwo)
@@ -185,35 +284,24 @@ func TestAnEngineStaysOpenWhileItsHostIsAway(t *testing.T) {
 	c.register(e1, e2)
 	c.want("its engine", 0, engineOne, engineTwo)
 	c.want("an hour", time.Hour, engineOne, engineTwo)
-	c.register(e1)
+	c.end(e2)
 	c.want("the engine ends", 0, engineOne)
 
-	// An answer that is missing says nothing about host2.
-	c.register(e1, e2)
-	c.want("it runs again", 0, engineOne, engineTwo)
-	c.register(e1)
-	c.hostsErr = true
-	c.want("who is there is not known", 0, engineOne, engineTwo)
-	c.hostsErr = false
-	c.want("host2 is there", 0, engineOne)
-
 	// The same registration comes back, as after trouble with discoverd.
+	e2 = engineAt(engineTwo, app, 6000)
 	c.register(e1, e2)
-	c.want("it runs once more", 0, engineOne, engineTwo)
+	c.want("another one starts", 0, engineOne, engineTwo)
 	c.register(e1)
 	c.up(1)
 	c.want("host2 is not registered", 0, engineOne, engineTwo)
 	c.up(1, 2)
 	c.register(e1, e2)
 	c.want("both are", 0, engineOne, engineTwo)
-	c.register(e1)
-	c.want("the engine ends for good", 0, engineOne)
-	c.register(e1, e2)
-	c.want("a new one", 0, engineOne, engineTwo)
 	c.up(1)
 	c.want("host2 stops", 0, engineOne, engineTwo)
-	c.register()
-	c.want("no engine is registered", 0, engineTwo)
+	c.end(e1)
+	c.want("the engine of host1 ends, and none is registered", 0, engineTwo)
+	e1 = engineAt(engineOne, app, 7000)
 	c.register(e1)
 	c.up(1, 2)
 	c.want("host2 is back without the engine", 0, engineOne, engineTwo)
@@ -235,8 +323,10 @@ func TestAnEngineOfAHostThatStartsOverAndOver(t *testing.T) {
 	c.register(engineAt(engineTwo, "frobdb-harbor-48291", 1000))
 	c.want("it runs", 0, engineTwo)
 	c.register()
+	c.want("its registration ends first", 0, engineTwo)
+	c.want("and the one of host2", engineBackWait-time.Second, engineTwo)
 	c.up(1)
-	c.want("host2 crashes", 0, engineTwo)
+	c.want("host2 crashed", 0, engineTwo)
 	for range 3 {
 		c.up(1, 2)
 		c.want("and starts", 15*time.Second, engineTwo)
@@ -278,21 +368,250 @@ func TestAnEngineGoesWithItsNode(t *testing.T) {
 	c.want("host 0 has its network", 0)
 }
 
-// An engine that ended while its host was there is gone. That nobody can say later who is there
-// changes nothing.
+// An engine is gone as soon as its flynn-host says so, whatever comes after that: a discoverd
+// that is behind can still list it, and every engine can write its registration again.
 func TestAnEngineThatEndedDoesNotComeBack(t *testing.T) {
+	const app = "frobdb-harbor-48291"
+	engine, other := engineAt(engineTwo, app, 1000), engineAt(engineOne, app, 1000)
 	c := newAwayCluster(t, 1, 2)
-	c.register(engineAt(engineTwo, "frobdb-harbor-48291", 1000))
-	c.want("it runs", 0, engineTwo)
-	c.register()
-	c.want("it ends", 0)
+	c.register(engine, other)
+	c.want("both run", 0, engineOne, engineTwo)
+	for _, kind := range []discoverd.EventKind{discoverd.EventKindUpdate, discoverd.EventKindDown} {
+		c.register(engine, other)
+		c.event(kind, over(engine))
+		if got := c.open(); got != engineOne {
+			t.Fatalf("it ended, and the list is behind: engines %q", got)
+		}
+		if n := c.pairs(); n != 0 {
+			t.Fatalf("it ended, and is in %d pairs", n)
+		}
+		c.want("the list is still behind", time.Second, engineOne)
+		c.event(discoverd.EventKindUp, engine)
+		if got := c.open(); got != engineOne {
+			t.Fatalf("its registration is there again: engines %q", got)
+		}
+	}
+	// The end can come while a look has the list in its hands.
+	signed := func(*discoverd.Instance) (int64, bool) { return 1000, true }
+	hosts := c.p.clusterHosts(c.client)
+	got := c.p.away.with([]*discoverd.Instance{engine, other}, hosts, signed, c.p.isLocalIP, c.now)
+	if n := len(c.p.away.known); n != 1 || len(got) != 1 || got[0].Addr != other.Addr {
+		t.Fatalf("%d engines are known, want the other one, and the look finds %v", n, got)
+	}
+	c.register(over(engine), other)
+	c.want("the list has the end", time.Second, engineOne)
+	c.register(other)
 	c.hostsErr = true
-	c.want("who is there is not known", time.Second)
-	c.want("for an hour", time.Hour)
+	c.want("who is there is not known", time.Second, engineOne)
 	c.hostsErr = false
-	c.want("host2 is there", 0)
 	c.up(1)
-	c.want("and stops later", time.Second)
+	c.want("host2 stops later", time.Second, engineOne)
+
+	// The next engine that gets the address, and the end of the last one once more.
+	c.up(1, 2)
+	next := engineAt(engineTwo, app, 200_000)
+	c.register(next, other)
+	c.event(discoverd.EventKindUp, next)
+	if got := c.open(); got != engineOne+" "+engineTwo {
+		t.Fatalf("the next engine started: engines %q", got)
+	}
+	c.want("the next engine runs", time.Second, engineOne, engineTwo)
+	c.event(discoverd.EventKindDown, over(engine))
+	c.event(discoverd.EventKindUpdate, over(engine))
+	if got := c.open(); got != engineOne+" "+engineTwo {
+		t.Fatalf("somebody writes the old end again: engines %q", got)
+	}
+	c.want("somebody wrote the old end again", time.Second, engineOne, engineTwo)
+	c.expire(next)
+	c.up(1)
+	c.event(discoverd.EventKindUp, over(engine))
+	c.want("and once more while host2 is away", time.Second, engineOne, engineTwo)
+}
+
+// Every engine can keep the signed end of an earlier engine with the address and write it over
+// the registration of the one that runs. The heartbeats of flynn-host do not repair that.
+func TestAnOldEndDoesNotEndTheNextEngine(t *testing.T) {
+	first, second := engineAt(engineTwo, "frobdb-attack-22222", 1000), engineAt(engineTwo, "frobdb-victim-11111", 2000)
+	c := newAwayCluster(t, 1, 2)
+	c.register(first)
+	c.want("the first engine runs", 0, engineTwo)
+	c.end(first)
+	c.want("it ended", 0)
+	c.register(second)
+	c.want("the second one has its address", 0, engineTwo)
+	c.register(over(first))
+	c.event(discoverd.EventKindUpdate, over(first))
+	for range 6 {
+		c.want("the first one wrote its end over it", 15*time.Second, engineTwo)
+	}
+	if e := c.p.away.known[engineTwo]; e != nil && e.since != 2000 {
+		t.Fatalf("the first engine is known again: %+v", e)
+	}
+	// A flynn-host that starts now has never seen the second engine.
+	last := c.p.away.last
+	c.p.away = awayEngines{}
+	c.event(discoverd.EventKindUp, over(first))
+	c.want("nobody knows who has the address", time.Second, engineTwo)
+	c.p.away.last = last
+
+	// The registration of the first one, without its end, does not make that end count.
+	c.register(first)
+	c.want("the first one wrote its registration over it", time.Second, engineTwo)
+	c.register(over(first))
+	c.event(discoverd.EventKindUpdate, over(first))
+	c.want("and then its end", time.Second, engineTwo)
+	c.register(second)
+	c.want("its registration is back", time.Second, engineTwo)
+	c.end(second)
+	c.want("the second one ended", 0)
+	// The old end does not make a copy of the second registration count again.
+	c.event(discoverd.EventKindUp, over(first))
+	c.event(discoverd.EventKindDown, over(first))
+	c.register(second)
+	c.event(discoverd.EventKindUp, second)
+	if got := c.open(); got != "" {
+		t.Fatalf("somebody wrote the registration of the second one again: engines %q", got)
+	}
+	c.want("and it stays there", time.Second)
+}
+
+// The event of a registration is enough to know the engine: the old end can come before the
+// first look, or while nobody can say which hosts are there.
+func TestAnOldEndBeforeTheFirstLook(t *testing.T) {
+	first, second := engineAt(engineTwo, "frobdb-attack-22222", 1000), engineAt(engineTwo, "frobdb-victim-11111", 2000)
+	c := newAwayCluster(t, 1, 2)
+	c.register(first)
+	c.want("the first engine runs", 0, engineTwo)
+	c.end(first)
+	c.event(discoverd.EventKindUp, second)
+	c.register(over(first))
+	c.event(discoverd.EventKindUpdate, over(first))
+	if got := c.open(); got != engineTwo {
+		t.Fatalf("the first engine wrote its end over the second one: engines %q", got)
+	}
+	c.want("a look", time.Second, engineTwo)
+}
+
+// An engine can write over the registration of another one, and heartbeats do not repair that.
+// The flynn-host of the engine sees it, and writes it again.
+func TestAFlynnHostRepairsTheRegistrationOfItsEngine(t *testing.T) {
+	job, ip := frobJob("host1-a", "frobdb-harbor-48291"), net.ParseIP(engineOne)
+	c := newAwayCluster(t, 1, 2)
+	hb := &metaHeartbeater{}
+	var mine *discoverd.Instance
+	c.p.registerInstance = func(_ string, inst *discoverd.Instance) (discoverd.Heartbeater, error) {
+		mine = inst.Clone()
+		return hb, nil
+	}
+	if err := c.p.Track(job, ip); err != nil {
+		t.Fatal(err)
+	}
+	c.p.registerPending(netpolicy.ServiceData)
+	if len(hb.sent) != 0 {
+		t.Fatalf("nothing changed, and it wrote %v", hb.sent)
+	}
+	old := engineAt(engineOne, "frobdb-attack-22222", 1000)
+	c.p.away.end(ip, 1000, true) // it ran on this host too
+	for _, forged := range []*discoverd.Instance{old, over(old), {Addr: mine.Addr}} {
+		hb.sent = nil
+		c.event(discoverd.EventKindUpdate, forged)
+		c.p.registerPending(netpolicy.ServiceData)
+		if len(hb.sent) != 1 || !maps.Equal(hb.sent[0], mine.Meta) {
+			t.Fatalf("something wrote %v over it, and it wrote %v", forged.Meta, hb.sent)
+		}
+		c.event(discoverd.EventKindUpdate, mine)
+		c.p.registerPending(netpolicy.ServiceData)
+		if len(hb.sent) != 1 {
+			t.Fatalf("it is repaired, and it wrote %v", hb.sent[1:])
+		}
+	}
+	// A copy at another port, and the flynn-host that takes over from this one in an update.
+	hb.sent = nil
+	other := old.Clone()
+	other.Addr = engineOne + ":7"
+	next := engineAt(engineOne, "frobdb-harbor-48291", time.Now().Add(time.Second).UnixMilli())
+	c.event(discoverd.EventKindUp, other)
+	c.event(discoverd.EventKindUpdate, next)
+	c.p.registerPending(netpolicy.ServiceData)
+	if len(hb.sent) != 0 {
+		t.Fatalf("it wrote %v", hb.sent)
+	}
+	// The end that it signs is the one of its engine, whatever is in discoverd.
+	c.event(discoverd.EventKindUpdate, over(old))
+	c.p.Untrack(job, ip)
+	since, _ := netpolicy.DatastoreSigned(mine.Meta, testHostKey, ip)
+	if len(hb.sent) != 1 {
+		t.Fatalf("it ended: %v", hb.sent)
+	}
+	if at, ok := netpolicy.DatastoreEnded(hb.sent[0], testHostKey, ip); !ok || at != since {
+		t.Fatalf("it signed an end %v, since %d and not %d", ok, at, since)
+	}
+}
+
+// Only a flynn-host can say that an engine has ended. One from before NEW-258 does not say so,
+// and one that has lost discoverd cannot: then the engine is gone after 30 seconds.
+func TestAnEngineWhoseEndNobodySigned(t *testing.T) {
+	engine := engineAt(engineTwo, "frobdb-harbor-48291", 1000)
+	forged := engine.Clone()
+	forged.Meta = netpolicy.EndedDatastoreMeta(engine.Meta, "another key", net.ParseIP(engineTwo))
+	c := newAwayCluster(t, 1, 2)
+	c.register(engine)
+	c.want("it runs", 0, engineTwo)
+	c.event(discoverd.EventKindUpdate, forged)
+	c.expire(forged)
+	if got := c.open(); got != engineTwo {
+		t.Fatalf("something else removed the registration: engines %q", got)
+	}
+	c.want("host2 is there", 15*time.Second, engineTwo)
+	c.want("for longer", 14*time.Second, engineTwo)
+	c.want("than any host needs to register it again", time.Second)
+	// A look is 15 seconds after the last one, and the registration ends after 10.
+	if gone := 10*time.Second + engineBackWait + 2*15*time.Second; gone >= ipReleaseQuarantine {
+		t.Fatalf("the address is open for %s, and another job gets it after %s", gone, ipReleaseQuarantine)
+	}
+}
+
+// Two hosts stop at the same time, and discoverd can take the hosts first. The registrations
+// of both come back at different times.
+func TestTwoHostsStopAtOnce(t *testing.T) {
+	const app, engineThree = "frobdb-harbor-48291", "100.64.3.3"
+	e2, e3 := engineAt(engineTwo, app, 1000), engineAt(engineThree, app, 1000)
+	c := newAwayCluster(t, 1, 2, 3)
+	c.register(e2, e3)
+	c.want("both run", 0, engineTwo, engineThree)
+	c.expire(e2)
+	c.want("the engine of host2 is first", 2*time.Second, engineTwo, engineThree)
+	c.up(1, 2)
+	c.want("then host3", 2*time.Second, engineTwo, engineThree)
+	c.expire(e3)
+	c.want("and its engine", time.Second, engineTwo, engineThree)
+	c.up(1)
+	c.want("then host2", time.Second, engineTwo, engineThree)
+	c.up(1, 3)
+	c.want("host3 is back", time.Minute, engineTwo, engineThree)
+	c.want("without its engine", engineBackWait, engineTwo)
+	c.up(1, 2, 3)
+	c.register(e2)
+	c.want("host2 is back", time.Second, engineTwo)
+	c.end(e2)
+	if got := c.open(); got != "" {
+		t.Fatalf("the engine of host2 ended: engines %q", got)
+	}
+}
+
+// A flynn-host that starts between the ends of both registrations knows neither, and one that
+// starts before that knows the engine.
+func TestAFlynnHostThatStartsWhileAnotherOneStops(t *testing.T) {
+	engine := engineAt(engineTwo, "frobdb-harbor-48291", 1000)
+	c := newAwayCluster(t, 1, 2)
+	c.register(engine)
+	c.event(discoverd.EventKindUp, engine)
+	c.want("it starts after host2 stopped", 0, engineTwo)
+	c.expire(engine)
+	c.up(1)
+	c.want("host2 is away", time.Minute, engineTwo)
+	c.p.away = awayEngines{}
+	c.want("it starts again", 0)
 }
 
 // A time without an answer is not a time that the host was there, and nobody is remembered then.
@@ -351,7 +670,7 @@ func TestAnEngineOfAHostThatIsAwayStaysInTheSets(t *testing.T) {
 	}
 	c.up(1, 2)
 	c.register(e2)
-	down(e1)
+	down(over(e1))
 	if want := netpolicy.ServiceData + " " + engineOne; len(gone) != 1 || gone[0] != want {
 		t.Fatalf("the engine of host1 ended, and %q left the set, want %q", gone, want)
 	}
@@ -440,56 +759,126 @@ func TestAwayEnginesOfTheHostItself(t *testing.T) {
 	c.want("gone", 0)
 }
 
-// The event of a registration that ended takes the address out at once, but not when the
-// host went too. The host can go some seconds after its engine.
-func TestAnEngineLeavesAtOnceWhenItsHostIsThere(t *testing.T) {
-	defer func(d time.Duration) { engineRecheck = d }(engineRecheck)
-	engineRecheck = 100 * time.Millisecond
-	engine, other := engineAt(engineTwo, "frobdb-harbor-48291", 1000), engineAt("100.64.2.4", "frobdb-ridge-11111", 1000)
+// What an event says of one registration must not take out an engine that runs.
+func TestTheEventOfARegistrationThatEnded(t *testing.T) {
+	engine := engineAt(engineTwo, "frobdb-harbor-48291", 1000)
+	unsigned := engineAt("100.64.2.4", "frobdb-ridge-11111", 1000)
+	delete(unsigned.Meta, netpolicy.MetaDatastoreSig)
 	c := newAwayCluster(t, 1, 2)
-	c.register(engine, other)
+	c.register(engine, unsigned)
 	c.want("both run", 0, engineTwo, "100.64.2.4")
-	if c.p.engineEnded(c.client, engine) {
-		t.Fatal("the event is older than the list, which has the engine")
+	c.event(discoverd.EventKindDown, engine)
+	if got := c.open(); got != engineTwo+" 100.64.2.4" {
+		t.Fatalf("the event is older than the list, which has the engine: engines %q", got)
 	}
 	junk := engine.Clone()
 	junk.Addr = engineTwo + ":7"
-	if c.p.engineEnded(c.client, junk) {
-		t.Fatal("somebody's copy of the registration ended, not the engine")
+	c.event(discoverd.EventKindDown, junk)
+	if got := c.open(); got != engineTwo+" 100.64.2.4" {
+		t.Fatalf("somebody's copy of the registration ended, not the engine: engines %q", got)
 	}
-	c.register(other)
-	if !c.p.engineEnded(c.client, engine) {
-		t.Fatal("the engine ended and stays in the set")
+	// Nothing tells whether an engine without a signature is one.
+	c.expire(unsigned)
+	if got := c.open(); got != engineTwo {
+		t.Fatalf("a registration without a signature ended: engines %q", got)
 	}
-	for len(c.p.dataPeersChanged) > 0 {
-		<-c.p.dataPeersChanged
+	c.end(engine)
+	if got := c.open(); got != "" {
+		t.Fatalf("the engine ended: engines %q", got)
 	}
-	// Another one ends just before the first look, and their host after that.
-	time.Sleep(70 * time.Millisecond)
-	c.register()
-	if !c.p.engineEnded(c.client, other) {
-		t.Fatal("the other engine ended and stays in the set")
+}
+
+// clusterHeartbeater is a registration of a flynn-host in the discoverd of an awayCluster.
+type clusterHeartbeater struct {
+	fakeHeartbeater
+	c    *awayCluster
+	inst *discoverd.Instance
+	err  error // of SetMeta
+}
+
+func (h *clusterHeartbeater) SetMeta(meta map[string]string) error {
+	if h.err != nil {
+		return h.err
 	}
-	time.Sleep(60 * time.Millisecond)
-	c.mu.Lock()
-	c.sets[netpolicy.ServiceData] = "" // watch takes the addresses out
-	c.mu.Unlock()
-	c.up(1)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		c.mu.Lock()
-		got := c.sets[netpolicy.ServiceData]
-		c.mu.Unlock()
-		if got == engineTwo+" 100.64.2.4" {
-			break
+	h.inst = h.inst.Clone()
+	h.inst.Meta = meta
+	h.c.register(h.inst)
+	h.c.event(discoverd.EventKindUpdate, h.inst)
+	return nil
+}
+
+func (h *clusterHeartbeater) Close() error {
+	h.c.expire(h.inst)
+	return h.fakeHeartbeater.Close()
+}
+
+// The other hosts close the address of an engine as soon as its flynn-host has let it go, and
+// keep it when that could not tell them. No other job of that flynn-host says that it has ended.
+func TestAFlynnHostTellsThatItsEngineEnded(t *testing.T) {
+	job := frobJob("host2-a", "frobdb-harbor-48291")
+	c := newAwayCluster(t, 1, 2)
+	var hb *clusterHeartbeater
+	var early func()
+	host2 := testNetPolicy()
+	host2.addSetIP = func(string, net.IP) error { return nil }
+	host2.delSetIP = host2.addSetIP
+	host2.registerInstance = func(_ string, inst *discoverd.Instance) (discoverd.Heartbeater, error) {
+		hb = &clusterHeartbeater{c: c, inst: inst}
+		c.register(inst)
+		c.event(discoverd.EventKindUp, inst)
+		c.want("the engine starts", time.Second, engineTwo)
+		if early != nil {
+			early()
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("their host went with them, engines %q", got)
+		return hb, nil
+	}
+	start := func() {
+		t.Helper()
+		if err := host2.Track(job, net.ParseIP(engineTwo)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if len(c.p.dataPeersChanged) != 1 {
-		t.Fatal("their peers are not looked at again")
+	start()
+	host2.Untrack(job, net.ParseIP(engineTwo))
+	if got := c.open(); got != "" || !hb.closed {
+		t.Fatalf("the engine ended: engines %q, closed %v", got, hb.closed)
 	}
-	if c.p.engineEnded(c.client, engine) {
-		t.Fatal("its host is away and the engine leaves the set")
+	c.want("and does not come back", time.Second)
+
+	time.Sleep(2 * time.Millisecond) // the next one has the address since another time
+	early = func() { host2.Untrack(job, net.ParseIP(engineTwo)) }
+	start()
+	if got := c.open(); got != "" || !hb.closed {
+		t.Fatalf("the engine ended before it was registered: engines %q, closed %v", got, hb.closed)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	early = nil
+	start()
+	hb.err = fmt.Errorf("no leader")
+	host2.Untrack(job, net.ParseIP(engineTwo))
+	if got := c.open(); got != engineTwo || !hb.closed {
+		t.Fatalf("host2 could not tell: engines %q, closed %v", got, hb.closed)
+	}
+	if !host2.away.last[engineTwo].ended {
+		t.Fatal("host2 itself does not know that its engine ended")
+	}
+	c.want("host2 is there without it", 0, engineTwo)
+	c.want("for 30 seconds", engineBackWait)
+
+	for what, j := range map[string]*host.Job{"no host key": job, "a user job": userJob("host2-b")} {
+		p, m := testNetPolicy(), &metaHeartbeater{}
+		if j == job {
+			p.hostKey = func() string { return "" }
+		}
+		p.addSetIP, p.delSetIP = host2.addSetIP, host2.delSetIP
+		p.registerInstance = func(string, *discoverd.Instance) (discoverd.Heartbeater, error) { return m, nil }
+		if err := p.Track(j, net.ParseIP(engineTwo)); err != nil {
+			t.Fatal(err)
+		}
+		p.Untrack(j, net.ParseIP(engineTwo))
+		if len(m.sent) != 0 || !m.closed {
+			t.Fatalf("%s: sent %v, closed %v", what, m.sent, m.closed)
+		}
 	}
 }

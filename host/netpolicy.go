@@ -37,7 +37,7 @@ type netPolicy struct {
 	pending  map[string]pendingIP
 	inflight map[string]struct{} // job IDs with a registration in progress
 	client   *discoverd.Client
-	// sent is the metadata of each registration in local.
+	// sent is the metadata of each registration in local, or what an engine wrote over it.
 	sent map[string]map[string]string
 	// overlay is the network of all jobs, or nil before the network is set up.
 	// overlayTold is whether flannel reported it (overlayNetwork).
@@ -65,11 +65,9 @@ type netPolicy struct {
 	// replaceSetIPs is iptables.ReplaceSetIPs for the platform Postgres
 	// set; tests replace it.
 	replaceSetIPs func(set string, ips []net.IP) error
-	// away has the engines of the hosts whose flynn-host is away. rechecks is
-	// how often recheckEngines was called since its last look.
-	away     awayEngines
-	rechecks int
-	now      func() time.Time
+	// away has the engines of the hosts whose flynn-host is away.
+	away awayEngines
+	now  func() time.Time
 	// replaceEnginePorts is iptables.ReplaceSetPorts for the client ports of
 	// the engines that Flynn has no port list for; tests replace it.
 	replaceEnginePorts func(set string, ports []netpolicy.EnginePort) error
@@ -253,7 +251,8 @@ func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
 // netpolicy service that are not registered yet. Without it a single failed
 // registration (leader election, timeout) left the IP unknown to other hosts
 // and to discoverd DNS for the job's whole life. An engine whose metadata has
-// changed is registered again: a new host key gives it a new signature.
+// changed is registered again: a new host key gives it a new signature, or another engine
+// wrote over its registration.
 func (p *netPolicy) registerPending(service string) {
 	p.mu.Lock()
 	var todo, registered []pendingIP
@@ -402,7 +401,7 @@ func (p *netPolicy) register(e pendingIP) {
 	if _, tracked := p.pending[job.ID]; !tracked {
 		// Untracked while registering: do not leak the heartbeat.
 		p.mu.Unlock()
-		_ = hb.Close()
+		p.unregister(hb, inst.Meta, ip)
 		return
 	}
 	p.local[job.ID] = hb
@@ -458,16 +457,47 @@ func (p *netPolicy) Untrack(job *host.Job, ip net.IP) {
 		}
 	}
 	p.mu.Lock()
-	hb := p.local[job.ID]
+	hb, e := p.local[job.ID], p.pending[job.ID]
 	delete(p.local, job.ID)
 	delete(p.sent, job.ID)
 	delete(p.pending, job.ID)
 	p.mu.Unlock()
 	if hb != nil {
-		_ = hb.Close()
+		p.unregister(hb, p.instance(e).Meta, ip)
 	}
 	if class == netpolicy.ClassDatastore {
 		p.nudgeDatastorePeers()
+	}
+}
+
+// unregister ends the registration of a job that has ended. For an engine it signs that
+// first: the other hosts keep one whose registration only ends (awayEngines).
+func (p *netPolicy) unregister(hb discoverd.Heartbeater, meta map[string]string, ip net.IP) {
+	key := p.hostKey()
+	if ended := netpolicy.EndedDatastoreMeta(meta, key, ip); ended != nil {
+		if since, ok := netpolicy.DatastoreEnded(ended, key, ip); ok {
+			p.away.end(ip, since, true)
+		}
+		if err := hb.SetMeta(ended); err != nil {
+			p.log.Error("tell the other hosts that a datastore engine has ended; they keep its address for up to a minute", "ip", ip, "err", err)
+		}
+	}
+	_ = hb.Close()
+}
+
+// noteOwnEngine notes what the registration of an engine of this host is now, so that
+// registerPending repairs it when something else wrote it: heartbeats have only its id. A newer
+// signature is of the flynn-host that takes over from this one in an update.
+func (p *netPolicy) noteOwnEngine(inst *discoverd.Instance) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, e := range p.pending {
+		if p.local[id] == nil || inst.Addr != net.JoinHostPort(e.ip.String(), netpolicy.DummyPort) {
+			continue
+		}
+		if since, ok := netpolicy.DatastoreSigned(inst.Meta, p.hostKey(), e.ip); !ok || since <= e.since.UnixMilli() {
+			p.sent[id] = inst.Meta
+		}
 	}
 }
 
@@ -510,10 +540,17 @@ func (p *netPolicy) watch(service string) {
 
 // handleEvent applies one event of the watch of service to its set.
 func (p *netPolicy) handleEvent(client *discoverd.Client, service string, ev *discoverd.Event) {
+	kind := ev.Kind
 	if service == netpolicy.ServiceData {
+		if kind == discoverd.EventKindUp || kind == discoverd.EventKindUpdate {
+			p.noteOwnEngine(ev.Instance)
+		}
+		if p.engineOver(ev.Instance) {
+			kind = discoverd.EventKindDown
+		}
 		p.nudgeDatastorePeers()
 	}
-	switch ev.Kind {
+	switch kind {
 	case discoverd.EventKindUp, discoverd.EventKindUpdate:
 		if ip := p.setIP(service, ev.Instance); ip != nil {
 			if err := p.addSetIP(service, ip); err != nil {
