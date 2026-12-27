@@ -173,7 +173,9 @@ nothing changes and the plugin logs why; `flynn mysql:promote --force` is the wa
 out. The same goes for a follower that the primary refused before it stopped. Then
 `flynn mysql:wait` fails with error 1236.
 
-When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
+When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds. It
+also lists a new job of the primary, `pending` or `blocked`, which waits for that host.
+The failover ends that one.
 The failover follows about 30 seconds later, and not before the follower has noticed
 that its connection is dead (up to 60 seconds after the power failure). When only
 `flynn-host` does not answer, the primary can still run. As long as the plugin or the
