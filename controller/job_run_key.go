@@ -128,50 +128,51 @@ func (c *controllerAPI) resolveJobRun(app *ct.App, key, requestHash string, prio
 	} else if err != data.ErrNotFound {
 		return nil, nil, err
 	}
-	takeOverAfter := jobRunKeyAbandonAfter
-	h, err := c.clusterClient.Host(prior.Job.HostID)
-	if err == nil {
-		_, err = h.GetJob(prior.Job.ID)
-		if err == nil {
-			return started()
-		}
-		if httphelper.IsObjectNotFoundError(err) {
-			takeOverAfter = jobRunKeyStartGrace
-		}
+	there, giveUp, why := c.claimOnHost(prior)
+	if there {
+		return started()
 	}
-	if prior.Age < takeOverAfter {
-		return nil, nil, jobRunKeyRetry("an earlier request with idempotency key %q is still starting job %s (host: %v); retry", key, prior.Job.ID, err)
+	if prior.Age < giveUp {
+		return nil, nil, jobRunKeyRetry("an earlier request with idempotency key %q is still starting job %s (host: %v); retry", key, prior.Job.ID, why)
 	}
 	return nil, prior, nil
 }
 
+// claimOnHost asks the host of a claim for its job. Without the job, why is the host's
+// answer and giveUp the age at which the claim counts as dead.
+func (c *controllerAPI) claimOnHost(claim *data.JobRunKey) (there bool, giveUp time.Duration, why error) {
+	h, err := c.clusterClient.Host(claim.Job.HostID)
+	if err != nil {
+		return false, jobRunKeyAbandonAfter, err
+	}
+	if _, err = h.GetJob(claim.Job.ID); err == nil {
+		return true, 0, nil
+	}
+	if httphelper.IsObjectNotFoundError(err) {
+		return false, jobRunKeyStartGrace, err
+	}
+	return false, jobRunKeyAbandonAfter, err
+}
+
 // earlierReleaseRun looks for the release command of an earlier deployment of the same
-// release whose run request got no answer (EDGE-129). The deployer looks at the job
-// list, but the job may be on its host and not in the list yet. The key of the new
-// deployment then gets that job, so that a repeat finds it too. An error means that the
-// earlier request may still start its job. A command that ran and failed is no answer:
-// the new deployment runs it again.
+// release (EDGE-129). The deployer looks at the job list, but the job may be on its host
+// and not in the list yet. The key of the new deployment then gets that job, so that a
+// repeat finds it too. An error means that the earlier command may still start or run. A
+// command that ran and failed is no answer: the new deployment runs it again.
 func (c *controllerAPI) earlierReleaseRun(app *ct.App, key, requestHash string) (*ct.Job, error) {
 	if !strings.HasPrefix(key, jobRunKeyDeploymentPrefix) {
 		return nil, nil
 	}
-	keys, err := c.jobRunKeyRepo.UnstartedKeys(app.ID, jobRunKeyDeploymentPrefix, key, requestHash)
+	keys, err := c.jobRunKeyRepo.OtherKeys(app.ID, jobRunKeyDeploymentPrefix, key, requestHash)
 	if err != nil {
 		return nil, err
 	}
 	for _, earlier := range keys {
-		job, _, err := c.priorJobRun(app, earlier, requestHash)
+		job, err := c.releaseRunOf(app, earlier, requestHash)
 		if err != nil {
 			return nil, err
 		}
 		if job == nil {
-			continue // it never reached its host
-		}
-		known, err := c.jobRepo.Get(job.ID)
-		if err != nil && err != data.ErrNotFound {
-			return nil, err
-		}
-		if err == nil && known.State == ct.JobStateDown && (known.ExitStatus == nil || *known.ExitStatus != 0) {
 			continue
 		}
 		prior, err := c.claimJobRunKey(app, key, requestHash, job)
@@ -182,6 +183,41 @@ func (c *controllerAPI) earlierReleaseRun(app *ct.App, key, requestHash string) 
 			return nil, err
 		}
 		return job, nil
+	}
+	return nil, nil
+}
+
+// releaseRunOf is the job of the deployment with this key if it runs or ended well, nil
+// if the command must run again, and an error to retry while that is not known.
+func (c *controllerAPI) releaseRunOf(app *ct.App, key, requestHash string) (*ct.Job, error) {
+	claim, err := c.jobRunKeyRepo.Get(app.ID, key)
+	if err == data.ErrNotFound {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	job, _, err := c.resolveJobRun(app, key, requestHash, claim)
+	if err != nil || job == nil {
+		return nil, err // it may still start, or it never reached its host
+	}
+	known, err := c.jobRepo.Get(job.ID)
+	if err == data.ErrNotFound {
+		there, giveUp, why := c.claimOnHost(claim)
+		if there {
+			return job, nil
+		}
+		if claim.Age < giveUp {
+			return nil, jobRunKeyRetry("job %s of an earlier deployment (%s) is not known yet (host: %v); retry", job.ID, key, why)
+		}
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if known.State != ct.JobStateDown || (known.ExitStatus != nil && *known.ExitStatus == 0) {
+		return job, nil
+	}
+	if ct.ReleasePhaseUnsettled([]*ct.Job{known}, known.ReleaseID, jobRunKeyAbandonAfter, time.Now()) != nil {
+		return nil, jobRunKeyRetry("job %s of an earlier deployment (%s) went down without an exit status less than %s ago, it may still run; retry", job.ID, key, jobRunKeyAbandonAfter)
 	}
 	return nil, nil
 }

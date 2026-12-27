@@ -519,8 +519,12 @@ two cases: a controller that is paused for the whole 2 minutes inside the
 call to the host, whose job the host then accepts (the controller tries to
 stop that job, and logs it if it cannot), and a host that ran the job while
 it was unreachable for 10 minutes. Each key stands alone, except the
-deployer's: the next deployment of a release waits for an unsettled claim of
-an earlier one, and gets its job if a host has it. Keys are kept for 30 days, and a cluster restore drops the
+deployer's: the next deployment of a release gets the release command of an
+earlier one that still runs or ended well, and starts none while it is not
+known whether an earlier one runs. The deployer asks for 3 minutes, then the
+deployment fails; a new try fails the same way until that is known or 10
+minutes have passed (2 minutes if the host answers and does not have the
+job). Keys are kept for 30 days, and a cluster restore drops the
 keys of the cluster the backup came from. Keys that start with
 `deployment:` are the deployer's and need cluster-admin credentials. The
 path is separate from

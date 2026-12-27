@@ -73,7 +73,7 @@ func hostJobCount(hc *tu.FakeHostClient) int {
 // The same key twice: one job, and the second answer is the first job.
 func (s *S) TestRunJobIdempotencyKeyStartsOneJob(c *C) {
 	app, release, hc := s.runKeyFixture(c, "run-key-once")
-	req := &ct.NewJob{ReleaseID: release.ID, Args: []string{"migrate"}, IdempotencyKey: "deployment:d1"}
+	req := &ct.NewJob{ReleaseID: release.ID, Args: []string{"migrate"}, IdempotencyKey: "migrate-1"}
 
 	first, err := s.c.RunJobDetached(app.ID, req)
 	c.Assert(err, IsNil)
@@ -83,7 +83,7 @@ func (s *S) TestRunJobIdempotencyKeyStartsOneJob(c *C) {
 	c.Assert(hostJobCount(hc), Equals, 1)
 
 	// another key runs another job, and so does a request without a key
-	other, err := s.c.RunJobDetached(app.ID, &ct.NewJob{ReleaseID: release.ID, Args: []string{"migrate"}, IdempotencyKey: "deployment:d2"})
+	other, err := s.c.RunJobDetached(app.ID, &ct.NewJob{ReleaseID: release.ID, Args: []string{"migrate"}, IdempotencyKey: "migrate-2"})
 	c.Assert(err, IsNil)
 	c.Assert(other.ID, Not(Equals), first.ID)
 	_, err = s.c.RunJobDetached(app.ID, &ct.NewJob{ReleaseID: release.ID, Args: []string{"migrate"}})
@@ -565,36 +565,127 @@ func (s *S) TestReleaseRunWaitsForAnEarlierDeployments(c *C) {
 	c.Assert(err, IsNil)
 	c.Assert(hostJobCount(hc), Equals, 1)
 
-	// it did: the host has the job, the controller does not know it yet
-	running := claim("d3", "0003")
-	hc.Jobs[running.ID] = host.ActiveJob{Job: &host.Job{ID: running.ID}, HostID: hc.ID(), Status: host.StatusRunning}
-	for i := 0; i < 2; i++ {
-		job, err := s.c.RunJobDetached(app.ID, req("d4"))
+	exit := func(code int32) *int32 { return &code }
+	down := func(job *ct.Job, status *int32) {
+		job.UUID, job.AppID, job.State, job.ExitStatus = job.ID[len(hc.ID())+1:], app.ID, ct.JobStateDown, status
+		c.Assert(s.c.PutJob(job), IsNil)
+	}
+	onHost := func(job *ct.Job) {
+		hc.Jobs[job.ID] = host.ActiveJob{Job: &host.Job{ID: job.ID}, HostID: hc.ID(), Status: host.StatusRunning}
+	}
+	// gets asserts that the deployment is answered with job and starts nothing.
+	gets := func(deployment string, job *ct.Job) {
+		n := hostJobCount(hc)
+		got, err := s.c.RunJobDetached(app.ID, req(deployment))
 		c.Assert(err, IsNil)
-		c.Assert(job.ID, Equals, running.ID)
-		c.Assert(job.ID, Not(Equals), second.ID)
-		c.Assert(hostJobCount(hc), Equals, 2)
+		c.Assert(got.ID, Equals, job.ID)
+		c.Assert(hostJobCount(hc), Equals, n)
+	}
+	waits := func(deployment string) {
+		n := hostJobCount(hc)
+		status, je := s.runOnce(c, app.ID, req(deployment))
+		c.Assert(status, Equals, 503)
+		c.Assert(je.Retry, Equals, true)
+		c.Assert(hostJobCount(hc), Equals, n)
 	}
 
+	// that run was answered, and the controller has no row of it yet
+	gets("d2b", second)
+	down(second, exit(1))
+
+	// it did: the host has the job, the controller does not know it yet
+	running := claim("d3", "0003")
+	onHost(running)
+	gets("d4", running)
+	gets("d4", running)
+	own, err := s.api.jobRunKeyRepo.Get(app.ID, "deployment:d4")
+	c.Assert(err, IsNil)
+	c.Assert(own.Started, Equals, true)
+
+	// a request found the job on the host and died before it had a claim of its own
+	_, err = s.api.jobRunKeyRepo.MarkStarted(app.ID, "deployment:d3", running.ID)
+	c.Assert(err, IsNil)
+	c.Assert(s.api.jobRunKeyRepo.Release(app.ID, "deployment:d4", running.ID), IsNil)
+	gets("d4b", running)
+
+	// of two, the newest counts
+	newer := claim("d4c", "0004")
+	onHost(newer)
+	gets("d4d", newer)
+
 	// a command that ran and failed is run again
+	down(running, exit(1))
+	down(newer, exit(1))
 	failed := claim("d5", "0005")
-	exit := int32(1)
-	failed.UUID, failed.AppID, failed.State, failed.ExitStatus = failed.ID[len(hc.ID())+1:], app.ID, ct.JobStateDown, &exit
-	c.Assert(s.c.PutJob(failed), IsNil)
+	down(failed, exit(1))
+	n := hostJobCount(hc)
 	job, err := s.c.RunJobDetached(app.ID, req("d6"))
 	c.Assert(err, IsNil)
-	c.Assert(job.ID, Not(Equals), failed.ID)
-	c.Assert(hostJobCount(hc), Equals, 3)
+	c.Assert(hostJobCount(hc), Equals, n+1)
+	down(job, exit(1))
 
-	// another release, or a key of the user's, is not held back
-	claim("d7", "0007")
-	other := req("d8")
-	other.Args = []string{"something", "else"}
-	_, err = s.c.RunJobDetached(app.ID, other)
+	// a job without an exit status can still run on a host that nobody follows
+	lost := claim("e1", "00e1")
+	down(lost, nil)
+	waits("e2")
+	jobRunKeyAbandonAfter = 0
+	job, err = s.c.RunJobDetached(app.ID, req("e2"))
 	c.Assert(err, IsNil)
-	own := req("d9")
-	own.IdempotencyKey = "mine"
-	_, err = s.c.RunJobDetached(app.ID, own)
+	c.Assert(job.ID, Not(Equals), lost.ID)
+	c.Assert(hostJobCount(hc), Equals, n+2)
+	jobRunKeyAbandonAfter = time.Hour
+	down(job, exit(1))
+	down(lost, exit(1))
+
+	// one that its host could not start did not run
+	broken := claim("e3", "00e3")
+	msg := "no such image"
+	broken.HostError = &msg
+	down(broken, nil)
+	job, err = s.c.RunJobDetached(app.ID, req("e4"))
 	c.Assert(err, IsNil)
-	c.Assert(hostJobCount(hc), Equals, 5)
+	c.Assert(job.ID, Not(Equals), broken.ID)
+	down(job, exit(1))
+
+	// an answered run that neither the controller nor its host knows
+	gone := claim("e5", "00e5")
+	_, err = s.api.jobRunKeyRepo.MarkStarted(app.ID, "deployment:e5", gone.ID)
+	c.Assert(err, IsNil)
+	waits("e6")
+	jobRunKeyStartGrace = 0
+	job, err = s.c.RunJobDetached(app.ID, req("e6"))
+	c.Assert(err, IsNil)
+	c.Assert(job.ID, Not(Equals), gone.ID)
+	jobRunKeyStartGrace = 2 * time.Second
+	down(job, exit(1))
+
+	// a failure does not hide an earlier success
+	done := claim("e7", "00e7")
+	down(done, exit(0))
+	down(claim("e8", "00e8"), exit(1))
+	gets("e9", done)
+}
+
+// A deployment waits only for deployments, and only for the same command.
+func (s *S) TestReleaseRunWaitsForNothingElse(c *C) {
+	defer shortRunKeyWaits(time.Hour, time.Hour)()
+	app, release, hc := s.runKeyFixture(c, "run-key-other-keys")
+	unsettled := func(key, arg string) {
+		req := &ct.NewJob{ReleaseID: release.ID, Type: "release", Args: []string{arg}, IdempotencyKey: key}
+		job := &ct.Job{ID: hc.ID() + "-00000000-0000-0000-0000-0000000000" + key[len(key)-2:], HostID: hc.ID(), ReleaseID: release.ID, Type: "release"}
+		_, claimed, err := s.api.jobRunKeyRepo.Claim(app.ID, key, runKeyHash(c, req), job)
+		c.Assert(err, IsNil)
+		c.Assert(claimed, Equals, true)
+	}
+	starts := func(key, arg string) {
+		n := hostJobCount(hc)
+		status, je := s.runOnce(c, app.ID, &ct.NewJob{ReleaseID: release.ID, Type: "release", Args: []string{arg}, IdempotencyKey: key})
+		c.Assert(status, Equals, 200, Commentf("%s: %s", key, je.Message))
+		c.Assert(hostJobCount(hc), Equals, n+1)
+	}
+	unsettled("deployment:01", "migrate")
+	starts("deployment:02", "something else")
+	starts("mine", "migrate")
+	unsettled("mine-03", "seed")
+	starts("deployment:04", "seed")
 }

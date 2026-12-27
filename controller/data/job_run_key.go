@@ -103,10 +103,10 @@ func (r *JobRunKeyRepo) Get(appID, key string) (*JobRunKey, error) {
 	return k, nil
 }
 
-// UnstartedKeys lists the app's keys, other than key, that start with prefix and whose
-// claim is for the same request and not started. The newest is first.
-func (r *JobRunKeyRepo) UnstartedKeys(appID, prefix, key, requestHash string) ([]string, error) {
-	rows, err := r.db.Query("job_run_key_unstarted", appID, requestHash, prefix, key)
+// OtherKeys lists the app's keys, other than key, that start with prefix and whose claim
+// is for the same request. The newest is first.
+func (r *JobRunKeyRepo) OtherKeys(appID, prefix, key, requestHash string) ([]string, error) {
+	rows, err := r.db.Query("job_run_key_others", appID, requestHash, prefix, key)
 	if err != nil {
 		return nil, err
 	}
