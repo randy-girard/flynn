@@ -53,6 +53,23 @@ func TestSelectInAForm(t *testing.T) {
 	}
 }
 
+func TestSelectWithoutAChoice(t *testing.T) {
+	// An option can have no value, such as "None". It is what the placeholder says.
+	html := pluginui.Select{Name: "runtime", Placeholder: "Default", Options: []pluginui.Option{{Label: "None"}, {Value: "go", Label: "Go"}}, Values: []string{" "}}.HTML()
+	if !strings.Contains(html, `is-placeholder">Default<`) || strings.Contains(html, "is-selected") {
+		t.Error(html)
+	}
+}
+
+func TestWithValuesKeepsTheOptions(t *testing.T) {
+	options := append(make([]pluginui.Option, 0, 4), pluginui.Option{Value: "go"})
+	one := pluginui.WithValues(options, []string{"one"}, "")
+	two := pluginui.WithValues(options, []string{"two"}, "")
+	if one[1].Value != "one" || two[1].Value != "two" {
+		t.Errorf("%v, %v", one, two)
+	}
+}
+
 // The script is for a page that a browser opens by itself. The dashboard has its own.
 func TestSelectScriptKnowsTheMarkup(t *testing.T) {
 	script := pluginui.SelectScript()

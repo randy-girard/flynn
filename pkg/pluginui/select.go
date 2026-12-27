@@ -20,8 +20,10 @@ type Select struct {
 	// Placeholder is shown when nothing is chosen, and is the name for screen readers.
 	Placeholder string
 	Options     []Option
-	Values      []string // the chosen ones; those that are no option are left out
-	Multiple    bool
+	// Values are the chosen ones. Those that are no option, or "", are left out. Without
+	// Multiple the first option among them is the chosen one.
+	Values   []string
+	Multiple bool
 	// Add lets the user type a value of their own. It says what that is, such as "ISO code".
 	Add string
 }
@@ -51,7 +53,9 @@ func SelectScript() string { return "<script>\n" + selectJS + "</script>" }
 func (s Select) HTML() string {
 	var values []string
 	for _, v := range s.Values {
-		values = append(values, strings.TrimSpace(v))
+		if v = strings.TrimSpace(v); v != "" {
+			values = append(values, v)
+		}
 	}
 	var picked []Option
 	var sent []string
