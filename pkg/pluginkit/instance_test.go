@@ -28,6 +28,18 @@ func TestIsInstance(t *testing.T) {
 	}
 }
 
+func TestWithOldNames(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	own := WithOldNames("db", func(n string) bool { return n == "db-cove-11111" })
+	for name, want := range map[string]bool{
+		"db-cove-11111": true, "db-" + id: true, "db-cove-22222": false, "db-x-" + id: false, "xx-" + id: false, "db-" + strings.Repeat("a", 36): false, "db-" + id + "-retired1": false, "": false,
+	} {
+		if own(name) != want {
+			t.Errorf("%q: %v", name, own(name))
+		}
+	}
+}
+
 type oneApp struct {
 	app *ct.App
 	err error

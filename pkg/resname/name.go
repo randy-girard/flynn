@@ -69,6 +69,29 @@ func Name(prefix string, taken func(string) bool) string {
 	return prefix + "-" + words[index(len(words))] + "-" + letters(8)
 }
 
+// EndsInUUID tells whether name is <something>-<UUID>, for example
+// redis-550e8400-e29b-41d4-a716-446655440000. Until 2026-09-26 the plugins for
+// Redis, Kafka and ClickHouse gave their instance apps such names.
+func EndsInUUID(name string) bool {
+	i := len(name) - 37
+	if i < 1 || name[i] != '-' {
+		return false
+	}
+	for j, c := range []byte(name[i+1:]) {
+		switch j {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !strings.ContainsRune("0123456789abcdefABCDEF", rune(c)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // IsolatedService is a provisioned datastore app (postgresql-concave-48291,
 // redis-harbor-48291, mysql-inlet-48291, or the older pg-harbor-kxmnpq /
 // redis-harbor-abcdef / mysql-harbor-kxmnpq forms). User jobs resolve

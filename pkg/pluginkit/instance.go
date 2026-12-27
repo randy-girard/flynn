@@ -3,8 +3,10 @@ package pluginkit
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // IsInstance tells whether app is an instance of a plugin: a system app whose
@@ -13,6 +15,15 @@ import (
 // platform can mark an app as a system app.
 func IsInstance(app *ct.App, isolated func(name string) bool) bool {
 	return app != nil && app.System() && isolated(app.Name)
+}
+
+// WithOldNames is isolated, and true for the names <engine>-<UUID> too that the
+// plugins for Redis, Kafka and ClickHouse gave until 2026-09-26. Such an instance
+// still belongs to its resource, which can be destroyed, scaled and saved.
+func WithOldNames(engine string, isolated func(name string) bool) func(name string) bool {
+	return func(name string) bool {
+		return isolated(name) || len(name) == len(engine)+37 && strings.HasPrefix(name, engine+"-") && resname.EndsInUUID(name)
+	}
 }
 
 // ErrNoInstance says that an app has the name of an instance and is none.

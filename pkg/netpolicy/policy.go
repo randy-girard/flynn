@@ -8,6 +8,7 @@ import (
 
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/plugin"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // Discoverd service names (and matching ipset names) that publish overlay IPs
@@ -133,7 +134,7 @@ func UserMayResolveDiscoverd(leader bool, service string) bool {
 	if !leader {
 		return false
 	}
-	if plugin.DatastoreService(service) || isUUIDApplianceName(service) {
+	if plugin.DatastoreService(service) || resname.EndsInUUID(service) {
 		return true
 	}
 	return false
@@ -150,41 +151,10 @@ func isDatastoreProcess(job *host.Job) bool {
 		return true
 	}
 	name := job.Metadata["flynn-controller.app_name"]
-	if name == "postgres" || isUUIDApplianceName(name) || plugin.DatastoreService(name) {
+	if name == "postgres" || resname.EndsInUUID(name) || plugin.DatastoreService(name) {
 		return true
 	}
 	return false
-}
-
-func isUUIDApplianceName(name string) bool {
-	const uuidLen = 36
-	if len(name) < uuidLen+2 {
-		return false
-	}
-	if name[len(name)-uuidLen-1] != '-' {
-		return false
-	}
-	id := name[len(name)-uuidLen:]
-	if len(id) != uuidLen {
-		return false
-	}
-	for i, c := range id {
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if !isHex(c) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func isHex(c rune) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // BuildServices are the discoverd services slugbuilder and dockerbuilder

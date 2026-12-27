@@ -45,7 +45,7 @@ func SystemServiceName(service string) bool {
 	if strings.HasPrefix(service, "flynn-net-") {
 		return true
 	}
-	return resname.IsolatedService(service) || isUUIDApplianceName(service)
+	return resname.IsolatedService(service) || resname.EndsInUUID(service)
 }
 
 // UserServiceAllowed reports whether a user (non-system) app named appName

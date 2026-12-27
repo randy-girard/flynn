@@ -543,6 +543,19 @@ func TestIsolatedService(t *testing.T) {
 	}
 }
 
+func TestEndsInUUID(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-44665544000F"
+	for name, want := range map[string]bool{
+		"redis-" + id: true, "a-b-" + id: true, "-" + id: false, id: false, "redis" + id: false, "redis_" + id: false,
+		"redis-" + id + "0": false, "redis-" + id[1:]: false, "redis-g" + id[1:]: false, "redis-" + id[:35] + "g": false,
+		"redis-" + strings.Replace(id, "-", "0", 1): false, "redis-" + id[:23] + "0" + id[24:]: false, "": false, "redis-kelp-20218": false,
+	} {
+		if got := EndsInUUID(name); got != want {
+			t.Errorf("%q: %v", name, got)
+		}
+	}
+}
+
 func TestWordAndColorListsUniqueSorted(t *testing.T) {
 	seen := map[string]bool{}
 	for i, w := range words {
