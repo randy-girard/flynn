@@ -600,10 +600,11 @@ Processes keep running while `flynn-host` is stopped on their host, for example
 during an update. What they print waits for it, and that is not much: some 300
 lines. After that a process waits up to 2 seconds, and then its output is dropped
 until `flynn-host` is back. The log then has the line `[flynn: flynn-host did not
-run on this host, N bytes of output are lost]`. A process that was started before
-an update to this version still waits until `flynn-host` is back; restart it to
-change that. The same is true for a process with a terminal (`flynn run` at a
-prompt).
+read the output on this host, N bytes of output are lost]`. The same happens when
+`flynn-host` runs but takes no output at all for one minute. When it is only slow, a
+process waits and nothing is lost. A process that was started before an update to
+this version still waits until `flynn-host` is back; restart it to change that. The
+same is true for a process with a terminal (`flynn run` at a prompt).
 
 `flynn metrics` prints the latest stored app snapshot the dashboard uses for
 alerts. Add rules with `flynn alert:add` (email or webhook), or from **Add alert**

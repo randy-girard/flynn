@@ -16,6 +16,10 @@ import (
 // (NEW-219).
 const noHostWait = 2 * time.Second
 
+// hungHostWait is how long the output waits for a flynn-host that is connected and takes
+// nothing at all.
+var hungHostWait = time.Minute
+
 const outputChunk = 65535
 
 // connected is whether a flynn-host follows this container. It does from the start of
@@ -28,7 +32,8 @@ func (c *ContainerInit) connected() bool {
 
 // forwardOutput copies what the job writes to pipe into a socket, and returns the end
 // of it that flynn-host reads. The job waits for a flynn-host that is slow, and loses
-// output when there is none for longer than noHostWait.
+// output when there is none for longer than noHostWait, or one that hangs for
+// hungHostWait.
 func forwardOutput(pipe *os.File, name string, connected func() bool) (*os.File, error) {
 	sockR, sockW, err := newSocketPair(name)
 	if err != nil {
@@ -45,20 +50,30 @@ func forwardOutput(pipe *os.File, name string, connected func() bool) (*os.File,
 	go func() {
 		defer pipe.Close()
 		defer sockW.Close()
-		copyOutput(int(sockW.Fd()), int(pipe.Fd()), connected)
+		(&output{sock: int(sockW.Fd()), pipe: int(pipe.Fd()), reader: sockR, connected: connected}).copy()
 	}()
 	return sockR, nil
 }
 
-func copyOutput(sock, pipe int, connected func() bool) {
+// output copies from pipe to sock.
+type output struct {
+	sock, pipe int
+	// reader is the end of the socket that flynn-host reads.
+	reader    *os.File
+	connected func() bool
+	// hung is set while the flynn-host that is connected takes nothing.
+	hung bool
+}
+
+func (o *output) copy() {
 	for {
 		// splice(2) copies from the pipe to the socket without a detour through user
 		// space. It waits for the job and fails when the socket is full.
-		n, err := unix.Splice(pipe, nil, sock, nil, outputChunk, 0)
+		n, err := unix.Splice(o.pipe, nil, o.sock, nil, outputChunk, 0)
 		switch {
 		case err == unix.EINTR:
 		case err == unix.EAGAIN:
-			if !ready(sock, unix.POLLOUT, noHostWait) && !dropOutput(sock, pipe, connected) {
+			if !o.room() && !o.drop() {
 				return
 			}
 		case err != nil || n == 0:
@@ -67,46 +82,88 @@ func copyOutput(sock, pipe int, connected func() bool) {
 	}
 }
 
-// dropOutput reads what the job writes and forgets it until the socket has room or a
+// room waits until the socket has room. It is false when nobody makes any: no flynn-host
+// for noHostWait, or one that took nothing for hungHostWait.
+func (o *output) room() bool {
+	left, since := o.unread(), time.Now()
+	for !ready(o.sock, unix.POLLOUT, noHostWait) {
+		o.hung = false
+		if !o.connected() {
+			return false
+		}
+		// The socket has room when most of it was read. A slow flynn-host needs long
+		// for that.
+		if n := o.unread(); n != left {
+			left, since = n, time.Now()
+		} else if time.Since(since) >= hungHostWait {
+			o.hung = true
+			return false
+		}
+	}
+	o.hung = false
+	return true
+}
+
+// unread is how much of the output flynn-host has not taken yet.
+func (o *output) unread() int {
+	n := -1
+	if c, err := o.reader.SyscallConn(); err == nil {
+		c.Control(func(fd uintptr) { n, _ = unix.IoctlGetInt(int(fd), unix.SIOCINQ) })
+	}
+	return n
+}
+
+// drop reads what the job writes and forgets it until the socket has room or a
 // flynn-host is there, which can be at once. It reports whether there is more to copy.
-func dropOutput(sock, pipe int, connected func() bool) bool {
+func (o *output) drop() bool {
 	buf := make([]byte, outputChunk)
 	dropped := 0
 	for {
 		// Wait for the job first: the flynn-host that comes back meanwhile gets what the
 		// job writes next.
-		ready(pipe, unix.POLLIN, -1)
-		if ready(sock, unix.POLLOUT, 0) || connected() {
+		ready(o.pipe, unix.POLLIN, -1)
+		there := o.connected()
+		if !there {
+			o.hung = false // the next one is another
+		}
+		if ready(o.sock, unix.POLLOUT, 0) || there && !o.hung {
 			if dropped == 0 {
 				return true
 			}
-			told, err := writeNote(sock, dropped, connected)
+			told, err := o.note(dropped)
 			if told || err != nil {
 				return err == nil
 			}
-			continue // the flynn-host is gone again
+			continue // the flynn-host is gone again, or hangs
 		}
-		n, err := unix.Read(pipe, buf)
+		n, err := unix.Read(o.pipe, buf)
 		if err == unix.EINTR || err == unix.EAGAIN {
 			continue
 		}
 		if err != nil || n == 0 {
+			if dropped > 0 {
+				o.lastNote(dropped)
+			}
 			return false
 		}
 		dropped += n
 	}
 }
 
-// writeNote tells the reader of the socket how much is lost. It is false when nobody is
-// connected any more before all of the note is written.
-func writeNote(sock, dropped int, connected func() bool) (bool, error) {
-	note := []byte(fmt.Sprintf("\n[flynn: flynn-host did not run on this host, %d bytes of output are lost]\n", dropped))
+func lostNote(dropped int) []byte {
+	return []byte(fmt.Sprintf("\n[flynn: flynn-host did not read the output on this host, %d bytes of output are lost]\n", dropped))
+}
+
+// note tells the reader of the socket how much is lost. It is false when nobody reads
+// any more before all of the note is written.
+func (o *output) note(dropped int) (bool, error) {
+	note := lostNote(dropped)
 	for len(note) > 0 {
-		n, err := unix.Write(sock, note)
+		n, err := unix.Write(o.sock, note)
 		switch {
 		case err == unix.EINTR:
 		case err == unix.EAGAIN:
-			if !ready(sock, unix.POLLOUT, noHostWait) && !connected() {
+			if !o.room() {
 				return false, nil
 			}
 		case err != nil:
@@ -116,6 +173,16 @@ func writeNote(sock, dropped int, connected func() bool) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// lastNote is for a job that ends while its output is dropped. The socket is full, so it
+// gets a larger buffer (the kernel doubles the size that it is given). Whoever still
+// has the other end reads the note there.
+func (o *output) lastNote(dropped int) {
+	if size, err := unix.GetsockoptInt(o.sock, unix.SOL_SOCKET, unix.SO_SNDBUF); err == nil {
+		unix.SetsockoptInt(o.sock, unix.SOL_SOCKET, unix.SO_SNDBUF, size)
+	}
+	unix.Write(o.sock, lostNote(dropped))
 }
 
 // ready waits until fd is ready for event or limit is over (never, when it is below 0).

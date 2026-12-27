@@ -191,6 +191,112 @@ func TestASlowFlynnHostLosesNothing(t *testing.T) {
 	within(t, done, time.Second, "the job")
 }
 
+// NEW-235: a flynn-host that hangs keeps its connection. The job runs on after a while,
+// and what was lost is told when flynn-host reads again.
+func TestAJobRunsOnWhenFlynnHostHangs(t *testing.T) {
+	defer func(d time.Duration) { hungHostWait = d }(hungHostWait)
+	hungHostWait = 3 * time.Second
+	job, reader, host := outputRig(t)
+	host.Store(true)
+	const lines = 5000
+	begin := time.Now()
+	within(t, writes(job, 1, lines), 20*time.Second, "a job with a flynn-host that hangs")
+	if d := time.Since(begin); d < hungHostWait {
+		t.Errorf("output was dropped after %s", d)
+	}
+	// It is dropped at once from now on.
+	within(t, writes(job, lines+1, lines+1000), 2*time.Second, "the job later")
+
+	got, lost, notes, last := 0, 0, 0, make(chan error, 1)
+	go func() {
+		for s := bufio.NewScanner(reader); s.Scan(); {
+			if m := noteLine.FindStringSubmatch(s.Text()); m != nil {
+				notes++
+				fmt.Sscan(m[1], &lost)
+				continue
+			}
+			got += len(s.Text()) + 1
+			if strings.HasPrefix(s.Text(), "line 900000") {
+				last <- nil
+				return
+			}
+		}
+	}()
+	time.Sleep(200 * time.Millisecond)
+	within(t, writes(job, 900000, 900000), time.Second, "one line")
+	within(t, last, 5*time.Second, "the line after flynn-host reads again")
+	if sum := got + lost - (lines+1001)*99; notes != 1 || sum < 0 || sum > 1 {
+		t.Errorf("%d notes, %d bytes came and %d are noted as dropped", notes, got, lost)
+	}
+}
+
+// A flynn-host that takes a little now and then does not hang: nothing is lost, also
+// when it needs longer than hungHostWait for the whole socket.
+func TestAVerySlowFlynnHostLosesNothing(t *testing.T) {
+	defer func(d time.Duration) { hungHostWait = d }(hungHostWait)
+	hungHostWait = 3 * time.Second
+	job, reader, host := outputRig(t)
+	host.Store(true)
+	const lines = 3000
+	done := writes(job, 1, lines)
+	in := bufio.NewReaderSize(reader, 16)
+	for i := 1; i <= lines; i++ {
+		l, err := in.ReadString('\n')
+		if err != nil || !strings.HasPrefix(l, fmt.Sprintf("line %06d ", i)) || len(l) != 99 {
+			t.Fatalf("line %d is %q (%v)", i, l, err)
+		}
+		if i <= 6 {
+			time.Sleep(2 * time.Second)
+		}
+	}
+	within(t, done, time.Second, "the job")
+}
+
+// A flynn-host that was restarted because it hung is another one.
+func TestANewFlynnHostAfterOneThatHung(t *testing.T) {
+	defer func(d time.Duration) { hungHostWait = d }(hungHostWait)
+	hungHostWait = 3 * time.Second
+	job, reader, host := outputRig(t)
+	host.Store(true)
+	within(t, writes(job, 1, 5000), 20*time.Second, "a job with a flynn-host that hangs")
+	host.Store(false)
+	within(t, writes(job, 5001, 5001), time.Second, "without one")
+	time.Sleep(200 * time.Millisecond) // the line is read, and nobody was there
+	host.Store(true)
+	// It has not read yet, and the job waits for it.
+	done := writes(job, 5002, 5002+2000)
+	select {
+	case <-done:
+		t.Fatal("the job did not wait for the new flynn-host")
+	case <-time.After(time.Second):
+	}
+	go io.Copy(io.Discard, reader)
+	within(t, done, 5*time.Second, "the job")
+}
+
+// NEW-235: the note comes also when the job ends while its output is dropped.
+func TestTheEndSaysWhatWasLost(t *testing.T) {
+	job, reader, _ := outputRig(t)
+	const lines = 5000
+	within(t, writes(job, 1, lines), 15*time.Second, "a job without flynn-host")
+	job.Close()
+	time.Sleep(200 * time.Millisecond)
+	b, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	m := noteLine.FindStringSubmatch(all[len(all)-1])
+	if m == nil {
+		t.Fatalf("the last line is %q", all[len(all)-1])
+	}
+	lost := 0
+	fmt.Sscan(m[1], &lost)
+	if sum := len(b) - len(m[0]) - 1 + lost - lines*99; sum < 0 || sum > 1 {
+		t.Errorf("%d bytes came and %d are noted as dropped, the job wrote %d", len(b), lost, lines*99)
+	}
+}
+
 // A flynn-host that comes back while the job is quiet gets the first line after that.
 func TestAQuietJobLosesNothingAfterFlynnHostIsBack(t *testing.T) {
 	job, reader, host := outputRig(t)
