@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/flynn/go-docopt"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/cliutil"
 	"github.com/randy-girard/flynn/pkg/cluster"
 )
 
@@ -41,7 +43,11 @@ func runMigrateDomain(args *docopt.Args, _ *cluster.Client) error {
 	}
 	dm.OldDomain = release.Env["DEFAULT_ROUTE_DOMAIN"]
 
-	if !promptYesNo(fmt.Sprintf("Migrate cluster domain from %q to %q?", dm.OldDomain, dm.Domain)) {
+	yes, err := cliutil.Confirm(os.Stdin, os.Stdout, fmt.Sprintf("Migrate cluster domain from %q to %q?", dm.OldDomain, dm.Domain))
+	if err != nil {
+		return err
+	}
+	if !yes {
 		fmt.Println("Aborted")
 		return nil
 	}
@@ -84,23 +90,6 @@ func runMigrateDomain(args *docopt.Args, _ *cluster.Client) error {
 			}
 		case <-timeout:
 			return errors.New("timed out waiting for domain migration to complete")
-		}
-	}
-}
-
-func promptYesNo(msg string) bool {
-	fmt.Print(msg)
-	fmt.Print(" (yes/no): ")
-	for {
-		var answer string
-		fmt.Scanln(&answer)
-		switch answer {
-		case "y", "yes":
-			return true
-		case "n", "no":
-			return false
-		default:
-			fmt.Print("Please type 'yes' or 'no': ")
 		}
 	}
 }

@@ -346,7 +346,11 @@ func runReleaseUpdate(args *docopt.Args, client controller.Client) error {
 func runReleaseDelete(args *docopt.Args, client controller.Client) error {
 	releaseID := args.String["<id>"]
 	if !args.Bool["--yes"] {
-		if !promptYesNo(fmt.Sprintf("Are you sure you want to delete release %q?", releaseID)) {
+		yes, err := promptYesNo(fmt.Sprintf("Are you sure you want to delete release %q?", releaseID))
+		if err != nil {
+			return fmt.Errorf("%w; use --yes", err)
+		}
+		if !yes {
 			return nil
 		}
 	}
@@ -382,7 +386,11 @@ func runReleaseRollback(args *docopt.Args, client controller.Client) error {
 	}
 
 	if !args.Bool["--yes"] {
-		if !promptYesNo(fmt.Sprintf("Are you sure you want to rollback to release %q?", releaseID)) {
+		yes, err := promptYesNo(fmt.Sprintf("Are you sure you want to rollback to release %q?", releaseID))
+		if err != nil {
+			return fmt.Errorf("%w; use --yes", err)
+		}
+		if !yes {
 			return nil
 		}
 	}

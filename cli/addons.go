@@ -511,7 +511,11 @@ func runAddonsDestroy(args *docopt.Args, client controller.Client) error {
 			return spec.VerbError(plugin.VerbDestroy)
 		}
 		if !args.Bool["--yes"] {
-			if !confirmAddonDestroy(fmt.Sprintf("Remove the %s add-on from this app and delete its scheduled jobs?", spec.Type)) {
+			yes, err := confirmAddonDestroy(fmt.Sprintf("Remove the %s add-on from this app and delete its scheduled jobs?", spec.Type))
+			if err != nil {
+				return fmt.Errorf("%w; use --yes", err)
+			}
+			if !yes {
 				return nil
 			}
 		}

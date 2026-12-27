@@ -195,7 +195,11 @@ func runDelete(args *docopt.Args, client controller.Client) error {
 	remote := args.String["--remote"]
 
 	if !args.Bool["--yes"] {
-		if !promptYesNo(fmt.Sprintf("Are you sure you want to delete the app %q?", appName)) {
+		yes, err := promptYesNo(fmt.Sprintf("Are you sure you want to delete the app %q?", appName))
+		if err != nil {
+			return fmt.Errorf("%w; use --yes", err)
+		}
+		if !yes {
 			return nil
 		}
 	}

@@ -448,7 +448,11 @@ func runClusterMigrateDomain(args *docopt.Args) error {
 	}
 	dm.OldDomain = release.Env["DEFAULT_ROUTE_DOMAIN"]
 
-	if !promptYesNo(fmt.Sprintf("Migrate cluster domain from %q to %q?", dm.OldDomain, dm.Domain)) {
+	yes, err := promptYesNo(fmt.Sprintf("Migrate cluster domain from %q to %q?", dm.OldDomain, dm.Domain))
+	if err != nil {
+		return err
+	}
+	if !yes {
 		fmt.Println("Aborted")
 		return nil
 	}
@@ -804,9 +808,6 @@ func confirmTLSPinRefresh(yes, interactive bool, prompt func(string) bool, msg s
 	if !interactive {
 		return errors.New("TLS pin changed; re-run with --yes to accept the new fingerprint")
 	}
-	if prompt == nil {
-		prompt = promptYesNo
-	}
 	if !prompt(msg) {
 		return errTLSPinRefreshAborted
 	}
@@ -837,7 +838,8 @@ func updateClusterTLSPin(cluster *cfg.Cluster, yes bool) error {
 		return nil
 	}
 
-	if err := confirmTLSPinRefresh(yes, term.IsTerminal(os.Stdin.Fd()), promptYesNo, tlsPinRefreshPrompt(cluster.Name, verified)); err != nil {
+	prompt := func(msg string) bool { ok, _ := promptYesNo(msg); return ok }
+	if err := confirmTLSPinRefresh(yes, term.IsTerminal(os.Stdin.Fd()), prompt, tlsPinRefreshPrompt(cluster.Name, verified)); err != nil {
 		if errors.Is(err, errTLSPinRefreshAborted) {
 			fmt.Println("Aborted")
 			return nil

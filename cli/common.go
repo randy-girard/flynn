@@ -3,23 +3,17 @@ package main
 import (
 	"fmt"
 	"log"
+	"os"
+
+	"github.com/randy-girard/flynn/pkg/cliutil"
 )
 
-func promptYesNo(msg string) (result bool) {
-	fmt.Print(msg)
-	fmt.Print(" (yes/no): ")
-	for {
-		var answer string
-		fmt.Scanln(&answer)
-		switch answer {
-		case "y", "yes":
-			return true
-		case "n", "no":
-			return false
-		default:
-			fmt.Print("Please type 'yes' or 'no': ")
-		}
+func promptYesNo(msg string) (bool, error) {
+	yes, err := cliutil.Confirm(os.Stdin, os.Stdout, msg)
+	if err != nil {
+		err = fmt.Errorf("%w. Nothing was changed", err)
 	}
+	return yes, err
 }
 
 func promptReplaceRemote(remote string) (bool, error) {
@@ -30,7 +24,11 @@ func promptReplaceRemote(remote string) (bool, error) {
 	for _, r := range remotes {
 		if r == remote {
 			fmt.Println("There is already a git remote called", remote)
-			if !promptYesNo("Are you sure you want to replace it?") {
+			yes, err := promptYesNo("Are you sure you want to replace it?")
+			if err != nil {
+				return false, fmt.Errorf("%w; use --yes, or another name for the remote", err)
+			}
+			if !yes {
 				log.Println("The remote was not created. Please declare the desired local git remote name with --remote flag.")
 				return false, nil
 			}
