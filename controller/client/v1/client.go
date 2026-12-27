@@ -434,7 +434,7 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 		switch {
 		case eventsRefused(err):
 			refused = true
-			before, beforeErr = c.JobList(appID)
+			before, beforeErr = c.appJobsActive(appID)
 		case err != nil:
 			return err
 		default:
@@ -508,7 +508,7 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 				}
 				switch req.State {
 				case ct.ScaleRequestStateCancelled:
-					return errors.New("scale request cancelled")
+					return errScaleCancelled
 				case ct.ScaleRequestStateComplete:
 					return nil
 				}
@@ -518,7 +518,7 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 		case <-timeout:
 			return fmt.Errorf("timed out waiting for scale to complete (waited %.f seconds)", opts.Timeout.Seconds())
 		case <-stall:
-			jobs, err := c.jobListProbe(appID, ct.ScaleJobListProbeTimeout)
+			jobs, err := c.jobListProbe(appID, ct.ScaleJobListProbeTimeout, c.JobList)
 			if err == errJobListTimeout {
 				return ct.ErrScaleJobListHung(ct.ScaleJobListProbeTimeout)
 			}
@@ -541,14 +541,14 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 
 var errJobListTimeout = errors.New("job list probe timed out")
 
-func (c *Client) jobListProbe(appID string, d time.Duration) ([]*ct.Job, error) {
+func (c *Client) jobListProbe(appID string, d time.Duration, get func(appID string) ([]*ct.Job, error)) ([]*ct.Job, error) {
 	type result struct {
 		jobs []*ct.Job
 		err  error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		jobs, err := c.JobList(appID)
+		jobs, err := get(appID)
 		ch <- result{jobs, err}
 	}()
 	select {
@@ -923,6 +923,10 @@ func deploymentSucceeded(d *ct.Deployment) bool {
 	return d != nil && d.Status == "complete"
 }
 
+// maxLookRefused is after how many answers in a row that the deployment is not there, or not for
+// this credential, a wait without the events ends. A controller that starts can say that for a moment.
+const maxLookRefused = 3
+
 func logDeployProgress(e *ct.DeploymentEvent) {
 	if e == nil {
 		return
@@ -975,6 +979,7 @@ type deployWait struct {
 
 type deployPoll struct {
 	dep *ct.Deployment
+	err error
 	// current: the new release is the app's current release (asked only
 	// for a finished deployment without an outcome).
 	current bool
@@ -1004,11 +1009,11 @@ func (w deployWait) run() error {
 		go func() {
 			defer atomic.StoreInt32(&polling, 0)
 			dep, err := w.get()
-			if err != nil || dep == nil {
+			if err == nil && dep == nil {
 				return
 			}
-			p := deployPoll{dep: dep}
-			if dep.FinishedAt != nil && dep.Status != "complete" && dep.Status != "failed" && w.isCurrent != nil {
+			p := deployPoll{dep: dep, err: err}
+			if err == nil && dep.FinishedAt != nil && dep.Status != "complete" && dep.Status != "failed" && w.isCurrent != nil {
 				p.current, _ = w.isCurrent(dep)
 			}
 			select {
@@ -1018,6 +1023,7 @@ func (w deployWait) run() error {
 		}()
 	}
 	events := w.events
+	lookRefused := 0
 	var finishedSeen time.Time
 	for {
 		select {
@@ -1040,6 +1046,17 @@ func (w deployWait) run() error {
 				}
 			}
 		case p := <-polls:
+			if p.err != nil {
+				// Without the events nobody else says how it ends. An app that is gone answers a
+				// user with 403.
+				if !eventsRefused(p.err) && !isNotFound(p.err) {
+					lookRefused = 0
+				} else if lookRefused++; events == nil && lookRefused >= maxLookRefused {
+					return fmt.Errorf("the deployment was started, but it is not known when it is complete: %w", p.err)
+				}
+				continue
+			}
+			lookRefused = 0
 			dep := p.dep
 			switch {
 			case dep.Status == "failed":
