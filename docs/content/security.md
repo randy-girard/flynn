@@ -1104,7 +1104,13 @@ is a prefix (`controller`, `controller-scheduler`, `blobstore`,
 `acme-challenge`, `postgres`, `postgres-api`, `router-api`, `status-web`,
 `flynn-host`, `flynn-net-*`, isolated datastore and appliance names), and so
 is a name a more specific existing app owns (`shop` may not declare
-`shop-admin-web` while an app `shop-admin` exists). The other way round, a system
+`shop-admin-web` while an app `shop-admin` exists). The other way round, nobody, not
+even with the cluster key, can create an app with the name of a service of another
+account's app, rename one to it, or transfer one so that two accounts share it: while
+`shop` declares `shop-admin-web` in a release, another account gets neither `shop-admin`
+nor `shop-admin-web`, and never `shop-web`, which is where the route leads that `shop`
+gets by itself. The error says only that the name is in use. The apps of one account are
+not checked. Pairs from before this rule stay. A system
 app, such as the instance of an add-on, cannot be created with a name, or get one,
 that a user app already uses for a service, or that starts one: while `frobdb-harbor`
 declares `frobdb-harbor-48291`, or has a route to it, no engine gets this name. If

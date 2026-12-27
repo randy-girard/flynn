@@ -113,6 +113,9 @@ func (r *AppRepo) AddNamed(app *ct.App, ownerIsUser bool, names NameRule) error 
 	if err := lockSystemName(tx, app, false); err != nil {
 		return err
 	}
+	if err := lockTenantName(tx, app); err != nil {
+		return err
+	}
 	if err := names.check(tx, app); err != nil {
 		return err
 	}
@@ -311,6 +314,10 @@ func (r *AppRepo) UpdateNamed(id string, data map[string]interface{}, names Name
 		}
 	}
 	if app.Name != prev.Name {
+		if err := lockTenantName(tx, app); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
 		if err := names.check(tx, app); err != nil {
 			tx.Rollback()
 			return nil, err

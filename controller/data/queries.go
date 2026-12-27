@@ -27,6 +27,8 @@ var preparedStatements = map[string]string{
 	"app_update_name":                          appUpdateNameQuery,
 	"app_hold":                                 appHoldQuery,
 	"apps_declare_service":                     appsDeclareServiceQuery,
+	"other_accounts_use_name":                  otherAccountsUseNameQuery,
+	"app_uses_names_of_other_accounts":         appUsesNamesOfOtherAccountsQuery,
 	"app_update_meta":                          appUpdateMetaQuery,
 	"app_set_deleting":                         appSetDeletingQuery,
 	"app_set_deletion_error":                   appSetDeletionErrorQuery,
@@ -508,6 +510,26 @@ SELECT EXISTS (
   ) declared
   WHERE a.name = ANY($1::text[]) AND a.deleted_at IS NULL
     AND a.meta->>'flynn-system-app' IS DISTINCT FROM 'true')`
+	// $1 the names of the apps that can have such a service, $2 the name, $3 the account
+	otherAccountsUseNameQuery = `
+SELECT EXISTS (
+  SELECT 1 FROM apps a
+  WHERE a.name = ANY($1::text[]) AND a.deleted_at IS NULL
+    AND a.meta->>'flynn-system-app' IS DISTINCT FROM 'true'
+    AND lower(COALESCE(a.owner_account, '')) <> lower($3::text)
+    AND (a.name || '-web' = $2::text OR EXISTS (
+      SELECT 1 FROM release_services s
+      WHERE s.app_id = a.app_id AND s.service >= $2::text || '-' AND s.service < $2::text || '.')))`
+	// $1 the app, $2 the account that it goes to
+	appUsesNamesOfOtherAccountsQuery = `
+SELECT EXISTS (
+  SELECT 1 FROM apps a JOIN apps o ON left(o.name, length(a.name) + 1) = a.name || '-'
+  WHERE a.app_id = $1 AND o.deleted_at IS NULL
+    AND o.meta->>'flynn-system-app' IS DISTINCT FROM 'true'
+    AND lower(COALESCE(o.owner_account, '')) <> lower($2::text)
+    AND (o.name = a.name || '-web' OR EXISTS (
+      SELECT 1 FROM release_services s
+      WHERE s.app_id = a.app_id AND s.service >= o.name || '-' AND s.service < o.name || '.')))`
 	releaseUpdateProcessesQuery = `
 UPDATE releases SET processes = $1 WHERE release_id = $2 AND deleted_at IS NULL`
 	releaseMarkBlobReapedQuery = `

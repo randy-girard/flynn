@@ -857,6 +857,10 @@ func (r *TenancyRepo) TransferApp(appID, owner string) error {
 	if err := lockAppOwner(tx, owner); err != nil {
 		return err
 	}
+	app, err := selectApp(tx, appID, true)
+	if err != nil {
+		return err
+	}
 	if err := tx.Exec(`UPDATE apps SET owner_account=$2, updated_at=now() WHERE app_id=$1`, appID, owner); err != nil {
 		return err
 	}
@@ -864,6 +868,13 @@ func (r *TenancyRepo) TransferApp(appID, owner string) error {
 				SELECT resource_id FROM app_resources WHERE app_id=$1 AND deleted_at IS NULL
 			)`+moveResourcesTo, appID, owner); err != nil {
 		return err
+	}
+	// The last thing before the commit: see serviceNamesLock.
+	if app.OwnerAccount != owner {
+		app.OwnerAccount = owner
+		if err := lockTransferredName(tx, app); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

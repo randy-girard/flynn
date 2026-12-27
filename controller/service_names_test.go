@@ -497,7 +497,7 @@ func tcpRoute(service string) *router.Route {
 
 // Both requests are in the database before one of them commits. The second one
 // must wait for the first and see it.
-func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
+func (s *S) TestAppAndTenantsServiceAtTheSameTime(c *C) {
 	// Each of them wrote an event. It waits in its commit, after all it did, while the
 	// test holds the lock.
 	const gateLock = 190190
@@ -515,27 +515,34 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 		// first is what a new instance hears when this request was first, and
 		// last what this request hears when it was not.
 		first, last string
+		tenants     bool // the new app is of another tenant, not of the system (NEW-246)
 	}
 	const isRoute, notOwned = ".*in use by a route.*", ".*route service must belong to this app.*"
 	requests := map[string]request{
 		"release": {func(tenant *ct.App, service string) error {
 			return s.c.CreateRelease(tenant.ID, &ct.Release{AppID: tenant.ID, Processes: map[string]ct.ProcessType{"db": {Service: service}}})
-		}, ".*in use as a service name.*", ".*belongs to another app.*"},
+		}, ".*in use as a service name.*", ".*belongs to another app.*", false},
+		"release and an app of a tenant": {func(tenant *ct.App, service string) error {
+			return s.c.CreateRelease(tenant.ID, serviceRelease(tenant, service))
+		}, ".*in use as a service name.*", ".*belongs to another app.*", true},
+		"two new apps": {func(tenant *ct.App, service string) error {
+			return s.c.CreateApp(&ct.App{Name: strings.TrimSuffix(service, "-web")})
+		}, ".*in use as a service name.*", "", true},
 		"http route": {func(tenant *ct.App, service string) error {
 			return s.scopedClient(c, tenant).CreateRoute(tenant.ID, httpRoute(service))
-		}, isRoute, notOwned},
+		}, isRoute, notOwned, false},
 		"tcp route": {func(tenant *ct.App, service string) error {
 			return s.scopedClient(c, tenant).CreateRoute(tenant.ID, tcpRoute(service))
-		}, isRoute, notOwned},
+		}, isRoute, notOwned, false},
 		"changed route": {func(tenant *ct.App, service string) error {
 			routes, err := s.c.AppRouteList(tenant.ID)
 			c.Check(err, IsNil)
 			routes[0].Service = service
 			return s.scopedClient(c, tenant).UpdateRoute(tenant.ID, routes[0].FormattedID(), routes[0])
-		}, isRoute, notOwned},
+		}, isRoute, notOwned, false},
 		"renamed app": {func(tenant *ct.App, service string) error {
 			return s.c.UpdateApp(&ct.App{ID: tenant.ID, Name: tenant.Name + "x"})
-		}, isRoute, ".*belongs to another app.*"},
+		}, isRoute, ".*belongs to another app.*", false},
 	}
 	for what, req := range requests {
 		for _, appFirst := range []bool{true, false} {
@@ -549,8 +556,13 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 			case "renamed app":
 				c.Assert(s.c.CreateRoute(tenant.ID, httpRoute(service)), IsNil)
 				service = tag + "x-48291"
+			case "two new apps":
+				service = tag + "x-web"
 			}
 			app := func() error { return s.c.CreateApp(engineApp(service)) }
+			if req.tenants {
+				app = func() error { return s.c.CreateApp(&ct.App{Name: service, OwnerAccount: "org:n246"}) }
+			}
 			tenants := func() error { return req.do(tenant, service) }
 			order, want := []func() error{tenants, app}, req.first
 			if appFirst {
@@ -581,7 +593,11 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 			_, err = conn.Exec("SELECT pg_advisory_unlock($1)", int64(gateLock))
 			c.Assert(err, IsNil)
 			c.Assert(<-results[0], IsNil, comment)
-			c.Assert(<-results[1], ErrorMatches, want, comment)
+			if err := <-results[1]; want == "" {
+				c.Assert(err, IsNil, comment)
+			} else {
+				c.Assert(err, ErrorMatches, want, comment)
+			}
 		}
 	}
 }

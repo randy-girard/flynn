@@ -13,9 +13,9 @@ import (
 // frobdb-harbor-48291, and a plugin may create an app with this name for an
 // engine. Whoever asks for the service would then get the wrong one, and a
 // route to it would lead to the engine. A release or a route takes the lock shared
-// and looks at the apps, an app of the system takes it alone and looks at the
-// releases and routes. So the second one of two always sees the first, also when
-// both run at the same time.
+// and looks at the apps, a new app takes it alone and looks at the releases, and one
+// of the system also at the routes. So the second one of two always sees the first,
+// also when both run at the same time.
 //
 // A transaction writes everything first and takes the lock as the last thing
 // before it commits. So whoever has the lock waits for nothing else, and no two
@@ -233,18 +233,62 @@ func lockSystemName(tx *postgres.DBTx, app *ct.App, renamed bool) error {
 	return nil
 }
 
+// lockTenantName locks the name of an app of a tenant, which is new or has a new name. It
+// refuses a name that an app of another account uses for a service (NEW-246): the services
+// "<name>" and "<name>-*" belong to the app with the name, so its jobs would get what is
+// sent to that app. "<app>-web" counts before the first release: the route that an app
+// gets by itself leads there.
+func lockTenantName(tx *postgres.DBTx, app *ct.App) error {
+	if app.System() {
+		return nil
+	}
+	if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
+		return err
+	}
+	used, err := tenantNameInUse(tx, app)
+	if err == nil && used {
+		// It does not say whose service it is.
+		err = ct.ValidationError{Field: "name", Message: fmt.Sprintf("%q is in use as a service name of another app", app.Name)}
+	}
+	return err
+}
+
+// tenantNameInUse needs the lock. Only an app with a shorter name can have such a service.
+func tenantNameInUse(tx *postgres.DBTx, app *ct.App) (used bool, err error) {
+	if names := ct.ServiceOwnerNames(app.Name)[1:]; len(names) > 0 {
+		err = tx.QueryRow("other_accounts_use_name", names, app.Name, app.OwnerAccount).Scan(&used)
+	}
+	return used, err
+}
+
+// lockTransferredName is lockTenantName for an app that goes to another account. Its own
+// services can also have the name of an app that stays.
+func lockTransferredName(tx *postgres.DBTx, app *ct.App) error {
+	if app.System() {
+		return nil
+	}
+	if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
+		return err
+	}
+	used, err := tenantNameInUse(tx, app)
+	if err == nil && !used {
+		err = tx.QueryRow("app_uses_names_of_other_accounts", app.ID, app.OwnerAccount).Scan(&used)
+	}
+	if err == nil && used {
+		err = ct.ValidationError{Field: "owner_account", Message: fmt.Sprintf("cannot take over %q: an app of another account uses the same service name. Delete or rename one of the two first", app.Name)}
+	}
+	return err
+}
+
 // NameRule refuses the name of an app of a tenant because of owner, the app that has,
 // had or serves that name or the start of it. nil refuses nothing.
 type NameRule func(owner *ct.App) error
 
-// check asks the rule about the name of app, which is new in tx. The owner can be as new:
-// see serviceNamesLock.
+// check asks the rule about the name of app, which is new in tx and has the lock
+// (lockTenantName). The owner can be as new.
 func (refuse NameRule) check(tx *postgres.DBTx, app *ct.App) error {
 	if refuse == nil || app.System() {
 		return nil
-	}
-	if err := tx.QueryRow("SELECT pg_advisory_xact_lock_shared($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
-		return err
 	}
 	owners, err := ownersNamed(tx, ownerNames([]string{app.Name}))
 	if err != nil {

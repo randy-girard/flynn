@@ -79,6 +79,14 @@ func TestServiceNamesLockIsTheLastOne(t *testing.T) {
 				return err
 			}
 		}},
+		{"new app", func(app *ct.App) (string, []interface{}, func() error) {
+			return addName, []interface{}{app.Name + "-48291", random.UUID()}, func() error {
+				return apps.Add(&ct.App{Name: app.Name + "-48291"})
+			}
+		}},
+		{"transferred app", func(app *ct.App) (string, []interface{}, func() error) {
+			return lockApp, []interface{}{app.ID}, func() error { return NewTenancyRepo(db).TransferApp(app.ID, "org:n246") }
+		}},
 		{"new system app", func(app *ct.App) (string, []interface{}, func() error) {
 			return addName, []interface{}{app.Name + "-48291", random.UUID()}, func() error {
 				return apps.Add(&ct.App{Name: app.Name + "-48291", Meta: map[string]string{"flynn-system-app": "true"}})
