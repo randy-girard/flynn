@@ -247,6 +247,21 @@ func (s *S) TestRenameToTheNameOfAnOwnService(c *C) {
 	c.Assert(got.Service, Equals, app.Name+"-db-db-web")
 }
 
+// The app that a service belongs to by its name can go away again, and the job that was
+// left on the service then answers for the next owner of that name (NEW-246).
+func (s *S) TestRenameLeavesNoJobOnTheNameOfAnotherApp(c *C) {
+	tenant, _, _ := s.tenantAndAdmin(c)
+	app := &ct.App{Name: "rj-" + random.String(8)}
+	c.Assert(tenant.CreateApp(app), IsNil)
+	r := s.createTestRelease(c, app.ID, serviceRelease(app, app.Name+"-api-web"))
+	c.Assert(tenant.SetAppRelease(app.ID, r.ID), IsNil)
+	for _, name := range []string{app.Name + "-api", app.Name + "-api-web"} {
+		c.Assert(tenant.CreateApp(&ct.App{Name: name}), IsNil)
+		err := tenant.UpdateApp(&ct.App{ID: app.ID, Name: app.Name + "x"})
+		c.Assert(err, ErrorMatches, `.*cannot change from .* its release declares the services ".*-api-web".*`)
+	}
+}
+
 // The routes of an app move to its new name, and may not end at a service of
 // somebody else.
 func (s *S) TestRenameDoesNotMoveARouteToAForeignService(c *C) {

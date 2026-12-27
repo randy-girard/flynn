@@ -1110,7 +1110,10 @@ account's app, rename one to it, or transfer one so that two accounts share it: 
 `shop` declares `shop-admin-web` in a release, another account gets neither `shop-admin`
 nor `shop-admin-web`, and never `shop-web`, which is where the route leads that `shop`
 gets by itself. The error says only that the name is in use. The apps of one account are
-not checked. Pairs from before this rule stay. A system
+not checked, and an app without an owner counts as one of another account. So two apps
+that share a name cannot go to another account one after the other. A release that is not
+current counts too: delete the releases that declare the name first. Pairs from before
+this rule stay. A system
 app, such as the instance of an add-on, cannot be created with a name, or get one,
 that a user app already uses for a service, or that starts one: while `frobdb-harbor`
 declares `frobdb-harbor-48291`, or has a route to it, no engine gets this name. If

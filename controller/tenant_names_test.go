@@ -128,4 +128,11 @@ func (s *S) TestATransferSharesNoServiceName(c *C) {
 		c.Assert(transfer(second, ownerB), IsNil, comment)
 		c.Assert(owner(shop), Equals, ownerB, comment)
 	}
+	// Apps of nobody are like those of another account.
+	tag := "n246u-" + random.String(6)
+	shop, second := &ct.App{Name: tag}, &ct.App{Name: tag + "-web"}
+	c.Assert(s.c.CreateApp(shop), IsNil)
+	c.Assert(s.c.CreateApp(second), IsNil)
+	c.Assert(transfer(shop, ownerB), ErrorMatches, ".*uses the same service name.*")
+	c.Assert(transfer(second, ownerB), ErrorMatches, ".*uses the same service name.*")
 }

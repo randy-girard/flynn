@@ -64,8 +64,9 @@ func renamedServices(tx *postgres.DBTx, appID, oldName, newName string, services
 
 // releaseRenameConflicts lists the services named after oldName that the
 // app's current release, or a release with processes still scaled up,
-// declares.
-func releaseRenameConflicts(tx *postgres.DBTx, app *ct.App, newName string) ([]string, error) {
+// declares. It counts a service that a more specific app owns too: that app can go,
+// and the job stays (NEW-246).
+func releaseRenameConflicts(tx *postgres.DBTx, app *ct.App) ([]string, error) {
 	rows, err := tx.Query(`
 SELECT r.processes FROM releases r
 WHERE r.app_id = $1 AND r.deleted_at IS NULL AND (
@@ -76,7 +77,12 @@ WHERE r.app_id = $1 AND r.deleted_at IS NULL AND (
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	conflicts := map[string]struct{}{}
+	add := func(service string) {
+		if service == app.Name || strings.HasPrefix(service, app.Name+"-") {
+			conflicts[service] = struct{}{}
+		}
+	}
 	for rows.Next() {
 		var procs map[string]ct.ProcessType
 		if err := rows.Scan(&procs); err != nil {
@@ -84,10 +90,10 @@ WHERE r.app_id = $1 AND r.deleted_at IS NULL AND (
 			return nil, err
 		}
 		for _, proc := range procs {
-			names = append(names, proc.Service)
+			add(proc.Service)
 			for _, p := range proc.Ports {
 				if p.Service != nil {
-					names = append(names, p.Service.Name)
+					add(p.Service.Name)
 				}
 			}
 		}
@@ -96,11 +102,7 @@ WHERE r.app_id = $1 AND r.deleted_at IS NULL AND (
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	owned, err := renamedServices(tx, app.ID, app.Name, newName, names)
-	if err != nil {
-		return nil, err
-	}
-	return slices.Sorted(maps.Keys(owned)), nil
+	return slices.Sorted(maps.Keys(conflicts)), nil
 }
 
 // checkRename refuses a rename that would leave live releases declaring
@@ -109,7 +111,7 @@ func checkRename(tx *postgres.DBTx, app *ct.App, newName string) error {
 	if app.System() {
 		return nil
 	}
-	conflicts, err := releaseRenameConflicts(tx, app, newName)
+	conflicts, err := releaseRenameConflicts(tx, app)
 	if err != nil {
 		return err
 	}

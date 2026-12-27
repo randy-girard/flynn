@@ -32,6 +32,29 @@ func domainRoute(app *ct.App, service string) *router.Route {
 	return r
 }
 
+// A transfer and a new app at once: each alone is right, and both would leave two accounts
+// with one name (NEW-246).
+func TestATransferTakesTheLockOfTheNames(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_lock")
+	apps, releases, tenancy := NewAppRepo(db, "", NewRouteRepo(db)), NewReleaseRepo(db, nil, nil), NewTenancyRepo(db)
+	for i := 0; i < 40; i++ {
+		app := &ct.App{Name: "tl-" + random.String(8), OwnerAccount: "org:a"}
+		if err := apps.Add(app); err != nil {
+			t.Fatal(err)
+		}
+		if err := releases.Add(servicesRelease(app, app.Name+"-api")); err != nil {
+			t.Fatal(err)
+		}
+		moved := make(chan error)
+		go func() { moved <- tenancy.TransferApp(app.ID, "org:b") }()
+		time.Sleep(time.Duration(i%8) * 200 * time.Microsecond)
+		made := apps.Add(&ct.App{Name: app.Name + "-api", OwnerAccount: "org:a"})
+		if err := <-moved; (err == nil) == (made == nil) {
+			t.Fatalf("round %d: transfer %v, new app %v", i, err, made)
+		}
+	}
+}
+
 // Whoever has the lock of the names (NEW-190) waits for nothing else. If not, two
 // requests can wait for each other, and one that waits stops the whole cluster.
 func TestServiceNamesLockIsTheLastOne(t *testing.T) {
