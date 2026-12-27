@@ -80,6 +80,17 @@ func TestStore_SetServiceMeta_SameWriteTwice(t *testing.T) {
 	if _, err := set("w1", `"foo"`, 0); !hh.IsObjectExistsError(err) {
 		t.Errorf("an old write again: %v, want a conflict", err)
 	}
+	// Also when that was a client which sends no ID.
+	third, err := set("", `"foo"`, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := set("w3", `"bar"`, first); !hh.IsPreconditionFailedError(err) {
+		t.Errorf("an old write after one without an ID: %v, want a conflict", err)
+	}
+	if second, err = set("w3", `"bar"`, third); err != nil {
+		t.Fatal(err)
+	}
 	// A service with the same name later is another one.
 	if err := s.RemoveService("service0"); err != nil {
 		t.Fatal(err)
