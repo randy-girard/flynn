@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
+	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
 	"github.com/randy-girard/flynn/pkg/sse"
 	router "github.com/randy-girard/flynn/router/types"
@@ -610,6 +612,81 @@ func (s *S) TestStreamEventsReturnsWhenClientGoneWithLiveEventPending(c *C) {
 	}
 }
 
+// EDGE-101: the listener can be behind when a stream opens. What is stored by then is not
+// sent as new. But ids are given before the commit: a change that is committed after the
+// stream opened can have a lower id than one from before, and it has to arrive.
+func (s *S) TestStreamEventsSendsWhatWasNotThereYet(c *C) {
+	repo := data.NewEventRepo(s.hc.db)
+	for _, query := range []string{"object_types=route", "object_types=route&past=true", "object_types=route&past=true&count=1"} {
+		app := s.createTestApp(c, &ct.App{Name: "events-order-" + random.String(8)})
+		add := func(exec func(string, ...interface{}) error, q func(string, ...interface{}) postgres.Scanner, object string) *ct.Event {
+			c.Assert(data.CreateEvent(exec, &ct.Event{AppID: app.ID, ObjectID: object, ObjectType: ct.EventTypeRoute}, map[string]string{}), IsNil)
+			var id int64
+			c.Assert(q("SELECT event_id FROM events WHERE object_id = $1 AND app_id = $2", object, app.ID).Scan(&id), IsNil)
+			return &ct.Event{ID: id, AppID: app.ID, ObjectID: object, ObjectType: ct.EventTypeRoute, Data: []byte("{}")}
+		}
+		older := add(s.hc.db.Exec, s.hc.db.QueryRow, "older")
+		tx, err := s.hc.db.Begin()
+		c.Assert(err, IsNil)
+		slow := add(tx.Exec, tx.QueryRow, "slow")
+		before := add(s.hc.db.Exec, s.hc.db.QueryRow, "before")
+		c.Assert(slow.ID < before.ID, Equals, true)
+
+		// This listener does not listen: the test says when a notification comes.
+		listener := data.NewEventListener(repo)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			ctx := ctxhelper.NewContextLogger(req.Context(), log15.New())
+			if err := streamEvents(ctx, w, req, listener, app, repo); err != nil {
+				w.WriteHeader(500)
+			}
+		}))
+		res, err := http.Get(srv.URL + "?" + query)
+		c.Assert(err, IsNil)
+		dec := sse.NewDecoder(bufio.NewReader(res.Body))
+		events := make(chan string)
+		go func() {
+			defer close(events)
+			var e ct.Event
+			for dec.Decode(&e) == nil {
+				events <- e.ObjectID
+			}
+		}()
+		var got []string
+		read := func() bool {
+			select {
+			case object := <-events:
+				got = append(got, object)
+				return true
+			case <-time.After(3 * time.Second):
+				return false
+			}
+		}
+		want := []string{"slow", "after"}
+		switch query {
+		case "object_types=route&past=true":
+			want = append([]string{"older", "before"}, want...)
+		case "object_types=route&past=true&count=1":
+			want = append([]string{"before"}, want...)
+		}
+		// the replay has ended before anything new comes
+		for len(got) < len(want)-2 && read() {
+		}
+		c.Assert(tx.Commit(), IsNil)
+		listener.Notify(older)
+		listener.Notify(before)
+		listener.Notify(slow)
+		listener.Notify(add(s.hc.db.Exec, s.hc.db.QueryRow, "after"))
+		for len(got) < len(want) && read() {
+		}
+		c.Check(got, DeepEquals, want, Commentf(query))
+		res.Body.Close()
+		for range events {
+		}
+		listener.CloseWithError(nil)
+		srv.Close()
+	}
+}
+
 // EDGE-94: a client whose stream drops before its first event used to resume
 // with Last-Event-Id 0, and nothing is replayed for 0, so every change made
 // while it was disconnected was lost (a router kept a deleted route). The
@@ -662,11 +739,6 @@ func (s *S) TestStreamEventsStartIDLetsAClientResume(c *C) {
 	// soon as the client has the response arrives on the stream
 	live := s.createTestRoute(c, app.ID, (&router.HTTPRoute{Domain: "start-id-live.example.com", Service: "foo"}).ToRoute())
 	e := next(dec)
-	if e.ObjectID == route.ID {
-		// The listener was behind when the stream subscribed.
-		c.Assert(e.ID <= maxID, Equals, true)
-		e = next(dec)
-	}
 	c.Assert(e.ObjectType, Equals, ct.EventTypeRoute)
 	c.Assert(e.ObjectID, Equals, live.ID)
 	res.Body.Close()

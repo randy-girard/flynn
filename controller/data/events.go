@@ -84,11 +84,22 @@ func (r *EventRepo) ListEvents(appIDs, objectTypes, objectIDs []string, beforeID
 	return events, rows.Err()
 }
 
-// LastID returns the id of the newest stored event, or 0 if there is none.
-func (r *EventRepo) LastID() (int64, error) {
-	var id int64
-	err := r.db.QueryRow("SELECT COALESCE(MAX(event_id), 0) FROM events").Scan(&id)
-	return id, err
+// LastIDs returns the ids of the newest n stored events, the newest first.
+func (r *EventRepo) LastIDs(n int) ([]int64, error) {
+	rows, err := r.db.Query("SELECT event_id FROM events ORDER BY event_id DESC LIMIT $1", n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (r *EventRepo) GetEvent(id int64) (*ct.Event, error) {

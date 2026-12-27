@@ -160,6 +160,10 @@ func (c *controllerAPI) allowEventRead(ctx context.Context, w http.ResponseWrite
 	return true
 }
 
+// maxEventsBehind is how many events the listener can be behind when a stream opens. What
+// it is behind more than that reaches the client twice.
+const maxEventsBehind = 500
+
 func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, eventListener *data.EventListener, app *ct.App, repo *data.EventRepo) (err error) {
 	var appIDs []string
 	if app != nil {
@@ -205,6 +209,18 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 	}
 	defer sub.Close()
 
+	// The listener can be behind: what is stored by now is not sent as new. A
+	// comparison of ids would lose events, because an event gets its id before
+	// it is committed, so one with a lower id than these can still come (EDGE-101).
+	stored, err := repo.LastIDs(maxEventsBehind)
+	if err != nil {
+		return err
+	}
+	sent := make(map[int64]struct{}, len(stored))
+	for _, id := range stored {
+		sent[id] = struct{}{}
+	}
+
 	// Tell the client which id the stream starts after (EDGE-94). Events
 	// with a larger id come on this stream; the replay below covers those
 	// up to now and the subscription the rest. A client that sees no event
@@ -215,9 +231,9 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 	case lastID > 0:
 		w.Header().Set(sse.LastEventIDHeader, strconv.FormatInt(lastID, 10))
 	case past != "true":
-		startID, err := repo.LastID()
-		if err != nil {
-			return err
+		var startID int64
+		if len(stored) > 0 {
+			startID = stored[0]
 		}
 		w.Header().Set(sse.LastEventIDHeader, strconv.FormatInt(startID, 10))
 	}
@@ -234,7 +250,6 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 	}()
 	defer endWithAccess(ctx, s)()
 
-	var currID int64
 	if past == "true" || lastID > 0 {
 		list, err := repo.ListEvents(appIDs, objectTypes, objectIDs, nil, &lastID, count)
 		if err != nil {
@@ -243,6 +258,7 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 		// events are in ID DESC order, so iterate in reverse
 		for i := len(list) - 1; i >= 0; i-- {
 			e := list[i]
+			sent[e.ID] = struct{}{}
 			if hide && dropInternalEvent(e) {
 				continue
 			}
@@ -254,7 +270,6 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 				return nil
 			case ch <- e:
 			}
-			currID = e.ID
 		}
 	}
 
@@ -266,7 +281,8 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 			if !ok {
 				return sub.Err
 			}
-			if event.ID <= currID {
+			if _, ok := sent[event.ID]; ok {
+				delete(sent, event.ID)
 				continue
 			}
 			if hide && dropInternalEvent(event) {
