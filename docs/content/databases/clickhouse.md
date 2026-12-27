@@ -213,6 +213,12 @@ the dump are replaced. Database names may contain `-` (each resource's own
 `d_<app>` database does). Dumps written before this format could not be
 restored and are refused before anything is dropped.
 
+Before it drops anything, a restore also looks for tables that the server
+would refuse, and for detached tables. If it finds one, it names it and
+nothing is changed. If a restore fails later, it goes on with the other
+tables, and its error names every table that is missing or does not have all
+its rows.
+
 A dump may take as long as it needs; it fails only when the server sends
 nothing for 5 minutes. A dump that ClickHouse stops part way (a memory limit,
 a killed query) is recorded as failed with the server's error and is not
