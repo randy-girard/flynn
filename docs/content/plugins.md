@@ -1488,7 +1488,8 @@ framing).
   connection that sends no complete header or stays idle, and on `SIGTERM` it takes no
   new request and gives the running ones 25 seconds to end (`flynn-host` kills the job
   after 30). There is no limit for a whole request, because of event streams, dumps and
-  uploads. Work in the background does not get this time. `KeyMatches` compares a key in
+  uploads. A loop that `Run` gets as its third argument has the same 25 seconds after
+  its context ends; other goroutines end with the process. `KeyMatches` compares a key in
   constant time, and an empty key matches nothing. `LimitBody` lets a handler read at
   most 1 MiB of a request. `pluginhttptest.MainEnds` tests that
   the program of a plugin ends cleanly, and `MainRefuses` that it does not start

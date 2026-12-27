@@ -121,11 +121,12 @@ func TestServeReportsAFailedListener(t *testing.T) {
 
 func TestServerHasTimeouts(t *testing.T) {
 	srv := newServer(nil)
-	if srv.ReadHeaderTimeout <= 0 || srv.ReadHeaderTimeout > time.Minute {
+	// The router and the clients of Flynn keep an idle connection for 90 s. A server that
+	// closes it first breaks the request that they send at that moment. For a connection that
+	// had no request yet, that is ReadHeaderTimeout.
+	if srv.ReadHeaderTimeout <= 90*time.Second || srv.ReadHeaderTimeout > 5*time.Minute {
 		t.Errorf("ReadHeaderTimeout %s", srv.ReadHeaderTimeout)
 	}
-	// The router and the clients of Flynn keep an idle connection for 90 s. A server that
-	// closes it first breaks the request that they send at that moment.
 	if srv.IdleTimeout <= 90*time.Second {
 		t.Errorf("IdleTimeout %s", srv.IdleTimeout)
 	}
@@ -153,6 +154,47 @@ func TestKeyMatches(t *testing.T) {
 	} {
 		if got := KeyMatches(c.presented, c.key); got != c.want {
 			t.Errorf("KeyMatches(%q, %q) = %v", c.presented, c.key, got)
+		}
+	}
+}
+
+// A loop that a stop ends in the middle loses what it had taken on (PLAT-33).
+func TestAStopWaitsForTheBackground(t *testing.T) {
+	for name, c := range map[string]struct {
+		drain time.Duration
+		ends  bool
+	}{
+		"it ends":     {time.Minute, true},
+		"it does not": {50 * time.Millisecond, false},
+	} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		stopped, finish, ended := make(chan bool), make(chan bool), make(chan error, 1)
+		go func() {
+			ended <- serve(ctx, ln, newServer(nil), c.drain, func(ctx context.Context) {
+				<-ctx.Done()
+				stopped <- true
+				<-finish
+			})
+		}()
+		stop()
+		wait(t, name, stopped)
+		if c.ends {
+			select {
+			case <-ended:
+				t.Errorf("%s: the server did not wait", name)
+			case <-time.After(100 * time.Millisecond):
+			}
+			finish <- true
+		}
+		if err := wait(t, name, ended); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !c.ends {
+			finish <- true
 		}
 	}
 }

@@ -10,25 +10,27 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 )
 
-// drainTimeout is how long running requests may go on after SIGTERM. flynn-host kills the job
+// drainTimeout is how long running requests and background work may go on after SIGTERM. flynn-host kills the job
 // 30 s after it.
 const drainTimeout = 25 * time.Second
 
 // Run serves h on addr until SIGTERM or an interrupt, lets the running requests end, and ends
-// the process. As with log.Fatal(http.ListenAndServe(addr, h)), no deferred call of main runs:
+// the process. It runs each background work beside the server; the stop ends its context, and
+// Run waits for it as for a request. As with log.Fatal(http.ListenAndServe(addr, h)), no deferred call of main runs:
 // closing a database that a background loop uses could take until the job is killed.
-func Run(addr string, h http.Handler) {
+func Run(addr string, h http.Handler, background ...func(context.Context)) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatal(err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	context.AfterFunc(ctx, stop) // A second signal ends the process at once.
-	if err := serve(ctx, ln, newServer(h), drainTimeout); err != nil {
+	if err := serve(ctx, ln, newServer(h), drainTimeout, background...); err != nil {
 		log.Fatal(err)
 	}
 	os.Exit(0)
@@ -38,15 +40,24 @@ func Run(addr string, h http.Handler) {
 // they take.
 func newServer(h http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           h,
-		ReadHeaderTimeout: 10 * time.Second,
+		Handler: h,
 		// Longer than the 90 s of the router and of Flynn's clients: a server that closes an
-		// idle connection first breaks the request that is sent at that moment.
-		IdleTimeout: 2 * time.Minute,
+		// idle connection first breaks the request that is sent at that moment. A connection
+		// can be idle before its first request too, and then the first limit counts.
+		ReadHeaderTimeout: 2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
 	}
 }
 
-func serve(ctx context.Context, ln net.Listener, srv *http.Server, drain time.Duration) error {
+func serve(ctx context.Context, ln net.Listener, srv *http.Server, drain time.Duration, background ...func(context.Context)) error {
+	var running sync.WaitGroup
+	for _, work := range background {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			work(ctx)
+		}()
+	}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(ln) }()
 	select {
@@ -59,6 +70,16 @@ func serve(ctx context.Context, ln net.Listener, srv *http.Server, drain time.Du
 	if err := srv.Shutdown(end); err != nil {
 		log.Printf("requests still ran %s after the stop: %v", drain, err)
 		srv.Close()
+	}
+	worked := make(chan struct{})
+	go func() {
+		running.Wait()
+		close(worked)
+	}()
+	select {
+	case <-worked:
+	case <-end.Done():
+		log.Printf("background work still ran %s after the stop", drain)
 	}
 	return nil
 }
