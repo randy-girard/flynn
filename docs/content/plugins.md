@@ -1489,6 +1489,10 @@ framing).
     controller without that route serves the restore without a lock.
     After a promote two resources can be on one instance: give it the others in
     `Target.Siblings` (from `Siblings`), and it locks them too.
+    A restore that is not `RunRestore`, such as one of an uploaded file, takes
+    the same lock with `LockRestore` (all the resources of the instance), and
+    `LockErrorCode` is the status for its error: 409 when a backup or a restore
+    runs.
   - An engine with automatic failover backs up and restores the instance that
     `ServingInstance` finds. After a failover to a platform replica the
     resource still names the old primary.

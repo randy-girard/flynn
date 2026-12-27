@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -889,6 +890,30 @@ func lockRestore(ctx context.Context, in Input, token string) (unlock func(), er
 		beats.Wait()
 		release(resources)
 	}, nil
+}
+
+// LockRestore keeps every backup and every other restore of resources away until unlock,
+// for a restore that is not RunRestore: one of an uploaded file. resources are all that
+// the instance serves (Siblings). It is ErrBusy, and locks none, when a backup or a
+// restore of one of them runs. The end of ctx does not end it.
+func LockRestore(ctx context.Context, status StatusStore, resources ...string) (unlock func(), err error) {
+	if len(resources) == 0 {
+		return func() {}, nil
+	}
+	if status == nil {
+		return nil, fmt.Errorf("backup is not configured")
+	}
+	in := Input{Status: status, Target: Target{ResourceID: resources[0], Siblings: resources[1:]}}
+	return lockRestore(ctx, in, random.Hex(8))
+}
+
+// LockErrorCode is the status for an error of LockRestore: 409 when a backup or a restore
+// runs, else 503, because the controller did not answer.
+func LockErrorCode(err error) int {
+	if errors.Is(err, ErrBusy) {
+		return http.StatusConflict
+	}
+	return http.StatusServiceUnavailable
 }
 
 func putDatabase(ctx context.Context, in Input, key, database string) error {
