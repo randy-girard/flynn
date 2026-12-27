@@ -446,6 +446,52 @@ func TestStrategiesThatAlwaysRunAgain(t *testing.T) {
 	}
 }
 
+// The roll pins an omni type to hosts. It keeps the tags of the user, also in between: they say on
+// which hosts the type can run.
+func TestOmniRollKeepsTheTagsOfTheUser(t *testing.T) {
+	shortTransientBudgets(t)
+	for _, strategy := range []string{"one-by-one", "one-down-one-up"} {
+		for _, hostNetwork := range []bool{false, true} {
+			for _, fails := range []bool{false, true} {
+				c, client, store, ops := rerunFixture(strategy, counts{"web": 1}, counts{"web": 1}, nil)
+				client.hosts = []string{"h1", "h2", "h3"}
+				client.hostTags = map[string]map[string]string{"h1": {"zone": "a"}, "h2": {"zone": "a"}, "h3": {"zone": "b"}}
+				for _, id := range []string{"old", "new"} {
+					client.releases[id].Processes["web"] = ct.ProcessType{Omni: true, HostNetwork: hostNetwork}
+				}
+				client.formations["old"].Tags = map[string]map[string]string{"web": {"zone": "a"}}
+				store.startedAt = time.Now()
+				client.formations["old"].UpdatedAt = new(time.Time)
+				pins := 0
+				client.observe = func(f *fakeFormationCluster) {
+					for id, form := range f.formations {
+						if tags := form.Tags["web"]; tags["zone"] != "a" {
+							t.Errorf("%s, host network %v: %s has the tags %v (ops %v)", strategy, hostNetwork, id, tags, *ops)
+						} else if tags[ct.FormationHostIDsTag] != "" {
+							pins++
+						}
+					}
+				}
+				release := "new"
+				if fails {
+					release = "old"
+					client.onSetRelease = func() error { return ct.ValidationError{Message: "refused"} }
+				}
+				if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+					t.Errorf("%s: %v", strategy, err)
+				}
+				form := client.formations[release]
+				if want := map[string]string{"zone": "a"}; !reflect.DeepEqual(form.Tags["web"], want) || form.Processes["web"] != 1 || pins == 0 {
+					t.Errorf("%s, host network %v, fails %v: the app has %v %v after %d pins, want %v", strategy, hostNetwork, fails, form.Processes, form.Tags, pins, want)
+				}
+				if n := strings.Count(strings.Join(*ops, " "), "scale:new"); n != 2 { // a pin to h1, and none
+					t.Errorf("%s, host network %v: the new release was scaled %d times (ops %v)", strategy, hostNetwork, n, *ops)
+				}
+			}
+		}
+	}
+}
+
 // There is no job to wait for when the app has an omni type at 0.
 func TestRollWithAnOmniTypeAtZero(t *testing.T) {
 	shortTransientBudgets(t)

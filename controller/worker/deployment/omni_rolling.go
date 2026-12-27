@@ -146,12 +146,19 @@ func omniHostIDsIn(jobs []*ct.Job, typ, releaseID string) []string {
 	return uniqueSortedHostIDs(ids)
 }
 
-func hostIDProcessTags(typ string, ids []string, clear bool) map[string]map[string]string {
-	inner := map[string]string{}
-	if !clear && len(ids) > 0 {
-		inner[ct.FormationHostIDsTag] = ct.EncodeHostIDsTag(ids)
+// pinnedTags is tags with the pin to the hosts ids, or without a pin. The other tags are the user's.
+// It is a new map: the formations and the deployment share the old one.
+func pinnedTags(tags map[string]string, ids []string, clear bool) map[string]string {
+	out := make(map[string]string, len(tags)+1)
+	for k, v := range tags {
+		if k != ct.FormationHostIDsTag {
+			out[k] = v
+		}
 	}
-	return map[string]map[string]string{typ: inner}
+	if !clear && len(ids) > 0 {
+		out[ct.FormationHostIDsTag] = ct.EncodeHostIDsTag(ids)
+	}
+	return out
 }
 
 func (d *DeployJob) setFormationHostIDs(form *ct.Formation, typ string, ids []string, clear bool, processes int) {
@@ -162,7 +169,7 @@ func (d *DeployJob) setFormationHostIDs(form *ct.Formation, typ string, ids []st
 	if form.Tags == nil {
 		form.Tags = make(map[string]map[string]string)
 	}
-	form.Tags[typ] = hostIDProcessTags(typ, ids, clear)[typ]
+	form.Tags[typ] = pinnedTags(form.Tags[typ], ids, clear)
 }
 
 func (d *DeployJob) scaleOmniOneDownOneUp(typ string, log log15.Logger) error {
@@ -311,7 +318,8 @@ func (d *DeployJob) scaleNewOmni(typ string, hostIDs []string, clear bool, waitH
 }
 
 func (d *DeployJob) finishOmniRoll(typ string, log log15.Logger) error {
-	if d.newFormation.Processes[typ] != d.Processes[typ] || len(d.newFormation.Tags[typ]) > 0 {
+	_, pinned := d.newFormation.Tags[typ][ct.FormationHostIDsTag]
+	if d.newFormation.Processes[typ] != d.Processes[typ] || pinned {
 		if err := d.scaleNewOmni(typ, nil, true, nil, log); err != nil {
 			return err
 		}

@@ -114,7 +114,7 @@ func (m *modelCluster) olderWorkerLeaves(now map[string]int) bool {
 func (m *modelCluster) olderWorkerOnLeaves(now map[string]int, hosts ...string) bool {
 	for at := 1; ; at++ {
 		f := newFakeFormationCluster(hosts...)
-		f.releases = m.releases
+		f.releases, f.hostTags = m.releases, m.hostTags
 		f.formations["old"] = copyFormation(&ct.Formation{AppID: "app", ReleaseID: "old", Processes: m.dep.Processes, Tags: m.dep.Tags})
 		delete(f.formations["old"].Processes, "gone")
 		other := &modelCluster{fakeFormationCluster: f, store: m.store, dep: m.dep}
@@ -153,6 +153,11 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 	for typ, n := range want {
 		dep.Processes[typ] = n
 	}
+	f.hostTags = map[string]map[string]string{"h1": {"zone": "a"}, "h2": {"zone": "a"}, "h3": {"zone": "b"}}
+	if r.Intn(2) == 0 {
+		dep.Tags["agent"] = map[string]string{"zone": "a"}
+	}
+	agentTags := len(dep.Tags["agent"])
 	if r.Intn(4) == 0 { // the deployment before this one took a type away, and this one was queued
 		dep.Processes["gone"] = 1
 	}
@@ -282,6 +287,9 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 		expect("complete, old", old, counts{})
 		expect("complete, app release", f.appRelease, "new")
 		expect("complete, pins", pins("new"), 0)
+		if wantNew["agent"] > 0 {
+			expect("complete, tags", len(f.formations["new"].Tags["agent"]), agentTags)
+		}
 	} else if strategy == "all-at-once" && reflect.DeepEqual(new, wantNew) {
 		// The old release could not be stopped after the new one was up: that is not rolled back.
 		expect("failed, app release", f.appRelease, "old")
@@ -291,6 +299,7 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 		expect("failed, app release", f.appRelease, "old")
 		expect("failed, pins", pins("old"), 0)
 		expect("failed, tags", f.formations["old"].Tags["web"], map[string]string{"disk": "ssd"})
+		expect("failed, tags of the agent", len(f.formations["old"].Tags["agent"]), agentTags)
 	}
 	return scenario, first, strings.Join(problems, "; ")
 }

@@ -22,6 +22,7 @@ type fakeFormationCluster struct {
 
 	mu          sync.Mutex
 	hosts       []string
+	hostTags    map[string]map[string]string
 	releases    map[string]*ct.Release
 	formations  map[string]*ct.Formation
 	deployments []*ct.Deployment
@@ -196,7 +197,7 @@ func (f *fakeFormationCluster) jobsLocked() []*ct.Job {
 				continue
 			}
 			for _, h := range f.hosts {
-				if ct.HostIDsTagMatches(form.Tags[typ], h) {
+				if ct.PlacementTagsMatchHost(form.Tags[typ], h, f.hostTags[h]) {
 					jobs = append(jobs, &ct.Job{ReleaseID: rid, Type: typ, HostID: h, State: ct.JobStateUp, UUID: rid + "-" + typ + "-" + h})
 				}
 			}
@@ -226,7 +227,7 @@ func (f *fakeFormationCluster) HostList() ([]*ct.HostInfo, error) {
 	defer f.mu.Unlock()
 	out := make([]*ct.HostInfo, 0, len(f.hosts))
 	for _, h := range f.hosts {
-		out = append(out, &ct.HostInfo{ID: h})
+		out = append(out, &ct.HostInfo{ID: h, Tags: f.hostTags[h]})
 	}
 	return out, nil
 }

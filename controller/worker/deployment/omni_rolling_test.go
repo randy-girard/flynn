@@ -80,14 +80,18 @@ func TestOldReleaseStillActive(t *testing.T) {
 	}
 }
 
-func TestHostIDProcessTags(t *testing.T) {
-	tags := hostIDProcessTags("app", []string{"b", "a"}, false)
-	if got := tags["app"][ct.FormationHostIDsTag]; got != "b,a" {
-		t.Fatalf("tags = %q, want b,a", got)
+func TestPinnedTags(t *testing.T) {
+	user := map[string]string{"zone": "a"}
+	tags := pinnedTags(user, []string{"b", "a"}, false)
+	if want := map[string]string{"zone": "a", ct.FormationHostIDsTag: "b,a"}; !reflect.DeepEqual(tags, want) {
+		t.Fatalf("tags = %v, want %v", tags, want)
 	}
-	cleared := hostIDProcessTags("app", []string{"a"}, true)
-	if _, ok := cleared["app"][ct.FormationHostIDsTag]; ok {
-		t.Fatal("clear must drop flynn-host-ids so new hosts get omni jobs")
+	if len(user) != 1 {
+		t.Fatalf("the tags of the caller are changed: %v", user)
+	}
+	// Without the pin new hosts get omni jobs.
+	if cleared := pinnedTags(tags, []string{"a"}, true); !reflect.DeepEqual(cleared, user) {
+		t.Fatalf("cleared = %v, want %v", cleared, user)
 	}
 }
 

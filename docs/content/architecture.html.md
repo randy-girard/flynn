@@ -355,7 +355,8 @@ placed fails them with the old jobs still running.
 An omni process type (the `router` app's `app` and flannel, which use the
 host network, and the controller's `scheduler`) runs one job per host, so the
 one-by-one and one-down-one-up strategies roll it one host at a time by
-pinning each release's formation to a list of hosts. For a host-network type
+pinning each release's formation to a list of hosts. The other tags of the type
+stay, so it runs only on hosts that match them, also during the roll. For a host-network type
 the worker stops the old job on a host first, because the new one needs the
 same ports, then starts the new job there. It moves on to the next host only
 once that new job serves: the controller reports it `up` (not `pending` or
