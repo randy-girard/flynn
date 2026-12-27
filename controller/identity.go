@@ -465,7 +465,7 @@ func (c *controllerAPI) CreateUser(ctx context.Context, w http.ResponseWriter, r
 	if body.ClusterAdmin && !c.requireClusterKey(ctx, w) {
 		return
 	}
-	hash, err := tenancy.HashPassword(body.Password)
+	hash, err := tenancy.HashPassword(req.Context(), body.Password)
 	if err != nil {
 		httphelper.ValidationError(w, "password", err.Error())
 		return
@@ -552,14 +552,21 @@ func (c *controllerAPI) PatchUser(ctx context.Context, w http.ResponseWriter, re
 	// dashboard re-sends it when it syncs a user, and that must not sign the
 	// user out everywhere.
 	passwordChanged := false
-	if body.Password != nil && !tenancy.CheckPassword(u.PasswordHash, *body.Password) {
-		hash, err := tenancy.HashPassword(*body.Password)
+	if body.Password != nil {
+		same, err := tenancy.CheckPassword(req.Context(), u.PasswordHash, *body.Password)
 		if err != nil {
-			httphelper.ValidationError(w, "password", err.Error())
+			respondWithError(w, err)
 			return
 		}
-		u.PasswordHash = hash
-		passwordChanged = true
+		if !same {
+			hash, err := tenancy.HashPassword(req.Context(), *body.Password)
+			if err != nil {
+				httphelper.ValidationError(w, "password", err.Error())
+				return
+			}
+			u.PasswordHash = hash
+			passwordChanged = true
+		}
 	}
 	if body.Suspended != nil {
 		u.Suspended = *body.Suspended

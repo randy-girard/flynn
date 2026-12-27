@@ -1,9 +1,13 @@
 package tenancy
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestHandleRules(t *testing.T) {
@@ -60,14 +64,16 @@ func TestQuotas(t *testing.T) {
 }
 
 func TestPasswordRoundTrip(t *testing.T) {
-	hash, err := HashPassword("s3cret-pass")
+	hash, err := HashPassword(context.Background(), "s3cret-pass")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !CheckPassword(hash, "s3cret-pass") || CheckPassword(hash, "nope") {
-		t.Fatal("password check")
+	for password, want := range map[string]bool{"s3cret-pass": true, "nope": false} {
+		if ok, err := CheckPassword(context.Background(), hash, password); ok != want || err != nil {
+			t.Fatalf("%s: %v, %v", password, ok, err)
+		}
 	}
-	if _, err := HashPassword(""); err == nil {
+	if _, err := HashPassword(context.Background(), ""); err == nil {
 		t.Fatal("empty password")
 	}
 }
@@ -75,7 +81,7 @@ func TestPasswordRoundTrip(t *testing.T) {
 // A user without a password, and none at all, must take as long as a wrong
 // password. The time would tell who has an account.
 func TestCheckPasswordWithoutAHashTakesAsLong(t *testing.T) {
-	good, err := HashPassword("s3cret-pass")
+	good, err := HashPassword(context.Background(), "s3cret-pass")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,11 +99,94 @@ func TestCheckPasswordWithoutAHashTakesAsLong(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, hash := range []string{good, "scrypt$16384$8$1$?$" + base64.RawURLEncoding.EncodeToString(noSalt), "", "!", "bcrypt$16384$8$1$c2FsdA$a2V5", "scrypt$16384$8$1$?$a2V5", "scrypt$16384$8$1$c2FsdA$?", "scrypt$16384$8$1$$"} {
-		if CheckPassword(hash, "nope") || CheckPassword(hash, "") {
-			t.Errorf("%q accepts a wrong password", hash)
+		for _, password := range []string{"nope", ""} {
+			if ok, err := CheckPassword(context.Background(), hash, password); ok || err != nil {
+				t.Errorf("%q with the wrong password %q: %v, %v", hash, password, ok, err)
+			}
 		}
 		if derived != 2*(i+1) {
 			t.Errorf("%q: %d keys derived, want %d", hash, derived, 2*(i+1))
+		}
+	}
+}
+
+// Each key takes 16 MiB and a CPU, so many sign-ins at once must wait for each
+// other. A request that ends meanwhile is not checked (CORE-31-F1).
+func TestPasswordsAreCheckedAFewAtATime(t *testing.T) {
+	ctx := context.Background()
+	good, err := HashPassword(ctx, "right")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := deriveKey
+	defer func() { deriveKey = real }()
+	var running, most atomic.Int32
+	free := make(chan struct{})
+	deriveKey = func(password, salt []byte, N, r, p, keyLen int) ([]byte, error) {
+		n := running.Add(1)
+		defer running.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		<-free
+		return real(password, salt, N, r, p, keyLen)
+	}
+	const each = 4 * maxPasswordKeys
+	done := make(chan error, 2*each)
+	for i := 0; i < each; i++ {
+		go func() {
+			ok, err := CheckPassword(ctx, good, "right")
+			if err == nil && !ok {
+				err = errors.New("the right password was refused")
+			}
+			done <- err
+		}()
+		go func() {
+			_, err := HashPassword(ctx, "new")
+			done <- err
+		}()
+	}
+	for end := time.Now().Add(5 * time.Second); int(running.Load()) < passwordKeyLimit(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d at once, want %d", running.Load(), passwordKeyLimit())
+		}
+	}
+
+	// The slots are all taken: this one waits until its request ends.
+	gone, cancel := context.WithCancel(ctx)
+	waited := make(chan error, 1)
+	go func() {
+		_, err := CheckPassword(gone, good, "right")
+		waited <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-waited:
+		if err != context.Canceled {
+			t.Errorf("the request that ended: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the request that ended still waits")
+	}
+
+	close(free)
+	for i := 0; i < 2*each; i++ {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("a check did not end")
+		}
+	}
+	if n := int(most.Load()); n != passwordKeyLimit() {
+		t.Errorf("%d at once, want %d", n, passwordKeyLimit())
+	}
+	// Not even with a free slot.
+	for i := 0; i < 20; i++ {
+		if _, err := CheckPassword(gone, good, "right"); err != context.Canceled {
+			t.Fatalf("a request that had ended: %v", err)
 		}
 	}
 }

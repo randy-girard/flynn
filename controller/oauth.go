@@ -168,11 +168,11 @@ func (c *controllerAPI) oauthAuthorizeLogin(w http.ResponseWriter, req *http.Req
 		fmt.Fprint(w, authorizeLoginHTML(q, loginThrottledMessage(retry)))
 		return
 	}
-	u, err := c.authenticatePassword(identifier, password)
+	u, err := c.authenticatePassword(req.Context(), identifier, password)
 	res.settle(err)
 	if err != nil {
 		if errors.As(err, new(loginStoreError)) {
-			log.Printf("oauth: the database did not answer: %v", err)
+			log.Printf("oauth: the request could not be checked: %v", err)
 			c.writeAuthorizeLoginForm(w, q, "the controller cannot reach its database, try again")
 			return
 		}
@@ -445,7 +445,7 @@ func (c *controllerAPI) oauthTokenPassword(w http.ResponseWriter, req *http.Requ
 		oauthTokenError(w, http.StatusTooManyRequests, "too_many_attempts", loginThrottledMessage(retry))
 		return
 	}
-	u, err := c.authenticatePassword(identifier, req.FormValue("password"))
+	u, err := c.authenticatePassword(req.Context(), identifier, req.FormValue("password"))
 	res.settle(err)
 	if err != nil {
 		if !loginUnchecked(w, err) {
@@ -534,7 +534,7 @@ func (c *controllerAPI) mintUserAccessToken(clientID string, u *ct.User) (string
 	return signed, int(exp.Sub(now).Seconds()), nil
 }
 
-func (c *controllerAPI) authenticatePassword(identifier, password string) (*ct.User, error) {
+func (c *controllerAPI) authenticatePassword(ctx context.Context, identifier, password string) (*ct.User, error) {
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" || password == "" {
 		return nil, fmt.Errorf("invalid credentials")
@@ -548,7 +548,11 @@ func (c *controllerAPI) authenticatePassword(identifier, password string) (*ct.U
 	if err == nil {
 		hash = u.PasswordHash
 	}
-	if !tenancy.CheckPassword(hash, password) || u.Disabled || u.Suspended {
+	right, err := tenancy.CheckPassword(ctx, hash, password)
+	if err != nil {
+		return nil, loginStoreError{err}
+	}
+	if !right || u.Disabled || u.Suspended {
 		return nil, fmt.Errorf("invalid credentials")
 	}
 	if err := c.loginBlocked(u); err != nil {
@@ -596,7 +600,8 @@ func oauthClientMismatch(requested, issued string) bool {
 }
 
 // loginStoreError is a login that could not be checked, because the database
-// did not answer. It says nothing about the credentials.
+// did not answer or the client went away first. It says nothing about the
+// credentials.
 type loginStoreError struct{ error }
 
 // loginRefusedError is a user who may not sign in, though the password is
@@ -609,7 +614,7 @@ func oauthUnavailable(w http.ResponseWriter, err error) bool {
 	if err == nil || err == data.ErrNotFound {
 		return false
 	}
-	log.Printf("oauth: the database did not answer: %v", err)
+	log.Printf("oauth: the request could not be checked: %v", err)
 	w.Header().Set("Retry-After", "5")
 	oauthTokenError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the controller cannot reach its database, try again")
 	return true

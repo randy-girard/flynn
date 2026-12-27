@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -24,7 +25,7 @@ import (
 )
 
 func (s *S) createLoginUser(c *C, email, handle, password string, admin bool) *ct.User {
-	hash, err := tenancy.HashPassword(password)
+	hash, err := tenancy.HashPassword(context.Background(), password)
 	c.Assert(err, IsNil)
 	u := &ct.User{
 		ID:            random.UUID(),

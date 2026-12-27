@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -188,7 +190,7 @@ func (s *S) TestLoginTimeDoesNotTellWhoExists(c *C) {
 		best := time.Hour
 		for i := 0; i < 5; i++ {
 			start := time.Now()
-			_, err := s.api.authenticatePassword(login, "wrong")
+			_, err := s.api.authenticatePassword(context.Background(), login, "wrong")
 			c.Assert(err, ErrorMatches, "invalid credentials")
 			best = min(best, time.Since(start))
 		}
@@ -199,6 +201,38 @@ func (s *S) TestLoginTimeDoesNotTellWhoExists(c *C) {
 		took := fastest(login)
 		c.Check(took > known/2, Equals, true, Commentf("%q: %s, a known user: %s", login, took, known))
 	}
+}
+
+// A sign-in whose client goes away before the password is checked is no failed
+// attempt: many of them must not shut the owner out.
+func (s *S) TestLoginThatEndsUncheckedIsNoFailure(c *C) {
+	const email, ip = "core31f1-gone@example.com", "198.51.100.60"
+	s.createLoginUser(c, email, "core31f1-gone", "right", false)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 2*defaultLoginLimits().pairBurst; i++ {
+		for path, form := range map[string]url.Values{
+			"/oauth/token": {"grant_type": {"password"}, "username": {email}, "password": {"wrong"}},
+			"/oauth/authorize": {
+				"response_type": {"code"}, "client_id": {"flynn-cli"}, "redirect_uri": {"http://127.0.0.1:8085/"},
+				"code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}, "code_challenge_method": {"S256"},
+				"login": {email}, "password": {"wrong"},
+			},
+		} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode())).WithContext(gone)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Forwarded-For", ip)
+			w := httptest.NewRecorder()
+			if path == "/oauth/token" {
+				s.api.OAuthToken(gone, w, req)
+			} else {
+				s.api.OAuthAuthorize(gone, w, req)
+			}
+			c.Assert(w.Code, Not(Equals), http.StatusTooManyRequests, Commentf("%s, attempt %d", path, i+1))
+		}
+	}
+	code, _, body := passwordGrantStatus(c, s.srv.URL, ip, email, "right")
+	c.Assert(code, Equals, http.StatusOK, Commentf("%v", body["error"]))
 }
 
 // In hosted mode the owner of an unverified account who types the right

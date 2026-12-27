@@ -4,11 +4,13 @@
 package tenancy
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 
 	"golang.org/x/crypto/scrypt"
@@ -155,7 +157,7 @@ func intPtr(n int) *int { return &n }
 
 // HashPassword stores a scrypt hash. The dashboard login plugin checks
 // credentials against the controller; this hash is not a dashboard import.
-func HashPassword(password string) (string, error) {
+func HashPassword(ctx context.Context, password string) (string, error) {
 	if password == "" {
 		return "", fmt.Errorf("password is required")
 	}
@@ -163,7 +165,7 @@ func HashPassword(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	dk, err := deriveKey([]byte(password), salt, 1<<14, 8, 1, 32)
+	dk, err := passwordKey(ctx, password, salt)
 	if err != nil {
 		return "", err
 	}
@@ -173,16 +175,41 @@ func HashPassword(password string) (string, error) {
 // deriveKey is replaced in tests, to count.
 var deriveKey = scrypt.Key
 
+// maxPasswordKeys is how many keys are derived at once, on a machine with as
+// many CPUs. Each takes 16 MiB and keeps a CPU busy for about 50 ms.
+const maxPasswordKeys = 4
+
+func passwordKeyLimit() int { return min(maxPasswordKeys, runtime.NumCPU()) }
+
+var passwordKeySlots = make(chan struct{}, passwordKeyLimit())
+
+// passwordKey waits for its turn, at most until ctx ends.
+func passwordKey(ctx context.Context, password string, salt []byte) ([]byte, error) {
+	select {
+	case passwordKeySlots <- struct{}{}:
+		defer func() { <-passwordKeySlots }()
+	case <-ctx.Done():
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return deriveKey([]byte(password), salt, 1<<14, 8, 1, 32)
+}
+
 // CheckPassword reports whether password matches a HashPassword value. A hash
 // that is none, as of a user without a password, matches nothing and takes as
-// long.
-func CheckPassword(hash, password string) bool {
+// long. An error says that the password was not checked,
+// as when ctx ended first.
+func CheckPassword(ctx context.Context, hash, password string) (bool, error) {
 	salt, want, ok := parsePasswordHash(hash)
 	if !ok {
 		salt = make([]byte, 16)
 	}
-	dk, err := deriveKey([]byte(password), salt, 1<<14, 8, 1, 32)
-	return ok && err == nil && subtle.ConstantTimeCompare(dk, want) == 1
+	dk, err := passwordKey(ctx, password, salt)
+	if err != nil {
+		return false, err
+	}
+	return ok && subtle.ConstantTimeCompare(dk, want) == 1, nil
 }
 
 func parsePasswordHash(hash string) (salt, key []byte, ok bool) {
