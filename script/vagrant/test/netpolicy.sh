@@ -75,7 +75,7 @@ need "${smoke}" 'net-isolate-internal' \
   "smoke must try (and fail) postgres.discoverd from a user job"
 need "${smoke}" 'leader.postgres.discoverd' \
   "smoke must still reach the provisioned postgres URL host"
-need "${ROOT}/pkg/netpolicy/policy.go" 'isUUIDApplianceName' \
+need "${ROOT}/pkg/netpolicy/policy.go" 'resname\.EndsInUUID' \
   "per-app kafka/clickhouse/redis appliances must be datastore names, not only redis-"
 need "${ROOT}/pkg/netpolicy/policy.go" 'plugin.DatastoreService' \
   "datastore DNS must include installed plugin services, not a hardcoded redis-/mysql- prefix list"
