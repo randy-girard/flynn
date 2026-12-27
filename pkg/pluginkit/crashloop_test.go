@@ -494,3 +494,41 @@ func TestCrashLoopsOfManyKinds(t *testing.T) {
 		t.Error("too few")
 	}
 }
+
+// The API processes can end too, for example in an update of the plugin. What the primary
+// wrote meanwhile in a run that nobody asked is not in the position from before.
+func TestARunBeforeACrashLoopThatNobodyWatched(t *testing.T) {
+	gone := errors.New("refused")
+	for name, tc := range map[string]struct {
+		b     [2]int // when run b was planned and when it ended
+		watch int    // since when the next process asks
+		want  string
+	}{
+		"it took writes for four minutes":             {[2]int{62, 300}, 310, ErrNoSighting.Error()},
+		"most of it":                                  {[2]int{62, 300}, 100, ErrNoSighting.Error()},
+		"the process asked all the time":              {[2]int{62, 300}, 66, "100"},
+		"it was short":                                {[2]int{62, 70}, 310, "100"},
+		"it waited for its start for nearly the time": {[2]int{280, 300}, 310, "100"},
+	} {
+		l := newLoop(t)
+		l.look(l.x, 58, "100", nil, upJob("a"))
+		run := func(id string, from, to int) *ct.Job {
+			j := endedJob(id, secs(to))
+			created, planned := secs(61), secs(from)
+			j.CreatedAt, j.RunAt = &created, &planned
+			return j
+		}
+		jobs := []*ct.Job{endedJob("a", secs(60)), run("b", tc.b[0], tc.b[1]), run("c", 301, 302), run("d", 303, 304), waits("e", 4)}
+		y := &Sightings{Store: l.d.Meta("failover"), Later: laterNumber}
+		for at := tc.watch; at < 450; at += 5 {
+			l.look(y, at, "", gone, upJob("b"))
+		}
+		_ = l.ask(y, 440, jobs...)
+		if got := l.ask(y, 450, jobs...); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+		if seen, err := y.CrashStopped("db", jobs, append(slices.Clone(jobs[:4]), endedJob("e", secs(451))), secs(452), 30*time.Second); err == nil != (tc.want == "100") {
+			t.Errorf("%s: once it is stopped: %q, %v", name, seen.Position, err)
+		}
+	}
+}

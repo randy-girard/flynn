@@ -74,8 +74,8 @@ type waiting struct {
 // CrashLoop is the last sighting with a position of the primary app, for a failover at now
 // from a primary for which CrashLoops is true. A follower that has this position can take
 // over. What can get lost is what the primary acknowledged after it and the follower did
-// not receive: up to maxAge of the run that the position is from, and what it took in later
-// runs that were too short for a sample.
+// not receive: up to maxAge of the time that the primary ran after it and no process asked,
+// and what it took in later runs that were too short for a sample.
 //
 // No process may have got a position for two minutes, and this one must have asked for that
 // long. So a primary that gives one in each of its short runs is not failed over. Neither is
@@ -84,7 +84,7 @@ type waiting struct {
 //
 // The position has to be from one of the last runs, as many as the scheduler counted, and
 // at most maxAge older than the end of that run: a follower can have stopped replicating
-// before that. The controller knows when it ended, so its clock and the one of the process
+// before that. Later runs from before this process asked count too. The controller knows when it ended, so its clock and the one of the process
 // must agree within clockSkew.
 func (s *Sightings) CrashLoop(app string, jobs []*ct.Job, now time.Time, maxAge time.Duration) (Sighting, error) {
 	job := presentJob(jobs)
@@ -108,7 +108,7 @@ func (s *Sightings) CrashLoop(app string, jobs []*ct.Job, now time.Time, maxAge 
 	if answered || silent.IsZero() || now.Sub(silent) < crashQuiet || waits < crashSettle {
 		return Sighting{}, ErrAnswered
 	}
-	return s.beforeLoop(all, endedJobs(jobs, restarts(job)), maxAge)
+	return s.beforeLoop(app, all, endedJobs(jobs, restarts(job)), maxAge)
 }
 
 // CrashStopped is CrashLoop once more when the failover has stopped the primary. before
@@ -122,12 +122,12 @@ func (s *Sightings) CrashStopped(app string, before, jobs []*ct.Job, now time.Ti
 	if err != nil {
 		return Sighting{}, err
 	}
-	return s.beforeLoop(all, endedJobs(jobs, restarts(presentJob(before))+1), maxAge)
+	return s.beforeLoop(app, all, endedJobs(jobs, restarts(presentJob(before))+1), maxAge)
 }
 
 // beforeLoop is what all say of the last of the runs ended that gave a position. ended has
 // the last run first.
-func (s *Sightings) beforeLoop(all []Sighting, ended []*ct.Job, maxAge time.Duration) (Sighting, error) {
+func (s *Sightings) beforeLoop(app string, all []Sighting, ended []*ct.Job, maxAge time.Duration) (Sighting, error) {
 	run := func(job string) int {
 		return slices.IndexFunc(ended, func(j *ct.Job) bool { return jobRef(j) == job })
 	}
@@ -156,10 +156,31 @@ func (s *Sightings) beforeLoop(all []Sighting, ended []*ct.Job, maxAge time.Dura
 			return Sighting{}, ErrNoSighting
 		}
 	}
-	if age := ended[from].UpdatedAt.Sub(last.At); age > maxAge || age < -clockSkew {
+	age := ended[from].UpdatedAt.Sub(last.At)
+	if age < -clockSkew || age+s.unwatched(app, ended[:from+1]) > maxAge {
 		return Sighting{}, ErrNoSighting
 	}
 	return last, nil
+}
+
+// unwatched is how long the primary app ran before this process began to ask it in vain,
+// without the run that ended first. What it wrote in that time nobody knows: perhaps no
+// process ran.
+func (s *Sightings) unwatched(app string, ended []*ct.Job) (sum time.Duration) {
+	s.mu.Lock()
+	silent := s.silent[app]
+	s.mu.Unlock()
+	for i, j := range ended[:len(ended)-1] {
+		began, end := *ended[i+1].UpdatedAt, *j.UpdatedAt
+		if j.RunAt != nil && j.RunAt.After(began) {
+			began = *j.RunAt
+		}
+		if !silent.IsZero() && silent.Before(end) {
+			end = silent
+		}
+		sum += max(end.Sub(began), 0)
+	}
+	return sum
 }
 
 // crashSightings are the last ones of each process. answered is whether another one may
