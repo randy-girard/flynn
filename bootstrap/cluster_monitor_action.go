@@ -30,12 +30,18 @@ func (c *ClusterMonitorAction) Run(s *State) error {
 		fmt.Println("failed to encode cluster-monitor metadata")
 		return err
 	}
+	service := discoverd.NewService("cluster-monitor")
+	meta := &discoverd.ServiceMeta{}
 	err = discoverd.DefaultClient.AddService("cluster-monitor", nil)
-	if err != nil && !httphelper.IsObjectExistsError(err) {
+	if httphelper.IsObjectExistsError(err) {
+		// Of an earlier run or an attempt whose answer was lost, perhaps with metadata.
+		if meta, err = service.GetMeta(); httphelper.IsObjectNotFoundError(err) {
+			meta, err = &discoverd.ServiceMeta{}, nil
+		}
+	}
+	if err != nil {
 		return err
 	}
-	return discoverd.NewService("cluster-monitor").SetMeta(&discoverd.ServiceMeta{
-		Data:  data,
-		Index: 0,
-	})
+	meta.Data = data
+	return service.SetMeta(meta)
 }
