@@ -9,4 +9,6 @@ const (
 	MetaEntrypoint = "dockerimage.entrypoint"
 	// MetaCmd is the JSON array of the image CMD.
 	MetaCmd = "dockerimage.cmd"
+	// metaArtifactID is in the image manifest, not in the meta of the artifact.
+	metaArtifactID = "dockerimage.artifact_id"
 )

@@ -81,7 +81,10 @@ has in Docker. Before this rule, all files belonged to the user id that ran
 only worked because of that needs a `chown` in its `Dockerfile`.
 
 The same image always gives the same layer, also from another machine, so a
-second push of an unchanged image uploads nothing. The first push after an
+second push of an unchanged image uploads nothing. A `git push` whose image did
+not change makes a release with an image manifest of its own that shares the
+layer. The layer counts toward `APP_QUOTA` once, and Flynn deletes it with the
+last release that has it. The first push after an
 update of the CLI can upload the image once more. The CLI needs disk space in
 its temporary directory for the output of `docker save`, and for the unpacked
 files of the layers that `docker save` compresses.

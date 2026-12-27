@@ -16,6 +16,8 @@ type ImportOptions struct {
 	ControllerClient interface {
 		CreateArtifact(*ct.Artifact) error
 	}
+	// ArtifactID is the id that the artifact has afterwards, with a
+	// ControllerClient, also when the same image was imported before.
 	ArtifactID   string
 	ArtifactMeta map[string]string
 	// AppID puts the image manifest and its layers under that app's
@@ -72,6 +74,10 @@ func ImportSaveDir(saveDir string, opts ImportOptions) (*ImportResult, error) {
 		if opts.ArtifactID == "" {
 			return nil, fmt.Errorf("missing artifact ID")
 		}
+		// The controller has one artifact for a URI, which is the hash of the
+		// manifest. The caller looks for its own id, so an image that did not
+		// change needs a manifest of its own. The layer is still shared.
+		build.Manifest.Meta = map[string]string{metaArtifactID: opts.ArtifactID}
 		// the prefix the layers went to (tarClient names opts.AppID
 		// when it is set)
 		artifact, err = CreateArtifact(opts.ControllerClient, build, opts.ArtifactID, meta, opts.tarClient().App)

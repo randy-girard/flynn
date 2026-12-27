@@ -942,11 +942,14 @@ func buildJob(artifact *ct.Artifact, app *ct.App, prevRelease *ct.Release, jobEn
 	}
 }
 
-// runScheduledBuild asks the controller for a pending compile and waits until
+// Tests replace runScheduledBuild.
+var runScheduledBuild = scheduleBuild
+
+// scheduleBuild asks the controller for a pending compile and waits until
 // the scheduler places it. git push stays attached for that wait and for the
 // compile. A full cap returns immediately. Receiver exit stops the job,
 // including one that is still pending.
-func runScheduledBuild(client controller.Client, app *ct.App, prevRelease *ct.Release, artifact *ct.Artifact, jobEnv map[string]string, jobType string, args []string, resources resource.Resources, releaseEnv map[string]string, stdout, stderr io.Writer) (placeholderID string, err error) {
+func scheduleBuild(client controller.Client, app *ct.App, prevRelease *ct.Release, artifact *ct.Artifact, jobEnv map[string]string, jobType string, args []string, resources resource.Resources, releaseEnv map[string]string, stdout, stderr io.Writer) (placeholderID string, err error) {
 	placeholderID, err = ensureBuildRelease(client, app, prevRelease, artifact)
 	if err != nil {
 		return "", err
