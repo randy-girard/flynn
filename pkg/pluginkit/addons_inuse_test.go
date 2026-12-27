@@ -1,9 +1,12 @@
 package pluginkit
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
-	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -80,46 +83,84 @@ func afterFailover() *failedOver {
 
 func (f *failedOver) inUse(id string) error { return mysqlAddOns.Destroy(f.list, id).InUse(f, f.at) }
 
-var (
-	attachLine = regexp.MustCompile("`flynn -a (\\S+) addons:attach (\\S+)(?: --as (\\S+))?`")
-	envSetLine = regexp.MustCompile("`flynn -a (\\S+) env:set (\\S+)=<its URL with the host (\\S+)>`")
-)
+var commandLine = regexp.MustCompile("`((?:flynn|url=)[^`]+)`")
 
-// follow does what the commands in the refusal do, as the CLI does it.
+// flynnStub answers env:get, and keeps the arguments and the file of any other command.
+const flynnStub = `#!/bin/sh
+if [ "$3" = env:get ]; then exec cat "$STUB/$2.$4"; fi
+printf '%s\n' "$@" >"$STUB/args"
+if [ "$3" = release:update ]; then cat "$4" >"$STUB/file"; fi
+`
+
+// follow pastes the commands in the refusal into a shell, and does what the CLI does.
 func (f *failedOver) follow(t *testing.T, refusal string) (n int) {
 	t.Helper()
-	for _, m := range attachLine.FindAllStringSubmatch(refusal, -1) {
-		app, err := f.GetApp(m[1])
-		i := slices.IndexFunc(f.list, func(r *ct.Resource) bool { return r != nil && r.ID == m[2] })
-		if err != nil || i < 0 {
-			t.Fatalf("%s: %v", m[0], err)
+	dir := t.TempDir()
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		if !slices.Contains(f.list[i].Apps, app.ID) {
-			f.list[i].Apps = append(f.list[i].Apps, app.ID)
-		}
-		maps.Copy(f.env[app.ID], resname.MergeAttachment(f.env[app.ID], f.list[i].Env, m[3], false))
-		n++
 	}
-	for _, m := range envSetLine.FindAllStringSubmatch(refusal, -1) {
-		app, err := f.GetApp(m[1])
-		if err != nil {
-			t.Fatalf("%s: %v", m[0], err)
-		}
-		var attached []map[string]string
-		for _, r := range f.list {
-			if r != nil && slices.Contains(r.Apps, app.ID) {
-				attached = append(attached, r.Env)
-			}
-		}
-		if _, locked := resname.LockedKeys(f.env[app.ID], attached...)[m[2]]; locked {
-			t.Errorf("the CLI refuses %s", m[0])
-		}
-		u, err := url.Parse(f.env[app.ID][m[2]])
+	read := func(name string) string {
+		text, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		u.Host = m[3] + ":" + u.Port()
-		f.env[app.ID][m[2]] = u.String()
+		return string(text)
+	}
+	write("flynn", flynnStub)
+	for _, m := range commandLine.FindAllStringSubmatch(refusal, -1) {
+		for _, app := range f.apps {
+			for k, v := range f.env[app.ID] {
+				write(app.Name+"."+k, v+"\n")
+			}
+		}
+		cmd := exec.Command("bash", "-c", m[1])
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "STUB="+dir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", m[1], err, out)
+		}
+		args := strings.Split(strings.TrimSpace(read("args")), "\n")
+		app, err := f.GetApp(args[1])
+		if err != nil {
+			t.Fatalf("%s: %v", m[1], err)
+		}
+		env := f.env[app.ID]
+		switch args[2] {
+		case "addons:attach":
+			i := slices.IndexFunc(f.list, func(r *ct.Resource) bool { return r != nil && r.ID == args[3] })
+			if i < 0 {
+				t.Fatalf("%s: no such add-on", m[1])
+			}
+			if !slices.Contains(f.list[i].Apps, app.ID) {
+				f.list[i].Apps = append(f.list[i].Apps, app.ID)
+			}
+			as := ""
+			if len(args) == 6 && args[4] == "--as" {
+				as = args[5]
+			}
+			maps.Copy(env, resname.MergeAttachment(env, f.list[i].Env, as, false))
+		case "env:set":
+			key, value, _ := strings.Cut(args[3], "=")
+			var attached []map[string]string
+			for _, r := range f.list {
+				if r != nil && slices.Contains(r.Apps, app.ID) {
+					attached = append(attached, r.Env)
+				}
+			}
+			if _, locked := resname.LockedKeys(env, attached...)[key]; locked {
+				t.Errorf("the CLI refuses %s", m[1])
+			}
+			env[key] = value
+		case "release:update": // it takes a variable of an add-on, too
+			var release struct{ Env map[string]string }
+			if err := json.Unmarshal([]byte(read("file")), &release); err != nil || len(release.Env) == 0 {
+				t.Fatalf("%s: %v", m[1], err)
+			}
+			maps.Copy(env, release.Env)
+		default:
+			t.Fatalf("%s: unknown", m[1])
+		}
 		n++
 	}
 	return n
@@ -162,6 +203,11 @@ func TestAnOldPrimaryStaysWhileAnAppUsesItsName(t *testing.T) {
 		},
 		"a failover of an older version": func(f *failedOver) {
 			f.old.Env["FLYNN_MYSQL"] = "mysql-old-11111"
+		},
+		"an older URL without TLS": func(f *failedOver) {
+			plain := strings.TrimSuffix(oldURL, "?tls=skip-verify")
+			f.old.Env["DATABASE_URL"] = plain
+			f.env["a1"]["DATABASE_URL"], f.env["a1"]["FLYNN_MYSQL_BLUE_URL"] = plain, plain
 		},
 		"the new add-on is on another app": func(f *failedOver) {
 			f.fresh.Apps = []string{"a2"}
@@ -464,31 +510,103 @@ func failedOverRedis() (f *failedOver, old, fresh string) {
 	return f, old, fresh
 }
 
-func (f *failedOver) redisInUse() error {
-	return AddOns{AppKey: "FLYNN_REDIS", IDKey: "FLYNN_RESOURCE_ID"}.Destroy(f.list, "id-old").InUse(f, f.at)
+func (f *failedOver) redisInUse(id string) error {
+	return AddOns{AppKey: "FLYNN_REDIS", IDKey: "FLYNN_RESOURCE_ID"}.Destroy(f.list, id).InUse(f, f.at)
 }
 
+// No command changes the index, whoever may set the variable. The clients take what has
+// the name of the add-on that goes, so the URL gets the other name of the instance.
 func TestAnotherIndexOfRedisKeepsItsPath(t *testing.T) {
-	f, old, fresh := failedOverRedis()
-	f.env["a1"] = map[string]string{"REDIS_URL": old, "REDIS_CACHE_URL": old + "/1"}
-	if gone := f.clients("a1", f.old); len(gone) != 2 {
-		t.Fatalf("setup: the clients take %v", gone)
+	_, old, fresh := failedOverRedis()
+	newHost := strings.Replace(old, "redis-old-11111", "redis-new-22222", 1)
+	for name, tc := range map[string]struct {
+		id, command string
+		env, want   map[string]string
+	}{
+		"a variable of the user": {"id-old", "env:set",
+			map[string]string{"REDIS_URL": old, "REDIS_CACHE_URL": old + "/1"},
+			map[string]string{"REDIS_URL": fresh, "REDIS_CACHE_URL": newHost + "/1"}},
+		"settings of the user": {"id-old", "env:set",
+			map[string]string{"REDIS_URL": old, "REDIS_CACHE_URL": old + "?timeout=5&db=0"},
+			map[string]string{"REDIS_URL": fresh, "REDIS_CACHE_URL": newHost + "?timeout=5&db=0"}},
+		"a variable that env:set refuses": {"id-old", "release:update",
+			map[string]string{"REDIS_URL": old, "FLYNN_REDIS_CACHE_URL": old + "/1"},
+			map[string]string{"REDIS_URL": fresh, "FLYNN_REDIS_CACHE_URL": newHost + "/1"}},
+		"an index in the query": {"id-old", "release:update",
+			map[string]string{"REDIS_URL": old, "FLYNN_REDIS_CACHE_URL": old + "?db=1"},
+			map[string]string{"REDIS_URL": fresh, "FLYNN_REDIS_CACHE_URL": newHost + "?db=1"}},
+		"a variable that --as cannot name": {"id-old", "release:update",
+			map[string]string{"REDIS_URL": old, "BLUE_URL": old},
+			map[string]string{"REDIS_URL": fresh, "BLUE_URL": newHost}},
+		"the new add-on goes": {"id-new", "env:set",
+			map[string]string{"REDIS_URL": old, "REDIS_CACHE_URL": fresh + "/1"},
+			map[string]string{"REDIS_URL": old, "REDIS_CACHE_URL": strings.Replace(fresh, "redis-new-22222", "redis-old-11111", 1) + "/1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, _ := failedOverRedis()
+			row := f.old
+			if tc.id == "id-new" {
+				row = f.fresh
+			}
+			f.env["a1"] = maps.Clone(tc.env)
+			if gone := f.clients("a1", row); len(gone) == 0 {
+				t.Fatal("setup: the clients take nothing")
+			}
+			err := f.redisInUse(tc.id)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if strings.Contains(err.Error(), "keep this one") || strings.Contains(err.Error(), "=<") || !strings.Contains(err.Error(), "bash or zsh") ||
+				strings.Contains(err.Error(), "env:set") != (tc.command == "env:set") || strings.Contains(err.Error(), "release:update") != (tc.command == "release:update") {
+				t.Errorf("err %v", err)
+			}
+			for _, secret := range []string{"p1", "p2"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("%q is in: %v", secret, err)
+				}
+			}
+			f.follow(t, err.Error())
+			if again := f.redisInUse(tc.id); again != nil || len(f.clients("a1", row)) != 0 {
+				t.Errorf("after %v: %v, the clients take %v", err, again, f.clients("a1", row))
+			}
+			for k, want := range tc.want {
+				if f.env["a1"][k] != want {
+					t.Errorf("%s is %s, want %s, after %v", k, f.env["a1"][k], want, err)
+				}
+			}
+		})
 	}
-	err := f.redisInUse()
-	if err == nil {
-		t.Fatal("no error")
+}
+
+// The database stays for the app that needs it. The other one can detach.
+func TestAnAppThatNoLongerNeedsTheDatabase(t *testing.T) {
+	const how = "An app that no longer needs the database can detach the other add-on after that."
+	f := promoted(func(f *failedOver) *ct.Resource { return f.old })
+	if err := f.inUse("id-old"); err == nil || !strings.Contains(err.Error(), how) || strings.Contains(err.Error(), "bash") {
+		t.Errorf("err %v", err)
+	}
+	// It has the other add-on already, and may be the one that owns it.
+	if err := afterFailover().inUse("id-old"); err == nil || strings.Contains(err.Error(), how) {
+		t.Errorf("err %v", err)
+	}
+}
+
+// The other add-on is for another database of the instance.
+func TestAnAppKeepsItsDatabaseOfTheInstance(t *testing.T) {
+	f := afterFailover()
+	f.fresh.Env["DATABASE_URL"] = strings.Replace(newURL, "/shop", "/analytics", 1)
+	f.env["a1"] = map[string]string{"DATABASE_URL": oldURL}
+	err := f.inUse("id-old")
+	if err == nil || strings.Contains(err.Error(), "--as") {
+		t.Fatalf("err %v", err)
 	}
 	f.follow(t, err.Error())
-	if again := f.redisInUse(); again != nil || len(f.clients("a1", f.old)) != 0 {
-		t.Errorf("after %v: %v, the clients take %v", err, again, f.clients("a1", f.old))
-	}
-	if env := f.env["a1"]; env["REDIS_URL"] != fresh || env["REDIS_CACHE_URL"] != "redis://:p1@leader.redis-new-22222.discoverd:6379/1" {
-		t.Errorf("the app has %v", env)
+	if want := strings.Replace(oldURL, "mysql-old-11111", "mysql-new-22222", 1); f.env["a1"]["DATABASE_URL"] != want || f.inUse("id-old") != nil {
+		t.Errorf("%v, the app has %v", f.inUse("id-old"), f.env["a1"])
 	}
 }
 
-// A name such as BLUE_URL cannot be given with --as, and env:set refuses it while the
-// add-on is there.
+// A name such as BLUE_URL cannot be given with --as.
 func TestAVariableThatAttachCannotName(t *testing.T) {
 	f := afterFailover()
 	f.env["a1"] = map[string]string{"BLUE_URL": oldURL}
@@ -503,13 +621,6 @@ func TestAVariableThatAttachCannotName(t *testing.T) {
 	}
 	if err := f.inUse("id-old"); err != nil || len(f.clients("a1", f.old)) != 0 || f.env["a1"]["BLUE_URL"] != oldURL {
 		t.Errorf("after the command: %v, the clients take %v", err, f.clients("a1", f.old))
-	}
-
-	f, old, _ := failedOverRedis()
-	f.env["a1"] = map[string]string{"BLUE_URL": old, "REDIS_URL": old}
-	err = f.redisInUse()
-	if err == nil || strings.Contains(err.Error(), "`") || !strings.Contains(err.Error(), "BLUE_URL") || !strings.Contains(err.Error(), "keep this one") {
-		t.Errorf("err %v", err)
 	}
 }
 

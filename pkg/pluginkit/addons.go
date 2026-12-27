@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -147,6 +148,7 @@ func (d Destroy) InUse(c ReleaseGetter, all Places) error {
 			continue // The database goes too.
 		}
 		var uses, commands, stuck []string
+		more := "" // what else the answer says about the commands
 		for _, id := range d.row.Apps {
 			app, err := c.GetApp(id)
 			if errors.Is(err, ct.ErrNotFound) {
@@ -179,6 +181,11 @@ func (d Destroy) InUse(c ReleaseGetter, all Places) error {
 			uses = append(uses, fmt.Sprintf("the app %s uses it by %s", app.Name, listed(keys)))
 			do, left := u.keep(stay)
 			commands = append(commands, do...)
+			for _, r := range stay {
+				if !slices.Contains(u.others, r) && slices.ContainsFunc(do, func(s string) bool { return strings.Contains(s, " addons:attach "+r.ID) }) {
+					more = "An app that no longer needs the database can detach the other add-on after that. "
+				}
+			}
 			if len(left) > 0 {
 				stuck = append(stuck, fmt.Sprintf("%s of the app %s", listed(left), app.Name))
 			}
@@ -189,7 +196,10 @@ func (d Destroy) InUse(c ReleaseGetter, all Places) error {
 		// The controller tries another ID after some errors, but not after one about a follower.
 		text := fmt.Sprintf("The database of this add-on is on %s, a promoted follower, and stays for another add-on, and %s. Destroying this add-on takes that from the app. ", by.App, listed(uses))
 		if len(stuck) == 0 {
-			text += fmt.Sprintf("First run %s. Each command deploys the app. Then destroy this add-on again. ", listed(commands))
+			if slices.ContainsFunc(commands, func(s string) bool { return strings.Contains(s, "${") }) {
+				more = "A command with url= is for bash or zsh. " + more
+			}
+			text += fmt.Sprintf("First run %s. Each command deploys the app. Then destroy this add-on again. ", listed(commands)) + more
 		} else {
 			var ids []string
 			for _, r := range stay {
@@ -265,6 +275,14 @@ func (u appURLs) replaces(key string, r *ct.Resource) bool {
 
 func attachmentName(key string) string { return strings.TrimSuffix(key, "_URL") }
 
+// same is whether key has a URL of the destroyed add-on as it is, and r gives one to the
+// same database. A URL that the user changed can have an index or settings.
+func (u appURLs) same(key string, r *ct.Resource) bool {
+	now, err1 := url.Parse(u.env[key])
+	to, err2 := url.Parse(u.attach(r, attachmentName(key)).env[key])
+	return hasValue(u.row, u.env[key]) && err1 == nil && err2 == nil && strings.Trim(now.Path, "/") == strings.Trim(to.Path, "/")
+}
+
 // attach is u after addons:attach of r.
 func (u appURLs) attach(r *ct.Resource, as string) appURLs {
 	env := maps.Clone(u.env)
@@ -276,14 +294,18 @@ func (u appURLs) attach(r *ct.Resource, as string) appURLs {
 	return u
 }
 
-// renamed is u with the name of the instance in the URL of key, not that of the old
-// primary. The login works with both.
-func (u appURLs) renamed(key string) appURLs {
+// renamed is u with the other name of the instance in the URL of key, and the expansion
+// of bash and zsh that does that to $url. The login works with both names.
+func (u appURLs) renamed(key string) (appURLs, string) {
+	from, to := "leader."+u.served+".", "leader."+u.instance+"."
+	if leadsTo(map[string]string{"": u.env[key]}, u.instance) {
+		from, to = to, from
+	}
 	if u.served != "" {
 		u.env = maps.Clone(u.env)
-		u.env[key] = strings.Replace(u.env[key], "leader."+u.served+".discoverd", "leader."+u.instance+".discoverd", 1)
+		u.env[key] = strings.Replace(u.env[key], from, to, 1)
 	}
-	return u
+	return u, "${url/" + from + "/" + to + "}"
 }
 
 // keep is the commands after which the app loses nothing, or the variables that no
@@ -318,19 +340,23 @@ func (u appURLs) keepWith(r *ct.Resource, stay []*ct.Resource) (commands, stuck 
 		if !slices.Contains(u.lost(stay), key) {
 			continue // A command before this saves it too.
 		}
-		// The CLI refuses env:set of a variable that an add-on of the app gives.
-		_, given := resname.LockedKeys(u.env, append(u.remaining(), u.row)...)[key]
-		plain, moved := u.attach(r, ""), u.renamed(key)
+		plain := u.attach(r, "")
+		moved, expansion := u.renamed(key)
 		switch {
-		case given && u.replaces(key, r):
+		case u.replaces(key, r) && u.same(key, r):
 			commands = append(commands, fmt.Sprintf("`flynn -a %s addons:attach %s --as %s`", u.app, r.ID, attachmentName(key)))
 			u = u.attach(r, attachmentName(key))
 		case leadsTo(r.Env, u.instance, u.served) && !slices.Contains(plain.lost(stay), key):
 			commands = append(commands, fmt.Sprintf("`flynn -a %s addons:attach %s`", u.app, r.ID))
 			u = plain
-		case !given && !slices.Contains(moved.lost(stay), key):
-			// A URL that the user made, for another database of the instance.
-			commands = append(commands, fmt.Sprintf("`flynn -a %s env:set %s=<its URL with the host leader.%s.discoverd>`", u.app, key, u.instance))
+		case !slices.Contains(moved.lost(stay), key):
+			// A URL that the user made, for example for another database of the instance.
+			set := fmt.Sprintf(`env:set %s="%s"`, key, expansion)
+			// The CLI refuses env:set of a variable that an add-on of the app gives.
+			if _, given := resname.LockedKeys(u.env, append(u.remaining(), u.row)...)[key]; given {
+				set = fmt.Sprintf(`release:update <(printf '{"env": {"%s": "%%s"}}' "%s")`, key, expansion)
+			}
+			commands = append(commands, fmt.Sprintf("`url=$(flynn -a %s env:get %s) && flynn -a %s %s`", u.app, key, u.app, set))
 			u = moved
 		default:
 			stuck = append(stuck, key)
