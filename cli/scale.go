@@ -12,7 +12,6 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/pkg/cliutil"
-	"github.com/randy-girard/flynn/pkg/version"
 )
 
 func init() {
@@ -129,12 +128,9 @@ func runScale(args *docopt.Args, client controller.Client) error {
 		NoWait:    args.Bool["--no-wait"],
 	}
 
-	status, err := client.Status()
-	if err != nil {
+	if ok, err := compatCheck(client, minScaleRequestVersion); err != nil {
 		return err
-	}
-	v := version.Parse(status.Version)
-	if !v.Dev && v.Before(version.Parse(minScaleRequestVersion)) {
+	} else if !ok {
 		return runScaleWithJobEvents(client, app, release, opts)
 	}
 	return runScaleWithScaleRequest(client, app, release, opts)

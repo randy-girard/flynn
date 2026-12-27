@@ -18,6 +18,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/cliutil"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/shutdown"
 	"github.com/randy-girard/flynn/pkg/version"
 )
@@ -559,8 +560,14 @@ func listRec(w io.Writer, a ...interface{}) {
 	}
 }
 
+// compatCheck reports whether the cluster is not older than minVersion. Only the
+// cluster key may read the status. For a user the cluster counts as new enough: the
+// versions asked for are older than the login of users.
 func compatCheck(client controller.Client, minVersion string) (bool, error) {
 	status, err := client.Status()
+	if httphelper.IsForbidden(err) {
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}

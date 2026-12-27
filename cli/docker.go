@@ -21,7 +21,6 @@ import (
 	"github.com/randy-girard/flynn/pkg/backup"
 	"github.com/randy-girard/flynn/pkg/dockerimage"
 	"github.com/randy-girard/flynn/pkg/term"
-	"github.com/randy-girard/flynn/pkg/version"
 )
 
 func init() {
@@ -175,12 +174,9 @@ WARN: Insecure Registry and hit "Apply & Restart".
 }
 
 func runDockerPush(args *docopt.Args, client controller.Client) error {
-	status, err := client.Status()
-	if err != nil {
+	if ok, err := compatCheck(client, minDockerPushTarVersion); err != nil {
 		return err
-	}
-	v := version.Parse(status.Version)
-	if !v.Dev && v.Before(version.Parse(minDockerPushTarVersion)) {
+	} else if !ok {
 		fmt.Fprintf(os.Stderr, "DEPRECATED: Pushing via a Docker registry has been deprecated in favour of pushing via the Flynn image service.\nConsider upgrading your cluster to a version newer than %s.\n", minDockerPushTarVersion)
 		return runDockerPushLegacy(args, client)
 	}

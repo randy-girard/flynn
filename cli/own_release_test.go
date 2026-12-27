@@ -15,7 +15,7 @@ import (
 )
 
 // userClient answers as the controller does to a user who owns the app "shop":
-// GET /releases/:id and /artifacts/:id are for cluster admins.
+// GET /releases/:id, /artifacts/:id and the status are for cluster admins.
 type userClient struct {
 	borrowedClient
 	ran    *ct.NewJob
@@ -38,7 +38,7 @@ func (c *userClient) RunJobDetached(_ string, req *ct.NewJob) (*ct.Job, error) {
 	c.ran = req
 	return &ct.Job{ID: "j1"}, nil
 }
-func (c *userClient) Status() (*status.Status, error) { return &status.Status{Version: "dev"}, nil }
+func (c *userClient) Status() (*status.Status, error) { return nil, errNotForUsers }
 func (c *userClient) GetFormation(string, string) (*ct.Formation, error) {
 	return nil, controller.ErrNotFound
 }
