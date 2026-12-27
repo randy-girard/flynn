@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -28,7 +29,8 @@ allocated (app[web.1], flynn[web.4821]). Filter with -j using that name or
 the job UUID; filtering always uses the host job id, not the display name.
 
 Options:
-	-f, --follow               stream new lines
+	-f, --follow               stream new lines until you end it; exits with
+	                           status 1 if the log stops before that
 	-j, --job=<id>             filter logs to a job name (web.4821) or UUID
 	-n, --number=<lines>       return at most n lines from the log buffer
 	-r, --raw-output           output raw log messages with no prefix
@@ -99,6 +101,9 @@ func runLog(args *docopt.Args, client controller.Client) error {
 	for {
 		var msg logaggc.Message
 		err := dec.Decode(&msg)
+		if opts.Follow && (err == io.EOF && !jobIsDown(client, jobID) || err == io.ErrUnexpectedEOF) {
+			return errLogStopped
+		}
 		if err == io.EOF {
 			return nil
 		} else if err != nil {
@@ -122,6 +127,19 @@ func runLog(args *docopt.Args, client controller.Client) error {
 			fmt.Fprintln(stream, formatLogLine(msg, names))
 		}
 	}
+}
+
+// errLogStopped is the end of a log that flynn log -f follows. The controller
+// ends it when the caller may not read it any more, and cannot say why.
+var errLogStopped = errors.New("the log stopped before you ended it: your login token expired, your access to the app changed, the app was deleted, or the controller or the log aggregator restarted. Run the command again to go on.")
+
+// jobIsDown reports whether the followed job, if any, has no more lines to come.
+func jobIsDown(client controller.Client, jobID string) bool {
+	if jobID == "" {
+		return false
+	}
+	job, err := client.GetJob(mustApp(), jobID)
+	return err == nil && job.IsDown()
 }
 
 func formatLogLine(msg logaggc.Message, names map[string]string) string {

@@ -198,6 +198,13 @@ lines fall back to `processType.host-job-id`. System lines use source `flynn`
 `flynn log -j web.4821` or the job UUID — filtering uses the host job id, not
 the display name.
 
+`flynn log -f` goes on until you end it. When the log stops before that, the
+command says so on standard error and exits with status 1. This happens when your
+login token expires and you have your role on the app only in the dashboard, when
+your access to the app changes, when the app is deleted, and when the controller
+or the log aggregator restarts. Run the command again to go on; it gets a new
+token by itself. With `-j` it exits with status 0 if that job has finished.
+
 ### Datastore export
 
 `flynn addons:expose <provider>` (alias `flynn resource expose`) creates a

@@ -131,7 +131,8 @@ token count until it expires. After that the stream goes on only while the user
 has the access in the controller. A role that only the dashboard knows is no
 such access: that stream ends, and the user opens it again with a new token,
 unless the role was taken away. A gRPC stream ends with the status that a new
-call would get, an event stream with an `error` event.
+call would get, an event stream with an `error` event. `flynn log -f` prints
+that the log stopped and exits with status 1.
 
 These checks run one at a time in each controller process and give up on a
 query after 2 seconds, so they never use more than one database connection. A

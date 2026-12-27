@@ -556,7 +556,8 @@ not look at reserved CPU or memory.
 
 Flynn automatically logs everything that app processes write to the standard
 output and standard error streams. These logs can be retrieved with `flynn log`,
-and can be followed in real time with `flynn log -f`. Each line is prefixed with
+and can be followed in real time with `flynn log -f`, which exits with status 1
+when the log stops before you end it (see [the CLI docs](cli.md#logs)). Each line is prefixed with
 the source and short job name, for example `app[web.4821]` or `flynn[web.1]`
 for system lines. Filter a process with `flynn log -j web.4821` (or the job UUID).
 The dashboard Logs tab's process dropdown lists Procfile types only (not
