@@ -278,9 +278,13 @@ func (s *S) TestTheFirstPluginHasTheType(c *C) {
 	typ, _ = engineWord()
 	first = add(typ, "plugin", "")
 	add(typ+"-ha", "plugin", "")
-	c.Assert(s.api.pluginAddonByType(typ).App, Equals, first)
+	spec, err := s.api.pluginAddonByType(typ)
+	c.Assert(err, IsNil)
+	c.Assert(spec.App, Equals, first)
+	specs, err := s.api.pluginBackendAddons()
+	c.Assert(err, IsNil)
 	n := 0
-	for _, spec := range s.api.pluginBackendAddons() {
+	for _, spec := range specs {
 		if spec.Type == typ {
 			n++
 		}

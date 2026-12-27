@@ -18,7 +18,11 @@ import (
 
 func (c *controllerAPI) GetPluginAddons(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	app := c.getApp(ctx)
-	specs := c.pluginBackendAddons()
+	specs, err := c.pluginBackendAddons()
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
 	out := make([]*ct.PluginAddon, 0)
 	for i := range specs {
 		spec := &specs[i]
@@ -53,7 +57,11 @@ func (c *controllerAPI) writePluginAddon(ctx context.Context, w http.ResponseWri
 	if params != nil {
 		typ = params.ByName("addon_type")
 	}
-	spec := c.pluginAddonByType(typ)
+	spec, err := c.pluginAddonByType(typ)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
 	if spec == nil {
 		respondWithError(w, ct.ValidationError{Field: "type", Message: fmt.Sprintf("%s is not installed on this cluster. Operators: flynn-host plugin:install %s", typ, typ)})
 		return
@@ -77,24 +85,27 @@ func pluginAddonView(spec *plugin.AddonSpec) *ct.PluginAddon {
 	return &ct.PluginAddon{Type: spec.Type, Name: spec.Type, Description: spec.Description}
 }
 
-func (c *controllerAPI) pluginAddonByType(name string) *plugin.AddonSpec {
-	specs := c.pluginBackendAddons()
+// pluginAddonByType is nil when no installed plugin has the add-on type.
+func (c *controllerAPI) pluginAddonByType(name string) (*plugin.AddonSpec, error) {
+	specs, err := c.pluginBackendAddons()
+	if err != nil {
+		return nil, err
+	}
 	for i := range specs {
 		if specs[i].MatchesType(name) {
-			spec := specs[i]
-			return &spec
+			return &specs[i], nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-func (c *controllerAPI) pluginBackendAddons() []plugin.AddonSpec {
+func (c *controllerAPI) pluginBackendAddons() ([]plugin.AddonSpec, error) {
 	if c == nil || c.appRepo == nil {
-		return nil
+		return nil, nil
 	}
 	raw, err := c.appRepo.List()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	apps, _ := raw.([]*ct.App)
 	var out []plugin.AddonSpec
@@ -109,7 +120,7 @@ func (c *controllerAPI) pluginBackendAddons() []plugin.AddonSpec {
 		seen[spec.Type] = struct{}{}
 		out = append(out, spec)
 	}
-	return out
+	return out, nil
 }
 
 func (c *controllerAPI) pluginAddonAdded(spec *plugin.AddonSpec, appID string) (bool, error) {

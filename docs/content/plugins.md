@@ -77,8 +77,11 @@ to run `flynn-host plugin:install <type>`.
 plugin's own HTTP API). Scheduler is `plugin` at `http://scheduler.discoverd`
 with verbs `create` and `destroy` only. It keeps its `scheduled_apps` rows.
 Core proxies `GET`/`PUT`/`DELETE /apps/{app}/addon` and does not store a
-second copy. A third-party plugin uses the same block. No flynn binary change
-is required.
+second copy. `GET` answers `200` with `{"added": true}` or `{"added": false}`, or
+`404` for an app that the plugin does not have. A plugin that could not find out
+answers `5xx`, never `404`: `apps:export` trusts the list, and would leave the add-on
+out without a warning. A third-party plugin uses the same block. No flynn binary
+change is required.
 
 A type is of one plugin. `plugin:install` refuses a plugin whose `type`,
 `aliases`, `provider`, or CLI command belongs to another installed plugin:
