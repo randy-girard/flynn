@@ -184,7 +184,8 @@ func TestInitJoinWithoutClusterKeysWarns(t *testing.T) {
 		{"peers", []string{"--peer-ips", "127.0.0.1"}, nil, true},
 		{"discovery", []string{"--discovery", "https://discovery.example.com/clusters/1"}, nil, true},
 		{"peers, only the key of discoverd", []string{"--peer-ips", "127.0.0.1"}, map[string]string{"DISCOVERD_AUTH_KEY": key}, true},
-		{"peers and the key", []string{"--peer-ips", "127.0.0.1"}, map[string]string{"FLYNN_HOST_AUTH_KEY": key}, false},
+		{"peers, only the key of the host", []string{"--peer-ips", "127.0.0.1"}, map[string]string{"FLYNN_HOST_AUTH_KEY": key}, true},
+		{"peers and both keys", []string{"--peer-ips", "127.0.0.1"}, map[string]string{"FLYNN_HOST_AUTH_KEY": key, "DISCOVERD_AUTH_KEY": key}, false},
 		{"peers and a join token", []string{"--peer-ips", "127.0.0.1", "--join-token", token}, nil, false},
 		{"one node", nil, nil, false},
 	} {

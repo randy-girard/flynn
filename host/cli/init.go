@@ -97,8 +97,8 @@ func runInit(args *docopt.Args) error {
 		return err
 	}
 	if (args.String["--discovery"] != "" || args.String["--peer-ips"] != "") &&
-		os.Getenv("FLYNN_HOST_AUTH_KEY") == "" && os.Getenv("FLYNN_HOST_JOIN_TOKEN") == "" {
-		fmt.Fprint(initWarnings, `warn: this host has no key and no join token, so it cannot become part of a cluster.
+		(os.Getenv("FLYNN_HOST_AUTH_KEY") == "" || os.Getenv("DISCOVERD_AUTH_KEY") == "") && os.Getenv("FLYNN_HOST_JOIN_TOKEN") == "" {
+		fmt.Fprint(initWarnings, `warn: this host has no join token and not both keys, so it cannot become part of a cluster.
       To join a running cluster, export FLYNN_HOST_AUTH_KEY and DISCOVERD_AUTH_KEY from
       /etc/flynn/host.json of one of its hosts and run this command again.
       For a new cluster, run it on every host with the same --join-token.
