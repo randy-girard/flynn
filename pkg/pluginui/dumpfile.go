@@ -34,6 +34,12 @@ const uploadFieldCost = 256
 // connection, so the browser reports a failed download instead of keeping a
 // short file.
 func ServeDump(w http.ResponseWriter, r *http.Request, filename string, dump func(ctx context.Context, w io.Writer) error) {
+	ServeDumpOr(w, r, filename, func(err error) { http.Error(w, err.Error(), http.StatusBadGateway) }, dump)
+}
+
+// ServeDumpOr is ServeDump with fail as the answer to an error before the first
+// byte, for a form of a plugin page (see FromPage), which gets its page again.
+func ServeDumpOr(w http.ResponseWriter, r *http.Request, filename string, fail func(err error), dump func(ctx context.Context, w io.Writer) error) {
 	d := &downloadWriter{w: w, filename: filename}
 	err := dump(r.Context(), d)
 	if err == nil {
@@ -57,7 +63,7 @@ func ServeDump(w http.ResponseWriter, r *http.Request, filename string, dump fun
 		}
 		panic(http.ErrAbortHandler)
 	}
-	http.Error(w, err.Error(), http.StatusBadGateway)
+	fail(err)
 }
 
 type downloadWriter struct {

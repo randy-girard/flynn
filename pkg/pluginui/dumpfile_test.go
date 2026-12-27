@@ -79,6 +79,38 @@ func TestServeDumpReportsAnErrorBeforeTheFirstByte(t *testing.T) {
 	}
 }
 
+// The answer to a form of a plugin page is that page with the reason (NEW-159).
+func TestServeDumpOrGivesAnEarlyErrorToThePage(t *testing.T) {
+	var told []string
+	serve := func(dump func(context.Context, io.Writer) error) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		defer func() {
+			if p := recover(); p != nil && p != http.ErrAbortHandler {
+				panic(p)
+			}
+		}()
+		ServeDumpOr(rec, httptest.NewRequest(http.MethodPost, "/", nil), "x.sql", func(err error) {
+			told = append(told, err.Error())
+			_, _ = io.WriteString(rec, "<h1>Backup</h1>")
+		}, dump)
+		return rec
+	}
+	rec := serve(func(context.Context, io.Writer) error { return errors.New("no such database") })
+	if rec.Body.String() != "<h1>Backup</h1>" || rec.Header().Get("Content-Disposition") != "" || len(told) != 1 || told[0] != "no such database" {
+		t.Fatalf("%v %s, told %q", rec.Header(), rec.Body, told)
+	}
+	serve(func(_ context.Context, w io.Writer) error {
+		_, _ = io.WriteString(w, "-- dump")
+		return errors.New("connection lost")
+	})
+	if rec := serve(func(context.Context, io.Writer) error { return nil }); rec.Body.String() != "" || rec.Header().Get("Content-Disposition") == "" {
+		t.Fatalf("an empty dump: %v %s", rec.Header(), rec.Body)
+	}
+	if len(told) != 1 {
+		t.Fatalf("a page after the first byte of the file: %q", told)
+	}
+}
+
 // A dump cut short must not look like a finished download.
 func TestServeDumpBreaksTheDownloadOnALateError(t *testing.T) {
 	srv := dumpServer(t, func(_ context.Context, w io.Writer) error {

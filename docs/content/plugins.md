@@ -723,7 +723,9 @@ compiled-in list.
   dashboard and plugin updates does not matter.
   `pluginui.ServeDump` streams a dump download. When the dump fails halfway it
   logs the reason and breaks the connection, so the browser does not keep a
-  short file. `pluginui.ReadDumpUpload` with `pluginui.MaxDumpUpload` (512 MiB)
+  short file. `pluginui.ServeDumpOr` is the same for the form of a plugin page:
+  an error before the first byte gets the page again, with the reason.
+  `pluginui.ReadDumpUpload` with `pluginui.MaxDumpUpload` (512 MiB)
   reads a whole upload to a file in `/tmp` before the restore starts, and
   answers a larger one with 413. The dashboard proxy passes a dump and the file
   of `api/restore` on while they arrive; for other routes it takes up to 16 MiB
@@ -732,8 +734,8 @@ compiled-in list.
   `"volumes": [{"path": "/tmp", "delete_on_stop": true}]`. An update of a
   plugin that runs a process with a data volume stops the old jobs first. A
   volume that is deleted with its job does not count, so an API with two jobs
-  keeps serving. The postgres, mongodb and clickhouse plugins use these helpers;
-  redis and mysql use `ReadDumpUpload` only.
+  keeps serving. The postgres, mysql, mongodb, clickhouse and redis plugins use
+  these helpers.
   The Kafka API has the same volume.
 - The dashboard shows a plugin page without its scripts: it removes `<script>`,
   `on…` attributes and script addresses, and the proxy forbids scripts on the
