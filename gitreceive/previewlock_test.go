@@ -53,14 +53,18 @@ func (l *lockedLocks) ReleaseKeyedBuildLock(key, holder string) error {
 	return l.fakeLocks.ReleaseKeyedBuildLock(key, holder)
 }
 
-const shopLockKey = "pipeline:shop"
+const (
+	shopID      = "0b1f7f0e-5f0c-4a53-9f3e-0d7a5a1c2b3d"
+	shopLockKey = "pipeline:" + shopID
+)
 
 // stubEnsurePreview stands in for `/bin/gitreceived -ensure-preview` in the
-// preview hook: the preview app of branch b is shop-b.
+// preview hook: the preview app of branch b is shop-b. It takes the id only,
+// because a name can lead to another pipeline by now (EDGE-108).
 func stubEnsurePreview(t *testing.T) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "gitreceived")
-	script := "#!/bin/bash\n[[ $1 = -ensure-preview ]] || exit 2\necho \"$2-$3\"\n"
+	script := "#!/bin/bash\n[[ $1 = -ensure-preview && $2 = " + shopID + " ]] || exit 2\necho \"shop-$3\"\n"
 	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +92,7 @@ func newPreviewRig(t *testing.T) *previewRig {
 	stubEnsurePreview(t)
 	auth := authorizer.New([]string{"cluster-secret"}, nil, nil, 0)
 	r.h = newGitHandler(&fakeApps{apps: map[string]*ct.App{}}, auth)
-	r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, Pipeline: "shop"}}
+	r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: "shop"}}
 	r.locks = &fakeLocks{events: r.events}
 	r.h.keyLocks = &lockedLocks{fakeLocks: r.locks, mu: r.mu}
 	r.h.lockTTL = time.Second
@@ -366,7 +370,7 @@ func TestPreviewPreReceiveRefusesStaleOldRev(t *testing.T) {
 	hook := func(stdin string, env ...string) ([]byte, error) {
 		cmd := exec.Command(filepath.Join(repo, ".git", "hooks", "pre-receive"))
 		cmd.Dir = filepath.Join(repo, ".git")
-		cmd.Env = append(append(os.Environ(), "GIT_DIR="+filepath.Join(repo, ".git"), "RECEIVE_PIPELINE=shop"), env...)
+		cmd.Env = append(append(os.Environ(), "GIT_DIR="+filepath.Join(repo, ".git"), "RECEIVE_PIPELINE="+shopID), env...)
 		cmd.Stdin = strings.NewReader(stdin)
 		return cmd.CombinedOutput()
 	}
@@ -491,7 +495,7 @@ func TestPreviewPruneWaitsForTheLease(t *testing.T) {
 	if out, err := gitCmd(src, "push", r.remote, "HEAD:refs/heads/gone").CombinedOutput(); err != nil {
 		t.Fatalf("preview push failed: %s\n%s", err, out)
 	}
-	r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, Pipeline: "shop", Branches: []string{}}}
+	r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: "shop", Branches: []string{}}}
 	uploads := *r.uploads
 
 	if _, err := r.locks.AcquireKeyedBuildLock(shopLockKey, &ct.BuildLock{Holder: "running-push", Description: "a git push", TTLSeconds: 60}); err != nil {
@@ -543,7 +547,7 @@ func TestPipelineLeaseAgainstOldController(t *testing.T) {
 		if h && req.Method == http.MethodPut {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
-			fmt.Fprint(w, `{"code":"conflict","message":"held","detail":{"key":"pipeline:shop","holder":"other","description":"a git push","acquired_at":"2026-11-24T10:11:12Z"}}`)
+			fmt.Fprint(w, `{"code":"conflict","message":"held","detail":{"key":"`+shopLockKey+`","holder":"other","description":"a git push","acquired_at":"2026-11-24T10:11:12Z"}}`)
 			return
 		}
 		http.NotFound(w, req)
@@ -556,26 +560,27 @@ func TestPipelineLeaseAgainstOldController(t *testing.T) {
 	h := newGitHandler(&fakeApps{}, nil)
 	h.keyLocks = cc
 	w := httphelper.NewResponseWriter(httptest.NewRecorder(), ctxhelper.NewContextLogger(context.Background(), log15.New()))
-	lease, refusal := h.lockPipelinePush(w, "shop")
+	lease, refusal := h.lockPipelinePush(w, shopID, "shop")
 	if lease != nil || refusal != "" {
 		t.Fatalf("old controller: lease=%v refusal=%q, want an unlocked push", lease, refusal)
 	}
 	mu.Lock()
-	if len(paths) != 1 || paths[0] != "PUT /build-locks/pipeline:shop" {
+	if len(paths) != 1 || paths[0] != "PUT /build-locks/"+shopLockKey {
 		t.Fatalf("requests = %v", paths)
 	}
 	held = true
 	mu.Unlock()
-	_, refusal = h.lockPipelinePush(w, "shop")
+	_, refusal = h.lockPipelinePush(w, shopID, "shop")
 	want := "-----> Push refused: a git push to this pipeline is in progress (started 10:11:12 UTC)."
 	if !strings.HasPrefix(refusal, want) {
 		t.Fatalf("refusal = %q, want prefix %q", refusal, want)
 	}
 }
 
-// EDGE-108: the id and the name of a pipeline lead to one cache and one lease.
-func TestPreviewRemoteByIDUsesTheNamedCache(t *testing.T) {
-	const id = "0b1f7f0e-5f0c-4a53-9f3e-0d7a5a1c2b3d"
+// EDGE-108: the id and the name of a pipeline lead to one cache and one lease, those of
+// the pipeline that the plugin found and that the access check was for.
+func TestPreviewRemoteUsesTheIDOfThePlugin(t *testing.T) {
+	const otherID = "1c2b3d4e-5f0c-4a53-9f3e-0d7a5a1c2b3d"
 	r := newPreviewRig(t)
 	prepare, mu, keys := r.h.prepare, sync.Mutex{}, map[string]bool{}
 	r.h.prepare = func(key string) (string, error) {
@@ -586,28 +591,98 @@ func TestPreviewRemoteByIDUsesTheNamedCache(t *testing.T) {
 	}
 	work := newWorkRepo(t)
 	commitFile(t, work, "a.txt", "a\n")
-	push := func(branch string) (string, error) {
-		out, err := gitCmd(work, "push", strings.Replace(r.remote, "/shop.git", "/"+id+".git", 1), "HEAD:refs/heads/"+branch).CombinedOutput()
+	push := func(ref, branch string) (string, error) {
+		out, err := gitCmd(work, "push", strings.Replace(r.remote, "/shop.git", "/"+ref+".git", 1), "HEAD:refs/heads/"+branch).CombinedOutput()
 		return string(out), err
 	}
-	if out, err := push("feat-a"); err != nil {
-		t.Fatalf("%s\n%s", err, out)
+	// The stub of -ensure-preview fails for another id than shopID.
+	for i, name := range []string{"shop", "", "../x", "a/b", otherID} {
+		r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: name}}
+		for _, ref := range []string{shopID, "shop", otherID} {
+			clear(keys)
+			if out, err := push(ref, fmt.Sprintf("feat-%d-%.1s", i, ref)); err != nil || len(keys) != 1 || !keys["preview-"+shopID] {
+				t.Errorf("%s, called %q: %v %v\n%s", ref, name, keys, err, out)
+			}
+		}
 	}
-	if len(keys) != 1 || !keys["preview-shop"] {
-		t.Errorf("caches %v", keys)
-	}
-	if _, err := r.locks.AcquireKeyedBuildLock(shopLockKey, &ct.BuildLock{Holder: "by-name", TTLSeconds: 60}); err != nil {
+	if _, err := r.locks.AcquireKeyedBuildLock(shopLockKey, &ct.BuildLock{Holder: "another", Description: "a git push", TTLSeconds: 60}); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := push("feat-b"); err == nil || !strings.Contains(out, "Push refused: a git push to this pipeline") {
-		t.Errorf("next to a push by name: %v\n%s", err, out)
-	}
-	// An older plugin, or one that says something odd.
-	for _, name := range []string{"", "../x", "a/b"} {
-		r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, Pipeline: name}}
-		clear(keys)
-		if out, err := push("feat-c"); err != nil || len(keys) != 1 || !keys["preview-"+id] {
-			t.Errorf("%q: %v %v\n%s", name, keys, err, out)
+	for _, ref := range []string{shopID, "shop"} {
+		if out, err := push(ref, "late"); err == nil || !strings.Contains(out, "Push refused: a git push to this pipeline") {
+			t.Errorf("%s next to another push: %v\n%s", ref, err, out)
 		}
+	}
+	// Without an id nothing says whose cache it is.
+	for _, id := range []string{"", "shop", "../" + shopID} {
+		r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: id, Pipeline: "shop"}}
+		clear(keys)
+		if out, err := push("shop", "none"); err == nil || len(keys) != 0 {
+			t.Errorf("id %q: %v %v\n%s", id, keys, err, out)
+		}
+	}
+}
+
+// A plugin from before the id says it another way. That way has to end at the pipeline
+// that the access check is for, also when somebody took its id as a name.
+func TestPreviewRemoteOfAnOlderPlugin(t *testing.T) {
+	const otherID = "1c2b3d4e-5f0c-4a53-9f3e-0d7a5a1c2b3d"
+	for name, tc := range map[string]struct {
+		answers map[string]string
+		id      string // "": an error
+		app     string
+	}{
+		"new plugin": {map[string]string{
+			"/pipelines/shop/preview-remote": `{"available":true,"id":"` + shopID + `","pipeline":"shop","app_ids":["a"]}`,
+		}, shopID, "a"},
+		"old plugin": {map[string]string{
+			"/pipelines/shop/preview-remote":           `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+			"/pipelines/shop":                          `{"id":"` + shopID + `","name":"shop"}`,
+			"/pipelines/" + shopID + "/preview-remote": `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+		}, shopID, "a"},
+		"the name went to another pipeline meanwhile": {map[string]string{
+			"/pipelines/shop/preview-remote":            `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+			"/pipelines/shop":                           `{"id":"` + otherID + `","name":"shop"}`,
+			"/pipelines/" + otherID + "/preview-remote": `{"available":true,"pipeline":"shop","app_ids":["b"]}`,
+		}, otherID, "b"},
+		"another pipeline has the id as its name": {map[string]string{
+			"/pipelines/shop/preview-remote":           `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+			"/pipelines/shop":                          `{"id":"` + shopID + `","name":"shop"}`,
+			"/pipelines/" + shopID + "/preview-remote": `{"available":true,"pipeline":"` + shopID + `","app_ids":["b"]}`,
+		}, "", ""},
+		"no id at all": {map[string]string{
+			"/pipelines/shop/preview-remote": `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+			"/pipelines/shop":                `{"name":"shop"}`,
+		}, "", ""},
+		"an odd id": {map[string]string{
+			"/pipelines/shop/preview-remote": `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+			"/pipelines/shop":                `{"id":"../x","name":"shop"}`,
+		}, "", ""},
+		"gone": {map[string]string{
+			"/pipelines/shop/preview-remote": `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+		}, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				body, ok := tc.answers[req.URL.Path]
+				if _, key, _ := req.BasicAuth(); !ok || key != "k" {
+					w.WriteHeader(http.StatusNotFound)
+					body = `{"error":"no pipeline"}`
+				}
+				fmt.Fprint(w, body)
+			}))
+			defer srv.Close()
+			c := &pipelinePreviewClient{base: srv.URL, key: "k", httpClient: srv.Client()}
+			info, err := c.PreviewRemote("shop")
+			if tc.id == "" {
+				if err == nil && info.Available {
+					t.Fatalf("%+v", info)
+				}
+				return
+			}
+			if err != nil || !info.Available || info.ID != tc.id || len(info.AppIDs) != 1 || info.AppIDs[0] != tc.app {
+				t.Fatalf("%+v %v", info, err)
+			}
+		})
 	}
 }

@@ -330,11 +330,18 @@ like any other app, so a GitHub preview deploy and a push of the same
 branch do not build at once.
 
 The lock is a lease in the controller (`PUT /apps/:app/build-lock` for an
-app, `PUT /build-locks/pipeline:<pipeline>` for a preview remote; both take
+app, `PUT /build-locks/pipeline:<pipeline id>` for a preview remote; both take
 the cluster key only). Its holder renews it every 40 seconds, so a
 gitreceive or taffy job that dies frees the app or pipeline within two
 minutes. During a rolling update a gitreceive that is newer than the
 controller pushes to a preview remote without the pipeline lease, as before.
+
+The repo cache and the lease of a preview remote belong to the pipeline's id,
+so the next pipeline with the same name starts with an empty remote. Flynn
+versions before this kept them under the name. After the update a fetch from a
+preview remote shows no branches until the next push; preview apps stay as
+they are, and the next push of a branch updates its app. When the pipeline
+plugin does not tell the id of the pipeline, the remote answers with an error.
 
 ### Push limits
 

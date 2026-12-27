@@ -3,19 +3,26 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+
+	"github.com/randy-girard/flynn/controller/utils"
 )
 
+// previewRemoteInfo is the answer about one pipeline. AppIDs are its apps, so whoever
+// passes the access check for them works on the pipeline ID, never on the reference in the
+// URL or on the name: these can lead to another pipeline (EDGE-108).
 type previewRemoteInfo struct {
 	Available bool     `json:"available"`
 	Name      string   `json:"name,omitempty"`
 	URL       string   `json:"url,omitempty"`
 	Pipeline  string   `json:"pipeline,omitempty"`
+	ID        string   `json:"id,omitempty"`
 	Reason    string   `json:"reason,omitempty"`
 	AppIDs    []string `json:"app_ids,omitempty"`
 	AppNames  []string `json:"app_names,omitempty"`
@@ -54,8 +61,36 @@ func newPipelinePreviewClient() *pipelinePreviewClient {
 }
 
 func (c *pipelinePreviewClient) PreviewRemote(pipeline string) (*previewRemoteInfo, error) {
+	info, err := c.previewRemote(pipeline)
+	if err != nil || !info.Available || info.ID != "" {
+		return info, err
+	}
+	// The plugin is from before the id in this answer. Ask for the id, then for the
+	// remote of that id: this answer has the apps of the same pipeline.
+	var found struct {
+		ID string `json:"id"`
+	}
+	if _, err := c.do(http.MethodGet, "/pipelines/"+url.PathEscape(pipeline), nil, &found); err != nil {
+		return nil, err
+	}
+	if !utils.AppIDPattern.MatchString(found.ID) {
+		return nil, errNoPipelineID
+	}
+	if info, err = c.previewRemote(found.ID); err != nil || !info.Available {
+		return info, err
+	}
+	if strings.EqualFold(info.Pipeline, found.ID) {
+		return nil, errNoPipelineID // it found a pipeline that has this id as its name
+	}
+	info.ID = found.ID
+	return info, nil
+}
+
+var errNoPipelineID = errors.New("the pipelines plugin does not say which pipeline this is; update the plugin")
+
+func (c *pipelinePreviewClient) previewRemote(ref string) (*previewRemoteInfo, error) {
 	var out previewRemoteInfo
-	status, err := c.do(http.MethodGet, "/pipelines/"+url.PathEscape(pipeline)+"/preview-remote", nil, &out)
+	status, err := c.do(http.MethodGet, "/pipelines/"+url.PathEscape(ref)+"/preview-remote", nil, &out)
 	if err != nil {
 		if status == http.StatusNotFound {
 			return &previewRemoteInfo{Available: false, Reason: err.Error()}, nil

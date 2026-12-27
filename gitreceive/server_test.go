@@ -147,7 +147,7 @@ func TestGitHandlerPreviewRemote(t *testing.T) {
 	}
 
 	var prepared string
-	h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, Pipeline: "shop", AppIDs: []string{"uuid-1"}, AppNames: []string{"myapp"}}}
+	h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: "shop", AppIDs: []string{"uuid-1"}, AppNames: []string{"myapp"}}}
 	h.prepare = func(cacheKey string) (string, error) {
 		prepared = cacheKey
 		dir := t.TempDir()
@@ -160,7 +160,7 @@ func TestGitHandlerPreviewRemote(t *testing.T) {
 	if got := do("/_preview/shop.git/info/refs?service=git-receive-pack"); got.Code != 200 {
 		t.Fatalf("enabled=%d %s", got.Code, got.Body.String())
 	}
-	if prepared != "preview-shop" {
+	if prepared != "preview-"+shopID {
 		t.Fatalf("prepare cacheKey=%q", prepared)
 	}
 
@@ -194,7 +194,7 @@ func TestGitHandlerDropsDeletedPreviewBranch(t *testing.T) {
 	gitIn("branch", "keep")
 
 	h.prepare = func(cacheKey string) (string, error) {
-		if cacheKey != "preview-shop" {
+		if cacheKey != "preview-"+shopID {
 			t.Fatalf("cacheKey=%q", cacheKey)
 		}
 		dest := t.TempDir()
@@ -226,12 +226,12 @@ func TestGitHandlerDropsDeletedPreviewBranch(t *testing.T) {
 	}
 
 	// An older pipeline plugin omits branches. Leftover refs stay advertised.
-	h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, Pipeline: "shop"}}
+	h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: "shop"}}
 	if got := do(); got.Code != 200 || !strings.Contains(got.Body.String(), "refs/heads/test") || len(uploaded) != 0 {
 		t.Fatalf("unknown branches=%d uploads=%v\n%s", got.Code, uploaded, got.Body.String())
 	}
 
-	h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, Pipeline: "shop", Branches: []string{"keep"}}}
+	h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: "shop", Branches: []string{"keep"}}}
 	got := do()
 	if got.Code != 200 {
 		t.Fatalf("prune=%d %s", got.Code, got.Body.String())
@@ -239,12 +239,12 @@ func TestGitHandlerDropsDeletedPreviewBranch(t *testing.T) {
 	if strings.Contains(got.Body.String(), "refs/heads/test") || !strings.Contains(got.Body.String(), "refs/heads/keep") {
 		t.Fatalf("advertisement:\n%s", got.Body.String())
 	}
-	if len(uploaded) != 1 || uploaded[0] != "preview-shop" {
+	if len(uploaded) != 1 || uploaded[0] != "preview-"+shopID {
 		t.Fatalf("uploads=%v", uploaded)
 	}
 
 	expectKeep = false
-	h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, Pipeline: "shop", Branches: []string{}}}
+	h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: "shop", Branches: []string{}}}
 	got = do()
 	if got.Code != 200 {
 		t.Fatalf("empty=%d %s", got.Code, got.Body.String())
