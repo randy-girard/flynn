@@ -465,7 +465,7 @@ func runClusterMigrateDomain(args *docopt.Args) error {
 		ObjectTypes: []ct.EventType{ct.EventTypeDomainMigration},
 	}, events)
 	if err != nil {
-		return nil
+		return err
 	}
 	defer stream.Close()
 
