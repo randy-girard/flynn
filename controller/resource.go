@@ -566,18 +566,6 @@ func (c *controllerAPI) AddResourceApp(ctx context.Context, w http.ResponseWrite
 	if resource.OwnerAccount == "" && !c.requireResourceAdmin(ctx, w, resource) {
 		return
 	}
-	if resource.OwnerAccount == "" && app.OwnerAccount != "" && c.tenancy != nil {
-		if err := c.tenancy.SetResourceOwner(resource.ID, app.OwnerAccount); err != nil {
-			respondWithError(w, err)
-			return
-		}
-	}
-	if resource.OwnerApp == "" {
-		if err := c.resourceRepo.SetOwnerApp(resource.ID, app.ID); err != nil {
-			respondWithError(w, err)
-			return
-		}
-	}
 	resource, err = c.resourceRepo.AddApp(params.ByName("resources_id"), app.ID)
 	if err != nil {
 		respondWithError(w, err)

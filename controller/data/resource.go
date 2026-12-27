@@ -61,24 +61,24 @@ func holdForResource(tx *postgres.DBTx, r *ct.Resource) error {
 		return err
 	}
 	for _, ref := range r.Apps {
-		if err := checkResourceOwner(tx, r, ref); err != nil {
+		if _, err := checkResourceOwner(tx, r, ref); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// checkResourceOwner refuses an app of another account. The caller holds the app, and also r
-// when it is in the database: each of them can be transferred until then.
-func checkResourceOwner(tx *postgres.DBTx, r *ct.Resource, appRef string) error {
+// checkResourceOwner returns the app, and refuses one of another account. The caller holds the
+// app, and also r when it is in the database: each of them can be transferred until then.
+func checkResourceOwner(tx *postgres.DBTx, r *ct.Resource, appRef string) (*ct.App, error) {
 	app, err := selectApp(tx, appRef, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if r.OwnerAccount != "" && app.OwnerAccount != r.OwnerAccount {
-		return httphelper.JSONError{Code: httphelper.ForbiddenErrorCode, Message: "a resource can only be attached to an app with the same owner_account"}
+		return nil, httphelper.JSONError{Code: httphelper.ForbiddenErrorCode, Message: "a resource can only be attached to an app with the same owner_account"}
 	}
-	return nil
+	return app, nil
 }
 
 // add inserts r in tx. The caller rolls back on error.
@@ -215,6 +215,8 @@ func holdApps(tx *postgres.DBTx, refs ...string) error {
 	return nil
 }
 
+// AddApp attaches the resource. One without an account or an app that owns it (a resource of the
+// platform) gets those of the app: the caller checks that the user may do that.
 func (rr *ResourceRepo) AddApp(resourceID, appID string) (*ct.Resource, error) {
 	tx, err := rr.db.Begin()
 	if err != nil {
@@ -223,9 +225,7 @@ func (rr *ResourceRepo) AddApp(resourceID, appID string) (*ct.Resource, error) {
 	r, err := rr.addApp(tx, resourceID, appID)
 	if err != nil {
 		tx.Rollback()
-		// Attaching again (another --as name on an app that already has
-		// this resource) is not a second membership row.
-		if err == errAppHasResource {
+		if err == errAppHasResource { // an older controller has attached it at the same time
 			return rr.Get(resourceID)
 		}
 		return nil, err
@@ -247,8 +247,26 @@ func (rr *ResourceRepo) addApp(tx *postgres.DBTx, resourceID, appID string) (*ct
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResourceOwner(tx, r, appID); err != nil {
+	app, err := checkResourceOwner(tx, r, appID)
+	if err != nil {
 		return nil, err
+	}
+	if r.OwnerAccount == "" && app.OwnerAccount != "" {
+		if err := setResourceOwner(tx.Exec, r.ID, app.OwnerAccount); err != nil {
+			return nil, err
+		}
+		r.OwnerAccount = app.OwnerAccount
+	}
+	if r.OwnerApp == "" {
+		if err := tx.Exec("resource_set_owner_app", r.ID, app.ID); err != nil {
+			return nil, err
+		}
+		r.OwnerApp = app.ID
+	}
+	if slices.Contains(r.Apps, app.ID) {
+		// Attaching again (another --as name on an app that already has
+		// this resource) is not a second membership row.
+		return r, nil
 	}
 	r.Apps = append(r.Apps, appID)
 	var row postgres.Scanner
@@ -410,10 +428,6 @@ func (r *ResourceRepo) AppList(appID string) ([]*ct.Resource, error) {
 	}
 	defer rows.Close()
 	return resourceList(rows)
-}
-
-func (rr *ResourceRepo) SetOwnerApp(resourceID, appID string) error {
-	return rr.db.Exec("resource_set_owner_app", resourceID, appID)
 }
 
 func (rr *ResourceRepo) Remove(r *ct.Resource) error {

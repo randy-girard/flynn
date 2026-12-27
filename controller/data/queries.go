@@ -1165,7 +1165,7 @@ RETURNING created_at`
 SELECT instance_port, external_id FROM resources
 WHERE instance_port IS NOT NULL AND deleted_at IS NULL`
 	resourceHoldQuery = `
-SELECT 1 FROM resources WHERE resource_id = $1 FOR SHARE`
+SELECT 1 FROM resources WHERE resource_id = $1 FOR UPDATE`
 	resourceInstancePortForUpdateQuery = `
 SELECT env->>'` + instanceport.EnvPort + `', instance_port FROM resources
 WHERE resource_id = $1 AND deleted_at IS NULL FOR UPDATE`

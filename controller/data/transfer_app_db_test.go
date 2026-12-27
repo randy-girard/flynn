@@ -491,3 +491,73 @@ func TestAttachAndTransferLeaveOneOwner(t *testing.T) {
 		}
 	}
 }
+
+// An attach takes the app before the resource, and a transfer takes its resources in the order of
+// their ids. Otherwise each can have what the other one waits for.
+func TestAppsBeforeResourcesInOneOrder(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_order2")
+	_, high, r := appsAndResource(t, db)
+	resources := NewResourceRepo(db)
+	var ids []string
+	for _, prefix := range []string{"ffffffff", "88888888", "00000000"} {
+		r := &ct.Resource{ID: prefix + random.UUID()[8:], ProviderID: r.ProviderID, ExternalID: prefix, Env: map[string]string{}, OwnerAccount: "org:a", Apps: []string{high.ID}}
+		if err := resources.Add(r); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.ID)
+	}
+	for what, tc := range map[string]struct {
+		hold, holdID string
+		do           func() error
+		free         []string
+	}{
+		"attach":   {"SELECT 1 FROM apps WHERE app_id = $1 FOR NO KEY UPDATE", high.ID, func() error { _, err := resources.AddApp(r.ID, high.ID); return err }, []string{r.ID}},
+		"transfer": {"SELECT 1 FROM resources WHERE resource_id = $1 FOR UPDATE", ids[2], func() error { return NewTenancyRepo(db).TransferApp(high.ID, "org:a") }, ids[:2]},
+	} {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := tx.Exec(tc.hold, tc.holdID); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- tc.do() }()
+		waitForALock(t, db, done)
+		for _, id := range tc.free {
+			if err := tx.Exec("SELECT 1 FROM resources WHERE resource_id = $1 FOR UPDATE NOWAIT", id); err != nil {
+				t.Errorf("%s: it has the resource %s while it waits: %v", what, id[:8], err)
+				break
+			}
+		}
+		tx.Rollback()
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// Attaching again changes nothing, but a resource without an account gets that of the app.
+func TestAttachAgainSetsTheOwner(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_attach_again")
+	low, _, r := appsAndResource(t, db)
+	if err := db.Exec("UPDATE resources SET owner_account = NULL, owner_app = NULL WHERE resource_id = $1", r.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		got, err := NewResourceRepo(db).AddApp(r.ID, low.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := NewResourceRepo(db).Get(r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []*ct.Resource{got, stored} {
+			if r.OwnerAccount != "org:a" || r.OwnerApp != low.ID || len(r.Apps) != 1 || r.Apps[0] != low.ID {
+				t.Errorf("attach %d: got %+v", i+1, r)
+			}
+		}
+	}
+}

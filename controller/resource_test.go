@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"time"
 
 	. "github.com/flynn/go-check"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/random"
+	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 )
 
 func (s *S) provisionTestResourceWithServer(c *C, name string, apps []string) (*ct.Resource, *ct.Provider, *httptest.Server) {
@@ -522,4 +524,40 @@ func (s *S) TestProvisionWhileTheAppIsTransferred(c *C) {
 	list, err := s.c.AppResourceList(app.ID)
 	c.Assert(err, IsNil)
 	c.Assert(list, HasLen, 0)
+}
+
+// A resource of the platform gets the account of the app that it is attached to. When the app
+// changes meanwhile, the resource gets the account that the app has in the end, or stays as it was.
+func (s *S) TestAttachPlatformResourceWhileTheAppChanges(c *C) {
+	for what, tc := range map[string]struct{ change, owner string }{
+		"transferred": {"UPDATE apps SET owner_account = 'org:m3b' WHERE app_id = $1", "org:m3b"},
+		"deleted":     {"UPDATE apps SET deleted_at = now() WHERE app_id = $1", ""},
+	} {
+		comment := Commentf(what)
+		app := s.createTestApp(c, &ct.App{Name: "l2-" + random.String(8), OwnerAccount: "org:m3a"})
+		resource, provider := s.provisionTestResource(c, "l2-"+random.String(8), nil)
+		c.Assert(resource.OwnerAccount, Equals, "")
+		tx, err := s.hc.db.Begin()
+		c.Assert(err, IsNil)
+		defer tx.Rollback()
+		c.Assert(tx.Exec(tc.change, app.ID), IsNil)
+		done := make(chan error, 1)
+		go func() { _, err := s.c.AddResourceApp(provider.ID, resource.ID, app.ID); done <- err }()
+		for start, waiting := time.Now(), 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+			c.Assert(s.hc.db.QueryRow(pgtestutils.LockWaiters).Scan(&waiting), IsNil)
+			c.Assert(time.Since(start) < 10*time.Second, Equals, true, comment)
+		}
+		c.Assert(tx.Commit(), IsNil)
+		c.Assert(<-done == nil, Equals, tc.owner != "", comment)
+		got, err := s.c.GetResource(provider.ID, resource.ID)
+		c.Assert(err, IsNil)
+		c.Assert(got.OwnerAccount, Equals, tc.owner, comment)
+		if tc.owner == "" {
+			c.Assert(got.OwnerApp, Equals, "", comment)
+			c.Assert(got.Apps, HasLen, 0, comment)
+		} else {
+			c.Assert(got.OwnerApp, Equals, app.ID, comment)
+			c.Assert(got.Apps, DeepEquals, []string{app.ID}, comment)
+		}
+	}
 }

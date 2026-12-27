@@ -850,7 +850,11 @@ const (
 )
 
 func (r *TenancyRepo) SetResourceOwner(resourceID, owner string) error {
-	return r.db.Exec(moveResources+`resource_id=$1`+moveResourcesTo, resourceID, owner)
+	return setResourceOwner(r.db.Exec, resourceID, owner)
+}
+
+func setResourceOwner(exec func(string, ...interface{}) error, resourceID, owner string) error {
+	return exec(moveResources+`resource_id=$1`+moveResourcesTo, resourceID, owner)
 }
 
 // TransferApp gives the app and its resources to the account owner.
