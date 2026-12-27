@@ -899,7 +899,7 @@ SELECT
     ORDER BY job_volumes.index
   )
 FROM job_cache
-WHERE app_id = $1 AND (state = 'pending' OR state = 'starting' OR state = 'up' OR state = 'stopping')
+WHERE app_id = $1 AND state IN ('pending', 'blocked', 'starting', 'up', 'stopping')
 ORDER BY created_at DESC, job_id DESC`
 	jobListActiveQuery = `
 SELECT
@@ -911,7 +911,7 @@ SELECT
     WHERE job_volumes.job_id = job_cache.job_id
     ORDER BY job_volumes.index
   )
-FROM job_cache WHERE state = 'pending' OR state = 'starting' OR state = 'up' OR state = 'stopping' ORDER BY updated_at DESC`
+FROM job_cache WHERE state IN ('pending', 'blocked', 'starting', 'up', 'stopping') ORDER BY updated_at DESC`
 	// Paged active jobs. created_at is the cursor: updated_at moves on every
 	// persist, so a keyset on it skips jobs that are still up.
 	// $1 before, $2 before_id, $3 limit, $4 hide slugrunner (not builders).
@@ -926,7 +926,7 @@ SELECT
     ORDER BY job_volumes.index
   )
 FROM job_cache
-WHERE (state = 'pending' OR state = 'starting' OR state = 'up' OR state = 'stopping')
+WHERE state IN ('pending', 'blocked', 'starting', 'up', 'stopping')
 AND (
   NOT $4::bool
   OR process_type IS NULL

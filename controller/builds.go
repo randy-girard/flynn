@@ -95,6 +95,11 @@ func (c *controllerAPI) GetBuildSpec(ctx context.Context, w http.ResponseWriter,
 	httphelper.JSON(w, http.StatusOK, spec)
 }
 
+// compileAboutToStart reports whether the scheduler can ask for the token of this job.
+func compileAboutToStart(job *ct.Job) bool {
+	return ct.IsBuilderProcessType(job.Type) && (job.State == ct.JobStatePending || job.State == ct.JobStateBlocked || job.State == ct.JobStateStarting)
+}
+
 func (c *controllerAPI) MintBuildToken(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	if !clusterKeyOnly(ctx) {
 		httphelper.Forbidden(w, "build tokens require the cluster controller key")
@@ -111,7 +116,7 @@ func (c *controllerAPI) MintBuildToken(ctx context.Context, w http.ResponseWrite
 		respondWithError(w, err)
 		return
 	}
-	if !ct.IsBuilderProcessType(job.Type) || (job.State != ct.JobStatePending && job.State != ct.JobStateStarting) {
+	if !compileAboutToStart(job) {
 		respondWithError(w, ct.ValidationError{Field: "job", Message: "is not a compile that is about to start"})
 		return
 	}

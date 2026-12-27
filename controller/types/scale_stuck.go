@@ -111,7 +111,7 @@ func ScaleSatisfied(jobs []*Job, releaseID string, processes map[string]int) boo
 		if j == nil || j.ReleaseID != releaseID {
 			continue
 		}
-		if j.State == JobStateStarting || j.State == JobStatePending {
+		if j.State == JobStateStarting || j.State == JobStatePending || j.State == JobStateBlocked {
 			return false
 		}
 		if j.State == JobStateUp {

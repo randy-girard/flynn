@@ -18,6 +18,7 @@ import (
 	. "github.com/flynn/go-check"
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/controller/placement"
 	"github.com/randy-girard/flynn/controller/tenancy"
 	tu "github.com/randy-girard/flynn/controller/testutils"
@@ -165,20 +166,41 @@ func (s *S) TestJobListActive(c *C) {
 		createJob(ct.JobStatePending),
 		createJob(ct.JobStateStarting),
 		createJob(ct.JobStateUp),
+		createJob(ct.JobStateBlocked),
 	}
 
-	list, err := s.c.JobListActive()
+	// every state but down, newest first. A blocked job waits for a host.
+	expected := []*ct.Job{jobs[8], jobs[7], jobs[6], jobs[5], jobs[3], jobs[2], jobs[1], jobs[0]}
+	repo := data.NewJobRepo(s.hc.db)
+	lists := map[string]func() ([]*ct.Job, error){
+		"client":    s.c.JobListActive,
+		"unpaged":   repo.ListActive,
+		"of an app": func() ([]*ct.Job, error) { return repo.ListActiveForApp(app.ID) },
+	}
+	for name, get := range lists {
+		list, err := get()
+		c.Assert(err, IsNil, Commentf(name))
+		c.Assert(list, HasLen, len(expected), Commentf(name))
+		for i, job := range expected {
+			c.Assert(list[i].UUID, Equals, job.UUID, Commentf(name))
+			c.Assert(list[i].State, Equals, job.State, Commentf(name))
+		}
+	}
+}
+
+// NEW-220: the controller refused a blocked job, so it stayed pending for as long as
+// its host was away.
+func (s *S) TestPendingJobBecomesBlocked(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "job-blocked"})
+	release := s.createTestRelease(c, app.ID, &ct.Release{})
+	job := &ct.Job{UUID: random.UUID(), AppID: app.ID, ReleaseID: release.ID, Type: "web", State: ct.JobStatePending}
+	c.Assert(s.c.PutJob(job), IsNil)
+	job.State = ct.JobStateBlocked
+	c.Assert(s.c.PutJob(job), IsNil)
+	list, err := s.c.JobList(app.ID)
 	c.Assert(err, IsNil)
-	c.Assert(list, HasLen, 7)
-
-	// check that we only get jobs with a pending, starting, up or stopping
-	// state, most recently updated first
-	expected := []*ct.Job{jobs[7], jobs[6], jobs[5], jobs[3], jobs[2], jobs[1], jobs[0]}
-	for i, job := range expected {
-		actual := list[i]
-		c.Assert(actual.UUID, Equals, job.UUID)
-		c.Assert(actual.State, Equals, job.State)
-	}
+	c.Assert(list, HasLen, 1)
+	c.Assert(list[0].State, Equals, ct.JobStateBlocked)
 }
 
 func (s *S) TestJobGet(c *C) {

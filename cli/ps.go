@@ -62,7 +62,7 @@ func runPs(args *docopt.Args, client controller.Client) error {
 		listRec(w, headers...)
 	}
 	for _, j := range jobs {
-		if !args.Bool["--all"] && j.State != ct.JobStateUp && j.State != ct.JobStatePending {
+		if !psListsJob(j, args.Bool["--all"]) {
 			continue
 		}
 		if j.Type == "" {
@@ -91,6 +91,11 @@ func runPs(args *docopt.Args, client controller.Client) error {
 		listRec(w, fields...)
 	}
 	return nil
+}
+
+// psListsJob reports whether flynn ps lists the job. A blocked job waits for a host.
+func psListsJob(j *ct.Job, all bool) bool {
+	return all || j.State == ct.JobStateUp || j.State == ct.JobStatePending || j.State == ct.JobStateBlocked
 }
 
 // sortJobs sorts Jobs in chronological order based on their CreatedAt time

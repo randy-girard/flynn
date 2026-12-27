@@ -1823,6 +1823,13 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 			WHERE r.deleted_at IS NULL AND r.app_id IS NOT NULL`,
 		`ANALYZE release_services`,
 	)
+
+	// A blocked job is active too (NEW-220). The new predicate also covers the query of
+	// a controller that is older than this.
+	migrations.Add(114,
+		`DROP INDEX job_cache_active_keyset_idx`,
+		`CREATE INDEX job_cache_active_keyset_idx ON job_cache (created_at DESC, job_id DESC) WHERE state IN ('pending', 'blocked', 'starting', 'up', 'stopping')`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

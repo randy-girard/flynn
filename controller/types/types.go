@@ -546,7 +546,7 @@ func JobIsRunning(j *Job) bool {
 		return false
 	}
 	switch j.State {
-	case JobStatePending, JobStateStarting, JobStateUp:
+	case JobStatePending, JobStateBlocked, JobStateStarting, JobStateUp:
 		return true
 	default:
 		return false
@@ -840,7 +840,9 @@ type BuildSpec struct {
 type JobState string
 
 const (
-	JobStatePending  JobState = "pending"
+	JobStatePending JobState = "pending"
+	// JobStateBlocked is a job that no host can take now, for example because the host
+	// with its volume is down. The scheduler tries again when a host changes.
 	JobStateBlocked  JobState = "blocked"
 	JobStateStarting JobState = "starting"
 	JobStateUp       JobState = "up"

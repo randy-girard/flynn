@@ -523,6 +523,12 @@ $ flynn ps:kill web.4821
 Job web.4821 killed.
 ```
 
+`flynn ps` lists the processes that run (`up`) and those that wait to start. A
+`pending` process is about to start. A `blocked` process cannot start now
+because no host can take it, for example because the host with its volume is
+down or no host has the tags that it needs. The cluster tries again until a
+host can take it. `flynn ps --all` also lists the processes that ended.
+
 `flynn scale web=3` sets how many jobs of that process type to run. The
 cluster default stops a type at 10. A self-hosted operator raises that, or
 clears it, with `flynn-host runtime:max-processes`. An upgraded cluster
