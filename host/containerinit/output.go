@@ -77,7 +77,14 @@ func dropOutput(sock, pipe int, connected func() bool) bool {
 		// job writes next.
 		ready(pipe, unix.POLLIN, -1)
 		if ready(sock, unix.POLLOUT, 0) || connected() {
-			break
+			if dropped == 0 {
+				return true
+			}
+			told, err := writeNote(sock, dropped, connected)
+			if told || err != nil {
+				return err == nil
+			}
+			continue // the flynn-host is gone again
 		}
 		n, err := unix.Read(pipe, buf)
 		if err == unix.EINTR || err == unix.EAGAIN {
@@ -88,23 +95,27 @@ func dropOutput(sock, pipe int, connected func() bool) bool {
 		}
 		dropped += n
 	}
-	if dropped == 0 {
-		return true
-	}
-	note := fmt.Sprintf("\n[flynn: flynn-host did not run on this host, %d bytes of output are lost]\n", dropped)
-	for rest := []byte(note); len(rest) > 0; {
-		n, err := unix.Write(sock, rest)
+}
+
+// writeNote tells the reader of the socket how much is lost. It is false when nobody is
+// connected any more before all of the note is written.
+func writeNote(sock, dropped int, connected func() bool) (bool, error) {
+	note := []byte(fmt.Sprintf("\n[flynn: flynn-host did not run on this host, %d bytes of output are lost]\n", dropped))
+	for len(note) > 0 {
+		n, err := unix.Write(sock, note)
 		switch {
 		case err == unix.EINTR:
 		case err == unix.EAGAIN:
-			ready(sock, unix.POLLOUT, -1)
+			if !ready(sock, unix.POLLOUT, noHostWait) && !connected() {
+				return false, nil
+			}
 		case err != nil:
-			return false
+			return false, err
 		default:
-			rest = rest[n:]
+			note = note[n:]
 		}
 	}
-	return true
+	return true, nil
 }
 
 // ready waits until fd is ready for event or limit is over (never, when it is below 0).

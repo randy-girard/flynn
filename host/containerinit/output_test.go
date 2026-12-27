@@ -134,6 +134,43 @@ func TestAJobRunsOnWithoutFlynnHost(t *testing.T) {
 	}
 }
 
+// NEW-219: a flynn-host that connects and is gone again before it read anything, as one
+// that crashes at each start.
+func TestAJobRunsOnWhenFlynnHostDiesAgain(t *testing.T) {
+	job, reader, host := outputRig(t)
+	within(t, writes(job, 1, 5000), 15*time.Second, "without flynn-host")
+	host.Store(true)
+	within(t, writes(job, 5001, 5001), 5*time.Second, "with flynn-host")
+	time.Sleep(200 * time.Millisecond) // the note about the lost output waits for room
+	host.Store(false)
+	within(t, writes(job, 5002, 10000), 20*time.Second, "after flynn-host died again")
+
+	// The next one reads, and learns how much is lost: all but what it gets.
+	host.Store(true)
+	const total = 10001 * 99
+	done := writes(job, 10001, 10001)
+	got, notes, lost := 0, 0, 0
+	in := bufio.NewScanner(reader)
+	for in.Scan() {
+		line := in.Text()
+		if wholeLine.MatchString(line) {
+			got += len(line) + 1
+			if strings.HasPrefix(line, "line 010001") {
+				break
+			}
+		} else if m := noteLine.FindStringSubmatch(line); m != nil {
+			notes++
+			fmt.Sscan(m[1], &lost)
+		} else {
+			got += len(line) // a line that was cut, or the start of a note
+		}
+	}
+	within(t, done, 5*time.Second, "the last line")
+	if notes != 1 || lost == 0 || got+lost > total+200 || got+lost < total-200 {
+		t.Fatalf("%d notes, %d bytes read and %d reported as lost, of %d", notes, got, lost, total)
+	}
+}
+
 func TestASlowFlynnHostLosesNothing(t *testing.T) {
 	job, reader, host := outputRig(t)
 	host.Store(true)
