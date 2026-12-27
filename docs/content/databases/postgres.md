@@ -198,9 +198,12 @@ deletes it. The page shows protected only while that replica is streaming
 and at most 16 MiB behind. A replica or follower that has no connection to its
 running primary for 10 minutes gets a new copy of the data. When the new one is cut off too,
 the next copy waits longer, up to 6 hours. A follower that has changes which its primary lost
-stays, for example when the primary came back with an older volume. To use its data, run
-`flynn pg:promote --force <follower>`. To give them up, remove the follower and add a new
-one. A one-host cluster stays unprotected. The watch
+stays, for example when the primary came back with an older volume. A restart of that
+follower can destroy the changes. The plugin does not restart it, but a reboot of its host
+does. So dump it first: `flynn pg:dump <follower>`. To use its data, then run
+`flynn pg:promote --force <follower>`, which restarts it, and compare it with the dump. To give
+them up, remove the follower and add a new one. For the platform replica a cluster admin does
+this; the plugin's README has the commands. A one-host cluster stays unprotected. The watch
 runs on one plugin process, fences the running primary before promotion, and
 creates at most one new platform replica every five seconds.
 
@@ -295,7 +298,8 @@ the primary, stops it, promotes the copy under the same name when it has every
 write, then recreates followers. It is refused, and nothing is changed, when the
 primary came back with an empty or older volume and a follower can have the only copy
 of the data, and while the primary or a follower cannot be read. To use the data of
-the follower, run `flynn pg:promote --force <follower>`. If the switch fails, the old
+the follower, run `flynn pg:dump <follower>` and then `flynn pg:promote --force <follower>`.
+If the switch fails, the old
 primary serves again; the copy is deleted only after that. A copy that does not start is
 deleted too, if the primary still has the data that it had when the copy began. When Flynn
 cannot tell, the copy stays, and the answer names it. It is no add-on, so only a cluster
@@ -411,7 +415,8 @@ the same database names. When the app has more than one Postgres resource,
 pass the instance name: `flynn pg:dump postgresql-mist-20145`,
 `flynn pg:backups postgresql-mist-20145`, and
 `flynn pg:restore postgresql-mist-20145 20261111T160405Z`. The instance name
-is enough on its own. The job cannot run on the database app, so that command
+is enough on its own. A follower is refused, except that `flynn pg:dump` accepts one
+that has changes which its primary lost. The job cannot run on the database app, so that command
 uses the user app that owns the database. Pass `-a` only to choose among
 several attached user apps. `-f`, `--file`,
 and `-q` are rejected. There is no dump file to download. The dashboard
