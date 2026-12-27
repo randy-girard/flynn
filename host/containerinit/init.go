@@ -125,12 +125,12 @@ func (c *Client) StreamState() <-chan *StateChange {
 	ch := make(chan *StateChange, 3)
 
 	c.c.StreamGo("ContainerInit.StreamState", struct{}{}, ch)
-	go func() {
+	go func(every time.Duration) {
 		// The container of an older version does not know the call.
 		for c.alive() == nil {
-			time.Sleep(aliveEvery)
+			time.Sleep(every)
 		}
-	}()
+	}(aliveEvery)
 	return ch
 }
 
@@ -198,6 +198,7 @@ func newContainerInit(c *Config, logFile *os.File) *ContainerInit {
 		resume:     make(chan struct{}),
 		deregister: make(chan struct{}),
 		streams:    make(map[chan StateChange]struct{}),
+		hungAfter:  hungHostWait,
 		openStdin:  c.OpenStdin,
 		logFile:    logFile,
 	}
@@ -222,6 +223,7 @@ type ContainerInit struct {
 	// lastAlive is when flynn-host gave the last sign of life. It is zero for one that
 	// gives none (from before NEW-235). streamsMtx guards it.
 	lastAlive time.Time
+	hungAfter time.Duration // hungHostWait
 
 	deregister     chan struct{}
 	deregisterOnce sync.Once

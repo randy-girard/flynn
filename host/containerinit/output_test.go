@@ -354,10 +354,16 @@ func followed(t *testing.T) (c *ContainerInit, dial func() *Client, wait func(wa
 }
 
 // signs sets how often flynn-host gives a sign of life, and how long it may give none.
-func signs(t *testing.T, every, limit time.Duration) {
-	e, l := aliveEvery, hungHostWait
-	aliveEvery, hungHostWait = every, limit
-	t.Cleanup(func() { aliveEvery, hungHostWait = e, l })
+func signs(t *testing.T, c *ContainerInit, every, limit time.Duration) {
+	set := func(e, l time.Duration) (time.Duration, time.Duration) {
+		c.streamsMtx.Lock()
+		defer c.streamsMtx.Unlock()
+		e, aliveEvery = aliveEvery, e
+		l, c.hungAfter = c.hungAfter, l
+		return e, l
+	}
+	e, l := set(every, limit)
+	t.Cleanup(func() { set(e, l) })
 }
 
 // Real RPC: flynn-host counts as connected for as long as it follows the state.
@@ -376,7 +382,7 @@ func TestConnected(t *testing.T) {
 // job runs on after a while, and what was lost is told when flynn-host is back.
 func TestAJobRunsOnWhenFlynnHostHangs(t *testing.T) {
 	c, dial, wait := followed(t)
-	signs(t, time.Hour, 2*time.Second)
+	signs(t, c, time.Hour, 2*time.Second)
 	client := dial()
 	client.StreamState()
 	wait(true)
@@ -419,7 +425,7 @@ func TestAJobRunsOnWhenFlynnHostHangs(t *testing.T) {
 	// Another one takes over: it counts from its first moment.
 	wait(false)
 	client.Close()
-	signs(t, 100*time.Millisecond, 2*time.Second)
+	signs(t, c, 100*time.Millisecond, 2*time.Second)
 	dial().StreamState()
 	wait(true)
 	time.Sleep(3 * time.Second)
@@ -433,7 +439,7 @@ func TestAJobRunsOnWhenFlynnHostHangs(t *testing.T) {
 // is no flynn-host that hangs: the dump stays whole.
 func TestAClientThatPausesLosesNothing(t *testing.T) {
 	c, dial, wait := followed(t)
-	signs(t, 100*time.Millisecond, time.Second)
+	signs(t, c, 100*time.Millisecond, time.Second)
 	dial().StreamState()
 	wait(true)
 	job, reader := outputRigOf(t, c.connected)
@@ -461,7 +467,7 @@ func TestAClientThatPausesLosesNothing(t *testing.T) {
 // as connected while it follows the state.
 func TestAFlynnHostWithoutSignsOfLife(t *testing.T) {
 	c, dial, wait := followed(t)
-	signs(t, time.Hour, 500*time.Millisecond)
+	signs(t, c, time.Hour, 500*time.Millisecond)
 	client := dial()
 	client.c.StreamGo("ContainerInit.StreamState", struct{}{}, make(chan *StateChange, 3))
 	wait(true)

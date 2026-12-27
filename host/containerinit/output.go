@@ -19,7 +19,7 @@ const noHostWait = 2 * time.Second
 // hungHostWait is how long flynn-host may give no sign of life before it counts as not
 // connected (NEW-235). That it reads nothing says little: it passes the output of a
 // flynn run and of a database dump on to a client, and that one may pause.
-var hungHostWait = time.Minute
+const hungHostWait = time.Minute
 
 const outputChunk = 65535
 
@@ -28,7 +28,7 @@ const outputChunk = 65535
 func (c *ContainerInit) connected() bool {
 	c.streamsMtx.RLock()
 	defer c.streamsMtx.RUnlock()
-	return len(c.streams) > 0 && (c.lastAlive.IsZero() || time.Since(c.lastAlive) < hungHostWait)
+	return len(c.streams) > 0 && (c.lastAlive.IsZero() || time.Since(c.lastAlive) < c.hungAfter)
 }
 
 // forwardOutput copies what the job writes to pipe into a socket, and returns the end
