@@ -2,6 +2,7 @@ package discoverd
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -66,6 +67,118 @@ func TestSteadyHeartbeatsBatchIntoOneRequest(t *testing.T) {
 	defer mu.Unlock()
 	if posts != 1 || puts != 0 {
 		t.Fatalf("posts=%d puts=%d", posts, puts)
+	}
+}
+
+// flynn-host has all its jobs in one client. A discoverd that is slow to answer the new
+// metadata of one must not end the registrations of the others (NEW-258).
+func TestHeartbeatsGoOnDuringSetMeta(t *testing.T) {
+	putting, answer, beat := make(chan struct{}), make(chan struct{}), make(chan struct{}, 10)
+	var mu sync.Mutex
+	var done []string // the changes, in the order of their ends
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			beat <- struct{}{}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "slow") {
+			close(putting)
+			<-answer
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		done = append(done, r.Method)
+	}))
+	defer srv.Close()
+	restoreHeartbeatTiming(t)
+	client := NewClientWithURL(srv.URL)
+	hb, err := client.RegisterInstance("web", &Instance{Addr: "10.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := client.RegisterInstance("web", &Instance{Addr: "10.0.0.1:2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, flushed, closed := make(chan error, 1), make(chan struct{}), make(chan struct{})
+	go func() { set <- hb.SetMeta(map[string]string{"k": "slow"}) }()
+	<-putting
+	go func() { client.flushHeartbeats(); close(flushed) }()
+	select {
+	case <-beat:
+	case <-time.After(2 * time.Second):
+		t.Error("no heartbeat while discoverd has not answered the new metadata")
+	}
+	// The end of the registration still waits: the metadata would bring it back.
+	go func() { hb.Close(); close(closed) }()
+	time.Sleep(50 * time.Millisecond)
+	close(answer)
+	if err := <-set; err != nil {
+		t.Error(err)
+	}
+	<-flushed
+	<-closed
+	other.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(done, " "); got != "PUT PUT PUT DELETE DELETE" {
+		t.Errorf("changes in the order %s", got)
+	}
+}
+
+// A registration that is written again, because discoverd lost it, must not put the metadata of
+// before a SetMeta back: heartbeats have only the id, and nothing would repair that.
+func TestARepairDoesNotUndoSetMeta(t *testing.T) {
+	var mu sync.Mutex
+	var meta string // what discoverd has
+	puts, deletes := 0, 0
+	repairing, answer := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			deletes++
+			mu.Unlock()
+			return
+		}
+		var inst Instance
+		_ = json.NewDecoder(r.Body).Decode(&inst)
+		mu.Lock()
+		puts++
+		n := puts
+		mu.Unlock()
+		if n == 2 {
+			close(repairing)
+			<-answer
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		meta = inst.Meta["k"]
+	}))
+	defer srv.Close()
+	restoreHeartbeatTiming(t)
+	client := NewClientWithURL(srv.URL)
+	hb, err := client.RegisterInstance("web", &Instance{Addr: "10.0.0.1:1", Meta: map[string]string{"k": "old"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repaired, set := make(chan error, 1), make(chan error, 1)
+	go func() { repaired <- hb.(*heartbeater).registerInstance() }()
+	<-repairing
+	go func() { set <- hb.SetMeta(map[string]string{"k": "new"}) }()
+	time.Sleep(50 * time.Millisecond)
+	close(answer)
+	if err := errors.Join(<-repaired, <-set); err != nil {
+		t.Fatal(err)
+	}
+	if meta != "new" {
+		t.Fatalf("discoverd has the metadata %q", meta)
+	}
+	hb.Close()
+	if puts != 3 || deletes != 1 {
+		t.Errorf("%d puts, %d deletes", puts, deletes)
 	}
 }
 

@@ -150,9 +150,13 @@ type heartbeater struct {
 	stop chan struct{}
 	done chan struct{}
 
-	// Mutex protects inst.Meta
+	// Mutex protects inst. Nobody holds it during a request: the heartbeats of all
+	// registrations of the client need it.
 	sync.Mutex
 	inst *Instance
+	// changing is held while this registration is written or removed, so that the last
+	// change is also the last one that discoverd gets.
+	changing sync.Mutex
 
 	service       string
 	serviceConfig *ServiceConfig
@@ -172,13 +176,19 @@ func (h *heartbeater) Close() error {
 }
 
 func (h *heartbeater) SetMeta(meta map[string]string) error {
+	h.changing.Lock()
+	defer h.changing.Unlock()
 	h.Lock()
-	defer h.Unlock()
-	h.inst.Meta = meta
-	return h.client().Put(fmt.Sprintf("/services/%s/instances/%s", h.service, h.inst.ID), h.inst, nil)
+	inst := h.inst.Clone()
+	inst.Meta = meta
+	h.inst = inst
+	h.Unlock()
+	return h.client().Put(fmt.Sprintf("/services/%s/instances/%s", h.service, inst.ID), inst, nil)
 }
 
 func (h *heartbeater) Addr() string {
+	h.Lock()
+	defer h.Unlock()
 	return h.inst.Addr
 }
 
@@ -227,7 +237,9 @@ func (h *heartbeater) run(firstErr chan<- error) {
 	}
 	<-h.stop
 	h.client().untrackHeartbeat(h)
+	h.changing.Lock()
 	h.client().Delete(h.instancePath())
+	h.changing.Unlock()
 	close(h.done)
 }
 
@@ -253,6 +265,10 @@ func missingService(err error) bool {
 // the instance is put back. A one-node manual service that claimed leadership
 // at start claims it again so leader.<service>.discoverd resolves.
 func (h *heartbeater) registerInstance() error {
+	if !h.changing.TryLock() {
+		return nil // SetMeta or Close writes it now, and the other registrations wait for this
+	}
+	defer h.changing.Unlock()
 	if h.closing.Load() {
 		return nil
 	}
