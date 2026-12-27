@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/boltdb/bolt"
 	"github.com/inconshreveable/log15"
 	"github.com/randy-girard/flynn/host/volume"
+	bolt "go.etcd.io/bbolt"
 )
 
 /*

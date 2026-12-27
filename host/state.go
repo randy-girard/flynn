@@ -15,11 +15,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/boltdb/bolt"
 	"github.com/randy-girard/flynn/host/logmux"
 	"github.com/randy-girard/flynn/host/types"
 	logagg "github.com/randy-girard/flynn/logaggregator/types"
 	"github.com/randy-girard/flynn/pkg/cluster"
+	bolt "go.etcd.io/bbolt"
 )
 
 // ErrJobExists is returned when attempting to add a job to the state with an

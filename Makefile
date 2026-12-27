@@ -26,10 +26,11 @@ test-unit-root: ## Alias for test-unit
 # Native targets used inside the container / on Linux hosts. Do not call these
 # directly from macOS unless you have installed PostgreSQL (and ZFS for volumes).
 #
-# -gcflags=all=-d=checkptr=0: vendored boltdb does unsafe pointer arithmetic
-# that Go's checkptr (enabled with -race) rejects as "converted pointer
-# straddles multiple allocations". Pass it as a go test arg (not only via
-# GOFLAGS) so sudo invocations cannot drop it.
+# -gcflags=all=-d=checkptr=0: the vendored boltdb of discoverd's raft log (the
+# host uses bbolt, which needs no flag) does unsafe pointer arithmetic that Go's
+# checkptr (enabled with -race) rejects as "converted pointer straddles multiple
+# allocations". Pass it as a go test arg (not only via GOFLAGS) so sudo
+# invocations cannot drop it.
 GO_TEST_CHECKPTR=-gcflags=all=-d=checkptr=0
 COVERAGE_DIR ?= coverage
 COVERAGE_UNIT = $(COVERAGE_DIR)/unit.out

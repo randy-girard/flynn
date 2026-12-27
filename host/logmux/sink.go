@@ -16,7 +16,6 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/boltdb/bolt"
 	"github.com/inconshreveable/log15"
 	"github.com/julienschmidt/httprouter"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -32,6 +31,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/syslog/rfc5424"
 	"github.com/randy-girard/flynn/pkg/syslog/rfc6587"
 	"github.com/randy-girard/flynn/pkg/tlsconfig"
+	bolt "go.etcd.io/bbolt"
 )
 
 var SinkExistsError = errors.New("sink with that id already exists")
