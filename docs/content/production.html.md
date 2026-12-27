@@ -293,9 +293,10 @@ controller stamps the admitted MiB on the job as `flynn-one-off-memory-mb`;
 tenants cannot set that key. One-offs started before this check existed
 carry no stamp and are not counted. A one-off the controller has started but
 the scheduler has not recorded yet still counts for two minutes, so
-back-to-back requests cannot each pass alone. That hold lives in one
-controller process, so two requests that reach different controller web
-processes at the same moment can still both pass once.
+back-to-back requests cannot each pass alone. The hold is in the controller
+database, and the requests of one account are admitted one after the other, so
+this is also true for requests that reach different controller web processes.
+The data volume of a one-off (`data: true`) has no quota.
 
 `flynn-host tenancy:mode self_hosted`, while the cluster is hosted, is
 refused when any app that is not a system app (`flynn-system-app=true`)

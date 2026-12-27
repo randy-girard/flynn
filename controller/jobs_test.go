@@ -1185,3 +1185,46 @@ func (s *S) TestRunJobHonoursSplitPlacement(c *C) {
 		c.Assert(res.HostID == core.ID() || res.HostID == untagged.ID(), Equals, true, Commentf("%s", res.HostID))
 	}
 }
+
+// CORE-28-F2: another controller process has admitted a one-off that has no row yet.
+func (s *S) TestRunJobCountsTheOneOffsOfOtherControllers(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "core28-other", OwnerAccount: "user:core28-other"})
+	procs, mem := 2, 1500
+	c.Assert(s.api.tenancy.SetQuota(&ct.AccountQuota{Account: app.OwnerAccount, MaxProcesses: &procs, MaxMemoryMB: &mem}), IsNil)
+	artifact := s.createTestArtifact(c, &ct.Artifact{})
+	release := s.createTestRelease(c, app.ID, &ct.Release{ArtifactIDs: []string{artifact.ID}, Processes: map[string]ct.ProcessType{"web": oneMiBProcess()}})
+	c.Assert(s.api.appRepo.SetRelease(app, release.ID), IsNil)
+	hc := tu.NewFakeHostClient(fakeHostID(), false)
+	s.cc.AddHost(hc)
+	run := func() string {
+		_, err := s.c.RunJobDetached(app.ID, &ct.NewJob{ReleaseID: release.ID, Args: []string{"sleep", "60"}})
+		if err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	other := func(mb int64) string {
+		id := random.UUID()
+		c.Assert(s.api.tenancy.HoldOneOff(app.OwnerAccount, data.OneOffJob{UUID: id, MemoryMB: mb}, time.Minute, func([]data.OneOffJob) error { return nil }), IsNil)
+		return id
+	}
+	big := other(1000)
+	c.Assert(run(), Matches, ".*max_memory_mb.*")
+	c.Assert(s.api.tenancy.DropOneOffHold(big), IsNil)
+	first, second := other(1), other(1)
+	c.Assert(run(), Matches, ".*max_processes.*")
+	c.Assert(s.api.tenancy.DropOneOffHold(first), IsNil)
+	// A job that the host refuses gives its place back.
+	hc.AddJobErr = fmt.Errorf("host refused")
+	c.Assert(run(), Matches, ".*host refused.*")
+	hc.AddJobErr = nil
+	c.Assert(run(), Equals, "")
+	c.Assert(run(), Matches, ".*max_processes.*")
+	c.Assert(s.api.tenancy.DropOneOffHold(second), IsNil)
+
+	// A formation counts them too.
+	n, mb, err := s.api.oneOffUsage(app.OwnerAccount)
+	c.Assert(err, IsNil)
+	c.Assert(n, Equals, 1)
+	c.Assert(mb, Equals, int64(1024))
+}

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/controller/placement"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
@@ -17,93 +18,37 @@ import (
 	"github.com/randy-girard/flynn/pkg/random"
 )
 
-// oneOffReservationTTL is how long an admitted one-off counts from memory
-// alone. The scheduler normally writes the job_cache row within a second of
-// AddJob. After this the job counts only once that row exists.
-const oneOffReservationTTL = 2 * time.Minute
+// oneOffHoldTTL is how long an admitted one-off counts without a job_cache row. The
+// scheduler normally writes the row within a second of AddJob.
+const oneOffHoldTTL = 2 * time.Minute
 
-type oneOffReservation struct {
-	account string
-	mb      int64
-	expires time.Time
-}
-
-// oneOffLedger closes the gap between AddJob and the scheduler's job_cache
-// write, so back-to-back one-offs cannot each pass the quota alone. mu also
-// serializes the quota check and the reservation in this process. Another
-// controller web process has its own ledger.
-type oneOffLedger struct {
-	mu   sync.Mutex
-	byID map[string]oneOffReservation
-}
-
-var oneOffs = &oneOffLedger{byID: make(map[string]oneOffReservation)}
-
-// oneOffUsageLocked is the account's running one-offs: job_cache rows that
-// carry the one-off stamp, plus reservations whose job has no row yet.
-// A reservation whose job has any row (even down) is dropped. Callers hold mu.
-func (c *controllerAPI) oneOffUsageLocked(account string, now time.Time) (int, int64, error) {
+// oneOffUsage is what the account's one-offs hold: those that run, and those that a
+// controller process has just admitted.
+func (c *controllerAPI) oneOffUsage(account string) (int, int64, error) {
 	if c == nil || c.tenancy == nil || account == "" {
 		return 0, 0, nil
 	}
-	rows, err := c.tenancy.ActiveOneOffs(account)
+	active, err := c.tenancy.ActiveOneOffs(account)
 	if err != nil {
 		return 0, 0, err
 	}
-	seen := make(map[string]bool, len(rows))
-	n := 0
-	var mb int64
-	for _, r := range rows {
-		seen[r.UUID] = true
-		n++
-		if mb, err = addMemoryMB(mb, r.MemoryMB); err != nil {
-			return 0, 0, err
-		}
-	}
-	var pending []string
-	for id, r := range oneOffs.byID {
-		if now.After(r.expires) {
-			delete(oneOffs.byID, id)
-			continue
-		}
-		if r.account != account {
-			continue
-		}
-		if seen[id] {
-			delete(oneOffs.byID, id)
-			continue
-		}
-		pending = append(pending, id)
-	}
-	known, err := c.tenancy.KnownJobs(pending)
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, id := range pending {
-		if known[id] {
-			delete(oneOffs.byID, id)
-			continue
-		}
-		n++
-		if mb, err = addMemoryMB(mb, oneOffs.byID[id].mb); err != nil {
-			return 0, 0, err
-		}
-	}
-	return n, mb, nil
+	mb, err := oneOffsMemoryMB(active)
+	return len(active), mb, err
 }
 
-// oneOffUsage is oneOffUsageLocked for callers outside admitOneOff
-// (formation scale).
-func (c *controllerAPI) oneOffUsage(account string) (int, int64, error) {
-	oneOffs.mu.Lock()
-	defer oneOffs.mu.Unlock()
-	return c.oneOffUsageLocked(account, time.Now())
+func oneOffsMemoryMB(jobs []data.OneOffJob) (mb int64, err error) {
+	for _, job := range jobs {
+		if mb, err = addMemoryMB(mb, job.MemoryMB); err != nil {
+			return 0, err
+		}
+	}
+	return mb, nil
 }
 
 // admitOneOff refuses a one-off of an owned app whose account is suspended, and
 // checks it against the account's max_processes and max_memory_mb, counting formations and running
-// one-offs, then reserves it under jobUUID and stamps job meta with the
-// admitted MiB. The returned cancel drops the reservation when AddJob
+// one-offs, then holds its place under jobUUID (TenancyRepo.HoldOneOff) and stamps
+// job meta with the admitted MiB. The returned cancel drops the hold when AddJob
 // fails. Apps without an owner are not checked or stamped.
 func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) (func(), error) {
 	noop := func() {}
@@ -113,7 +58,6 @@ func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) 
 	if err := c.rejectAppIfSuspended(app); err != nil {
 		return noop, err
 	}
-	meta := job.Metadata
 	extra, err := oneOffMemoryMB(job, c.buildJobMemoryAvailable())
 	if err != nil {
 		return noop, err
@@ -139,35 +83,35 @@ func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) 
 		return noop, err
 	}
 
-	oneOffs.mu.Lock()
-	defer oneOffs.mu.Unlock()
-	now := time.Now()
-	running, runningMem, err := c.oneOffUsageLocked(app.OwnerAccount, now)
+	limits, err := c.accountLimits(app.OwnerAccount)
 	if err != nil {
 		return noop, err
 	}
-	total, err := addMemoryMB(formMem, runningMem)
+	job.Metadata[ct.JobMetaOneOffMemoryMB] = strconv.FormatInt(extra, 10)
+	err = c.tenancy.HoldOneOff(app.OwnerAccount, data.OneOffJob{UUID: jobUUID, MemoryMB: extra}, oneOffHoldTTL, func(active []data.OneOffJob) error {
+		mem, err := oneOffsMemoryMB(active)
+		if err != nil {
+			return err
+		}
+		for _, mb := range []int64{formMem, extra} {
+			if mem, err = addMemoryMB(mem, mb); err != nil {
+				return err
+			}
+		}
+		memArg, err := memoryQuotaArg(mem)
+		if err != nil {
+			return err
+		}
+		return limitsAllow(limits, 0, usage.Processes+len(active)+1, memArg, 0, 0)
+	})
 	if err != nil {
 		return noop, err
-	}
-	if total, err = addMemoryMB(total, extra); err != nil {
-		return noop, err
-	}
-	memArg, err := memoryQuotaArg(total)
-	if err != nil {
-		return noop, err
-	}
-	if err := c.quotaAllows(app.OwnerAccount, 0, usage.Processes+running+1, memArg, 0, 0); err != nil {
-		return noop, err
-	}
-	oneOffs.byID[jobUUID] = oneOffReservation{account: app.OwnerAccount, mb: extra, expires: now.Add(oneOffReservationTTL)}
-	if meta != nil {
-		meta[ct.JobMetaOneOffMemoryMB] = strconv.FormatInt(extra, 10)
 	}
 	return func() {
-		oneOffs.mu.Lock()
-		delete(oneOffs.byID, jobUUID)
-		oneOffs.mu.Unlock()
+		if err := c.tenancy.DropOneOffHold(jobUUID); err != nil {
+			// It ends by itself after oneOffHoldTTL.
+			logger.Error("error dropping the quota hold of a job that did not start", "app", app.ID, "job.id", job.ID, "err", err)
+		}
 	}, nil
 }
 

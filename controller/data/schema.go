@@ -1860,6 +1860,18 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`CREATE INDEX http_routes_service_idx ON http_routes ((left(service, 100) || '-') COLLATE "C") WHERE deleted_at IS NULL`,
 		`CREATE INDEX tcp_routes_service_idx ON tcp_routes ((left(service, 100) || '-') COLLATE "C") WHERE deleted_at IS NULL`,
 	)
+
+	// One-offs that a controller process has admitted and the scheduler has not
+	// recorded yet (CORE-28-F2): see TenancyRepo.HoldOneOff.
+	migrations.Add(116,
+		`CREATE TABLE one_off_holds (
+			job_id uuid PRIMARY KEY,
+			account text NOT NULL,
+			memory_mb bigint NOT NULL,
+			expires_at timestamptz NOT NULL
+		)`,
+		`CREATE INDEX one_off_holds_account_idx ON one_off_holds (account)`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

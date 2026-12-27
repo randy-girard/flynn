@@ -292,22 +292,31 @@ func (c *controllerAPI) quotaAllows(account string, apps, procs, memoryMB, resou
 	if c == nil || c.tenancy == nil || account == "" {
 		return nil
 	}
-	settings, err := c.tenancy.GetSettings()
+	limits, err := c.accountLimits(account)
 	if err != nil {
 		return err
 	}
+	return limitsAllow(limits, apps, procs, memoryMB, resources, collaborators)
+}
+
+func (c *controllerAPI) accountLimits(account string) (tenancy.Limits, error) {
+	settings, err := c.tenancy.GetSettings()
+	if err != nil {
+		return tenancy.Limits{}, err
+	}
 	stored, err := c.tenancy.GetQuota(account)
 	if err != nil && err != data.ErrNotFound {
-		return err
+		return tenancy.Limits{}, err
 	}
 	var explicit *tenancy.Limits
 	if stored != nil {
 		explicit = quotaLimits(stored)
 	}
-	limits, err := tenancy.EffectiveLimits(settings.Mode, explicit)
-	if err != nil {
-		return err
-	}
+	return tenancy.EffectiveLimits(settings.Mode, explicit)
+}
+
+// limitsAllow is quotaAllows without the database.
+func limitsAllow(limits tenancy.Limits, apps, procs, memoryMB, resources, collaborators int) error {
 	checks := []struct {
 		name  string
 		limit *int

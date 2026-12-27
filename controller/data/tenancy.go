@@ -972,21 +972,30 @@ type OneOffJob struct {
 	MemoryMB int64
 }
 
-// ActiveOneOffs lists the account's one-off jobs that still hold a process:
-// pending, starting, up, or stopping. A one-off is a job_cache row the
-// controller stamped with ct.JobMetaOneOffMemoryMB when it admitted the job.
-// Formation jobs never carry that key, and tenants cannot set it.
+// ActiveOneOffs lists the account's one-off jobs that hold a process: those that are
+// pending, starting, up, or stopping, and those that HoldOneOff has just admitted. A
+// one-off is a job_cache row the controller stamped with ct.JobMetaOneOffMemoryMB when it
+// admitted the job. Formation jobs never carry that key, and tenants cannot set it.
 func (r *TenancyRepo) ActiveOneOffs(account string) ([]OneOffJob, error) {
 	if r == nil || r.db == nil || account == "" {
 		return nil, nil
 	}
-	rows, err := r.db.Query(`
+	return activeOneOffs(r.db, account)
+}
+
+func activeOneOffs(q rowsQuerier, account string) ([]OneOffJob, error) {
+	// A hold ends with the first row of its job, also when this says that the job is down.
+	rows, err := q.Query(`
 		SELECT j.job_id::text, (j.meta ->> $2)::bigint
 		FROM job_cache j
 		JOIN apps a ON a.app_id = j.app_id
 		WHERE a.owner_account = $1 AND a.deleted_at IS NULL
 		  AND j.state IN ('pending', 'starting', 'up', 'stopping')
-		  AND (j.meta ->> $2) ~ '^[0-9]{1,12}$'`, account, ct.JobMetaOneOffMemoryMB)
+		  AND (j.meta ->> $2) ~ '^[0-9]{1,12}$'
+		UNION ALL
+		SELECT h.job_id::text, h.memory_mb FROM one_off_holds h
+		WHERE h.account = $1 AND h.expires_at > now()
+		  AND NOT EXISTS (SELECT 1 FROM job_cache j WHERE j.job_id = h.job_id)`, account, ct.JobMetaOneOffMemoryMB)
 	if err != nil {
 		return nil, err
 	}
@@ -1000,6 +1009,48 @@ func (r *TenancyRepo) ActiveOneOffs(account string) ([]OneOffJob, error) {
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// oneOffHoldLock is the first key of the advisory lock of an account's one-offs. The
+// second one is the hash of the account.
+const oneOffHoldLock = 83420191
+
+// HoldOneOff admits job unless allow refuses it because of the active one-offs of the
+// account. The scheduler normally writes the job's row within a second. Until then, but not
+// longer than ttl, the job counts through its hold, for every controller process. The
+// requests of one account are admitted one after the other. allow must not use the
+// database: it could wait for a connection that the requests that wait here have.
+func (r *TenancyRepo) HoldOneOff(account string, job OneOffJob, ttl time.Duration, allow func(active []OneOffJob) error) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1::int, hashtext($2))::text", oneOffHoldLock, account).Scan(new(string)); err != nil {
+		return err
+	}
+	active, err := activeOneOffs(tx, account)
+	if err != nil {
+		return err
+	}
+	if err := allow(active); err != nil {
+		return err
+	}
+	// The old holds of any account. Another request can be deleting them already.
+	if err := tx.Exec(`DELETE FROM one_off_holds WHERE job_id IN (
+		SELECT job_id FROM one_off_holds WHERE expires_at <= now() FOR UPDATE SKIP LOCKED)`); err != nil {
+		return err
+	}
+	if err := tx.Exec(`INSERT INTO one_off_holds (job_id, account, memory_mb, expires_at)
+		VALUES ($1, $2, $3, now() + $4::bigint * interval '1 millisecond')`, job.UUID, account, job.MemoryMB, ttl.Milliseconds()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DropOneOffHold ends the hold of a job that did not start.
+func (r *TenancyRepo) DropOneOffHold(jobID string) error {
+	return r.db.Exec(`DELETE FROM one_off_holds WHERE job_id = $1`, jobID)
 }
 
 var jobUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
