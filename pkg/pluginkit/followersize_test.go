@@ -149,3 +149,30 @@ func TestInstanceSizeThatAReplacementKeeps(t *testing.T) {
 		}
 	}
 }
+
+// A leader without a size in its release has a volume of the host default.
+func TestAFollowerHasRoomForItsLeader(t *testing.T) {
+	const gib = 1 << 30
+	of := func(size int64) *ct.Release {
+		return &ct.Release{Processes: map[string]ct.ProcessType{"web": {}, "db": {Volumes: []ct.VolumeReq{{Path: "/data", Size: size}}}}}
+	}
+	for _, tc := range []struct {
+		size   int64
+		leader *ct.Release
+		want   int64
+	}{
+		{10 * gib, of(0), volume.DefaultSize},
+		{10 * gib, &ct.Release{}, volume.DefaultSize},
+		{30 * gib, of(0), 30 * gib},
+		{0, of(0), 0}, // the host default too
+		{0, of(10 * gib), 10 * gib},
+		{10 * gib, of(30 * gib), 30 * gib},
+		{30 * gib, of(10 * gib), 30 * gib},
+		{10 * gib, of(12 * gib), 12 * gib},
+		{10 * gib, nil, 10 * gib},
+	} {
+		if got := FollowerVolume(tc.size, tc.leader); got != tc.want {
+			t.Errorf("%d GiB of a leader with %+v: %d GiB, want %d", tc.size/gib, tc.leader, got/gib, tc.want/gib)
+		}
+	}
+}

@@ -95,6 +95,23 @@ func (b Backfill) size(rel *ct.Release) *OwnSize {
 	return &OwnSize{Limits: cpuAndMemory(proc.Resources), Volume: cmp.Or(volumeOf(proc), volume.DefaultSize)}
 }
 
+// FollowerVolume is the volume size of a new follower that asks for size: never less than
+// the volume of its leader, which runs from the release leader. 0 is the host default,
+// also in that release.
+func FollowerVolume(size int64, leader *ct.Release) int64 {
+	if leader == nil {
+		return size
+	}
+	var lead int64
+	for _, proc := range leader.Processes {
+		lead = max(lead, volumeOf(proc))
+	}
+	if lead == 0 && size > 0 {
+		lead = volume.DefaultSize
+	}
+	return max(size, lead)
+}
+
 // volumeOf is the size of the data volume that proc has, 0 for the host default.
 func volumeOf(proc ct.ProcessType) int64 {
 	for _, v := range proc.Volumes {
