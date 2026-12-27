@@ -61,6 +61,8 @@ type Main struct {
 	status    host.DiscoverdConfig
 	store     *server.Store
 	dnsServer *server.DNSServer
+	// stopDNSPolicy ends the goroutine that follows the network of the host.
+	stopDNSPolicy chan struct{}
 	// dnsProxy is the DNS store while this discoverd is not a Raft peer.
 	// It holds event streams to the peers, so it is closed on promotion.
 	dnsProxy   *server.ProxyStore
@@ -429,6 +431,10 @@ func (m *Main) Close() (info dt.TargetLogIndex, err error) {
 	if m.dnsServer != nil {
 		m.dnsServer.Close()
 		m.dnsServer = nil
+		if m.stopDNSPolicy != nil {
+			close(m.stopDNSPolicy)
+			m.stopDNSPolicy = nil
+		}
 	}
 	if m.ln != nil {
 		m.ln.Close()
@@ -481,16 +487,19 @@ func (m *Main) openStore() error {
 // openDNSServer initializes and opens the DNS server.
 // The store must already be open. netcfg is the host network the server
 // runs on; with it, overlay clients that no netpolicy service lists fail
-// closed (see server.DNSServer.Overlay). Nil keeps them system clients.
+// closed (see server.ClientPolicy). Nil keeps them system clients.
 func (m *Main) openDNSServer(addr string, recursors []string, netcfg *host.NetworkConfig) error {
 	s := &server.DNSServer{
 		UDPAddr:   addr,
 		TCPAddr:   addr,
 		Recursors: recursors,
 	}
-	applyDNSClientPolicy(s, netcfg, os.Getenv("EXTERNAL_IP"))
-	if s.Overlay != nil {
-		m.logger.Printf("dns: unlisted clients in %s fail closed; %s is looked up on this host", s.Overlay, s.LocalSubnet)
+	tell := func(p server.ClientPolicy) {
+		m.logger.Printf("dns: unlisted clients in %s fail closed; %s is looked up on this host", p.Overlay, p.LocalSubnet)
+	}
+	hostIP := os.Getenv("EXTERNAL_IP")
+	if applyDNSClientPolicy(s, netcfg, hostIP) {
+		tell(s.ClientPolicies()[0])
 	}
 
 	// If store is available then attach it. Otherwise use a proxy.
@@ -500,6 +509,11 @@ func (m *Main) openDNSServer(addr string, recursors []string, netcfg *host.Netwo
 		return err
 	}
 	m.dnsServer = s
+	if netcfg != nil {
+		m.stopDNSPolicy = make(chan struct{})
+		h := cluster.NewHost("", fmt.Sprintf("http://%s:1113", hostIP), nil, nil)
+		go watchDNSClientPolicy(s, hostIP, networkPollInterval, h.GetStatus, m.stopDNSPolicy, tell)
+	}
 	return nil
 }
 

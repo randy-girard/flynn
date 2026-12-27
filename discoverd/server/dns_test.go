@@ -955,13 +955,15 @@ func (s *DNSSuite) newOverlayServer(c *C, overlay, local string, jobs LocalJobs,
 	pg, _ := fakeStaticInstance("tcp", "10.0.0.5", 5432)
 	redis, _ := fakeStaticInstance("tcp", "10.0.0.6", 6379)
 	other, _ := fakeStaticInstance("tcp", "10.0.0.8", 6379)
-	srv := &DNSServer{UDPAddr: "127.0.0.1:0", TCPAddr: "127.0.0.1:0", LocalJobs: jobs, SelfIPs: self}
+	srv := &DNSServer{UDPAddr: "127.0.0.1:0", TCPAddr: "127.0.0.1:0"}
+	policy := ClientPolicy{LocalJobs: jobs, SelfIPs: self}
 	if overlay != "" {
-		srv.Overlay = mustCIDR(c, overlay)
+		policy.Overlay = mustCIDR(c, overlay)
 	}
 	if local != "" {
-		srv.LocalSubnet = mustCIDR(c, local)
+		policy.LocalSubnet = mustCIDR(c, local)
 	}
+	srv.AddClientPolicy(policy)
 	srv.SetStore(&DNSServerStore{
 		InstancesFn: func(service string) ([]*discoverd.Instance, error) {
 			if insts, ok := netSvc[service]; ok {
@@ -1100,6 +1102,22 @@ func (s *DNSSuite) TestDNSHostBridgeAddressIsSystem(c *C) {
 
 // Host-network jobs and the host itself query from underlay or loopback
 // addresses. Those stay system clients.
+// CORE-25-F1-F1: an overlay that is widened takes the clients of the new part in, and jobs
+// from before keep failing closed, also when the new overlay is another network.
+func (s *DNSSuite) TestDNSOverlayThatChanges(c *C) {
+	jobs := &localJobsFunc{fn: func(net.IP) (*discoverd.Instance, error) { return nil, nil }}
+	srv, lookup := s.newOverlayServer(c, "100.100.0.0/16", "100.100.7.0/24", jobs, nil)
+	defer srv.Close()
+	c.Assert(lookup("leader.postgres.discoverd."), Equals, dns.RcodeSuccess)
+	srv.AddClientPolicy(ClientPolicy{Overlay: mustCIDR(c, "127.0.0.0/8"), LocalSubnet: mustCIDR(c, "127.0.0.0/24"), LocalJobs: jobs})
+	c.Assert(lookup("leader.postgres.discoverd."), Not(Equals), dns.RcodeSuccess)
+	c.Assert(atomic.LoadInt32(&jobs.calls) > 0, Equals, true)
+	srv.AddClientPolicy(ClientPolicy{Overlay: mustCIDR(c, "100.64.0.0/10")})
+	c.Assert(lookup("leader.postgres.discoverd."), Not(Equals), dns.RcodeSuccess)
+	srv.AddClientPolicy(ClientPolicy{Overlay: mustCIDR(c, "100.64.0.0/10"), SelfIPs: []net.IP{net.IPv4(127, 0, 0, 1)}})
+	c.Assert(lookup("leader.postgres.discoverd."), Not(Equals), dns.RcodeSuccess)
+}
+
 func (s *DNSSuite) TestDNSClientOutsideOverlayIsSystem(c *C) {
 	jobs := &localJobsFunc{fn: func(net.IP) (*discoverd.Instance, error) { return nil, nil }}
 	srv, lookup := s.newOverlayServer(c, "100.100.0.0/16", "100.100.7.0/24", jobs, nil)
@@ -1265,7 +1283,8 @@ func (s *countingDNSStore) netPolicyCalls() map[string]int {
 func TestUserNetLookupDoesNotCopyInstances(t *testing.T) {
 	fsm := manyUserJobsStore(t, 500)
 	store := &countingDNSStore{fsmStore: fsm, calls: make(map[string]int)}
-	srv := &DNSServer{UDPAddr: "127.0.0.1:0", Overlay: &net.IPNet{IP: net.IPv4(127, 0, 0, 0), Mask: net.CIDRMask(8, 32)}}
+	srv := &DNSServer{UDPAddr: "127.0.0.1:0"}
+	srv.AddClientPolicy(ClientPolicy{Overlay: &net.IPNet{IP: net.IPv4(127, 0, 0, 0), Mask: net.CIDRMask(8, 32)}})
 	srv.SetStore(store)
 	if err := srv.ListenAndServe(); err != nil {
 		t.Fatal(err)
@@ -1333,7 +1352,8 @@ func BenchmarkServiceLookupManyUserJobs(b *testing.B) {
 		store := manyUserJobsStore(b, n)
 		store.addInstance(b, netpolicy.ServiceUser, netUserInst("me", "100.101.0.1", "redis-lagoon-59415"))
 		store.addInstance(b, netpolicy.ServiceSys, &discoverd.Instance{ID: "sys", Addr: "100.101.0.2:0", Proto: "tcp"})
-		srv := &DNSServer{Domain: dnsDomain, Overlay: &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}}
+		srv := &DNSServer{Domain: dnsDomain}
+		srv.AddClientPolicy(ClientPolicy{Overlay: &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}})
 		srv.SetStore(store.Store)
 		api := dnsAPI{srv}
 		for _, client := range []struct{ name, ip, query string }{

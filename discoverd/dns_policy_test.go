@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,25 +28,86 @@ func TestDNSClientPolicyFromHostNetwork(t *testing.T) {
 		{nil, "", "", ""},
 	} {
 		srv := &server.DNSServer{}
-		applyDNSClientPolicy(srv, tc.net, "192.0.2.1")
-		if got := cidrString(srv.Overlay); got != tc.overlay {
+		var p server.ClientPolicy
+		if applyDNSClientPolicy(srv, tc.net, "192.0.2.1") {
+			p = srv.ClientPolicies()[0]
+		}
+		if got := cidrString(p.Overlay); got != tc.overlay {
 			t.Errorf("%+v: overlay %q, want %q", tc.net, got, tc.overlay)
 		}
-		if got := cidrString(srv.LocalSubnet); got != tc.local {
+		if got := cidrString(p.LocalSubnet); got != tc.local {
 			t.Errorf("%+v: local %q, want %q", tc.net, got, tc.local)
 		}
 		var self string
-		if len(srv.SelfIPs) == 1 {
-			self = srv.SelfIPs[0].String()
-		} else if len(srv.SelfIPs) > 1 {
+		if len(p.SelfIPs) == 1 {
+			self = p.SelfIPs[0].String()
+		} else if len(p.SelfIPs) > 1 {
 			self = "many"
 		}
 		if self != tc.self {
 			t.Errorf("%+v: self %q, want %q", tc.net, self, tc.self)
 		}
-		if (srv.LocalJobs != nil) != (tc.local != "") {
-			t.Errorf("%+v: jobs = %v", tc.net, srv.LocalJobs)
+		if (p.LocalJobs != nil) != (tc.local != "") {
+			t.Errorf("%+v: jobs = %v", tc.net, p.LocalJobs)
 		}
+	}
+}
+
+// CORE-25-F1-F1: `flynn-host overlay:set` widens the overlay while discoverd runs. Jobs on
+// hosts that join then have addresses outside the old one, and must not be system clients.
+func TestDNSClientPolicyFollowsTheHostNetwork(t *testing.T) {
+	srv := &server.DNSServer{}
+	applyDNSClientPolicy(srv, &host.NetworkConfig{Subnet: "100.100.34.1/24"}, "192.0.2.1")
+	answers := make(chan *host.HostStatus)
+	changed := make(chan server.ClientPolicy)
+	stop, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		watchDNSClientPolicy(srv, "192.0.2.1", time.Millisecond, func() (*host.HostStatus, error) {
+			select {
+			case st := <-answers:
+				if st == nil {
+					return nil, errors.New("flynn-host is away")
+				}
+				return st, nil
+			case <-stop:
+				return nil, errors.New("stopped")
+			}
+		}, stop, func(p server.ClientPolicy) { changed <- p })
+		close(ended)
+	}()
+	for _, tc := range []struct {
+		status        *host.HostStatus
+		overlay, self string
+		policies      int
+	}{
+		{&host.HostStatus{Network: &host.NetworkConfig{Subnet: "100.100.34.1/24"}}, "", "", 1},
+		{nil, "", "", 1},
+		{&host.HostStatus{}, "", "", 1},
+		{&host.HostStatus{Network: &host.NetworkConfig{Subnet: "100.100.34.1/24", Overlay: "100.64.0.0/10"}}, "100.64.0.0/10", "100.100.34.1", 2},
+		{&host.HostStatus{Network: &host.NetworkConfig{Subnet: "100.100.34.1/24", Overlay: "100.64.0.0/10"}}, "", "", 2},
+		{&host.HostStatus{Network: &host.NetworkConfig{Subnet: "100.70.1.1/24", Overlay: "100.64.0.0/10"}}, "100.64.0.0/10", "100.70.1.1", 3},
+	} {
+		answers <- tc.status
+		if tc.overlay != "" {
+			select {
+			case p := <-changed:
+				if p.Overlay.String() != tc.overlay || p.SelfIPs[0].String() != tc.self {
+					t.Errorf("%+v: %s, %v", tc.status, p.Overlay, p.SelfIPs)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%+v: nothing changed", tc.status.Network)
+			}
+		}
+		answers <- nil // the answer before is through
+		if n := len(srv.ClientPolicies()); n != tc.policies {
+			t.Errorf("%+v: %d policies, want %d", tc.status, n, tc.policies)
+		}
+	}
+	close(stop)
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("it does not end")
 	}
 }
 

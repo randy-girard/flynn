@@ -30,16 +30,12 @@ type LocalJobs interface {
 	OverlayInstance(ip net.IP) (*discoverd.Instance, error)
 }
 
-type DNSServer struct {
-	UDPAddr   string
-	TCPAddr   string
-	Domain    string
-	Recursors []string
-
+// ClientPolicy tells the user jobs of an overlay network from its system jobs when no
+// netpolicy service lists them.
+type ClientPolicy struct {
 	// Overlay is the cluster overlay network. A *.discoverd query from an
 	// IP in it that no netpolicy service lists is answered as a user job
-	// with no attached datastores, unless LocalJobs says otherwise. Nil
-	// turns that off: every unlisted client gets system answers.
+	// with no attached datastores, unless LocalJobs says otherwise.
 	Overlay *net.IPNet
 	// LocalSubnet is this host's slice of Overlay. Unlisted clients in it
 	// are looked up in LocalJobs, because a job's own registration can
@@ -49,8 +45,32 @@ type DNSServer struct {
 	// SelfIPs are this host's own addresses in Overlay (the bridge
 	// address). Host-network jobs query from them; they are system clients.
 	SelfIPs []net.IP
+}
+
+// AddClientPolicy adds the policy of a network, also while the server runs. The older
+// ones stay: jobs from before the network was changed keep their addresses. Without any,
+// every unlisted client gets system answers. Only one goroutine may add at a time.
+func (d *DNSServer) AddClientPolicy(p ClientPolicy) {
+	all := append([]ClientPolicy{p}, d.ClientPolicies()...)
+	d.clients.Store(&all)
+}
+
+// ClientPolicies returns the policies, the newest first.
+func (d *DNSServer) ClientPolicies() []ClientPolicy {
+	if all := d.clients.Load(); all != nil {
+		return *all
+	}
+	return nil
+}
+
+type DNSServer struct {
+	UDPAddr   string
+	TCPAddr   string
+	Domain    string
+	Recursors []string
 
 	store   atomic.Value // *DNSStore
+	clients atomic.Pointer[[]ClientPolicy]
 	servers []*dns.Server
 }
 
@@ -554,20 +574,30 @@ func (d dnsAPI) userNetInstance(addr net.Addr) *discoverd.Instance {
 	if service == netpolicy.ServiceUser {
 		return inst
 	}
-	if d.Overlay == nil || !d.Overlay.Contains(ip) {
-		return nil
-	}
-	for _, self := range d.SelfIPs {
-		if self.Equal(ip) {
-			return nil
+	inOverlay, jobs := false, LocalJobs(nil)
+	for _, p := range d.ClientPolicies() {
+		if p.Overlay == nil || !p.Overlay.Contains(ip) {
+			continue
 		}
+		inOverlay = true
+		for _, self := range p.SelfIPs {
+			if self.Equal(ip) {
+				return nil
+			}
+		}
+		if jobs == nil && p.LocalSubnet != nil && p.LocalSubnet.Contains(ip) {
+			jobs = p.LocalJobs
+		}
+	}
+	if !inOverlay {
+		return nil
 	}
 	if service != "" {
 		// flynn-net-sys, flynn-net-data or flynn-net-build.
 		return nil
 	}
-	if d.LocalJobs != nil && d.LocalSubnet != nil && d.LocalSubnet.Contains(ip) {
-		inst, err := d.LocalJobs.OverlayInstance(ip)
+	if jobs != nil {
+		inst, err := jobs.OverlayInstance(ip)
 		if err != nil {
 			log.Printf("discoverd: dns: cannot look up overlay ip %s on the local host: %s", ip, err)
 		} else if inst != nil {

@@ -22,22 +22,54 @@ const hostLookupTimeout = time.Second
 // (CORE-25-F1): the overlay network, this host's subnet of it, the bridge
 // address host-network jobs query from, and this host's API. Without a host
 // network nothing is set, and every client stays a system client.
-func applyDNSClientPolicy(s *server.DNSServer, netcfg *host.NetworkConfig, hostIP string) {
+//
+// It is asked again while the server runs, see watchDNSClientPolicy: a network that is
+// set already is not added twice. It reports whether it added one.
+func applyDNSClientPolicy(s *server.DNSServer, netcfg *host.NetworkConfig, hostIP string) bool {
 	if netcfg == nil || netcfg.Subnet == "" {
-		return
+		return false
 	}
 	bridge, local, err := net.ParseCIDR(netcfg.Subnet)
 	if err != nil {
-		return
+		return false
 	}
 	_, overlay, err := net.ParseCIDR(iptables.ExclusionCIDR(netcfg.Subnet, netcfg.Overlay))
 	if err != nil {
-		return
+		return false
 	}
-	s.Overlay = overlay
-	s.LocalSubnet = local
-	s.SelfIPs = []net.IP{bridge}
-	s.LocalJobs = newHostLocalJobs(hostIP+":1113", hostLookupTimeout)
+	if now := s.ClientPolicies(); len(now) > 0 && now[0].Overlay.String() == overlay.String() &&
+		now[0].LocalSubnet.String() == local.String() && now[0].SelfIPs[0].Equal(bridge) {
+		return false
+	}
+	s.AddClientPolicy(server.ClientPolicy{
+		Overlay:     overlay,
+		LocalSubnet: local,
+		SelfIPs:     []net.IP{bridge},
+		LocalJobs:   newHostLocalJobs(hostIP+":1113", hostLookupTimeout),
+	})
+	return true
+}
+
+// networkPollInterval is how often the network of the host is read again.
+const networkPollInterval = 15 * time.Second
+
+// watchDNSClientPolicy follows the network of the host until stop is closed.
+// `flynn-host overlay:set` widens the overlay while discoverd runs, and new hosts then get
+// subnets outside the old one: their jobs were system clients here (CORE-25-F1-F1).
+func watchDNSClientPolicy(s *server.DNSServer, hostIP string, every time.Duration, status func() (*host.HostStatus, error), stop <-chan struct{}, changed func(server.ClientPolicy)) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		// flynn-host can be away for a moment, for example during an update.
+		if st, err := status(); err == nil && st != nil && applyDNSClientPolicy(s, st.Network, hostIP) {
+			changed(s.ClientPolicies()[0])
+		}
+	}
 }
 
 // hostLocalJobs answers server.LocalJobs from GET /host/netpolicy/ips/:ip on
