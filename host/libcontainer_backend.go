@@ -346,6 +346,9 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 		log.Error("error enabling job isolation", "err", err)
 		return err
 	}
+	if err := iptables.BlockIPv6(l.BridgeName); err != nil {
+		log.Error("error blocking IPv6 between jobs: jobs on this host can open each other's ports with it", "err", err)
+	}
 	if iptables.NeedsExplicitExclusion(l.bridgeNet.String(), config.Overlay) {
 		if err := iptables.UseOverlayExclusion(l.BridgeName, l.bridgeNet.String(), overlay); err != nil {
 			return err

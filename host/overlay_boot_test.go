@@ -32,6 +32,9 @@ func TestOverlayExclusionFollowsJobIsolation(t *testing.T) {
 	if network := strings.Index(rest, "netpol.setOverlay(overlay, told)"); network < isolation {
 		t.Fatal("ConfigureNetworking must tell the overlay network to netPolicy after the sets exist")
 	}
+	if v6 := strings.Index(rest, "iptables.BlockIPv6(l.BridgeName)"); v6 < 0 {
+		t.Fatal("ConfigureNetworking must block IPv6 between the jobs of the host (DATA-77)")
+	}
 	if exclusion < isolation {
 		t.Fatal("UseOverlayExclusion references flynn-net-user and must run after EnableJobIsolation creates that set")
 	}

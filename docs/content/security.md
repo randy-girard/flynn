@@ -675,7 +675,9 @@ controller, blobstore, gitreceive,
 tarreceive, logaggregator, status, plugin APIs and every other system job,
 user jobs, overlay IPs in no set, and on the node underlay the router API
 (`:5000`), the router listeners (`:80`/`:443`), SSH, the host API and
-flannel. The internet stays open. One-off jobs in a datastore app (the
+flannel. The internet stays open. The overlay is IPv4 only: flynn-host drops every IPv6 packet from
+a job to other jobs and to the host (`ip6tables -S`), because the kernel gives each job a
+link-local address. One-off jobs in a datastore app (the
 cluster backup's `pg_dumpall`, plugin `maintenance` and backup tasks) are
 system class on the network because they call the controller and
 blobstore; like the engines, they are not host-trusted and keep only the
