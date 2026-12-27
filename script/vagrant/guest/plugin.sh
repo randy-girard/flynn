@@ -21,6 +21,25 @@ if [[ -z "${app}" ]]; then
   exit 1
 fi
 
+# The build takes the layers of its base image from this node's layer cache and checks them
+# against images.json. After the VMs move to another checkout, build-dev there can be of
+# another build than the installed one: the same layer id then has another size.
+images="${FLYNN_IMAGES_JSON:-/root/go/src/github.com/flynn/flynn/build/images.json}"
+cache="${FLYNN_LAYERS_DIR:-/var/lib/flynn/layer-cache}"
+if [[ -f "${images}" ]]; then
+  base="$(jq -r '.build.base.image // "ubuntu-noble"' "${manifest}")"
+  layers="$(jq -r --arg base "${base}" '.[$base].manifest.rootfs[]?.layers[]? | "\(.id) \(.length)"' "${images}")"
+  while read -r id want; do
+    file="${cache}/${id}.squashfs"
+    [[ -n "${id}" && -f "${file}" ]] || continue
+    if [[ "$(wc -c <"${file}")" -ne "${want}" ]]; then
+      echo "${images} (build-dev on the Mac) is not the build that this cluster runs: layer ${id} of ${base} has another size in ${cache}." >&2
+      echo "Run script/vagrant.sh update from this checkout, or bring back the build-dev of the installed build, then retry." >&2
+      exit 1
+    fi
+  done <<<"${layers}"
+fi
+
 yes=()
 if [[ "${FLYNN_VAGRANT_YES:-0}" == "1" ]]; then
   yes=(--yes)

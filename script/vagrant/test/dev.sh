@@ -1146,6 +1146,38 @@ if [[ "$(cat "${plug_dir}/call")" != "plugin:update --rebuild --yes ${plug_dir}/
   echo "guest/plugin.sh must plugin:update --rebuild an installed plugin (and pass --yes with YES=1)" >&2
   exit 1
 fi
+# EDGE-122: the checkout's images.json can be of another build than the installed one. The
+# same layer id then has another size in this node's layer cache, and the plugin build ends
+# in a bare size mismatch.
+mkdir -p "${plug_dir}/cache"
+printf '0123456789' > "${plug_dir}/cache/base1.squashfs"
+printf '0123456789' > "${plug_dir}/cache/other1.squashfs"
+plug_images() {
+  printf '{"ubuntu-noble":{"manifest":{"rootfs":[{"layers":[{"id":"base1","length":%s},{"id":"notcached","length":5}]}]}},"router":{"manifest":{"rootfs":[{"layers":[{"id":"other1","length":%s}]}]}}}' "$1" "$2" \
+    > "${plug_dir}/images.json"
+}
+plug_built() {
+  rm -f "${plug_dir}/call"
+  FLYNN_IMAGES_JSON="${plug_dir}/images.json" FLYNN_LAYERS_DIR="${plug_dir}/cache" plug_run 0 2>"${plug_dir}/err" \
+    && [[ -f "${plug_dir}/call" ]]
+}
+plug_images 11 10
+if plug_built || [[ -f "${plug_dir}/call" ]]; then
+  echo "guest/plugin.sh must not start a build with an images.json that is not of the installed build" >&2
+  exit 1
+fi
+if ! grep -Fq "is not the build that this cluster runs" "${plug_dir}/err" || ! grep -Fq "script/vagrant.sh update" "${plug_dir}/err"; then
+  echo "guest/plugin.sh must say that build-dev is not the installed build and name script/vagrant.sh update; got:" >&2
+  cat "${plug_dir}/err" >&2
+  exit 1
+fi
+# A layer that the plugin's base image does not have is no reason to stop.
+plug_images 10 11
+if ! plug_built; then
+  echo "guest/plugin.sh must build when the layers of the base image match the cache" >&2
+  cat "${plug_dir}/err" >&2
+  exit 1
+fi
 if bash "${mod}/guest/plugin.sh" "${plug_dir}/missing" >/dev/null 2>&1; then
   echo "guest/plugin.sh must fail when the checkout has no flynn-plugin.json" >&2
   exit 1
