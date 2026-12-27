@@ -1178,7 +1178,9 @@ type fsmStore struct {
 
 func newFSMStore(tb testing.TB) *fsmStore {
 	tb.Helper()
-	return &fsmStore{Store: NewStore(tb.TempDir())}
+	s := NewStore(tb.TempDir())
+	s.caughtUp = true // it is fed directly, without raft
+	return &fsmStore{Store: s}
 }
 
 func (s *fsmStore) apply(tb testing.TB, typ byte, cmd interface{}) {

@@ -50,6 +50,8 @@ type Router struct {
 	logger   log15.Logger
 	stop     chan struct{}
 	stopOnce sync.Once
+
+	retryMin, retryMax, remind time.Duration
 }
 
 func NewRouter(id, addr string, events chan *RouterEvent, logger log15.Logger) *Router {
@@ -59,6 +61,10 @@ func NewRouter(id, addr string, events chan *RouterEvent, logger log15.Logger) *
 		client: routerc.NewWithAddr(addr),
 		logger: logger,
 		stop:   make(chan struct{}),
+
+		retryMin: routerRetryMin,
+		retryMax: routerRetryMax,
+		remind:   routerRemind,
 	}
 	go r.watchEvents()
 	return r
@@ -67,7 +73,7 @@ func NewRouter(id, addr string, events chan *RouterEvent, logger log15.Logger) *
 func (r *Router) watchEvents() {
 	log := r.logger.New("fn", "router.watchEvents", "router.id", r.ID)
 	log.Info("connecting router event stream")
-	pause, tries, logged := routerRetryMin, 0, time.Time{}
+	pause, tries, logged := r.retryMin, 0, time.Time{}
 	for {
 		events := make(chan *router.StreamEvent)
 		stream, err := r.client.StreamEvents(&router.StreamEventsOptions{
@@ -95,11 +101,11 @@ func (r *Router) watchEvents() {
 				return
 			}
 			log.Warn("router event stream disconnected", "err", stream.Err())
-			if time.Since(began) > routerRetryMax { // else it only seems to work
-				pause, logged = routerRetryMin, time.Time{}
+			if time.Since(began) > r.retryMax { // else it only seems to work
+				pause, logged = r.retryMin, time.Time{}
 			}
 			tries = 0
-		} else if tries++; time.Since(logged) >= routerRemind {
+		} else if tries++; time.Since(logged) >= r.remind {
 			log.Error("error connecting router event stream", "err", err, "tries", tries)
 			logged = time.Now()
 		}
@@ -108,7 +114,7 @@ func (r *Router) watchEvents() {
 			return
 		case <-time.After(pause):
 		}
-		pause = min(2*pause, routerRetryMax)
+		pause = min(2*pause, r.retryMax)
 	}
 }
 

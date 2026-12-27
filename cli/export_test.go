@@ -31,6 +31,8 @@ func (c exportClient) GetApp(name string) (*ct.App, error) {
 	return &ct.App{ID: "app-id", Name: name}, nil
 }
 
+func (exportClient) ListPluginAddons(string) ([]*ct.PluginAddon, error) { return nil, nil }
+
 func (c exportClient) AppRouteList(string) ([]*router.Route, error) { return nil, nil }
 
 func (c exportClient) GetAppRelease(string) (*ct.Release, error) {

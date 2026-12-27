@@ -853,7 +853,7 @@ func (s *S) TestVerifyDomainRechecksStaleVerifiedClaim(c *C) {
 	c.Assert(verified, Equals, false)
 }
 
-// TestReclaimClearsCheckedAt: an owner re-claim (new token) clears
+// TestReclaimClearsCheckedAt: an owner re-claim with a new token clears
 // checked_at with verified_at, so a later check starts from scratch.
 func (s *S) TestReclaimClearsCheckedAt(c *C) {
 	a := "core56-" + core20Suffix()
@@ -866,7 +866,8 @@ func (s *S) TestReclaimClearsCheckedAt(c *C) {
 	var got ct.DomainVerification
 	c.Assert(json.Unmarshal(raw, &got), IsNil)
 	c.Assert(got.CheckedAt, NotNil)
-	s.claimDomain(c, tokA, host, "user:"+a)
+	code, raw = s.domainCall(c, tokA, "/domains/verify", fmt.Sprintf(`{"hostname":%q,"owner_account":%q,"rotate":true}`, host, "user:"+a))
+	c.Assert(code, Equals, 200, Commentf("%s", raw))
 	c.Assert(s.domainVerifiedAt(c, host), IsNil)
 	c.Assert(s.domainCheckedAt(c, host), IsNil)
 }
