@@ -1324,7 +1324,9 @@ retried for up to five minutes while the new instance starts, and an `.export`
 once, through the plugin's `import`, which waits for the instance itself. It
 refuses a database that has something in it. When it fails, the new app has no
 release and the new resource can have a part of the data: delete both and import
-again. The new app
+again. A new resource has the default runtime of its type. The import cannot read
+how much space its volume has, so data that does not fit fills the volume, and the
+database stops. The new app
 never gets the source app's database connection env: `DATABASE_URL`,
 `REDIS_URL`, `FLYNN_POSTGRES*`, the `FLYNN_<ENGINE>_<COLOR>_URL` attachment
 variables and the other keys `resources.json` lists for each resource are
