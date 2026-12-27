@@ -90,6 +90,8 @@ type Scheduler struct {
 	hostAwayTimeout   time.Duration
 	// hostAnswers reports whether the machine of a host answers at all, replaced in tests.
 	hostAnswers func(utils.HostClient) bool
+	// hostGivenUp is when the jobs of a host last counted as stopped, by host ID.
+	hostGivenUp map[string]time.Time
 
 	// snapshotTimeout bounds one host, formation or volume stream connection:
 	// if nothing of the current list has arrived for that long the stream is
@@ -2290,6 +2292,7 @@ func (s *Scheduler) followHost(h utils.HostClient) (*Host, error) {
 func (s *Scheduler) unfollowHost(host *Host) {
 	log := s.logger.New("fn", "unfollowHost", "host.id", host.ID)
 	log.Info("unfollowing host")
+	s.noteGivenUp(host, time.Now())
 	host.Close()
 	delete(s.hosts, host.ID)
 
@@ -3306,9 +3309,10 @@ func (s *Scheduler) stopJobReason(job *Job, reason string) error {
 
 // findJobToStop finds a job from the given formation and type which should be
 // stopped, choosing pending or blocked jobs if present, and the most recently
-// started job otherwise
+// started job otherwise. A job that came back with its host goes before the one
+// that has taken its place and serves (EDGE-113).
 func (s *Scheduler) findJobToStop(f *Formation, typ string) (*Job, error) {
-	var found *Job
+	var found, back *Job
 	for _, job := range s.jobs.WithFormationAndType(f, typ) {
 		switch job.State {
 		case JobStatePending, JobStateBlocked:
@@ -3331,10 +3335,16 @@ func (s *Scheduler) findJobToStop(f *Formation, typ string) (*Job, error) {
 			if found == nil || found.State == JobStateRunning && job.State == JobStateStarting {
 				found = job
 			}
+			if back == nil && job.State == JobStateRunning && s.cameBack(job) {
+				back = job
+			}
 		}
 	}
 	if found == nil {
 		return nil, fmt.Errorf("no %s jobs running", typ)
+	}
+	if back != nil && s.tookThePlaceOf(found, back) {
+		return back, nil
 	}
 	return found, nil
 }

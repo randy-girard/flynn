@@ -228,3 +228,105 @@ func TestHostAnswers(t *testing.T) {
 		}
 	}
 }
+
+// EDGE-113: the job of a host that was silent runs on, but discoverd dropped it, so no router
+// has it until it registers again. The scheduler stopped the job that had taken its place and
+// served all requests.
+func TestWhichJobStopsWhenALostHostComesBack(t *testing.T) {
+	down := errors.New("no status")
+	const there, back = "h1-there", "h2-web"
+	for name, tc := range map[string]struct {
+		outage  time.Duration
+		refused bool   // the machine answers, only flynn-host is away
+		typ     string // web when empty
+		state   JobState
+		routers []string // the jobs that a router has
+		newJob  bool     // the job on h2 is one from after the outage
+		later   bool     // the other one started long after the outage
+		want    string
+	}{
+		"only the other serves":               {outage: 24 * time.Second, routers: []string{there}, want: back},
+		"no route":                            {outage: 24 * time.Second, want: back},
+		"scratch volume":                      {outage: 24 * time.Second, typ: "scratch", want: "h2-scratch"},
+		"given up after a minute":             {outage: 63 * time.Second, routers: []string{there}, want: back},
+		"only flynn-host was away":            {outage: 63 * time.Second, refused: true, routers: []string{there}, want: back},
+		"both serve":                          {outage: 24 * time.Second, routers: []string{there, back}, want: there},
+		"only the one that is back serves":    {outage: 24 * time.Second, routers: []string{back}, want: there},
+		"the other still starts":              {outage: 24 * time.Second, state: JobStateStarting, want: there},
+		"the other waits for the last router": {outage: 24 * time.Second, state: JobStateStarting, routers: []string{there}, want: back},
+		"a database":                          {outage: 63 * time.Second, typ: "data", want: there},
+		// The user scales down: the last one stops, as ever.
+		"no outage":                         {routers: []string{back}, want: there},
+		"no outage, the last one serves":    {routers: []string{there}, want: there},
+		"a short outage":                    {outage: 15 * time.Second, routers: []string{there}, want: there},
+		"long after the outage":             {outage: 24 * time.Second, later: true, want: there},
+		"a new job on the host that failed": {outage: 24 * time.Second, routers: []string{there}, newJob: true, want: there},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, h := silentHostRig()
+			s.routerBackends = map[string]*RouterBackend{}
+			typ := tc.typ
+			if typ == "" {
+				typ = "web"
+			}
+			start := time.Now().Add(-2 * time.Minute)
+			old := s.jobs[typ]
+			old.StartedAt = start.Add(-time.Hour)
+			f := old.Formation
+			if tc.outage > 0 {
+				h.Healthy = false
+				for d := time.Duration(0); d <= tc.outage && s.hosts["h2"] != nil; d += 3 * time.Second {
+					s.checkHost(h, hostCheckResult{id: "h2", err: down, silent: !tc.refused}, start.Add(d))
+				}
+				if old.State == JobStateStopped {
+					s.finishDownPersist(old.ID, nil) // the controller has it, so the scheduler forgets the job
+					if s.jobs[old.ID] != nil {
+						t.Fatal("the job is still known")
+					}
+				}
+				if s.hosts["h2"] == nil {
+					h = NewHost(NewFakeHostClient("h2", false), s.logger)
+					s.hosts["h2"] = h
+				} else {
+					s.checkHost(h, hostCheckResult{id: "h2"}, start.Add(tc.outage+3*time.Second))
+				}
+			}
+			startedAt := start.Add(-time.Hour)
+			if tc.newJob {
+				startedAt = time.Now().Add(-30 * time.Second)
+			}
+			s.handleActiveJob(&host.ActiveJob{HostID: "h2", Status: host.StatusRunning, StartedAt: startedAt, Job: &host.Job{
+				ID:       cluster.GenerateJobID("h2", typ),
+				Metadata: map[string]string{"flynn-controller.app": typ, "flynn-controller.release": "rel", "flynn-controller.type": typ, "flynn-controller.formation": "true"},
+			}})
+			state := tc.state
+			if state == "" {
+				state = JobStateRunning
+			}
+			other := &Job{ID: "there", AppID: typ, ReleaseID: "rel", Type: typ, Formation: f}
+			for _, j := range s.jobs {
+				if j.Type == typ && (j.State == JobStatePending || j.State == JobStateBlocked) {
+					other = j // the scheduler made it in place of the lost one
+				}
+			}
+			other.JobID, other.HostID, other.State, other.StartedAt = there, "h1", state, time.Now().Add(-10*time.Second)
+			if tc.later {
+				other.StartedAt = time.Now().Add(time.Hour)
+			}
+			s.jobs.Add(other)
+			for _, id := range tc.routers {
+				s.routerBackends[id] = NewRouterBackend(nil)
+			}
+			if diff := s.formationDiff(f); diff[typ] != -1 {
+				t.Fatalf("diff %v, want one to stop", diff)
+			}
+			job, err := s.findJobToStop(f, typ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if job.JobID != tc.want {
+				t.Errorf("stops %s, want %s", job.JobID, tc.want)
+			}
+		})
+	}
+}

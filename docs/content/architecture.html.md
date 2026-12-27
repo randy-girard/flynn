@@ -262,11 +262,17 @@ happens to its jobs depends on what answers:
   power-off, jobs without a persistent volume are marked down and replaced
   elsewhere. Jobs with one, omni jobs, builds and one-off jobs wait for the
   next rule: a machine that only lost its network can still run its database.
+  A worker without a volume then runs twice until its host is back, also when it
+  is the only one of its type (a clock, a queue consumer). Let it take a lock in
+  the database if that must not happen.
 - `flynn-host` has not answered for 60 seconds, for whatever reason: all jobs
   of the host are marked down. A `flynn-host` that restarts (about 10 seconds,
   sometimes 30) keeps its jobs, which run on without it.
 - The host comes back: jobs that it no longer has are marked down at once.
-  When a job that was replaced still runs there, one of the two is stopped.
+  When a job that was replaced still runs there, that one is stopped, because
+  clients find it again only when it has registered, after up to 10 seconds. If
+  a router has it already, or if the new one has not started yet, the new one
+  is stopped.
 
 When the scheduler leader was on the host that was powered off, discoverd first
 has to elect a new one, which can take another 20 seconds. A process type that
