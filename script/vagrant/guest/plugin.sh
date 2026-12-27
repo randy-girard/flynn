@@ -28,7 +28,7 @@ images="${FLYNN_IMAGES_JSON:-/root/go/src/github.com/flynn/flynn/build/images.js
 cache="${FLYNN_LAYERS_DIR:-/var/lib/flynn/layer-cache}"
 if [[ -f "${images}" ]]; then
   base="$(jq -r '.build.base.image // "ubuntu-noble"' "${manifest}")"
-  layers="$(jq -r --arg base "${base}" '.[$base].manifest.rootfs[]?.layers[]? | "\(.id) \(.length)"' "${images}")"
+  layers="$(jq -r --arg base "${base}" '.[$base].manifest.rootfs[]?.layers[]? | select(.length) | "\(.id) \(.length)"' "${images}")"
   while read -r id want; do
     file="${cache}/${id}.squashfs"
     [[ -n "${id}" && -f "${file}" ]] || continue

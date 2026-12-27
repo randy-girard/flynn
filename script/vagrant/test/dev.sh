@@ -1171,6 +1171,13 @@ if ! grep -Fq "is not the build that this cluster runs" "${plug_dir}/err" || ! g
   cat "${plug_dir}/err" >&2
   exit 1
 fi
+# A layer without a length is not compared: the build checks it.
+printf '{"ubuntu-noble":{"manifest":{"rootfs":[{"layers":[{"id":"base1"}]}]}}}' > "${plug_dir}/images.json"
+if ! plug_built; then
+  echo "guest/plugin.sh must build when images.json has a layer without a length" >&2
+  cat "${plug_dir}/err" >&2
+  exit 1
+fi
 # A layer that the plugin's base image does not have is no reason to stop.
 plug_images 10 11
 if ! plug_built; then
