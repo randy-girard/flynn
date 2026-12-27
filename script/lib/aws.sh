@@ -30,7 +30,8 @@ sync_cloudfront() {
   info "waiting for CloudFront invalidation (can take ~10mins)"
   while true; do
     local status
-    status="$($cf_cmd | grep '^Status' | awk '{print $2}')"
+    # a query without an answer is asked again
+    status="$($cf_cmd | grep '^Status' | awk '{print $2}' || true)"
     if [[ "${status}" = "Completed" ]]; then
       break
     fi
