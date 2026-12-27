@@ -273,6 +273,19 @@ func TestUninstallRefusesWhenResourceListFails(t *testing.T) {
 	}
 }
 
+// An install that ended early has made no provider, so there is nothing that uses it (PLAT-64).
+func TestUninstallWithoutAProvider(t *testing.T) {
+	app := uninstallProviderApp(t)
+	stub := &uninstallStub{apps: []*ct.App{app}, resErr: fmt.Errorf("get: %w", ct.ErrNotFound)}
+	in := &Installer{Stdout: io.Discard, UninstallClient: stub}
+	if err := in.Uninstall(UninstallOptions{Name: "redis"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.deleted) != 1 {
+		t.Fatalf("deleted %v", stub.deleted)
+	}
+}
+
 func TestUninstallAllowsProviderResourcesOnPluginApp(t *testing.T) {
 	app := uninstallPluginApp("redis")
 	app.Meta[MetaPluginKind] = KindResourceProvider
