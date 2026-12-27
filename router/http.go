@@ -592,8 +592,8 @@ type service struct {
 	sc     *cache.ServiceCache
 	refs   int
 	wm     *WatchManager
-	stream stream.Stream
-	cond   *sync.Cond // its lock is for the next three
+	stream stream.Stream // set by follow, guarded by the owning listener's mtx
+	cond   *sync.Cond    // its lock is for the next three
 	reqs   map[string]int64
 	up     map[string]*router.Backend // by job ID
 	gone   bool                       // no route leads here any more
@@ -611,6 +611,9 @@ func bindListenerService(mtx *sync.RWMutex, closed *bool, services map[string]*s
 		return nil, nil
 	}
 	if svc := services[name]; svc != nil {
+		if drain {
+			svc.follow()
+		}
 		mtx.Unlock()
 		return svc, nil
 	}
@@ -629,6 +632,9 @@ func bindListenerService(mtx *sync.RWMutex, closed *bool, services map[string]*s
 	}
 	if svc := services[name]; svc != nil {
 		sc.Close()
+		if drain {
+			svc.follow()
+		}
 		return svc, nil
 	}
 	svc := newService(name, sc, wm, drain)
@@ -641,34 +647,38 @@ func newService(name string, sc *cache.ServiceCache, wm *WatchManager, trackBack
 		name: name,
 		sc:   sc,
 		wm:   wm,
+		cond: sync.NewCond(&sync.Mutex{}),
+		reqs: make(map[string]int64),
+		up:   make(map[string]*router.Backend),
 	}
 	if trackBackends {
-		events := make(chan *discoverd.Event)
-		s.stream = sc.Watch(events, true)
-		s.reqs = make(map[string]int64)
-		s.up = make(map[string]*router.Backend)
-		s.cond = sync.NewCond(&sync.Mutex{})
-		go s.watchBackends(events)
+		s.follow()
 	}
 	return s
 }
 
-func (s *service) TrackRequestStart(backend string) {
-	if s.reqs == nil {
+// follow makes the service tell which backends are up, down and drained, if it does not
+// yet: a route can get drain_backends later. The caller holds the owning listener's mtx,
+// or is the only one who has the service.
+func (s *service) follow() {
+	if s.stream != nil || s.closed {
 		return
 	}
+	events := make(chan *discoverd.Event)
+	s.stream = s.sc.Watch(events, true)
+	go s.watchBackends(events)
+}
+
+func (s *service) TrackRequestStart(backend string) {
 	s.cond.L.Lock()
 	s.reqs[backend]++
 	s.cond.L.Unlock()
 }
 
 func (s *service) TrackRequestDone(backend string) {
-	if s.reqs == nil {
-		return
-	}
 	s.cond.L.Lock()
-	s.reqs[backend]--
-	if s.reqs[backend] == 0 {
+	if s.reqs[backend]--; s.reqs[backend] <= 0 {
+		delete(s.reqs, backend)
 		s.cond.Broadcast()
 	}
 	s.cond.L.Unlock()
