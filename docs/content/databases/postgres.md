@@ -268,6 +268,12 @@ so no other one is created. When availability is `system`, add follower still
 works and those followers stay read-only. The watch does not promote them.
 The add-follower form does not offer automatic failover while `system` is on.
 
+An app that uses the add-on of an auto-failover follower has the name of that follower
+in its URL. When the follower was promoted and a later failover replaces it, Flynn moves
+these apps to the name that the new primary serves and deploys them, within about a
+minute. `flynn pg:promote <primary>` does it at once. The apps keep their login, so an
+app that could only read still can only read.
+
 Followers always stream on the same engine version. `flynn pg:upgrade` copies
 the primary, stops it, promotes the copy under the same name when it has every
 write, then recreates followers. If the switch fails, the old primary serves

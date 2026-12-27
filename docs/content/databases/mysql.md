@@ -121,7 +121,10 @@ restarted server clears its old replica configuration (`RESET SLAVE ALL`) and
 must be writable, with the final GTID, and accept a write from its own login
 within 3 minutes; otherwise the follower goes back to its previous release
 and the old primary serves writes again. The follower then copies all data
-again, because it can have writes that the old primary does not have. Only a verified promote changes the
+again, because it can have writes that the old primary does not have. Those are lost
+with the copy, and the error of the promote says so. When the old primary is lost before
+the copy, the next promote keeps them instead and names the last transaction that the
+previous primary does not have. Only a verified promote changes the
 roles the plugin reports. For a plain follower the plugin then rewrites the
 old primary's attachments (`DATABASE_URL` and the rest) to the promoted host
 with the leader's login and database, deploys each app and waits for it; the
@@ -201,7 +204,19 @@ destroy the add-on of either one and the URLs of the other keep working. The old
 data goes with the old primary's add-on or with the new primary, whichever you
 destroy first. The replacement replica is owned by the tenant that owns the resource;
 destroying it turns auto-failover off for the primary. One node, with no follower, does
-not fail over. The dashboard Followers tab can remove a follower while it is
+not fail over.
+
+An app that uses the add-on of an auto-failover follower has the name of that follower
+in its URL. When the follower was promoted and a later failover replaces it, Flynn moves
+these apps to the name that the new primary serves and deploys them, within about a
+minute. `flynn mysql:promote <primary>` does it at once.
+
+A primary can come back without its data, when its volume is gone. Its follower then has
+the only copy. Flynn does not replace that follower, and the follower keeps the data and
+does not replicate. To use the copy, stop the primary and run
+`flynn mysql:promote <follower> --force`. To give it up, remove the follower and add a new one.
+
+The dashboard Followers tab can remove a follower while it is
 still replicating. Remove needs Admin on the app that owns the follower and the name
 of the follower typed to confirm, as a destroy does. It stops replication and
 deletes the replica.
