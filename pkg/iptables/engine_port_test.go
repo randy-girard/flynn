@@ -96,3 +96,28 @@ func TestEnableJobIsolationCreatesThePortSets(t *testing.T) {
 		t.Fatal("EnableJobIsolation must create the port sets before the rules that match them")
 	}
 }
+
+// An engine can register the address of a user or build job as an engine, of any
+// app. The address is then in flynn-net-data and in the pairs too, but its class
+// still decides: a user job gets the client ports and nothing else.
+func TestAJobRegisteredAsAnEngineGetsNoPeerPorts(t *testing.T) {
+	chain := installed(JobIsolationForwardRules(testOverlay, testBridge))
+	engine := []string{netpolicy.ServiceData}
+	for _, tc := range []struct {
+		class, port, want string
+	}{
+		{netpolicy.ServiceUser, "9093", "DROP"}, // Kafka KRaft, no password
+		{netpolicy.ServiceUser, "5433", "DROP"}, // an admin port, open between engines
+		{netpolicy.ServiceUser, "5432", "ACCEPT"},
+		{netpolicy.ServiceBuild, "9093", "DROP"},
+		{netpolicy.ServiceBuild, "5432", "DROP"},
+	} {
+		for _, src := range [][]string{{tc.class}, {tc.class, netpolicy.ServiceData}} {
+			for _, pairs := range [][]string{nil, {DataPeerSet}} {
+				if got := verdict(t, chain, packet{src: src, dst: engine, pairs: pairs, dstIP: "100.64.14.2", dport: tc.port}); got != tc.want {
+					t.Errorf("%v, pairs %v, to port %s: got %q want %q", src, pairs, tc.port, got, tc.want)
+				}
+			}
+		}
+	}
+}

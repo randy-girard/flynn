@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/ioutil"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -24,6 +25,8 @@ import (
 type pendingIP struct {
 	job *host.Job
 	ip  net.IP
+	// since is when this flynn-host learned that the job has the address.
+	since time.Time
 }
 
 type netPolicy struct {
@@ -41,8 +44,11 @@ type netPolicy struct {
 	overlay     *net.IPNet
 	overlayTold bool
 	// hostKey is the key of the host API. Every flynn-host has it, and no
-	// engine (netpolicy.MetaDatastorePortsSig).
+	// engine (netpolicy.MetaDatastoreSig).
 	hostKey func() string
+	// unsigned is the registrations of engines without a signature that are in
+	// the log already. Only syncDatastorePeers uses it.
+	unsigned map[string]bool
 
 	// addSetIP and registerInstance are iptables.AddSetIP and the discoverd
 	// client's AddServiceAndRegisterInstance; tests replace them.
@@ -105,7 +111,7 @@ func (p *netPolicy) Start(client *discoverd.Client) {
 	p.mu.Unlock()
 
 	for _, e := range pending {
-		p.register(e.job, e.ip)
+		p.register(e)
 	}
 	for _, svc := range iptables.IsolationSets() {
 		go p.watch(svc)
@@ -152,10 +158,11 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 		if e.job == nil || e.ip == nil || netpolicy.ClassifyJob(e.job) != netpolicy.ClassDatastore {
 			continue
 		}
-		peers = append(peers, netpolicy.DatastorePeer{IP: e.ip, App: netpolicy.DatastoreJobApp(e.job), Known: true, System: netpolicy.DatastoreJobSystem(e.job), Ports: netpolicy.DatastoreClientPorts(e.job)})
+		peers = append(peers, netpolicy.DatastorePeer{IP: e.ip, App: netpolicy.DatastoreJobApp(e.job), Known: true, System: netpolicy.DatastoreJobSystem(e.job), Signed: true, Since: math.MaxInt64, Ports: netpolicy.DatastoreClientPorts(e.job)})
 	}
 	p.mu.Unlock()
 	key := p.hostKey()
+	unsigned := map[string]bool{}
 	for _, inst := range insts {
 		ip := p.engineIP(inst)
 		if ip == nil {
@@ -163,6 +170,14 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 		}
 		app, known := netpolicy.DatastoreAppFromMeta(inst.Meta)
 		peer := netpolicy.DatastorePeer{IP: ip, App: app, Known: known, System: netpolicy.DatastoreSystemFromMeta(inst.Meta)}
+		peer.Since, peer.Signed = netpolicy.DatastoreSigned(inst.Meta, key, ip)
+		if key != "" && !peer.Signed {
+			reg := fmt.Sprintf("%s app %q platform %t", inst.Addr, app, peer.System)
+			unsigned[reg] = true
+			if !p.unsigned[reg] {
+				p.log.Warn("the registration of a datastore engine is not signed by a flynn-host with the key of this one: its host is older or has another key, or something else wrote it", "addr", inst.Addr, "app", app, "platform", peer.System, "job.id", inst.Meta["job.id"])
+			}
+		}
 		// This host knows the ports of its own jobs. A registration with
 		// the address of one can be of an engine that had it before.
 		if p.inOverlay(ip) && !p.isLocalIP(ip) {
@@ -170,6 +185,8 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 		}
 		peers = append(peers, peer)
 	}
+	p.unsigned = unsigned
+	peers = netpolicy.BelievedPeers(peers)
 	// Ports before the return below: an engine that is gone must lose its
 	// entry also when another set fails.
 	portErr := p.replaceEnginePorts(iptables.DataPortSet, netpolicy.EnginePorts(peers))
@@ -207,12 +224,13 @@ func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
 		}
 	}
 	p.mu.Lock()
-	p.pending[job.ID] = pendingIP{job: job, ip: ip}
+	e := pendingIP{job: job, ip: ip, since: time.Now()}
+	p.pending[job.ID] = e
 	p.mu.Unlock()
 	if class == netpolicy.ClassDatastore {
 		p.nudgeDatastorePeers()
 	}
-	p.register(job, ip)
+	p.register(e)
 	return nil
 }
 
@@ -220,7 +238,7 @@ func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
 // netpolicy service that are not registered yet. Without it a single failed
 // registration (leader election, timeout) left the IP unknown to other hosts
 // and to discoverd DNS for the job's whole life. An engine whose metadata has
-// changed is registered again: a new host key gives its ports a new signature.
+// changed is registered again: a new host key gives it a new signature.
 func (p *netPolicy) registerPending(service string) {
 	p.mu.Lock()
 	var todo, registered []pendingIP
@@ -236,10 +254,10 @@ func (p *netPolicy) registerPending(service string) {
 	}
 	p.mu.Unlock()
 	for _, e := range todo {
-		p.register(e.job, e.ip)
+		p.register(e)
 	}
 	for _, e := range registered {
-		meta := p.instance(e.job, e.ip).Meta
+		meta := p.instance(e).Meta
 		p.mu.Lock()
 		hb, same := p.local[e.job.ID], maps.Equal(meta, p.sent[e.job.ID])
 		p.mu.Unlock()
@@ -258,12 +276,14 @@ func (p *netPolicy) registerPending(service string) {
 	}
 }
 
-// instance is the registration of job's overlay IP.
-func (p *netPolicy) instance(job *host.Job, ip net.IP) *discoverd.Instance {
-	meta := netpolicy.OverlayInstanceMeta(job)
-	netpolicy.SignDatastorePorts(meta, p.hostKey(), ip)
+// instance is the registration of the overlay IP of a job.
+func (p *netPolicy) instance(e pendingIP) *discoverd.Instance {
+	meta := netpolicy.OverlayInstanceMeta(e.job)
+	if netpolicy.ClassifyJob(e.job) == netpolicy.ClassDatastore {
+		netpolicy.SignDatastore(meta, p.hostKey(), e.ip, e.since)
+	}
 	return &discoverd.Instance{
-		Addr:  net.JoinHostPort(ip.String(), netpolicy.DummyPort),
+		Addr:  net.JoinHostPort(e.ip.String(), netpolicy.DummyPort),
 		Proto: "tcp",
 		Meta:  meta,
 	}
@@ -338,7 +358,8 @@ func (p *netPolicy) setIP(service string, inst *discoverd.Instance) net.IP {
 	return overlayInstanceIP(inst)
 }
 
-func (p *netPolicy) register(job *host.Job, ip net.IP) {
+func (p *netPolicy) register(e pendingIP) {
+	job, ip := e.job, e.ip
 	if job == nil || ip == nil {
 		return
 	}
@@ -354,7 +375,7 @@ func (p *netPolicy) register(job *host.Job, ip net.IP) {
 	p.mu.Unlock()
 	class := netpolicy.ClassifyJob(job)
 	svc := netpolicy.ServiceForClass(class)
-	inst := p.instance(job, ip)
+	inst := p.instance(e)
 	hb, err := registerInstance(svc, inst)
 	p.mu.Lock()
 	delete(p.inflight, job.ID)

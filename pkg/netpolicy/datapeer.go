@@ -79,9 +79,53 @@ type DatastorePeer struct {
 	App    string
 	Known  bool
 	System bool
+	// Signed is whether a flynn-host says so, and Since when the engine got the
+	// address (MetaDatastoreSince).
+	Signed bool
+	Since  int64
 	// Ports are the TCP ports user jobs may open on it besides
 	// UserDatastoreTCPPorts.
 	Ports []int
+}
+
+// BelievedPeers is one peer for each address in peers: the newest that a flynn-host
+// signed, or else what somebody wrote, because a flynn-host from before the
+// signature does not sign. Of those the first with an app counts, and one is enough
+// to make it an engine of the platform, which closes it to others.
+func BelievedPeers(peers []DatastorePeer) []DatastorePeer {
+	var out []DatastorePeer
+	at := map[string]int{}
+	for _, p := range peers {
+		v4 := p.IP.To4()
+		if v4 == nil {
+			continue
+		}
+		i, ok := at[v4.String()]
+		if !ok {
+			at[v4.String()] = len(out)
+			out = append(out, p)
+			continue
+		}
+		b := out[i]
+		switch {
+		case p.Signed != b.Signed:
+			if p.Signed {
+				b = p
+			}
+		case p.Signed:
+			if p.Since > b.Since {
+				b = p
+			}
+		default:
+			system := b.System || p.System
+			if !b.Known && p.Known {
+				b = p
+			}
+			b.System = system
+		}
+		out[i] = b
+	}
+	return out
 }
 
 // SystemDatastoreIPs are the unique platform engine IPs among peers.

@@ -37,7 +37,7 @@ func testNetPolicy() *netPolicy {
 func registration(ip string, job *host.Job, key string) *discoverd.Instance {
 	p := newNetPolicy(log15.New())
 	p.hostKey = func() string { return key }
-	return p.instance(job, net.ParseIP(ip))
+	return p.instance(pendingIP{job: job, ip: net.ParseIP(ip), since: time.UnixMilli(1000)})
 }
 
 func dataJob(id, app string) *host.Job {
@@ -266,7 +266,7 @@ func TestSyncDatastorePeersIgnoresForgedRegistrations(t *testing.T) {
 		"signed by a host":             {registration(good, frob, testHostKey), good + ":7654", true},
 		"a node, no signature":         {&discoverd.Instance{Addr: "192.168.50.11:1", Meta: map[string]string{netpolicy.MetaDatastoreApp: "x", netpolicy.MetaDatastorePorts: "22,1113,5000"}}, "", false},
 		"a node, signed":               {registration("192.168.50.11", frob, testHostKey), "", false},
-		"no signature":                 {forge(good+":1", map[string]string{netpolicy.MetaDatastorePortsSig: ""}), "", true},
+		"no signature":                 {forge(good+":1", map[string]string{netpolicy.MetaDatastoreSig: ""}), "", true},
 		"signed with another key":      {registration(good, frob, "discoverd-key"), "", true},
 		"signed with no key":           {registration(good, frob, ""), "", true},
 		"the admin port added":         {forge(good+":1", map[string]string{netpolicy.MetaDatastorePorts: "7654,7655"}), "", true},
@@ -317,6 +317,166 @@ func TestSyncDatastorePeersIgnoresForgedRegistrations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// A pair opens every port between two engines, also those that ask for no password.
+// An engine can write a registration with its own address and another app, or with
+// the address of another engine and its own app (EDGE-29). What a flynn-host signed
+// for an address counts more than what anybody wrote.
+func TestAnEngineCannotJoinAnotherApp(t *testing.T) {
+	const (
+		local  = "100.64.1.3" // engine of the victim on this host
+		peer   = "100.64.2.3" // engine of the victim on another host
+		evil   = "100.64.2.9"
+		pgIP   = "100.64.4.3"
+		victim = "app-victim"
+	)
+	pg := dataJob("pg", "pg")
+	pg.Metadata["flynn-controller.app_name"] = "postgres"
+	signed := func(ip string, job *host.Job) *discoverd.Instance { return registration(ip, job, testHostKey) }
+	// The engine that had the address before was the victim's.
+	old := func(ip string, job *host.Job) *discoverd.Instance {
+		p := testNetPolicy()
+		inst := p.instance(pendingIP{job: job, ip: net.ParseIP(ip), since: time.UnixMilli(999)})
+		inst.Addr = ip + ":2"
+		return inst
+	}
+	written := func(ip string, meta map[string]string) *discoverd.Instance {
+		return &discoverd.Instance{Addr: ip + ":2", Meta: meta}
+	}
+	claim := func(ip, app string) *discoverd.Instance {
+		return written(ip, map[string]string{"class": "datastore", netpolicy.MetaDatastoreApp: app})
+	}
+	const pairs = local + ">" + peer + " " + peer + ">" + local
+	for name, tc := range map[string]struct {
+		forged *discoverd.Instance
+	}{
+		"nothing":                            {nil},
+		"its address, the app of the victim": {claim(evil, victim)},
+		"its address, no app":                {written(evil, map[string]string{"class": "datastore"})},
+		"an engine of the victim, its app":   {claim(peer, "app-evil")},
+		"a local engine, its app":            {claim(local, "app-evil")},
+		"the platform postgres, its app":     {claim(pgIP, "app-evil")},
+		"an engine of the victim as the platform's": {written(peer, map[string]string{
+			netpolicy.MetaDatastoreApp: victim, netpolicy.MetaDatastoreSystem: "true"})},
+		"an old signature for its address": {old(evil, dataJob("gone", victim))},
+		"an old signature, a new time": {func() *discoverd.Instance {
+			i := old(evil, dataJob("gone", victim))
+			i.Meta[netpolicy.MetaDatastoreSince] = "9999"
+			return i
+		}()},
+	} {
+		for _, first := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, first %v", name, first), func(t *testing.T) {
+				insts := []*discoverd.Instance{
+					signed(peer, dataJob("peer", victim)), signed(evil, dataJob("evil", "app-evil")), signed(pgIP, pg),
+				}
+				if tc.forged != nil {
+					insts = append(insts, tc.forged)
+					if first {
+						slices.Reverse(insts)
+					}
+				}
+				p := testNetPolicy()
+				p.pending["local"] = pendingIP{job: dataJob("local", victim), ip: net.ParseIP(local)}
+				if got, system := syncedPeers(t, p, insts); got != pairs || system != pgIP {
+					t.Errorf("pairs %s, want %s; platform %s, want %s", got, pairs, system, pgIP)
+				}
+			})
+		}
+	}
+}
+
+// During a rolling update there are hosts that do not sign. Their engines keep
+// their peers, and the log names each of them once.
+func TestUnsignedEnginesKeepTheirPeersAndAreLogged(t *testing.T) {
+	const local, peer, other = "100.64.1.3", "100.64.2.3", "100.64.3.3"
+	const both = local + ">" + peer + " " + peer + ">" + local
+	p := testNetPolicy()
+	var logged []string
+	p.log.SetHandler(log15.FuncHandler(func(r *log15.Record) error {
+		logged = append(logged, fmt.Sprint(r.Lvl, r.Ctx))
+		return nil
+	}))
+	p.pending["local"] = pendingIP{job: dataJob("local", "a"), ip: net.ParseIP(local)}
+	for i, tc := range []struct {
+		insts []*discoverd.Instance
+		pairs string
+		logs  int
+	}{
+		{[]*discoverd.Instance{registration(peer, dataJob("peer", "a"), ""), registration(other, dataJob("other", "b"), testHostKey)}, both, 1},
+		{[]*discoverd.Instance{registration(peer, dataJob("peer", "a"), ""), registration(other, dataJob("other", "b"), testHostKey)}, both, 0},
+		// The host got the new version.
+		{[]*discoverd.Instance{registration(peer, dataJob("peer", "a"), testHostKey)}, both, 0},
+		{[]*discoverd.Instance{registration(peer, dataJob("peer", "a"), "another key")}, both, 1},
+		{[]*discoverd.Instance{registration(peer, dataJob("peer", "b"), "another key")}, "", 1},
+	} {
+		logged = nil
+		if got, _ := syncedPeers(t, p, tc.insts); got != tc.pairs {
+			t.Errorf("%d: pairs %q, want %q", i, got, tc.pairs)
+		}
+		if len(logged) != tc.logs || tc.logs == 1 && !strings.Contains(logged[0], peer) {
+			t.Errorf("%d: logged %q, want %d", i, logged, tc.logs)
+		}
+	}
+	// A host without a key can check nothing, so it has nothing to tell.
+	p.hostKey = func() string { return "" }
+	logged = nil
+	if got, _ := syncedPeers(t, p, []*discoverd.Instance{registration(peer, dataJob("peer", "a"), testHostKey)}); got != both || len(logged) != 0 {
+		t.Errorf("no key: pairs %q, logged %q", got, logged)
+	}
+}
+
+// The signature has the time at which the engine got its address, and that does not
+// change while it runs.
+func TestTrackSignsEveryEngine(t *testing.T) {
+	p := testNetPolicy()
+	p.addSetIP = func(string, net.IP) error { return nil }
+	var inst *discoverd.Instance
+	hb := &metaHeartbeater{}
+	p.registerInstance = func(_ string, i *discoverd.Instance) (discoverd.Heartbeater, error) { inst = i; return hb, nil }
+	ip, before := net.ParseIP("100.64.1.3"), time.Now().UnixMilli()
+	if err := p.Track(dataJob("kafka", "a"), ip); err != nil {
+		t.Fatal(err)
+	}
+	if since, ok := netpolicy.DatastoreSigned(inst.Meta, testHostKey, ip); !ok || since < before || since > time.Now().UnixMilli() {
+		t.Fatalf("signed %v since %d: %v", ok, since, inst.Meta)
+	}
+	time.Sleep(2 * time.Millisecond)
+	p.registerPending(netpolicy.ServiceData)
+	if len(hb.sent) != 0 {
+		t.Fatalf("registered again: %v", hb.sent)
+	}
+	if err := p.Track(userJob("web"), net.ParseIP("100.64.1.4")); err != nil {
+		t.Fatal(err)
+	}
+	if inst.Meta[netpolicy.MetaDatastoreSig] != "" {
+		t.Fatalf("a user job is signed as an engine: %v", inst.Meta)
+	}
+}
+
+// syncedPeers is the peer pairs and the platform engines that p finds in insts.
+func syncedPeers(t *testing.T, p *netPolicy, insts []*discoverd.Instance) (pairs, system string) {
+	t.Helper()
+	var got, sys []string
+	p.replaceEnginePorts = func(string, []netpolicy.EnginePort) error { return nil }
+	p.replaceSetIPs = func(_ string, ips []net.IP) error {
+		for _, ip := range ips {
+			sys = append(sys, ip.String())
+		}
+		return nil
+	}
+	if err := p.syncDatastorePeers(func() ([]*discoverd.Instance, error) { return insts, nil }, func(_ string, list [][2]net.IP) error {
+		for _, pr := range list {
+			got = append(got, pr[0].String()+">"+pr[1].String())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	sort.Strings(sys)
+	return strings.Join(got, " "), strings.Join(sys, " ")
 }
 
 // Before flannel has told the host its network no address can be checked. The

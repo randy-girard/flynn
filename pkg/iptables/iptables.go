@@ -215,6 +215,18 @@ func OtherClassDropRules() [][]string {
 	return rules
 }
 
+// JobToEngineDropRules drop NEW packets from user and build jobs to an engine. The
+// ACCEPT rules for the client ports come before them, and the rules between engines
+// after: an engine can register the address of a user job as an engine of any app,
+// and the job would then open every port of that app's engines.
+func JobToEngineDropRules() [][]string {
+	var rules [][]string
+	for _, src := range []string{netpolicy.ServiceUser, netpolicy.ServiceBuild} {
+		rules = append(rules, []string{"FORWARD", "-m", "set", "--match-set", src, "src", "-m", "set", "--match-set", netpolicy.ServiceData, "dst", "-m", "conntrack", "--ctstate", "NEW", "-j", "DROP"})
+	}
+	return rules
+}
+
 // LegacyUserToBridgeArgs is the pre-fix rule that accepted every protocol/port
 // on the overlay gateway, including host SSH and discoverd HTTP when those
 // sockets are bound on the bridge address.
@@ -505,6 +517,9 @@ func JobIsolationForwardRules(overlay, bridgeAddr string) [][]string {
 	iso = append(iso,
 		DataToSystemDatastoreDropArgs(),
 		DataToPeerArgs(),
+	)
+	iso = append(iso, JobToEngineDropRules()...)
+	iso = append(iso,
 		BuildToServicesArgs(),
 		UserPluginAPIToControllerArgs(),
 		UserToBridgeDNSArgs(bridgeAddr, "tcp"),

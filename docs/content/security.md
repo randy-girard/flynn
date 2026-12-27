@@ -663,14 +663,31 @@ and three datastore sets: `flynn-net-data-peer`, a `hash:net,net` set of
 `hash:ip,port` set of the client ports of engines that Flynn does not know. User
 jobs and other engines can open a port in this set. It has only the TCP ports that an engine
 registers for the service with the name of its app, so an admin port under
-another service name stays closed. The six engines are never in it. Every engine
-has the discoverd key and can write any registration. So flynn-host signs the
-ports, for the address and the app, with the host API key, which no engine has, and
-the other hosts ignore ports without a valid signature. flynn-host also keeps an
-address outside the overlay out of `flynn-net-data`, so an engine cannot open a
-node. If a job of another class has an address in `flynn-net-data`, user jobs and
-engines cannot connect to it. After a change of the host API key, the hosts sign
-again within 15 seconds; until then these ports are closed on other hosts.
+another service name stays closed. The six engines are never in it.
+
+Every engine has the discoverd key and can write any registration, also with the
+address of another job or over the registration of another engine. So flynn-host
+signs what it registers for an engine (address, app, whether it is the platform
+Postgres, client ports, and since when it has the address) with the host API key,
+which no engine has. The other hosts believe the newest signed registration of an
+address before any other. They ignore client ports without a valid signature. An
+app without one still counts while no signed registration has the address, because a
+flynn-host from before the signature does not sign; flynn-host logs each such
+registration once (`is not signed by a flynn-host`). During a rolling
+`flynn-host update` this is normal. After it, an engine that is still in the log
+wrote over its registration, or its host has another host API key. Until a later
+release requires the signature, such an engine is still paired with the engines of
+the app that it names. flynn-host also keeps an address outside the overlay out of `flynn-net-data`, so an engine cannot
+open a node. If a job of another class has an address in `flynn-net-data`, user jobs
+and engines cannot connect to it, and a user job still gets only client ports.
+
+- After a change of the host API key, the hosts sign again within 15 seconds. Until
+  then other hosts keep the client ports in `flynn-net-data-port` closed.
+- During a rolling update, the client port of an engine on an old host is closed on
+  the hosts that are updated already, until its own host is updated too.
+- Who knows a signed registration can try host API keys against it offline. The key
+  that Flynn generates is random. If you choose your own, make it long and random.
+
 flynn-host publishes each engine's app id (and whether it is the platform Postgres) and
 client ports in its `flynn-net-data` registration and rebuilds the three sets on
 every change of that service and every 15 seconds; a failed lookup
