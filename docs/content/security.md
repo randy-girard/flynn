@@ -736,7 +736,8 @@ job knows the address, and also to the platform Postgres.
   ClickHouse and MongoDB find the members by address. A follower is an instance of its own
   and must be attached to be open.
 - `flynn run`, release commands, scheduled tasks and plugin commands such as `flynn pg:psql`
-  are user jobs of the app and have the same list. Build jobs can open no datastore.
+  are user jobs of the app and have the same list. A build has no list, and the firewall
+  opens no datastore to it, with the limit that is described under build jobs below.
   Backups, metrics, the plugin APIs and the controller are system jobs, which this does not
   limit. A job with host networking is always a system job.
 - After a failover, a scale or a restart of an engine, the pairs change as soon as
@@ -769,7 +770,7 @@ engines on the client ports. So during a rolling `flynn-host update`:
 - jobs that run on are not cut off. The old rules go only when flynn-host has filled the new
   set. A job from a controller before the stamp keeps the list that is read from its env.
 
-When every host is updated, only attached apps can connect. While flynn-host is stopped the
+When every host is updated, a user job can connect only to what is attached to its app. While flynn-host is stopped the
 kernel keeps the set. When discoverd does not answer, flynn-host keeps the engines that it knew.
 
 The controller refuses to delete an app while another app still points at
@@ -903,6 +904,12 @@ internet stays open for buildpack downloads. A set rebuilds on every
 instance change of its services and every 15 seconds; a failed discoverd
 lookup keeps the previous contents. `flynn-host overlay:set` moves the build
 and datastore drops to the new overlay with the user drop.
+
+**Limit:** these rules go by the source address of a packet. BuildKit needs network
+capabilities (`CAP_NET_RAW`, `CAP_NET_ADMIN`) in a build job, and the host does not yet tie a
+build job to its own address. So the rules hold an ordinary build, but they are no boundary
+against a build that is written to get around them. Let only people push code whom you
+would trust with the datastores of the cluster. User jobs do not have these capabilities.
 
 The logaggregator API (`/log/:app`, `/snapshot`, `/cursors`) serves every
 app's buffered logs, and the router API (`/events`, `/metrics`, `/debug`)
