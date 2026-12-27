@@ -110,31 +110,19 @@ func crudRegister(r *routeTable, resource string, example interface{}, repo Repo
 					respondWithError(rw, err)
 					return
 				}
-				// Omitted count stays the full array. count opts into a page
-				// whose visibility predicate runs before LIMIT.
-				if page.paged() {
-					list, err := api.listVisibleAppsPage(ctx, wantCatalogAll(req), page)
-					if err != nil {
-						respondWithError(rw, err)
-						return
-					}
-					if list == nil {
-						list = []*ct.App{}
-					}
-					httphelper.JSON(rw, 200, list)
+				list, err := api.listVisibleApps(ctx, wantCatalogAll(req), page)
+				if err != nil {
+					respondWithError(rw, err)
 					return
 				}
+				httphelper.JSON(rw, 200, list)
+				return
 			}
 		}
 		list, err := repo.List()
 		if err != nil {
 			respondWithError(rw, err)
 			return
-		}
-		if resource == "apps" {
-			if api := apiFromContext(ctx); api != nil {
-				list = api.filterVisibleApps(ctx, wantCatalogAll(req), list)
-			}
 		}
 		httphelper.JSON(rw, 200, list)
 	}))

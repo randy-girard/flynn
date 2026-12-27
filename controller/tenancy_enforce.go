@@ -12,7 +12,6 @@ import (
 	"github.com/randy-girard/flynn/controller/tenancy"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
-	router "github.com/randy-girard/flynn/router/types"
 	"golang.org/x/net/context"
 )
 
@@ -84,21 +83,28 @@ func (c *controllerAPI) canCreateAppIn(ctx context.Context, account string) bool
 		access.Has(res.Permissions, access.PermAppAdmin) || access.Has(res.Permissions, access.PermOrgAppsCreate)
 }
 
-func (c *controllerAPI) listVisibleAppsPage(ctx context.Context, includeAll bool, page *listPage) ([]*ct.App, error) {
+// listVisibleApps is GET /apps: the apps the caller may see, as appVisible
+// says for a user token. SQL picks them, so a tenant's list does not read the
+// apps of the others. Without a count it is all of them.
+func (c *controllerAPI) listVisibleApps(ctx context.Context, includeAll bool, page *listPage) ([]*ct.App, error) {
 	tok := authz.TokenFromContext(ctx)
 	vis := data.AppVisibility{PlatformNames: authz.PlatformAppNames()}
 	switch {
 	case tok == nil:
-		// filterVisibleApps leaves a nil token unchanged.
+		// No middleware, no filter.
 	case tok.HasClusterAdmin():
 		vis.DropInternal = !includeAll
 	case authz.HasAccountQuota(tok), authz.HasACMEIssue(tok):
 		vis.DropInternal = true
 	default:
+		// Never the operator catalog, even with ?all=1.
 		vis.DropInternal = true
 		vis.UserScope = true
 		vis.Owner = "user:" + tok.UserID
 		vis.GrantKeys = visibleGrantKeys(tok)
+	}
+	if !page.paged() {
+		return c.appRepo.ListVisible(vis)
 	}
 	return c.appRepo.ListVisiblePage(vis, page.Before, page.BeforeID, page.Count)
 }
@@ -118,52 +124,6 @@ func visibleGrantKeys(tok *authorizer.Token) []string {
 		}
 	}
 	return keys
-}
-
-func (c *controllerAPI) filterVisibleApps(ctx context.Context, includeAll bool, list interface{}) interface{} {
-	apps, ok := list.([]*ct.App)
-	if !ok || c == nil {
-		return list
-	}
-	tok := authz.TokenFromContext(ctx)
-	if tok == nil {
-		return apps
-	}
-	if tok.HasClusterAdmin() {
-		if includeAll {
-			return apps
-		}
-		return dropInternalCatalogApps(apps)
-	}
-	if authz.HasAccountQuota(tok) || authz.HasACMEIssue(tok) {
-		return dropInternalCatalogApps(apps)
-	}
-	// Non-admins never receive the operator catalog, even with ?all=1.
-	var out []*ct.App
-	for _, app := range apps {
-		if !appVisible(tok, app) {
-			continue
-		}
-		out = append(out, app)
-	}
-	if out == nil {
-		out = []*ct.App{}
-	}
-	return out
-}
-
-func dropInternalCatalogApps(apps []*ct.App) []*ct.App {
-	var out []*ct.App
-	for _, app := range apps {
-		if catalogInternalApp(app) {
-			continue
-		}
-		out = append(out, app)
-	}
-	if out == nil {
-		out = []*ct.App{}
-	}
-	return out
 }
 
 // catalogInternalApp is true for bootstrap/platform apps that cluster-admin
@@ -438,47 +398,6 @@ func (c *controllerAPI) routeListScope(ctx context.Context) data.RouteListScope 
 		GrantKeys:     visibleGrantKeys(tok),
 		PlatformNames: authz.PlatformAppNames(),
 	}
-}
-
-// filterRoutes keeps the routes of apps the caller may see. The parent apps
-// are read in one query, however many routes there are.
-func (c *controllerAPI) filterRoutes(ctx context.Context, routes []*router.Route) ([]*router.Route, error) {
-	tok := authz.TokenFromContext(ctx)
-	if tok == nil || tok.ClusterKey || tok.HasClusterAdmin() || c.appRepo == nil {
-		return routes, nil
-	}
-	// acme:issue sees the routes of every app its GET /apps returns.
-	acme := authz.HasACMEIssue(tok)
-	parent := func(route *router.Route) string {
-		appID := strings.TrimPrefix(route.ParentRef, ct.RouteParentRefPrefix)
-		if appID == route.ParentRef {
-			return ""
-		}
-		return appID
-	}
-	var refs []string
-	seen := map[string]bool{}
-	for _, route := range routes {
-		if ref := parent(route); ref != "" && !seen[ref] {
-			seen[ref] = true
-			refs = append(refs, ref)
-		}
-	}
-	apps, err := c.appRepo.GetMany(refs)
-	if err != nil {
-		return nil, err
-	}
-	out := []*router.Route{}
-	for _, route := range routes {
-		app, ok := apps[parent(route)]
-		if !ok {
-			continue
-		}
-		if (acme && !catalogInternalApp(app)) || appVisible(tok, app) {
-			out = append(out, route)
-		}
-	}
-	return out, nil
 }
 
 func (c *controllerAPI) enforceScale(ctx context.Context, app *ct.App, release *ct.Release, oldCounts, newCounts map[string]int, newTags map[string]map[string]string, applyTags bool) error {

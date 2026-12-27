@@ -588,6 +588,15 @@ func (r *RouteRepo) ListPage(scope RouteListScope, before *time.Time, beforeID, 
 	if count < 1 {
 		return []*router.Route{}, nil
 	}
+	return r.listScope(scope, before, beforeID, beforeType, &count)
+}
+
+// ListScope is every route of scope, newest first.
+func (r *RouteRepo) ListScope(scope RouteListScope) ([]*router.Route, error) {
+	return r.listScope(scope, nil, "", "", nil)
+}
+
+func (r *RouteRepo) listScope(scope RouteListScope, before *time.Time, beforeID, beforeType string, limit *int) ([]*router.Route, error) {
 	names := scope.PlatformNames
 	if names == nil {
 		names = []string{}
@@ -600,11 +609,11 @@ func (r *RouteRepo) ListPage(scope RouteListScope, before *time.Time, beforeID, 
 	if before != nil {
 		ts = *before
 	}
-	rows, err := r.db.Query("route_list_page", ts, beforeID, beforeType, scope.UserScope, names, scope.Owner, grants, count, scope.AnyOwner)
+	rows, err := r.db.Query("route_list_page", ts, beforeID, beforeType, scope.UserScope, names, scope.Owner, grants, limit, scope.AnyOwner)
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]routePageKey, 0, count)
+	var keys []routePageKey
 	for rows.Next() {
 		var key routePageKey
 		if err := rows.Scan(&key.routeType, &key.id); err != nil {
@@ -648,6 +657,11 @@ func (r *RouteRepo) ListPage(scope RouteListScope, before *time.Time, beforeID, 
 			route = tcpByID[key.id]
 		}
 		if route == nil {
+			// Deleted since its key was read. A page may not be short: that
+			// is the end of the list.
+			if limit == nil {
+				continue
+			}
 			return nil, errors.New("controller: route page row missing")
 		}
 		out = append(out, route)

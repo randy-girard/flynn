@@ -355,48 +355,6 @@ ORDER BY a.name`)
 	return out, rows.Err()
 }
 
-// GetMany resolves app references the way Get does, in one query: a ref
-// shaped like an app id matches that id first, then a name. The result maps
-// each ref that resolved to its app; missing and deleted apps are left out.
-func (r *AppRepo) GetMany(refs []string) (map[string]*ct.App, error) {
-	out := make(map[string]*ct.App, len(refs))
-	if len(refs) == 0 {
-		return out, nil
-	}
-	ids := []string{}
-	for _, ref := range refs {
-		if idPattern.MatchString(ref) {
-			ids = append(ids, ref)
-		}
-	}
-	apps, err := r.listApps("app_list_by_refs", ids, refs)
-	if err != nil {
-		return nil, err
-	}
-	byID := make(map[string]*ct.App, len(apps))
-	byName := make(map[string]*ct.App, len(apps))
-	for _, app := range apps {
-		byID[compactAppID(app.ID)] = app
-		byName[app.Name] = app
-	}
-	for _, ref := range refs {
-		if idPattern.MatchString(ref) {
-			if app, ok := byID[compactAppID(ref)]; ok {
-				out[ref] = app
-				continue
-			}
-		}
-		if app, ok := byName[ref]; ok {
-			out[ref] = app
-		}
-	}
-	return out, nil
-}
-
-func compactAppID(id string) string {
-	return strings.ReplaceAll(strings.ToLower(id), "-", "")
-}
-
 func (r *AppRepo) listApps(query string, args ...interface{}) ([]*ct.App, error) {
 	return listApps(r.db, query, args...)
 }
@@ -462,7 +420,7 @@ func (r *AppRepo) ListPage(opts ListAppOptions) ([]*ct.App, *PageToken, error) {
 	return apps, nextPageToken, nil
 }
 
-// AppVisibility is the HTTP list predicate. It matches filterVisibleApps.
+// AppVisibility is the HTTP list predicate.
 // DropInternal hides bootstrap and system apps unless flynn-plugin is set.
 // UserScope limits rows to Owner or GrantKeys. Tenancy mode is not an input.
 type AppVisibility struct {
@@ -474,6 +432,15 @@ type AppVisibility struct {
 }
 
 func (r *AppRepo) ListVisiblePage(v AppVisibility, before *time.Time, beforeID string, count int) ([]*ct.App, error) {
+	return r.listVisible(v, before, beforeID, &count)
+}
+
+// ListVisible is every app of v, newest first.
+func (r *AppRepo) ListVisible(v AppVisibility) ([]*ct.App, error) {
+	return r.listVisible(v, nil, "", nil)
+}
+
+func (r *AppRepo) listVisible(v AppVisibility, before *time.Time, beforeID string, limit *int) ([]*ct.App, error) {
 	var ts interface{}
 	if before != nil {
 		ts = *before
@@ -486,7 +453,7 @@ func (r *AppRepo) ListVisiblePage(v AppVisibility, before *time.Time, beforeID s
 	if grants == nil {
 		grants = []string{}
 	}
-	rows, err := r.db.Query("app_visible_list_page", v.DropInternal, names, v.UserScope, v.Owner, grants, ts, beforeID, count)
+	rows, err := r.db.Query("app_visible_list_page", v.DropInternal, names, v.UserScope, v.Owner, grants, ts, beforeID, limit)
 	if err != nil {
 		return nil, err
 	}

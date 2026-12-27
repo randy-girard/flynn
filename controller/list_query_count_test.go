@@ -14,9 +14,11 @@ import (
 
 	. "github.com/flynn/go-check"
 	"github.com/jackc/pgx"
+	"github.com/randy-girard/flynn/controller/api"
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
+	"github.com/randy-girard/flynn/controller/servicetoken"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
@@ -29,6 +31,7 @@ import (
 type queryCounter struct {
 	mu      sync.Mutex
 	queries []countedQuery
+	after   func(sql string) // called when a statement has run
 }
 
 type countedQuery struct {
@@ -55,7 +58,11 @@ func (q *queryCounter) Info(msg string, kv ...interface{}) {
 	}
 	q.mu.Lock()
 	q.queries = append(q.queries, cq)
+	after := q.after
 	q.mu.Unlock()
+	if after != nil {
+		after(cq.sql)
+	}
 }
 func (q *queryCounter) Debug(string, ...interface{}) {}
 func (q *queryCounter) Warn(string, ...interface{})  {}
@@ -352,7 +359,7 @@ func (s *S) TestFilterRoutesQueriesIndependentOfRouteCount(c *C) {
 		c.Assert(err, IsNil)
 		c.Assert(ids, DeepEquals, s.perRowVisibleRoutes(ctx, all))
 		// The acme:issue service token sees every non-internal app's routes.
-		acmeRoutes, err := cs.api.filterRoutes(acmeCtx, all)
+		acmeRoutes, err := cs.api.routeRepo.ListScope(cs.api.routeListScope(acmeCtx))
 		c.Assert(err, IsNil)
 		acme := sortedRouteIDs(acmeRoutes)
 		c.Assert(acme, DeepEquals, s.perRowVisibleRoutes(acmeCtx, all))
@@ -371,28 +378,218 @@ func (s *S) TestFilterRoutesQueriesIndependentOfRouteCount(c *C) {
 	c.Assert(after <= 10, Equals, true, Commentf("GET /routes ran %d statements", after))
 }
 
-// GetMany resolves refs as Get does: id first (dashed or not), then name;
-// deleted and unknown apps are left out.
-func (s *S) TestAppRepoGetManyMatchesGet(c *C) {
-	tag := random.String(6)
-	a := s.createTestApp(c, &ct.App{Name: "c34-many-a-" + tag})
-	b := s.createTestApp(c, &ct.App{Name: "c34-many-b-" + tag})
-	gone := s.createTestApp(c, &ct.App{Name: "c34-many-gone-" + tag})
-	c.Assert(s.hc.db.Exec(`UPDATE apps SET deleted_at = now() WHERE app_id = $1`, gone.ID), IsNil)
-	refs := []string{a.ID, strings.ReplaceAll(b.ID, "-", ""), b.Name, gone.ID, gone.Name, random.UUID(), "c34-none-" + tag}
-	got, err := s.api.appRepo.GetMany(refs)
-	c.Assert(err, IsNil)
-	for _, ref := range refs {
-		want, err := s.api.appRepo.Get(ref)
-		app, ok := got[ref]
-		if err != nil {
-			c.Assert(ok, Equals, false, Commentf("ref %s", ref))
-			continue
-		}
-		c.Assert(ok, Equals, true, Commentf("ref %s", ref))
-		c.Assert(app.ID, Equals, want.(*ct.App).ID, Commentf("ref %s", ref))
+// rowsRead is the number of rows that the statements of a request returned.
+func (q *queryCounter) rowsRead() int {
+	n := 0
+	for _, cq := range q.snapshot() {
+		n += cq.rows
 	}
-	c.Assert(got, HasLen, 3)
+	return n
+}
+
+// visibleApps is the rule of GET /apps, app by app. The SQL of the list must
+// return exactly these.
+func visibleApps(tok *authorizer.Token, includeAll bool, apps []*ct.App) []string {
+	ids := []string{}
+	for _, app := range apps {
+		visible := appVisible(tok, app)
+		switch {
+		case tok == nil, tok.HasClusterAdmin() && includeAll:
+			visible = true
+		case tok.HasClusterAdmin(), authz.HasAccountQuota(tok), authz.HasACMEIssue(tok):
+			visible = !catalogInternalApp(app)
+		}
+		if visible {
+			ids = append(ids, app.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// The unpaged GET /apps and GET /routes of a tenant read every app and route
+// of the cluster and dropped the others in Go (CORE-34-F1). The rows that they
+// read must not depend on the other tenants, and each caller must get the rows
+// of the per-row rule.
+func (s *S) TestUnpagedTenantListsReadOnlyVisibleRows(c *C) {
+	tag := random.String(6)
+	viewer := s.createLoginUser(c, "c34f1-v-"+tag+"@flynn.test", "c34f1-v-"+tag, "pw", false)
+	other := s.createLoginUser(c, "c34f1-o-"+tag+"@flynn.test", "c34f1-o-"+tag, "pw", false)
+	admin := s.createLoginUser(c, "c34f1-a-"+tag+"@flynn.test", "c34f1-a-"+tag, "pw", true)
+	org := "org:c34f1-" + tag
+	c.Assert(s.api.tenancy.PutMembership(ct.Membership{UserID: viewer.ID, Subject: org, Role: "member"}), IsNil)
+
+	ids, names, routes := map[string]string{}, map[string]string{}, map[string]string{}
+	add := func(name, owner string, meta map[string]string) *ct.App {
+		app := s.createTestApp(c, &ct.App{Name: "c34f1-" + name + "-" + tag, OwnerAccount: owner, Meta: meta})
+		r := s.createTestRoute(c, app.ID, (&router.HTTPRoute{Domain: random.String(10) + ".c34f1.example.com", Service: "web"}).ToRoute())
+		ids[name], names[app.ID], routes[r.Type+"/"+r.ID] = app.ID, name, name
+		return app
+	}
+	system := map[string]string{"flynn-system-app": "true"}
+	plugin := map[string]string{"flynn-system-app": "true", "flynn-plugin": "true"}
+	add("own", "user:"+viewer.ID, nil)
+	shared := add("shared", "user:"+other.ID, nil)
+	c.Assert(s.api.tenancy.UpsertAppCollaborator(shared.ID, viewer.ID, "view"), IsNil)
+	add("org", org, nil)
+	named := add("named", "user:"+other.ID, nil)
+	add("empty", "user:"+other.ID, nil)
+	add("nobody", "", nil)
+	add("noid", "user:", nil)
+	add("system", "user:"+viewer.ID, system)
+	platform := add("platform", "user:"+viewer.ID, nil)
+	c.Assert(s.hc.db.Exec(`UPDATE apps SET name = 'logaggregator' WHERE app_id = $1::uuid`, platform.ID), IsNil)
+	defer func() {
+		c.Assert(s.hc.db.Exec(`UPDATE apps SET name = $2 WHERE app_id = $1::uuid`, platform.ID, platform.Name), IsNil)
+	}()
+	add("plugin", "", plugin)
+	add("plugin-shared", "", plugin)
+	gone := add("gone", "user:"+viewer.ID, nil)
+	c.Assert(s.hc.db.Exec(`UPDATE apps SET deleted_at = now() WHERE app_id = $1::uuid`, gone.ID), IsNil)
+	tcp := s.createTestRoute(c, ids["own"], (&router.TCPRoute{Service: "c34f1-tcp-" + tag}).ToRoute())
+	routes[tcp.Type+"/"+tcp.ID] = "own tcp"
+
+	read := []string{"app:read"}
+	sso := s.signUser(c, "c34f1-sso-"+tag, []*api.AppGrant{
+		{AppId: ids["shared"], Permissions: read},
+		{AppId: named.Name, Permissions: read},
+		{AppId: ids["empty"]},
+		{AppId: ids["system"], Permissions: read},
+		{AppId: ids["plugin-shared"], Permissions: read},
+		{AppId: ids["gone"], Permissions: read},
+	})
+	service := func(scope string) string {
+		tok, err := servicetoken.Mint(s.tokenSigner, scope, "c34f1", 0)
+		c.Assert(err, IsNil)
+		return tok
+	}
+	const open = "empty named nobody noid org own plugin plugin-shared shared"
+	const everything = open + " platform system"
+	cs := s.newCountingServer(c, 5)
+	defer cs.close()
+	callers := []struct {
+		name, auth, query string
+		apps, routes      string // of this test, by name
+	}{
+		{"user", s.signUser(c, viewer.ID, nil), "", "org own shared", "org own own tcp shared"},
+		{"user with all", s.signUser(c, viewer.ID, nil), "?all=true", "org own shared", "org own own tcp shared"},
+		{"dashboard user", sso, "", "plugin-shared shared", "plugin-shared shared"},
+		{"stranger", s.signUser(c, "c34f1-x-"+tag, nil), "", "", ""},
+		{"acme token", service(authz.ScopeACMEIssue), "", open, strings.Replace(open, "own", "own own tcp", 1)},
+		{"quota token", service(authz.ScopeAccountQuota), "", open, "-"},
+		{"admin", s.signLogin(c, admin.ID, nil), "", open, strings.Replace(everything, "own", "own own tcp", 1) + " gone"},
+		{"cluster key", authKey, "", open, strings.Replace(everything, "own", "own own tcp", 1) + " gone"},
+		{"cluster key with all", authKey, "?all=true", everything, strings.Replace(everything, "own", "own own tcp", 1) + " gone"},
+	}
+	fields := func(list string) []string {
+		out := []string{}
+		for _, f := range strings.Fields(strings.ReplaceAll(list, "own tcp", "own/tcp")) {
+			out = append(out, strings.ReplaceAll(f, "/", " "))
+		}
+		sort.Strings(out)
+		return out
+	}
+	measure := func() []int {
+		all, err := s.api.appRepo.List()
+		c.Assert(err, IsNil)
+		allRoutes, err := s.api.routeRepo.List("")
+		c.Assert(err, IsNil)
+		var rows []int
+		for _, caller := range callers {
+			authorize := s.api.authorizer.AuthorizeToken
+			if caller.auth == authKey {
+				authorize = s.api.authorizer.AuthorizeKey
+			}
+			tok, err := authorize(caller.auth)
+			c.Assert(err, IsNil)
+			c.Assert(s.api.expandToken(tok), IsNil)
+
+			code, body, _ := cs.do(c, "GET", "/apps"+caller.query, caller.auth, "")
+			c.Assert(code, Equals, 200, Commentf("%s: %s", caller.name, body))
+			rows = append(rows, cs.counter.rowsRead())
+			var apps []*ct.App
+			c.Assert(json.Unmarshal([]byte(body), &apps), IsNil)
+			c.Assert(apps, NotNil, Commentf(caller.name))
+			c.Assert(appIDs(apps), DeepEquals, visibleApps(tok, caller.query != "", all.([]*ct.App)), Commentf(caller.name))
+			mine := []string{}
+			for i, app := range apps {
+				if i > 0 {
+					c.Assert(app.CreatedAt.After(*apps[i-1].CreatedAt), Equals, false, Commentf("%s: order", caller.name))
+				}
+				if name := names[app.ID]; name != "" {
+					mine = append(mine, name)
+				}
+			}
+			sort.Strings(mine)
+			c.Assert(mine, DeepEquals, fields(caller.apps), Commentf(caller.name))
+
+			if caller.routes == "-" {
+				continue
+			}
+			code, body, _ = cs.do(c, "GET", "/routes", caller.auth, "")
+			c.Assert(code, Equals, 200, Commentf("%s: %s", caller.name, body))
+			rows = append(rows, cs.counter.rowsRead())
+			var got []*router.Route
+			c.Assert(json.Unmarshal([]byte(body), &got), IsNil)
+			c.Assert(got, NotNil, Commentf(caller.name))
+			if !tok.HasClusterAdmin() {
+				ctx := context.WithValue(context.Background(), authz.TokenContextKey, tok)
+				c.Assert(sortedRouteIDs(got), DeepEquals, s.perRowVisibleRoutes(ctx, allRoutes), Commentf(caller.name))
+			}
+			mine = []string{}
+			for i, r := range got {
+				if i > 0 {
+					c.Assert(r.CreatedAt.After(got[i-1].CreatedAt), Equals, false, Commentf("%s: order", caller.name))
+				}
+				if name := routes[r.Type+"/"+r.ID]; name != "" {
+					mine = append(mine, name)
+				}
+			}
+			sort.Strings(mine)
+			c.Assert(mine, DeepEquals, fields(caller.routes), Commentf(caller.name))
+		}
+		return rows
+	}
+
+	before := measure()
+	for i := 0; i < 20; i++ {
+		app := s.createTestApp(c, &ct.App{Name: fmt.Sprintf("c34f1-f%d-%s", i, tag), OwnerAccount: "user:" + random.UUID()})
+		s.createTestRoute(c, app.ID, (&router.HTTPRoute{Domain: random.String(10) + ".c34f1.example.com", Service: "web"}).ToRoute())
+	}
+	after := measure()
+	c.Logf("rows read: %v -> %v after 20 more apps and routes", before, after)
+	const tenants = 4 * 2 // the first four callers, two lists each
+	c.Assert(after[:tenants], DeepEquals, before[:tenants])
+}
+
+// A route that is deleted while a tenant's list is read is left out of it. A
+// page fails: a short one would say that the list ends there.
+func (s *S) TestRouteDeletedDuringTheList(c *C) {
+	tag := random.String(6)
+	app := s.createTestApp(c, &ct.App{Name: "c34f1-race-" + tag, OwnerAccount: "user:c34f1-race-" + tag})
+	tok := s.signUser(c, "c34f1-race-"+tag, nil)
+	cs := s.newCountingServer(c, 5)
+	defer cs.close()
+	for _, tc := range []struct {
+		query string
+		code  int
+	}{{"", 200}, {"?count=5", 500}} {
+		kept := s.createTestRoute(c, app.ID, (&router.HTTPRoute{Domain: random.String(10) + ".c34f1.example.com", Service: "web"}).ToRoute())
+		gone := s.createTestRoute(c, app.ID, (&router.HTTPRoute{Domain: random.String(10) + ".c34f1.example.com", Service: "web"}).ToRoute())
+		cs.counter.after = func(sql string) {
+			if sql == data.PreparedSQL("route_list_page") {
+				c.Check(s.api.routeRepo.Delete(gone), IsNil)
+			}
+		}
+		code, body, _ := cs.do(c, "GET", "/routes"+tc.query, tok, "")
+		cs.counter.after = nil
+		c.Assert(code, Equals, tc.code, Commentf(body))
+		if code == 200 {
+			var got []*router.Route
+			c.Assert(json.Unmarshal([]byte(body), &got), IsNil)
+			c.Assert(routeIDs(got), DeepEquals, []string{kept.Type + "/" + kept.ID})
+		}
+	}
 }
 
 // addonForProvider scanned every app in the cluster, twice per provision

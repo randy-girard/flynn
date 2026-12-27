@@ -231,20 +231,19 @@ func (c *controllerAPI) GetRouteList(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	var routes []*router.Route
-	if page.paged() {
+	scope := c.routeListScope(ctx)
+	switch {
+	case page.paged():
 		id, routeType := splitRouteCursor(page.BeforeID)
-		routes, err = c.routeRepo.ListPage(c.routeListScope(ctx), page.Before, id, routeType, page.Count)
-		if routes == nil && err == nil {
-			routes = []*router.Route{}
-		}
-	} else {
+		routes, err = c.routeRepo.ListPage(scope, page.Before, id, routeType, page.Count)
+	case scope.UserScope:
+		routes, err = c.routeRepo.ListScope(scope)
+	default:
 		routes, err = c.routeRepo.List("")
-		if err == nil {
-			routes, err = c.filterRoutes(ctx, routes)
-			if err == nil {
-				sort.Sort(sortedRoutes(routes))
-			}
-		}
+		sort.Sort(sortedRoutes(routes))
+	}
+	if routes == nil {
+		routes = []*router.Route{}
 	}
 	if err != nil {
 		respondWithError(w, err)

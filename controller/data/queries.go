@@ -359,10 +359,10 @@ LIMIT $4;
 	// $2 platform names
 	// $3 restrict to owner or grants
 	// $4 owner_account
-	// $5 grant ids and names
+	// $5 grant ids
 	// $6 before
 	// $7 before_id
-	// $8 limit
+	// $8 limit, NULL for no limit
 	appVisibleListPageQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
 FROM apps
@@ -386,7 +386,7 @@ AND (
   OR ($7::text <> '' AND created_at = $6::timestamptz AND app_id::text < $7::text)
 )
 ORDER BY created_at DESC, app_id DESC
-LIMIT $8
+LIMIT $8::bigint
 `
 	appSelectByNameQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
@@ -1274,7 +1274,6 @@ WHERE (
       $9::bool
       OR a.owner_account = $6::text
       OR a.app_id::text = ANY($7::text[])
-      OR a.name = ANY($7::text[])
     )
   )
 )
@@ -1291,7 +1290,7 @@ AND (
   )
 )
 ORDER BY r.created_at DESC, r.id DESC, r.route_type DESC
-LIMIT $8`
+LIMIT $8::bigint`
 	tcpRouteListByParentRefQuery = `
 SELECT r.id, r.parent_ref, r.service, r.port, r.leader, r.drain_backends, r.domain, r.tls_mode, r.managed_certificate_domain, r.created_at, r.updated_at, c.id, c.cert, c.key, c.created_at, c.updated_at FROM tcp_routes as r
 LEFT OUTER JOIN tcp_route_certificates AS rc on r.id = rc.tcp_route_id
