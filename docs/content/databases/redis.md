@@ -188,7 +188,8 @@ replica and its data volume is on the new primary's host (or on a host that
 is gone), the plugin decommissions that volume so the replica starts on
 another host with a new one and does a full sync; the old primary's unsynced
 writes are dropped either way. It waits with that until the new primary answers, because the
-volume can be the only other copy of the data. A follower counts as broken only when its
+volume can be the only other copy of the data. When the host of that volume is gone and
+no other host has room for a replica, it keeps the volume and waits for either. A follower counts as broken only when its
 INFO shows it is not a replica, never synced after two minutes, or has had
 its link down for 60 seconds; a follower whose INFO cannot be read is kept. The plugin worker holding the failover lease promotes only
 after it has itself seen the primary job gone on every 5-second check for 30
