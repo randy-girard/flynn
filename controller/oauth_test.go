@@ -17,6 +17,7 @@ import (
 
 	. "github.com/flynn/go-check"
 	"github.com/randy-girard/flynn/controller/data"
+	"github.com/randy-girard/flynn/controller/servicetoken"
 	"github.com/randy-girard/flynn/controller/tenancy"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/random"
@@ -151,6 +152,58 @@ func (s *S) TestOAuthRefreshToken(c *C) {
 	c.Assert(err, IsNil)
 	defer reuse.Body.Close()
 	c.Assert(reuse.StatusCode, Equals, 400)
+}
+
+// A refresh token is bound to the client it was issued for (CORE-54-F1, RFC
+// 6749 6 and 10.4). Another client_id is invalid_grant and burns the token; no
+// client_id is still accepted, and keeps the client.
+func (s *S) TestOAuthRefreshRejectsClientMismatch(c *C) {
+	u := s.createLoginUser(c, "core54-refresh@example.com", "core54-refresh", "pw", true)
+	issue := func(token, clientID string) string {
+		_, err := s.api.tenancy.CreateRefreshToken(u.ID, token, clientID, time.Now().Add(time.Hour))
+		c.Assert(err, IsNil)
+		return token
+	}
+	refresh := func(token, clientID string) (int, map[string]interface{}) {
+		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}}
+		if clientID != "" {
+			form.Set("client_id", clientID)
+		}
+		res, err := http.PostForm(s.srv.URL+"/oauth/token", form)
+		c.Assert(err, IsNil)
+		defer res.Body.Close()
+		var body map[string]interface{}
+		c.Assert(json.NewDecoder(res.Body).Decode(&body), IsNil)
+		return res.StatusCode, body
+	}
+	refused := func(what, token, clientID string) {
+		code, body := refresh(token, clientID)
+		c.Assert(code, Equals, http.StatusBadRequest, Commentf(what))
+		c.Assert(body["error"], Equals, "invalid_grant", Commentf(what))
+		c.Assert(body["access_token"], IsNil, Commentf(what))
+	}
+	granted := func(what, token, clientID, wantClient string) string {
+		code, body := refresh(token, clientID)
+		c.Assert(code, Equals, http.StatusOK, Commentf(what))
+		signed, err := servicetoken.Inspect(body["access_token"].(string))
+		c.Assert(err, IsNil)
+		c.Assert(signed.GetClientId(), Equals, wantClient, Commentf(what))
+		return body["refresh_token"].(string)
+	}
+
+	token := issue("core54-a", "flynn-cli")
+	refused("another client", token, "other")
+	refused("the token that another client has shown", token, "flynn-cli")
+
+	token = granted("the same client", issue("core54-b", "custom"), "custom", "custom")
+	token = granted("no client", token, "", "custom")
+	refused("another client after a rotation", token, "flynn-cli")
+
+	// A row that names no client is bound to the one that uses it next.
+	token = granted("a token without a client", issue("core54-c", ""), "", "flynn-cli")
+	refused("another client after that", token, "other")
+	token = granted("a token without a client, another one asks", issue("core54-d", ""), "custom", "custom")
+	refused("another client after the first use", token, "flynn-cli")
 }
 
 func (s *S) TestOAuthAuthorizeCodeFlow(c *C) {

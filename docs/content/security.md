@@ -338,8 +338,12 @@ is refused too).
 and on the dashboard, checks the code against the `redirect_uri`, the PKCE
 `code_verifier` and the `client_id` it was issued for. A different
 `client_id` is HTTP 400 `invalid_grant`, and the code cannot be used again.
-A request with no `client_id` is still accepted so older clients keep
-working; `flynn login` sends `client_id=flynn-cli` at both steps.
+`grant_type=refresh_token` checks the `client_id` that the refresh token was
+issued for in the same way: a different one gets `invalid_grant`, and the
+refresh token cannot be used again. A request with no `client_id` is still
+accepted so older clients keep working; `flynn login` sends
+`client_id=flynn-cli` at every step. A refresh token from a dashboard that did
+not record its client yet is bound to the client that uses it next.
 
 ## Sign-in attempts and password changes
 

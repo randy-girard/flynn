@@ -415,6 +415,12 @@ func (c *controllerAPI) oauthTokenRefresh(w http.ResponseWriter, req *http.Reque
 		refuse(http.StatusBadRequest, "refresh token expired")
 		return
 	}
+	// It is bound to the client that it was issued for (RFC 6749 6).
+	requested := req.FormValue("client_id")
+	if oauthClientMismatch(requested, rt.ClientID) {
+		refuse(http.StatusBadRequest, "client_id does not match the refresh token")
+		return
+	}
 	u, err := c.tenancy.GetUser(rt.UserID)
 	if oauthUnavailable(w, err) {
 		return
@@ -429,7 +435,7 @@ func (c *controllerAPI) oauthTokenRefresh(w http.ResponseWriter, req *http.Reque
 		}
 		return
 	}
-	cid := firstNonEmpty(req.FormValue("client_id"), rt.ClientID, oauthClientID)
+	cid := firstNonEmpty(rt.ClientID, requested, oauthClientID)
 	c.writeOAuthTokens(w, req, u, cid, "", raw)
 }
 
@@ -584,9 +590,9 @@ func loginThrottledMessage(retry time.Duration) string {
 }
 
 // oauthClientMismatch reports whether a token request names a client other
-// than the one the code was issued for. An empty value on either side (an
-// old client that sends none, or a code stored before client_id was
-// recorded) is not a mismatch.
+// than the one the code or refresh token was issued for. An empty value on
+// either side (an old client that sends none, or a row stored before client_id
+// was recorded) is not a mismatch.
 func oauthClientMismatch(requested, issued string) bool {
 	return requested != "" && issued != "" && requested != issued
 }
