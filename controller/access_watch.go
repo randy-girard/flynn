@@ -10,6 +10,7 @@ import (
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
+	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/sse"
 	"golang.org/x/net/context"
 )
@@ -44,7 +45,7 @@ type accessCheck func() error
 // The scopes and grants that were signed into the token count until it expires,
 // as for a new request. After that the stream goes on only with the access that
 // the user has in the controller.
-func (c *controllerAPI) tokenCheck(signed *authorizer.Token, appRef, appID string, allowed func(tok *authorizer.Token, appID string) bool) accessCheck {
+func (c *controllerAPI) tokenCheck(signed *authorizer.Token, allowed func(*authorizer.Token) bool) accessCheck {
 	if c == nil || c.tenancy == nil || !authz.UserBound(signed) {
 		return nil
 	}
@@ -55,50 +56,44 @@ func (c *controllerAPI) tokenCheck(signed *authorizer.Token, appRef, appID strin
 			tok.Scopes, tok.AppGrants = nil, nil
 		}
 		return tok, nil
-	}, appRef, appID, allowed)
+	}, allowed)
 }
 
 // patCheck is the accessCheck of the personal access token with this hash.
-func (c *controllerAPI) patCheck(hash, appRef, appID string, allowed func(tok *authorizer.Token, appID string) bool) accessCheck {
+func (c *controllerAPI) patCheck(hash string, allowed func(*authorizer.Token) bool) accessCheck {
 	return c.userCheck(func(users *data.TenancyRepo) (*authorizer.Token, error) {
 		tok, err := patToken(users, hash)
 		if err == data.ErrNotFound {
 			return nil, fmt.Errorf("%w: the token was revoked or has expired", errAccessLost)
 		}
 		return tok, err
-	}, appRef, appID, allowed)
+	}, allowed)
 }
 
-// requestCheck is the accessCheck of an HTTP request that muxHandler lets
+// requestCheck makes the accessCheck of an HTTP request that muxHandler lets
 // through: may the caller still use its route? signed is the token before
-// expandToken. appID is the app that the path named then, if it was looked up:
-// a rename does not end the stream.
-func (c *controllerAPI) requestCheck(r *http.Request, signed *authorizer.Token, byPAT bool, appID string) accessCheck {
-	method, path := r.Method, r.URL.Path
-	_, appRef, _ := controllerRoutes.Lookup(method, path)
-	allowed := func(tok *authorizer.Token, appID string) bool {
-		return routeAllowed(tok, method, path, func(string) string { return appID })
-	}
+// expandToken. appID is the app that the handler works on, or "": the app that
+// the path names may be another one later.
+func (c *controllerAPI) requestCheck(r *http.Request, signed *authorizer.Token, byPAT bool) func(appID string) accessCheck {
+	method, path, hash := r.Method, r.URL.Path, ""
 	if byPAT {
-		return c.patCheck(patHash(r), appRef, appID, allowed)
+		hash = patHash(r)
 	}
-	return c.tokenCheck(signed, appRef, appID, allowed)
+	return func(appID string) accessCheck {
+		allowed := func(tok *authorizer.Token) bool {
+			return routeAllowed(tok, method, path, func(string) string { return appID })
+		}
+		if byPAT {
+			return c.patCheck(hash, allowed)
+		}
+		return c.tokenCheck(signed, allowed)
+	}
 }
 
-// userCheck is the accessCheck of the token that load returns. appRef names the
-// app of the request, or is "", and appID is its id when that is known.
-func (c *controllerAPI) userCheck(load func(*data.TenancyRepo) (*authorizer.Token, error), appRef, appID string, allowed func(tok *authorizer.Token, appID string) bool) accessCheck {
+// userCheck is the accessCheck of the token that load returns.
+func (c *controllerAPI) userCheck(load func(*data.TenancyRepo) (*authorizer.Token, error), allowed func(*authorizer.Token) bool) accessCheck {
 	return func() error {
 		err := c.tenancy.BoundedCheck(accessCheckTimeout, func(users *data.TenancyRepo) error {
-			if appRef != "" && appID == "" {
-				// Before the user: the id of a user that only the dashboard
-				// has is no UUID, and asking for it ends the transaction.
-				id, err := users.AppID(appRef)
-				if err != nil && err != data.ErrNotFound {
-					return err
-				}
-				appID = id
-			}
 			tok, err := load(users)
 			if err != nil {
 				return err
@@ -109,7 +104,7 @@ func (c *controllerAPI) userCheck(load func(*data.TenancyRepo) (*authorizer.Toke
 			switch {
 			case tok.Blocked:
 				return fmt.Errorf("%w: this account is suspended", errAccessLost)
-			case allowed(tok, appID):
+			case allowed(tok):
 				return nil
 			case tok.Expired():
 				return errTokenExpired
@@ -184,10 +179,17 @@ func (c *controllerAPI) watch(check accessCheck, end func(error)) (stop func()) 
 
 type accessCheckKey struct{}
 
-// watchRequest is watch for the HTTP request of ctx, whose check muxHandler
-// has stored there.
+// watchRequest is watch for the HTTP request of ctx, with the requestCheck that
+// muxHandler has stored there and the app that appLookup has.
 func watchRequest(ctx context.Context, end func(error)) (stop func()) {
-	check, _ := ctx.Value(accessCheckKey{}).(accessCheck)
+	var check accessCheck
+	if forApp, ok := ctx.Value(accessCheckKey{}).(func(appID string) accessCheck); ok {
+		appID := ""
+		if app, ok := ctx.Value("app").(*ct.App); ok {
+			appID = app.ID
+		}
+		check = forApp(appID)
+	}
 	return apiFromContext(ctx).watch(check, end)
 }
 

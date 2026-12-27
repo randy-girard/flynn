@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"runtime"
@@ -178,7 +179,7 @@ func (s *S) TestFollowedLogEndsWithTheAccess(c *C) {
 // again for them.
 func (s *S) TestStreamsWithoutAUserAreNotWatched(c *C) {
 	for _, tok := range []*authorizer.Token{nil, {ClusterKey: true}, {UserID: "x", Scopes: []string{"events:read"}}} {
-		c.Assert(s.api.tokenCheck(tok, "", "", func(*authorizer.Token, string) bool { return false }), IsNil)
+		c.Assert(s.api.tokenCheck(tok, func(*authorizer.Token) bool { return false }), IsNil)
 	}
 }
 
@@ -196,7 +197,7 @@ func (s *S) TestFailedCheckKeepsTheStream(c *C) {
 	broken := &controllerAPI{tenancy: data.NewTenancyRepo(postgres.New(pool, nil))}
 	u := s.createLoginUser(c, "core48-broken@flynn.test", "core48-broken", "pw", true)
 	allowed := true
-	check := broken.tokenCheck(&authorizer.Token{UserID: u.ID}, "", "", func(tok *authorizer.Token, _ string) bool { return allowed && tok.HasClusterAdmin() })
+	check := broken.tokenCheck(&authorizer.Token{UserID: u.ID}, func(tok *authorizer.Token) bool { return allowed && tok.HasClusterAdmin() })
 	c.Assert(check(), IsNil)
 	allowed = false
 	c.Assert(errors.Is(check(), errAccessLost), Equals, true)
@@ -299,7 +300,7 @@ func (s *S) TestAccessChecksLeaveThePoolAlone(c *C) {
 	var ended atomic.Int32
 	var stops []func()
 	for i := 0; i < 20; i++ {
-		stops = append(stops, s.api.watch(s.api.tokenCheck(&authorizer.Token{UserID: u.ID}, "", "", func(tok *authorizer.Token, _ string) bool {
+		stops = append(stops, s.api.watch(s.api.tokenCheck(&authorizer.Token{UserID: u.ID}, func(tok *authorizer.Token) bool {
 			return tok.HasClusterAdmin()
 		}), func(error) { ended.Add(1) }))
 	}
@@ -359,43 +360,50 @@ func (s *S) TestStopWaitsForTheEnd(c *C) {
 	time.Sleep(4 * testRecheck)
 }
 
-// The app of a stream may be named by its name, and roles are kept by id. An
-// administrator's request does not look it up, so the check does.
-func (s *S) TestAccessCheckFindsTheApp(c *C) {
+// The app of a log may be named by its name, and roles are kept by id. The
+// check is about the app whose log is open, whatever has that name now: a
+// demoted administrator kept the log of an app that was renamed when they gave
+// its name to an app of their own (CORE-48-F1).
+func (s *S) TestAccessCheckIsAboutTheOpenApp(c *C) {
 	defer s.api.recheckOften()()
-	defer func(d time.Duration) { accessCheckTimeout = d }(accessCheckTimeout)
-	accessCheckTimeout = 200 * time.Millisecond
-	app := s.createTestApp(c, &ct.App{Name: "core48-named", OwnerAccount: "org:core48-named"})
-	subc := make(chan *logaggc.Message)
-	defer close(subc)
-	s.flac.setSub(app.ID, subc)
-	defer s.flac.setSub(app.ID, nil)
-	u := s.createLoginUser(c, "core48-named@flynn.test", "core48-named", "pw", true)
-	c.Assert(s.api.tenancy.UpsertAppCollaborator(app.ID, u.ID, "view"), IsNil)
-	st := s.openStream(c, s.signLogin(c, u.ID, []string{"cluster:admin"}), "/apps/"+app.Name+"/log?follow=true", "text/event-stream")
-	defer st.res.Body.Close()
-	u.ClusterAdmin = false
-	c.Assert(s.api.tenancy.UpdateUser(u), IsNil)
-	st.mustGoOn(c, "a former administrator with a role on the app")
-	c.Assert(s.api.tenancy.DeleteAppCollaborator(app.ID, u.ID), IsNil)
-	st.mustEnd(c, "without the role")
-
-	// A lookup that fails says nothing about the caller.
-	check := func(ref string) error {
-		return s.api.tokenCheck(&authorizer.Token{UserID: u.ID}, ref, "", func(_ *authorizer.Token, id string) bool { return id == app.ID })()
+	defer watchersEnd(c)()
+	for i, tc := range []struct {
+		what         string
+		role, rename bool
+		ends         bool
+	}{
+		{what: "with a role", role: true},
+		{what: "with a role on the renamed app", role: true, rename: true},
+		{what: "without a role", ends: true},
+		{what: "with the name on an own app", rename: true, ends: true},
+	} {
+		name := fmt.Sprintf("core48-named-%d", i)
+		app := s.createTestApp(c, &ct.App{Name: name, OwnerAccount: "org:core48-named"})
+		subc := make(chan *logaggc.Message)
+		defer close(subc)
+		s.flac.setSub(app.ID, subc)
+		defer s.flac.setSub(app.ID, nil)
+		u := s.createLoginUser(c, name+"@flynn.test", name, "pw", true)
+		if tc.role {
+			c.Assert(s.api.tenancy.UpsertAppCollaborator(app.ID, u.ID, "view"), IsNil)
+		}
+		// No check before everything has changed.
+		s.api.accessRecheck.Store(int64(500 * time.Millisecond))
+		st := s.openStream(c, s.signLogin(c, u.ID, []string{"cluster:admin"}), "/apps/"+name+"/log?follow=true", "text/event-stream")
+		defer st.res.Body.Close()
+		if tc.rename {
+			c.Assert(s.hc.db.Exec(`UPDATE apps SET name = $2 WHERE app_id = $1`, app.ID, name+"-old"), IsNil)
+			s.createTestApp(c, &ct.App{Name: name, OwnerAccount: "user:" + u.ID})
+		}
+		u.ClusterAdmin = false
+		c.Assert(s.api.tenancy.UpdateUser(u), IsNil)
+		if tc.ends {
+			st.mustEnd(c, tc.what)
+			continue
+		}
+		time.Sleep(600 * time.Millisecond)
+		st.mustGoOn(c, tc.what)
 	}
-	c.Assert(check(app.Name), IsNil)
-	c.Assert(errors.Is(check("core48-nothing"), errAccessLost), Equals, true)
-	conn, err := pgx.Connect(s.dbConfig(c))
-	c.Assert(err, IsNil)
-	defer conn.Close()
-	lock, err := conn.Begin()
-	c.Assert(err, IsNil)
-	defer lock.Rollback()
-	_, err = lock.Exec(`LOCK TABLE apps IN ACCESS EXCLUSIVE MODE`)
-	c.Assert(err, IsNil)
-	c.Assert(check(app.Name), IsNil)
-	c.Assert(check("core48-nothing"), IsNil)
 }
 
 // Without a setting an open stream is checked every 15 seconds, as

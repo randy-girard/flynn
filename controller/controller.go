@@ -334,7 +334,6 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 			return
 		}
 		var resolveApp func(string) string
-		appID := ""
 		if api != nil && api.appRepo != nil {
 			resolveApp = func(ref string) string {
 				v, err := api.appRepo.Get(ref)
@@ -342,7 +341,6 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 					return ""
 				}
 				if app, ok := v.(*ct.App); ok && app != nil {
-					appID = app.ID
 					return app.ID
 				}
 				return ""
@@ -369,7 +367,7 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 		if isRW {
 			ctx := context.WithValue(rw.Context(), authz.TokenContextKey, auth)
 			ctx = context.WithValue(ctx, apiContextKey{}, api)
-			ctx = context.WithValue(ctx, accessCheckKey{}, api.requestCheck(r, signed, byPAT, appID))
+			ctx = context.WithValue(ctx, accessCheckKey{}, api.requestCheck(r, signed, byPAT))
 			rw.SetContext(ctx)
 		}
 		if auth.ID != "" {

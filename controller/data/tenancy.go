@@ -36,7 +36,7 @@ func NewTenancyRepo(db *postgres.DB) *TenancyRepo {
 }
 
 // BoundedCheck runs check with a repo whose queries about a caller (GetUser,
-// AccountSuspended, AccessibleApps, LookupPAT, AppID) use one connection
+// AccountSuspended, AccessibleApps, LookupPAT) use one connection
 // together. Each fails after d.
 func (r *TenancyRepo) BoundedCheck(d time.Duration, check func(*TenancyRepo) error) error {
 	tx, err := beginBoundedRead(r.db, d)
@@ -45,15 +45,6 @@ func (r *TenancyRepo) BoundedCheck(d time.Duration, check func(*TenancyRepo) err
 	}
 	defer tx.Rollback()
 	return check(&TenancyRepo{db: r.db, caller: tx})
-}
-
-// AppID is the id of the app with this name or id.
-func (r *TenancyRepo) AppID(ref string) (string, error) {
-	app, err := selectApp(r.caller, ref, false)
-	if err != nil {
-		return "", err
-	}
-	return app.ID, nil
 }
 
 // AppAccess is one app the caller might see, plus the roles used to resolve it.
