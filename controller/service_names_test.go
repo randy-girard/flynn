@@ -8,8 +8,10 @@ import (
 	"github.com/jackc/pgx"
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/random"
 	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
+	router "github.com/randy-girard/flynn/router/types"
 )
 
 func engineApp(name string) *ct.App {
@@ -81,6 +83,139 @@ func (s *S) TestSystemAppCannotGetATenantsServiceName(c *C) {
 	c.Assert(err, IsNil)
 }
 
+// A route leads to a service just as well. Without the check a tenant could have a
+// route from the internet to the next instance of an engine.
+func (s *S) TestSystemAppCannotGetATenantsRoute(c *C) {
+	tag := "n190t-" + random.String(6)
+	tenant := s.createTestApp(c, &ct.App{Name: tag})
+	scoped := s.scopedClient(c, tenant)
+	name := func(n string) string { return tag + "-" + n }
+
+	first := httpRoute(name("48291"))
+	c.Assert(scoped.CreateRoute(tenant.ID, first), IsNil)
+	c.Assert(scoped.CreateRoute(tenant.ID, tcpRoute(name("48292-api"))), IsNil)
+	moved := httpRoute(name("web"))
+	c.Assert(scoped.CreateRoute(tenant.ID, moved), IsNil)
+	moved.Service = name("48293")
+	c.Assert(scoped.UpdateRoute(tenant.ID, moved.FormattedID(), moved), IsNil)
+
+	refused := func(name string) string {
+		return fmt.Sprintf(`.*name "%s" is in use by a route of another app`, name)
+	}
+	for _, n := range []string{"48291", "48292", "48293"} {
+		c.Assert(s.c.CreateApp(engineApp(name(n))), ErrorMatches, refused(name(n)))
+	}
+	free := engineApp(name("4829"))
+	c.Assert(s.c.CreateApp(free), IsNil)
+	c.Assert(s.c.UpdateApp(&ct.App{ID: free.ID, Name: name("48291")}), ErrorMatches, refused(name("48291")))
+	late := s.createTestApp(c, &ct.App{Name: name("48292")})
+	c.Assert(s.c.UpdateAppMeta(&ct.App{ID: late.ID, Meta: map[string]string{"flynn-system-app": "true"}}), ErrorMatches, refused(name("48292")))
+
+	// Its own route does not count.
+	own := s.createTestApp(c, &ct.App{Name: name("own")})
+	c.Assert(s.scopedClient(c, own).CreateRoute(own.ID, httpRoute(name("own-web"))), IsNil)
+	c.Assert(s.c.UpdateAppMeta(&ct.App{ID: own.ID, Meta: map[string]string{"flynn-system-app": "true"}}), IsNil)
+
+	// The route is gone, or leads to something else.
+	c.Assert(scoped.DeleteRoute(tenant.ID, first.FormattedID()), IsNil)
+	c.Assert(s.c.CreateApp(engineApp(name("48291"))), IsNil)
+	moved.Service = name("web")
+	c.Assert(scoped.UpdateRoute(tenant.ID, moved.FormattedID(), moved), IsNil)
+	c.Assert(s.c.CreateApp(engineApp(name("48293"))), IsNil)
+
+	// The app first.
+	c.Assert(httphelper.IsForbidden(scoped.CreateRoute(tenant.ID, httpRoute(name("48291")))), Equals, true)
+	moved.Service = name("48293")
+	c.Assert(httphelper.IsForbidden(scoped.UpdateRoute(tenant.ID, moved.FormattedID(), moved)), Equals, true)
+
+	// A cluster admin may lead a route of the tenant to an instance: that is
+	// flynn addons:expose. A route of a system app may lead anywhere.
+	exposed := tcpRoute(name("48291"))
+	c.Assert(s.c.CreateRoute(tenant.ID, exposed), IsNil)
+	exposed.Leader = true
+	c.Assert(s.c.UpdateRoute(tenant.ID, exposed.FormattedID(), exposed), IsNil)
+	system := s.createTestApp(c, engineApp(tag+"s"))
+	c.Assert(s.c.CreateRoute(system.ID, tcpRoute(tag+"s-48291")), IsNil)
+	c.Assert(s.c.CreateApp(engineApp(tag+"s-48291")), IsNil)
+}
+
+// The routes of a tenant to its own services work as before, also when its app has
+// the name of an instance and instances have names that are almost the same.
+func (s *S) TestTenantKeepsRoutesToItsOwnServices(c *C) {
+	tag := "n190o-" + random.String(6)
+	for _, tenantName := range []string{tag + "-harbor-48291", tag} {
+		app := s.createTestApp(c, &ct.App{Name: tenantName})
+		scoped := s.scopedClient(c, app)
+		web, db := httpRoute(app.Name+"-web"), tcpRoute(app.Name+"-db")
+		check := func() {
+			for _, r := range []*router.Route{web, db} {
+				if r.ID == "" {
+					c.Assert(scoped.CreateRoute(app.ID, r), IsNil)
+				}
+				r.Leader = !r.Leader
+				c.Assert(scoped.UpdateRoute(app.ID, r.FormattedID(), r), IsNil)
+			}
+			c.Assert(scoped.CreateRoute(app.ID, httpRoute(app.Name+"-admin-web")), IsNil)
+		}
+		check()
+		if tenantName != tag {
+			for _, n := range []string{"-harbor-48292", "-harbor-4829", "-harbor"} {
+				c.Assert(s.c.CreateApp(engineApp(tag+n)), IsNil, Commentf("%s", n))
+			}
+		}
+		check()
+	}
+}
+
+// A rename moves the routes to the new name, where an instance may be.
+func (s *S) TestRenameLeadsNoRouteToAnotherApp(c *C) {
+	tag := "n190m-" + random.String(6)
+	app := s.createTestApp(c, &ct.App{Name: tag + "a"})
+	scoped := s.scopedClient(c, app)
+	route := httpRoute(tag + "a-48291")
+	c.Assert(scoped.CreateRoute(app.ID, route), IsNil)
+	c.Assert(s.c.CreateApp(engineApp(tag+"b-48291")), IsNil)
+
+	c.Assert(s.c.UpdateApp(&ct.App{ID: app.ID, Name: tag + "b"}), ErrorMatches, `.*"`+tag+`b-48291" belongs to another app.*`)
+	got, err := s.c.GetApp(app.ID)
+	c.Assert(err, IsNil)
+	c.Assert(got.Name, Equals, tag+"a")
+	route.Service = tag + "a-web"
+	c.Assert(scoped.UpdateRoute(app.ID, route.FormattedID(), route), IsNil)
+	c.Assert(s.c.UpdateApp(&ct.App{ID: app.ID, Name: tag + "b"}), IsNil)
+	got2, err := s.c.GetRoute(app.ID, route.FormattedID())
+	c.Assert(err, IsNil)
+	c.Assert(got2.Service, Equals, tag+"b-web")
+}
+
+// The route that a new app gets by itself leads to <app>-web.
+func (s *S) TestIncludedRouteLeadsToNoOtherApp(c *C) {
+	client, done := s.includedRouteClient(c, "n190.localflynn.com")
+	defer done()
+	tag := "n190i-" + random.String(6)
+	c.Assert(s.c.CreateApp(engineApp(tag+"-web")), IsNil)
+	app := &ct.App{Name: tag}
+	c.Assert(client.CreateApp(app), IsNil)
+	routes, err := client.AppRouteList(app.ID)
+	c.Assert(err, IsNil)
+	c.Assert(routes, HasLen, 0)
+
+	other := &ct.App{Name: tag + "o"}
+	c.Assert(client.CreateApp(other), IsNil)
+	routes, err = client.AppRouteList(other.ID)
+	c.Assert(err, IsNil)
+	c.Assert(routes, HasLen, 1)
+	c.Assert(s.c.CreateApp(engineApp(tag+"o-web")), ErrorMatches, ".*in use by a route of another app")
+}
+
+func httpRoute(service string) *router.Route {
+	return (&router.HTTPRoute{Domain: random.String(10) + ".example.com", Service: service}).ToRoute()
+}
+
+func tcpRoute(service string) *router.Route {
+	return (&router.TCPRoute{Service: service}).ToRoute()
+}
+
 // Both requests are in the database before one of them commits. The second one
 // must wait for the first and see it.
 func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
@@ -89,52 +224,85 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 	const gateLock = 190190
 	c.Assert(s.hc.db.Exec(fmt.Sprintf(`CREATE FUNCTION n190_gate() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_advisory_xact_lock(%d); RETURN NEW; END $$ LANGUAGE plpgsql`, gateLock)), IsNil)
 	defer s.hc.db.Exec("DROP FUNCTION n190_gate() CASCADE")
-	c.Assert(s.hc.db.Exec(`CREATE TRIGGER n190_gate BEFORE INSERT ON events FOR EACH ROW WHEN (NEW.object_type IN ('app', 'release')) EXECUTE PROCEDURE n190_gate()`), IsNil)
+	c.Assert(s.hc.db.Exec(`CREATE TRIGGER n190_gate BEFORE INSERT ON events FOR EACH ROW WHEN (NEW.object_type IN ('app', 'release', 'route')) EXECUTE PROCEDURE n190_gate()`), IsNil)
 	// The gate is no connection of the pool, which the requests need.
 	cfg, err := pgtestutils.ConnConfigForDatabase("controllertest")
 	c.Assert(err, IsNil)
 	conn, err := pgx.Connect(cfg)
 	c.Assert(err, IsNil)
 	defer conn.Close()
-	for _, releaseFirst := range []bool{true, false} {
-		tag := "n190r-" + random.String(6)
-		tenant := s.createTestApp(c, &ct.App{Name: tag})
-		service := tag + "-48291"
-		release := func() error {
+	type request struct {
+		do func(tenant *ct.App, service string) error
+		// first is what a new instance hears when this request was first, and
+		// last what this request hears when it was not.
+		first, last string
+	}
+	const isRoute, notOwned = ".*in use by a route.*", ".*route service must belong to this app.*"
+	requests := map[string]request{
+		"release": {func(tenant *ct.App, service string) error {
 			return s.c.CreateRelease(tenant.ID, &ct.Release{AppID: tenant.ID, Processes: map[string]ct.ProcessType{"db": {Service: service}}})
-		}
-		app := func() error { return s.c.CreateApp(engineApp(service)) }
-		order := []func() error{app, release}
-		want := ".*belongs to another app.*"
-		if releaseFirst {
-			order = []func() error{release, app}
-			want = ".*in use as a service name.*"
-		}
-
-		_, err := conn.Exec("SELECT pg_advisory_lock($1)", int64(gateLock))
-		c.Assert(err, IsNil)
-		var results []chan error
-		for i, do := range order {
-			done := make(chan error, 1)
-			go func() { done <- do() }()
-			results = append(results, done)
-			for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
-				var waiting int
-				c.Assert(conn.QueryRow("SELECT count(DISTINCT pid)::int FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting), IsNil)
-				if waiting == i+1 {
-					break
-				}
-				select {
-				case err := <-done:
-					c.Fatalf("request %d did not wait: %v", i+1, err)
-				default:
-				}
-				c.Assert(time.Since(start) < 20*time.Second, Equals, true, Commentf("%d requests wait", waiting))
+		}, ".*in use as a service name.*", ".*belongs to another app.*"},
+		"http route": {func(tenant *ct.App, service string) error {
+			return s.scopedClient(c, tenant).CreateRoute(tenant.ID, httpRoute(service))
+		}, isRoute, notOwned},
+		"tcp route": {func(tenant *ct.App, service string) error {
+			return s.scopedClient(c, tenant).CreateRoute(tenant.ID, tcpRoute(service))
+		}, isRoute, notOwned},
+		"changed route": {func(tenant *ct.App, service string) error {
+			routes, err := s.c.AppRouteList(tenant.ID)
+			c.Check(err, IsNil)
+			routes[0].Service = service
+			return s.scopedClient(c, tenant).UpdateRoute(tenant.ID, routes[0].FormattedID(), routes[0])
+		}, isRoute, notOwned},
+		"renamed app": {func(tenant *ct.App, service string) error {
+			return s.c.UpdateApp(&ct.App{ID: tenant.ID, Name: tenant.Name + "x"})
+		}, isRoute, ".*belongs to another app.*"},
+	}
+	for what, req := range requests {
+		for _, appFirst := range []bool{true, false} {
+			comment := Commentf("%s, app first: %v", what, appFirst)
+			tag := "n190r-" + random.String(6)
+			tenant := s.createTestApp(c, &ct.App{Name: tag})
+			service := tag + "-48291"
+			switch what {
+			case "changed route":
+				c.Assert(s.c.CreateRoute(tenant.ID, httpRoute(tag+"-web")), IsNil)
+			case "renamed app":
+				c.Assert(s.c.CreateRoute(tenant.ID, httpRoute(service)), IsNil)
+				service = tag + "x-48291"
 			}
+			app := func() error { return s.c.CreateApp(engineApp(service)) }
+			tenants := func() error { return req.do(tenant, service) }
+			order, want := []func() error{tenants, app}, req.first
+			if appFirst {
+				order, want = []func() error{app, tenants}, req.last
+			}
+
+			_, err := conn.Exec("SELECT pg_advisory_lock($1)", int64(gateLock))
+			c.Assert(err, IsNil)
+			var results []chan error
+			for i, do := range order {
+				done := make(chan error, 1)
+				go func() { done <- do() }()
+				results = append(results, done)
+				for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+					var waiting int
+					c.Assert(conn.QueryRow("SELECT count(DISTINCT pid)::int FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting), IsNil)
+					if waiting == i+1 {
+						break
+					}
+					select {
+					case err := <-done:
+						c.Fatalf("%s: request %d did not wait: %v", comment.CheckCommentString(), i+1, err)
+					default:
+					}
+					c.Assert(time.Since(start) < 20*time.Second, Equals, true, Commentf("%d requests wait", waiting))
+				}
+			}
+			_, err = conn.Exec("SELECT pg_advisory_unlock($1)", int64(gateLock))
+			c.Assert(err, IsNil)
+			c.Assert(<-results[0], IsNil, comment)
+			c.Assert(<-results[1], ErrorMatches, want, comment)
 		}
-		_, err = conn.Exec("SELECT pg_advisory_unlock($1)", int64(gateLock))
-		c.Assert(err, IsNil)
-		c.Assert(<-results[0], IsNil, Commentf("release first: %v", releaseFirst))
-		c.Assert(<-results[1], ErrorMatches, want, Commentf("release first: %v", releaseFirst))
 	}
 }

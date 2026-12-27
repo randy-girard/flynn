@@ -67,7 +67,11 @@ func (c *controllerAPI) CreateRoute(ctx context.Context, w http.ResponseWriter, 
 		}
 	}
 
-	err := c.routeRepo.Add(&route)
+	err := c.routeRepo.AddOwned(&route, c.routeOwner(ctx))
+	if err == data.ErrRouteServiceTaken {
+		httphelper.Forbidden(w, errRouteServiceNotOwned.Error())
+		return
+	}
 	if err != nil {
 		rjson, jerr := json.Marshal(&route)
 		if jerr != nil {
@@ -352,8 +356,10 @@ func (c *controllerAPI) UpdateRoute(ctx context.Context, w http.ResponseWriter, 
 		}
 	}
 
-	if err := c.routeRepo.Update(&route); err != nil {
+	if err := c.routeRepo.UpdateOwned(&route, c.routeOwner(ctx)); err != nil {
 		switch err {
+		case data.ErrRouteServiceTaken:
+			httphelper.Forbidden(w, errRouteServiceNotOwned.Error())
 		case data.ErrRouteNotFound:
 			respondWithError(w, ErrNotFound)
 		case data.ErrHTTPConcurrencyMismatch, data.ErrHTTPConcurrencyRange:

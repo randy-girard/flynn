@@ -154,6 +154,7 @@ var preparedStatements = map[string]string{
 	"http_route_set_concurrency":               httpRouteSetConcurrencyQuery,
 	"http_route_delete":                        httpRouteDeleteQuery,
 	"route_list_page":                          routeListPageQuery,
+	"route_leads_to_app_name":                  routeLeadsToAppNameQuery,
 	"tcp_route_list":                           tcpRouteListQuery,
 	"tcp_route_list_by_ids":                    tcpRouteListByIDsQuery,
 	"tcp_route_list_by_parent_ref":             tcpRouteListByParentRefQuery,
@@ -1171,6 +1172,21 @@ WHERE a.deleted_at IS NOT NULL AND a.deleted_at <= now() - ($1::bigint * interva
 ORDER BY v.created_at`
 	volumeDecommissionQuery = `
 UPDATE volumes SET updated_at = now(), decommissioned_at = now() WHERE app_id = $1 AND volume_id = $2 RETURNING updated_at, decommissioned_at`
+	// Whether a live route of an app that is not of the system leads to a service
+	// that an app with this name would own: "<name>" or "<name>-*", if no app with a
+	// longer name owns it.
+	routeLeadsToAppNameQuery = `
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT parent_ref, service FROM http_routes WHERE deleted_at IS NULL
+    UNION ALL
+    SELECT parent_ref, service FROM tcp_routes WHERE deleted_at IS NULL
+  ) r LEFT JOIN apps p ON r.parent_ref = 'controller/apps/' || p.app_id
+  WHERE left(r.service || '-', length($1::text) + 1) = $1 || '-'
+    AND p.meta->>'flynn-system-app' IS DISTINCT FROM 'true'
+    AND NOT EXISTS (
+      SELECT 1 FROM apps o WHERE o.deleted_at IS NULL AND length(o.name) > length($1)
+        AND left(r.service || '-', length(o.name) + 1) = o.name || '-'))`
 	httpRouteListQuery = `
 SELECT r.id, r.parent_ref, r.service, r.port, r.leader, r.drain_backends, r.domain, r.sticky, r.path, r.disable_keep_alives, r.max_concurrent_requests, r.managed_certificate_domain, r.created_at, r.updated_at, c.id, c.cert, c.key, c.created_at, c.updated_at FROM http_routes as r
 LEFT OUTER JOIN route_certificates AS rc on r.id = rc.http_route_id

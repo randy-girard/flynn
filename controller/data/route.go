@@ -25,6 +25,7 @@ var (
 	ErrRouteUnreservedHTTP     = errors.New("controller: cannot route HTTP to a non-HTTP port")
 	ErrRouteUnreservedHTTPS    = errors.New("controller: cannot route HTTPS to a non-HTTPS port")
 	ErrRouteInvalid            = errors.New("controller: invalid route")
+	ErrRouteServiceTaken       = errors.New("controller: the service of the route belongs to another app")
 	ErrHTTPConcurrencyMismatch = errors.New("controller: max_concurrent_requests must match the app's other HTTP routes")
 	ErrHTTPConcurrencyRange    = errors.New("controller: max_concurrent_requests must be between 1 and 1000000")
 )
@@ -37,7 +38,13 @@ func NewRouteRepo(db *postgres.DB) *RouteRepo {
 	return &RouteRepo{db: db}
 }
 
-func (r *RouteRepo) Add(route *router.Route) error {
+// Add creates a route to any service. Only the cluster admin and the controller
+// itself may do that.
+func (r *RouteRepo) Add(route *router.Route) error { return r.AddOwned(route, nil) }
+
+// AddOwned creates a route of app, whose service must not belong to another app
+// (NEW-190). A nil app is Add.
+func (r *RouteRepo) AddOwned(route *router.Route, app *ct.App) error {
 	if route.Type != "http" && route.Type != "tcp" {
 		return ErrRouteInvalid
 	}
@@ -46,6 +53,9 @@ func (r *RouteRepo) Add(route *router.Route) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockRouteService(tx, route, app); err != nil {
+		return err
+	}
 	switch route.Type {
 	case "http":
 		err = r.addHTTP(tx, route)
@@ -69,6 +79,17 @@ func (r *RouteRepo) Add(route *router.Route) error {
 		return err
 	}
 	return routeCommitErr(tx.Commit())
+}
+
+func lockRouteService(tx *postgres.DBTx, route *router.Route, app *ct.App) error {
+	if app == nil {
+		return nil
+	}
+	taken, err := lockServices(tx, app, route.Service)
+	if err == nil && taken != "" {
+		err = ErrRouteServiceTaken
+	}
+	return err
 }
 
 func (r *RouteRepo) addHTTP(tx *postgres.DBTx, route *router.Route) error {
@@ -749,9 +770,17 @@ func (r *RouteRepo) listTCP(parentRef string) ([]*router.Route, error) {
 	return routes, rows.Err()
 }
 
-func (r *RouteRepo) Update(route *router.Route) error {
+// Update changes a route, to any service as Add.
+func (r *RouteRepo) Update(route *router.Route) error { return r.UpdateOwned(route, nil) }
+
+// UpdateOwned is Update with the rule of AddOwned.
+func (r *RouteRepo) UpdateOwned(route *router.Route, app *ct.App) error {
 	tx, err := r.db.Begin()
 	if err != nil {
+		return err
+	}
+	if err := lockRouteService(tx, route, app); err != nil {
+		tx.Rollback()
 		return err
 	}
 	switch route.Type {

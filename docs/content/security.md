@@ -1036,8 +1036,12 @@ is a name a more specific existing app owns (`shop` may not declare
 `shop-admin-web` while an app `shop-admin` exists). The other way round, a system
 app, such as the instance of an add-on, cannot be created with a name, or get one,
 that a user app already uses for a service, or that starts one: while `frobdb-harbor`
-declares `frobdb-harbor-48291`, no engine gets this name. If both requests run at
-the same time, one of them is refused. A service of an installed
+declares `frobdb-harbor-48291`, or has a route to it, no engine gets this name. If
+both requests run at the same time, one of them is refused. Who asked for the add-on
+can ask again: the next instance has another name. An operator finds the route in
+`GET /routes` with the cluster key. Routes from before this rule stay, because Flynn
+cannot tell them from the ones that `flynn addons:expose` made for an admin. One that
+already leads to an instance goes on leading there until it is deleted. A service of an installed
 plugin (`pipeline`, `scheduler`) is refused too, except to a cluster admin. The
 controller checks this
 on `POST /releases`, gRPC `CreateRelease`, and `PUT /apps/:id/release`, for

@@ -102,7 +102,7 @@ func (r *AppRepo) Add(data interface{}) error {
 	}
 
 	if !app.System() && r.defaultDomain != "" {
-		if err := r.routes.Add(r.newIncludedRoute(app)); err != nil {
+		if err := r.routes.AddOwned(r.newIncludedRoute(app), app); err != nil {
 			log.Printf("Error creating default route for %s: %s", app.Name, err)
 		}
 	}

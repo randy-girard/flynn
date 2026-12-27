@@ -100,8 +100,8 @@ func (r *AppRepo) EnsureIncludedRoute(app *ct.App, routes []*router.Route) ([]*r
 		}
 	}
 	route := r.newIncludedRoute(app)
-	if err := r.routes.Add(route); err != nil {
-		if err == ErrRouteConflict {
+	if err := r.routes.AddOwned(route, app); err != nil {
+		if err == ErrRouteConflict || err == ErrRouteServiceTaken {
 			MarkIncludedRoutes(app, r.defaultDomain, routes...)
 			return routes, nil
 		}

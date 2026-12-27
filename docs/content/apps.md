@@ -765,7 +765,8 @@ into the next push under the new name. Create a new app under the new name
 instead. When no live release declares such a service (for example an app
 that was never deployed, or only runs workers), the rename goes ahead and
 the app's routes to `$OLDNAME-*` services move to `$NEWNAME-*` in the same
-transaction, so the next push is routed. Route domains are not changed: the
+transaction, so the next push is routed. The rename is refused if another app
+owns the new service name of one of these routes. Route domains are not changed: the
 old `$OLDNAME.<cluster domain>` hostname keeps pointing at the app and the
 new included hostname is created the next time the app's routes are listed (`flynn route`). Cluster administrators
 may still create routes for platform apps (dashboard, www, discovery,

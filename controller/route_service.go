@@ -134,6 +134,15 @@ func (c *controllerAPI) routeServiceOwnershipError(ctx context.Context, app *ct.
 	return nil
 }
 
+// routeOwner is the app whose services a route of the caller may lead to, or nil for
+// a cluster admin, who may use any (RouteRepo.AddOwned).
+func (c *controllerAPI) routeOwner(ctx context.Context) *ct.App {
+	if routeServiceCallerIsAdmin(authz.TokenFromContext(ctx)) {
+		return nil
+	}
+	return c.getApp(ctx)
+}
+
 // enforceRouteServiceOwnership rejects non-admin callers whose route.Service
 // is not this app's discoverd name. Returns false if the handler should stop.
 func (c *controllerAPI) enforceRouteServiceOwnership(ctx context.Context, w http.ResponseWriter, app *ct.App, service string) bool {

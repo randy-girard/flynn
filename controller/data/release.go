@@ -125,7 +125,7 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 		return err
 	}
 
-	if err := lockServices(tx, release); err != nil {
+	if err := lockReleaseServices(tx, release); err != nil {
 		tx.Rollback()
 		return err
 	}

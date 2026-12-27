@@ -166,6 +166,15 @@ func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, new
 			if !owned {
 				continue
 			}
+			taken, err := lockServices(tx, app, next)
+			if err != nil {
+				return err
+			}
+			if taken != "" {
+				return ct.ValidationError{Field: "name", Message: fmt.Sprintf(
+					"cannot change from %q to %q: a route of the app moves to the new name too, and the service %q belongs to another app. Delete the route or change its service first",
+					oldName, newName, taken)}
+			}
 			if err := tx.Exec(fmt.Sprintf(`UPDATE %s_routes SET service = $2, updated_at = now() WHERE id = $1`, typ), m.id, next); err != nil {
 				return err
 			}
