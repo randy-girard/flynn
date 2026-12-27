@@ -253,9 +253,10 @@ While the primary is empty and a follower can have the only data, `flynn redis:u
 refused, because it replaces the followers. If the primary loses its volume during an upgrade
 or a maintenance, the plugin keeps the instance that can have the last copy: the copy of the
 upgrade, or the primary from before. The task that failed names it. A copy is in the
-`followers` of `flynn redis:info`. Put it in the place of the primary with
-`flynn redis:promote --force <copy>`, or restore a dump on the primary. The plugin deletes the
-copy when the primary has the data again.
+`followers` of `flynn redis:info`. It has no resource, so your app may not promote it. Restore a
+dump on the primary, or ask a cluster admin to put the copy in the place of the primary:
+`flynn -a redis-plugin run /bin/flynn-redis-api task promote <copy> --force`. The plugin deletes
+the copy when the primary has the data again.
 
 The replica that `system` makes has no resource, and cannot be unfollowed. Its name is in the
 `followers` of `flynn redis:info`. `flynn redis:promote --force` takes that name in the case
