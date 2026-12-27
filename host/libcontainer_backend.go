@@ -406,11 +406,7 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 				id := container.job.ID
 				l.netpol.trackRunning(container.job, container.IP, 5*time.Second, 12,
 					func() bool { return l.JobExists(id) },
-					func() {
-						if err := l.Stop(id); err != nil {
-							log.Error("error stopping a job that cannot be isolated", "job.id", id, "err", err)
-						}
-					})
+					func() error { return l.Stop(id) })
 			}
 		}
 	}

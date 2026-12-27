@@ -743,8 +743,9 @@ registers for the service with the name of its app, so an admin port under
 another service name stays closed. The six engines are never in it.
 
 A user, build or engine job whose IP cannot be added to its set does not start. A job
-that ran on while flynn-host was away is tried again for a minute and then stopped. The
-platform Postgres is only logged.
+that ran on while flynn-host was away is tried again for a minute and then stopped; if
+that fails, both are tried again until the job is isolated or gone. The platform Postgres
+is only logged.
 
 Every engine has the discoverd key and can write any registration, also with the
 address of another job or over the registration of another engine. So flynn-host

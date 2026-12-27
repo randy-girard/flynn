@@ -112,11 +112,14 @@ func TestTrackRunningStopsAJobThatStaysUnisolated(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		failures int
+		noStop   int // stops without effect
 		stopped  bool
 	}{
-		{"at once", 0, false},
-		{"after some tries", 3, false},
-		{"never", 1000, true},
+		{"at once", 0, 0, false},
+		{"after some tries", 3, 0, false},
+		{"never", 1000, 0, true},
+		{"never, and it does not stop at once", 1000, 3, true},
+		{"while it does not stop", 7, 1000, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newNetPolicy(log15.New())
@@ -128,7 +131,25 @@ func TestTrackRunningStopsAJobThatStaysUnisolated(t *testing.T) {
 				return nil
 			}
 			stopped := make(chan struct{})
-			done := p.trackRunning(userJob("u1"), net.ParseIP("100.64.0.7"), time.Millisecond, 5, func() bool { return true }, func() { close(stopped) })
+			running := func() bool {
+				select {
+				case <-stopped:
+					return false
+				default:
+					return true
+				}
+			}
+			done := p.trackRunning(userJob("u1"), net.ParseIP("100.64.0.7"), time.Millisecond, 5, running, func() error {
+				if tries < 5 {
+					t.Errorf("stopped after %d tries", tries)
+				}
+				if tc.noStop--; tc.noStop < 0 {
+					close(stopped)
+				} else if tc.noStop%2 == 0 {
+					return errors.New("no answer from containerinit")
+				}
+				return nil
+			})
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
@@ -154,7 +175,29 @@ func TestTrackRunningStopsAJobThatStaysUnisolated(t *testing.T) {
 	// A job that ended meanwhile is neither tracked nor stopped.
 	p := newNetPolicy(log15.New())
 	p.addSetIP = func(string, net.IP) error { return errors.New("ipset: kernel error") }
-	<-p.trackRunning(userJob("u2"), net.ParseIP("100.64.0.8"), time.Millisecond, 5, func() bool { return false }, func() { t.Error("stopped a job that is gone") })
+	<-p.trackRunning(userJob("u2"), net.ParseIP("100.64.0.8"), time.Millisecond, 5, func() bool { return false }, func() error { t.Error("stopped a job that is gone"); return nil })
+	// Also when the stop failed because it ended.
+	runs, stops := true, 0
+	<-p.trackRunning(userJob("u3"), net.ParseIP("100.64.0.9"), time.Millisecond, 5, func() bool { return runs }, func() error { runs = false; stops++; return errors.New("unknown container") })
+	if stops != 1 {
+		t.Errorf("%d stops of a job that ended", stops)
+	}
+	// And nothing stays of one that ended while it was isolated.
+	runs = true
+	tries := 0
+	p.addSetIP = func(string, net.IP) error {
+		if tries++; tries == 1 {
+			return errors.New("ipset: kernel error")
+		}
+		runs = false
+		return nil
+	}
+	<-p.trackRunning(userJob("u4"), net.ParseIP("100.64.0.10"), time.Millisecond, 5, func() bool { return runs }, func() error { t.Error("stopped a job that is gone"); return nil })
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.pending["u4"]; ok {
+		t.Error("a job that ended is still registered")
+	}
 }
 
 func TestRegisterRetriesUntilRegistered(t *testing.T) {
