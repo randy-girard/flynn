@@ -72,6 +72,15 @@ func (all Places) Replaced(apps ...string) []string {
 	return out
 }
 
+// PassedOver is Replaced without the instance whose name app serves: the names that
+// nobody serves. A failover hands on only the name of the first primary, so after a
+// second one the apps of the instance that was promoted first are on such a name.
+func (all Places) PassedOver(app string) []string {
+	return slices.DeleteFunc(all.Replaced(app), func(old string) bool {
+		return slices.ContainsFunc(all, func(by Place) bool { return !by.Replica && by.Serves == old })
+	})
+}
+
 // Unmarked is apps without the ones that are being deleted already.
 func (all Places) Unmarked(apps []string) []string {
 	return slices.DeleteFunc(slices.Clone(apps), func(app string) bool {

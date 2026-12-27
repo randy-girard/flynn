@@ -65,6 +65,24 @@ func TestPlaces(t *testing.T) {
 	}
 }
 
+func TestPlacesPassedOver(t *testing.T) {
+	second := Places{{App: "c", Serves: "a"}, {App: "b", Leader: "c", Replica: true, Retired: true}, {App: "a", Leader: "b", Replica: true, Retired: true}}
+	for name, tc := range map[string]struct {
+		all  Places
+		want []string
+	}{
+		"one failover":        {Places{{App: "c", Serves: "a"}, {App: "a", Leader: "c", Replica: true, Retired: true}}, nil},
+		"two failovers":       {second, []string{"b"}},
+		"then a switch":       {append(Places{{App: "d"}, {App: "c", Serves: "a", Leader: "d", Replica: true, Retired: true}}, second[1:]...), []string{"a", "b", "c"}},
+		"another serves it":   {append(Places{{App: "e", Serves: "b"}}, second...), nil},
+		"it is still running": {Places{{App: "c", Serves: "a"}, {App: "b", Leader: "c", Replica: true}}, nil},
+	} {
+		if got := tc.all.PassedOver(map[bool]string{true: "d", false: "c"}[name == "then a switch"]); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestPlacesLeader(t *testing.T) {
 	at := Places{{App: "a", ID: "1", Leader: "2"}, {App: "b", ID: "2", Leader: "a"}, {App: "c", Leader: "gone"}, {App: "d"}}
 	for app, want := range map[string]string{"a": "b", "1": "b", "b": "a", "c": "", "d": "", "e": ""} {
