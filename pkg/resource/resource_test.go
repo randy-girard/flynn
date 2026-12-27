@@ -327,8 +327,9 @@ func TestDeprovisionAnyDoesNotRetryAnOutage(t *testing.T) {
 				answer(w, r)
 			}
 		}))
-		defer srv.Close()
-		if err := DeprovisionAny(srv.URL+"/clusters", "/clusters/0c404f3a", "redis-reef-40404"); err == nil || strings.Contains(strings.Join(seen, " "), "reef") {
+		err := DeprovisionAny(srv.URL+"/clusters", "/clusters/0c404f3a", "redis-reef-40404")
+		srv.Close() // An answer that never came does not say that the handler has ended.
+		if err == nil || strings.Contains(strings.Join(seen, " "), "reef") {
 			t.Errorf("%s: %v, asked for %v", name, err, seen)
 		}
 	}
