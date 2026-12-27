@@ -128,7 +128,9 @@ Services are also exposed via DNS to allow clients that are not aware of
 discoverd's HTTP API to find and communicate with each other. For about a
 second after a restart, a discoverd still knows only the services and
 addresses of its last snapshot. A `*.discoverd` query waits until it has
-caught up, for up to 3 seconds, and then fails with `SERVFAIL`.
+caught up, for up to 3 seconds, and then fails with `SERVFAIL`. It needs a
+Raft leader for that: one that starts while there is none answers `SERVFAIL` for
+about 30 seconds, and then with what it knows.
 
 Each `*.discoverd` query first finds the client's job class from its source
 IP. discoverd keeps the four netpolicy services (`flynn-net-user`,
