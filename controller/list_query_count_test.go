@@ -378,6 +378,24 @@ func (s *S) TestFilterRoutesQueriesIndependentOfRouteCount(c *C) {
 	c.Assert(after <= 10, Equals, true, Commentf("GET /routes ran %d statements", after))
 }
 
+// A list without a route is [], not null, for every caller: clients range over
+// it (CORE-34-F1).
+func (s *S) TestRouteListWithoutRoutesIsAnArray(c *C) {
+	for _, table := range []string{"http_routes", "tcp_routes"} {
+		c.Assert(s.hc.db.Exec(`UPDATE `+table+` SET deleted_at = '2001-02-03' WHERE deleted_at IS NULL`), IsNil)
+		defer func(table string) {
+			c.Assert(s.hc.db.Exec(`UPDATE `+table+` SET deleted_at = NULL WHERE deleted_at = '2001-02-03'`), IsNil)
+		}(table)
+	}
+	for _, auth := range []string{authKey, s.signUser(c, "c34f1-nobody", nil)} {
+		for _, query := range []string{"", "?count=5"} {
+			code, body := s.domainReq(c, http.MethodGet, auth, "/routes"+query, "")
+			c.Assert(code, Equals, http.StatusOK)
+			c.Check(strings.TrimSpace(string(body)), Equals, "[]", Commentf("cluster key %v, %q", auth == authKey, query))
+		}
+	}
+}
+
 // rowsRead is the number of rows that the statements of a request returned.
 func (q *queryCounter) rowsRead() int {
 	n := 0
@@ -433,6 +451,7 @@ func (s *S) TestUnpagedTenantListsReadOnlyVisibleRows(c *C) {
 	c.Assert(s.api.tenancy.UpsertAppCollaborator(shared.ID, viewer.ID, "view"), IsNil)
 	add("org", org, nil)
 	named := add("named", "user:"+other.ID, nil)
+	add("cased", "user:"+other.ID, nil)
 	add("empty", "user:"+other.ID, nil)
 	add("nobody", "", nil)
 	add("noid", "user:", nil)
@@ -453,6 +472,8 @@ func (s *S) TestUnpagedTenantListsReadOnlyVisibleRows(c *C) {
 	sso := s.signUser(c, "c34f1-sso-"+tag, []*api.AppGrant{
 		{AppId: ids["shared"], Permissions: read},
 		{AppId: named.Name, Permissions: read},
+		{AppId: strings.ToUpper(ids["cased"]), Permissions: read},
+		{AppId: strings.ReplaceAll(ids["cased"], "-", ""), Permissions: read},
 		{AppId: ids["empty"]},
 		{AppId: ids["system"], Permissions: read},
 		{AppId: ids["plugin-shared"], Permissions: read},
@@ -463,7 +484,7 @@ func (s *S) TestUnpagedTenantListsReadOnlyVisibleRows(c *C) {
 		c.Assert(err, IsNil)
 		return tok
 	}
-	const open = "empty named nobody noid org own plugin plugin-shared shared"
+	const open = "cased empty named nobody noid org own plugin plugin-shared shared"
 	const everything = open + " platform system"
 	cs := s.newCountingServer(c, 5)
 	defer cs.close()
@@ -577,7 +598,7 @@ func (s *S) TestRouteDeletedDuringTheList(c *C) {
 		kept := s.createTestRoute(c, app.ID, (&router.HTTPRoute{Domain: random.String(10) + ".c34f1.example.com", Service: "web"}).ToRoute())
 		gone := s.createTestRoute(c, app.ID, (&router.HTTPRoute{Domain: random.String(10) + ".c34f1.example.com", Service: "web"}).ToRoute())
 		cs.counter.after = func(sql string) {
-			if sql == data.PreparedSQL("route_list_page") {
+			if sql == data.PreparedSQL("route_list_page_user") {
 				c.Check(s.api.routeRepo.Delete(gone), IsNil)
 			}
 		}

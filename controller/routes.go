@@ -242,9 +242,6 @@ func (c *controllerAPI) GetRouteList(ctx context.Context, w http.ResponseWriter,
 		routes, err = c.routeRepo.List("")
 		sort.Sort(sortedRoutes(routes))
 	}
-	if routes == nil {
-		routes = []*router.Route{}
-	}
 	if err != nil {
 		respondWithError(w, err)
 		return

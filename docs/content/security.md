@@ -489,8 +489,10 @@ Omit `count` and the response is one JSON array. Pass `count` (at most
 `GET /routes` for a user token includes only routes of apps that user owns
 or collaborates on, and hides catalog-internal apps. The `acme:issue`
 service token drops the owner filter and keeps the catalog filter. That filter runs
-before the limit, and in the database: a tenant's `GET /routes` and `GET /apps`,
-paged or not, do not read the rows of other tenants. The cluster key, a nil internal caller, and a
+before the limit, and in the database: for a tenant's `GET /routes` and
+`GET /apps`, paged or not, the database looks at the apps and routes of the
+cluster and gives the controller only those that the tenant may see. The cluster
+key, a nil internal caller, and a
 cluster-admin token see every route, including system apps. That is
 different from `GET /apps`, which hides bootstrap apps unless `?all=true`.
 The router and the host firewall need those routes. Private keys are still

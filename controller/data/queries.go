@@ -154,6 +154,7 @@ var preparedStatements = map[string]string{
 	"http_route_set_concurrency":               httpRouteSetConcurrencyQuery,
 	"http_route_delete":                        httpRouteDeleteQuery,
 	"route_list_page":                          routeListPageQuery,
+	"route_list_page_user":                     routeListPageUserQuery,
 	"route_leads_to_app_name":                  routeLeadsToAppNameQuery,
 	"tcp_route_list":                           tcpRouteListQuery,
 	"tcp_route_list_by_ids":                    tcpRouteListByIDsQuery,
@@ -1198,7 +1199,7 @@ ORDER BY r.domain, r.path`
 SELECT r.id, r.parent_ref, r.service, r.port, r.leader, r.drain_backends, r.domain, r.sticky, r.path, r.disable_keep_alives, r.max_concurrent_requests, r.managed_certificate_domain, r.created_at, r.updated_at, c.id, c.cert, c.key, c.created_at, c.updated_at FROM http_routes as r
 LEFT OUTER JOIN route_certificates AS rc on r.id = rc.http_route_id
 LEFT OUTER JOIN certificates AS c ON c.id = rc.certificate_id
-WHERE r.deleted_at IS NULL AND r.id::text = ANY($1::text[])`
+WHERE r.deleted_at IS NULL AND r.id = ANY($1::text[]::uuid[])`
 	httpRouteListByParentRefQuery = `
 SELECT r.id, r.parent_ref, r.service, r.port, r.leader, r.drain_backends, r.domain, r.sticky, r.path, r.disable_keep_alives, r.max_concurrent_requests, r.managed_certificate_domain, r.created_at, r.updated_at, c.id, c.cert, c.key, c.created_at, c.updated_at FROM http_routes as r
 LEFT OUTER JOIN route_certificates AS rc on r.id = rc.http_route_id
@@ -1239,14 +1240,14 @@ WHERE r.deleted_at IS NULL`
 SELECT r.id, r.parent_ref, r.service, r.port, r.leader, r.drain_backends, r.domain, r.tls_mode, r.managed_certificate_domain, r.created_at, r.updated_at, c.id, c.cert, c.key, c.created_at, c.updated_at FROM tcp_routes as r
 LEFT OUTER JOIN tcp_route_certificates AS rc on r.id = rc.tcp_route_id
 LEFT OUTER JOIN certificates AS c ON c.id = rc.certificate_id
-WHERE r.deleted_at IS NULL AND r.id::text = ANY($1::text[])`
+WHERE r.deleted_at IS NULL AND r.id = ANY($1::text[]::uuid[])`
 	// Combined route page. Visibility is applied before LIMIT.
-	// $1 before, $2 before id, $3 before type, $4 user scope,
-	// $5 platform names, $6 owner, $7 grant keys, $8 limit.
-	// Cluster-admin, the cluster key, and a nil token leave $4 false and see
-	// every route, including system apps. A user token does not.
+	// $1 before, $2 before id, $3 before type, $4 limit, $5 hide the routes of
+	// catalog-internal apps, $6 platform names. Cluster-admin, the cluster key,
+	// and a nil token leave $5 false and see every route, including system apps.
 	routeListPageQuery = `
-WITH routes AS (
+SELECT route_type, id::text
+FROM (
   SELECT 'http'::text AS route_type, id, created_at, parent_ref
   FROM http_routes
   WHERE deleted_at IS NULL
@@ -1254,29 +1255,45 @@ WITH routes AS (
   SELECT 'tcp'::text, id, created_at, parent_ref
   FROM tcp_routes
   WHERE deleted_at IS NULL
-)
-SELECT route_type, id::text
-FROM routes r
+) r
 WHERE (
-  NOT $4::bool
+  NOT $5::bool
   OR EXISTS (
     SELECT 1 FROM apps a
     WHERE r.parent_ref = 'controller/apps/' || a.app_id::text
-    AND a.deleted_at IS NULL
+    AND a.deleted_at IS NULL` + routeAppIsNoInternal + `
+  )
+)` + routeListPageCursor
+	// The same page for a user token, from the apps to the routes: a user has
+	// few of the apps. $7 owner, $8 ids of the granted apps.
+	routeListPageUserQuery = `
+WITH visible AS (
+  SELECT 'controller/apps/' || a.app_id::text AS parent_ref
+  FROM apps a
+  WHERE a.deleted_at IS NULL
+  AND (a.owner_account = $7::text OR a.app_id = ANY($8::text[]::uuid[]))
+  AND $5::bool` + routeAppIsNoInternal + `
+)
+SELECT route_type, id::text
+FROM (
+  SELECT 'http'::text AS route_type, h.id, h.created_at
+  FROM visible JOIN http_routes h USING (parent_ref)
+  WHERE h.deleted_at IS NULL
+  UNION ALL
+  SELECT 'tcp'::text, t.id, t.created_at
+  FROM visible JOIN tcp_routes t USING (parent_ref)
+  WHERE t.deleted_at IS NULL
+) r
+WHERE true` + routeListPageCursor
+	routeAppIsNoInternal = `
     AND (
       COALESCE(a.meta->>'flynn-plugin', '') = 'true'
       OR (
         COALESCE(a.meta->>'flynn-system-app', '') <> 'true'
-        AND NOT (a.name = ANY($5::text[]))
+        AND NOT (a.name = ANY($6::text[]))
       )
-    )
-    AND (
-      $9::bool
-      OR a.owner_account = $6::text
-      OR a.app_id::text = ANY($7::text[])
-    )
-  )
-)
+    )`
+	routeListPageCursor = `
 AND (
   $1::timestamptz IS NULL
   OR r.created_at < $1::timestamptz
@@ -1290,7 +1307,7 @@ AND (
   )
 )
 ORDER BY r.created_at DESC, r.id DESC, r.route_type DESC
-LIMIT $8::bigint`
+LIMIT $4::bigint`
 	tcpRouteListByParentRefQuery = `
 SELECT r.id, r.parent_ref, r.service, r.port, r.leader, r.drain_backends, r.domain, r.tls_mode, r.managed_certificate_domain, r.created_at, r.updated_at, c.id, c.cert, c.key, c.created_at, c.updated_at FROM tcp_routes as r
 LEFT OUTER JOIN tcp_route_certificates AS rc on r.id = rc.tcp_route_id

@@ -601,15 +601,22 @@ func (r *RouteRepo) listScope(scope RouteListScope, before *time.Time, beforeID,
 	if names == nil {
 		names = []string{}
 	}
-	grants := scope.GrantKeys
-	if grants == nil {
-		grants = []string{}
-	}
 	var ts interface{}
 	if before != nil {
 		ts = *before
 	}
-	rows, err := r.db.Query("route_list_page", ts, beforeID, beforeType, scope.UserScope, names, scope.Owner, grants, limit, scope.AnyOwner)
+	query, args := "route_list_page", []interface{}{ts, beforeID, beforeType, limit, scope.UserScope, names}
+	if scope.UserScope && !scope.AnyOwner {
+		// Only the exact form of an id names an app, as in authz.GrantFor.
+		appIDs := []string{}
+		for _, key := range scope.GrantKeys {
+			if len(key) == 36 && idPattern.MatchString(key) {
+				appIDs = append(appIDs, key)
+			}
+		}
+		query, args = "route_list_page_user", append(args, scope.Owner, appIDs)
+	}
+	rows, err := r.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
