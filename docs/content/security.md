@@ -755,9 +755,11 @@ job knows the address, and also to the platform Postgres.
 flynn-host publishes the services that an engine serves with its registration, signed with the
 host API key: the name of its app, the instance in its env, and the name that it took over in
 a failover (`*_SERVICE_ALIAS`). No engine can add itself to another app, or open the engine of
-another one. A signed registration from which an engine takes the services out counts as one
-from a flynn-host before them (see below), but only on a host that has not seen the services of
-that engine yet, until the flynn-host of the engine writes it again.
+another one. A registration without them, or with a wrong signature, counts as one from a
+flynn-host before them, and its engine is open as described below. An engine can write such a
+registration over that of another one. A host that has seen the right one keeps to it. One that
+has just started has not, until the flynn-host of the engine has written it again, within 15
+seconds.
 
 Each host checks its own user jobs, and lets the user jobs of other hosts through to its
 engines on the client ports. So during a rolling `flynn-host update`:
