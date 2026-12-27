@@ -54,6 +54,14 @@ need "${smoke}" 'start_minio_sidecar' \
   "smoke must run MinIO outside Flynn so --clean restore keeps objects"
 need "${smoke}" 'flynn-host blobstore:set' \
   "minio smoke must configure blobstore through flynn-host blobstore:set"
+# EDGE-52: only a real client shows what an overwrite, a DELETE and cleanup leave in a bucket.
+need "${smoke}" 'guest/blobstore-minio-deletes.sh' \
+  "minio smoke must overwrite, delete and clean up objects in the bucket"
+minio_step="$(awk '/^step_blobstore_minio\(\)/{p=1} p{print} p&&/^}/{exit}' "${smoke}")"
+grep -q 'verify_blobstore_minio_deletes' <<<"${minio_step}" \
+  || { echo "the minio step must run verify_blobstore_minio_deletes" >&2; exit 1; }
+need "${ROOT}/script/vagrant/guest/blobstore-minio-deletes.sh" 'flynn-blobstore cleanup' \
+  "the check of the bucket must run flynn-blobstore cleanup"
 need "${smoke}" 'SKIP_BUILDPACK' \
   "smoke must honor SKIP_BUILDPACK / skip_buildpack"
 need "${smoke}" 'SMOKE_DATASTORES' \

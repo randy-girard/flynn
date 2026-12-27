@@ -202,3 +202,10 @@ inspect with `flynn-host blobstore:status`).
 
 Flynn uses blobstore to store and retrieve Heroku-style slugs built with
 [slugbuilder](../slugbuilder).
+
+## Tests against MinIO
+
+`blobstore/test-minio.sh` runs the MinIO tests against a real server, among them a
+bucket that refuses deletes. It needs Docker and the unit-test image, and keeps the MinIO
+binary in the Docker volume `flynn-blobstore-minio`. `go test` skips these tests unless
+`BLOBSTORE_TEST_MINIO` is the path of a MinIO binary.

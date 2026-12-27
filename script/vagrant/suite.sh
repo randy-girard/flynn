@@ -4297,6 +4297,20 @@ verify_blobstore_minio_backend() {
   record_check "${label}" "blobstore-minio" "PASS" "files=${count}"
 }
 
+verify_blobstore_minio_deletes() {
+  local out rc=0
+  out="$(node_root_script node1 <<EOF
+HOME=/root BUCKET_DIR=/opt/flynn-smoke/data/${SMOKE_MINIO_BUCKET} bash "${REPO_IN_VM}/script/vagrant/guest/blobstore-minio-deletes.sh"
+EOF
+)" || rc=$?
+  echo "${out}"
+  if [[ "${rc}" -ne 0 ]]; then
+    record_check "blobstore-minio" "blobstore-minio-deletes" "FAIL" "rc=${rc}"
+    return 1
+  fi
+  record_check "blobstore-minio" "blobstore-minio-deletes" "PASS" "overwrite, DELETE, cleanup"
+}
+
 step_blobstore_minio() {
   if ! smoke_minio_wanted; then
     echo "SMOKE_BLOBSTORE_BACKEND=${SMOKE_BLOBSTORE_BACKEND:-} (not minio)"
@@ -4320,6 +4334,7 @@ EOF
     return 1
   fi
   verify_blobstore_minio_backend "blobstore-minio"
+  verify_blobstore_minio_deletes
 }
 
 step_install_plugins() {

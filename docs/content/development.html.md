@@ -504,7 +504,7 @@ set in the environment):
 | Variable / flag | Meaning |
 | --- | --- |
 | `--item quick` | Contributor smoke: 1-node boot + git-push + docker-push. No tenant database on the platform Postgres appliance |
-| `--item minio` | 1-node S3-compatible blobstore (MinIO sidecar) + mysql plugin backup/restore. Extra RAM; disabled in the example matrix. |
+| `--item minio` | 1-node S3-compatible blobstore (MinIO sidecar) + mysql plugin backup/restore. Checks in the bucket what an overwrite, a DELETE, and `flynn-blobstore cleanup` leave. Extra RAM; disabled in the example matrix. |
 | `--item pipeline` | 1-node pipeline create/add/promote into an undeployed production app. Disabled in the example matrix. |
 | `--item datastores` | 1-node then 3-node: install every datastore plugin, `resource:add`, seed, follow, teardown (no upgrade/backup/docker). Disabled in the example matrix. |
 | `--item singleton` | Run one matrix row (even if `enabled: false`) |
