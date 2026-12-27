@@ -2,9 +2,12 @@ package main
 
 import (
 	"net/http"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -32,15 +35,25 @@ func (c *controllerAPI) GetEvent(ctx context.Context, w http.ResponseWriter, req
 		return
 	}
 	event, err := c.eventRepo.GetEvent(id)
+	if err == ErrNotFound && readsEventsAsUser(authz.TokenFromContext(ctx)) {
+		refuseEvents(w, req, authz.TokenFromContext(ctx), "app not granted", eventsNotGranted)
+		return
+	}
 	if err != nil {
 		respondWithError(w, err)
 		return
 	}
-	if hideInternalToken(ctx) && dropInternalEvent(event) {
-		respondWithError(w, ErrNotFound)
+	var app *ct.App
+	if event.AppID != "" {
+		if data, err := c.appRepo.Get(event.AppID); err == nil {
+			app, _ = data.(*ct.App)
+		}
+	}
+	if _, _, ok := allowEventRead(ctx, w, req, app, []string{string(event.ObjectType)}); !ok {
 		return
 	}
-	if !c.allowEventRead(ctx, w, req, nil, event.AppID) {
+	if hideInternalToken(ctx) && dropInternalEvent(event) {
+		respondWithError(w, ErrNotFound)
 		return
 	}
 	httphelper.JSON(w, 200, presentEvent(ctx, nil, event))
@@ -52,18 +65,28 @@ func (c *controllerAPI) Events(ctx context.Context, w http.ResponseWriter, req *
 	var app *ct.App
 	if appID := req.FormValue("app_id"); appID != "" {
 		data, err := c.appRepo.Get(appID)
+		if err == ErrNotFound && readsEventsAsUser(authz.TokenFromContext(ctx)) {
+			// Nobody finds out here which apps there are.
+			refuseEvents(w, req, authz.TokenFromContext(ctx), "app not granted", eventsNotGranted)
+			return
+		}
 		if err != nil {
 			respondWithError(w, err)
 			return
 		}
 		app = data.(*ct.App)
 	}
-	if !c.allowEventRead(ctx, w, req, app, "") {
+	objectTypes := []string{}
+	if types := req.FormValue("object_types"); types != "" {
+		objectTypes = strings.Split(types, ",")
+	}
+	objectTypes, stillAllowed, ok := allowEventRead(ctx, w, req, app, objectTypes)
+	if !ok {
 		return
 	}
 
 	if req.Header.Get("Accept") == "application/json" {
-		if err := listEvents(ctx, w, req, app, c.eventRepo); err != nil {
+		if err := listEvents(ctx, w, req, app, objectTypes, c.eventRepo); err != nil {
 			log.Error("error listing events", "err", err)
 			respondWithError(w, err)
 		}
@@ -76,13 +99,14 @@ func (c *controllerAPI) Events(ctx context.Context, w http.ResponseWriter, req *
 		respondWithError(w, err)
 		return
 	}
-	if err := streamEvents(ctx, w, req, eventListener, app, c.eventRepo); err != nil {
+	ctx = context.WithValue(ctx, handlerRuleKey{}, stillAllowed)
+	if err := streamEvents(ctx, w, req, eventListener, app, objectTypes, c.eventRepo); err != nil {
 		log.Error("error streaming events", "err", err)
 		respondWithError(w, err)
 	}
 }
 
-func listEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, app *ct.App, repo *data.EventRepo) (err error) {
+func listEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, app *ct.App, objectTypes []string, repo *data.EventRepo) (err error) {
 	var appIDs []string
 	if app != nil {
 		appIDs = []string{app.ID}
@@ -114,10 +138,6 @@ func listEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, a
 		}
 	}
 
-	objectTypes := strings.Split(req.FormValue("object_types"), ",")
-	if len(objectTypes) == 1 && objectTypes[0] == "" {
-		objectTypes = []string{}
-	}
 	var objectIDs []string
 	if id := req.FormValue("object_id"); id != "" {
 		objectIDs = []string{id}
@@ -131,40 +151,101 @@ func listEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, a
 	return nil
 }
 
-// allowEventRead enforces events:read. Cluster admin, including the cluster
-// key, may omit app_id and receives every app. A scoped token must name an
-// app it is granted, and a mismatched account is denied even if the grant
-// lists that app id. Release env is stripped later by presentEvent because
-// events:read does not expand to app:env:read.
-func (c *controllerAPI) allowEventRead(ctx context.Context, w http.ResponseWriter, req *http.Request, app *ct.App, eventAppID string) bool {
-	tok := authz.TokenFromContext(ctx)
-	if tok == nil || tok.HasClusterAdmin() {
-		return true
+// userEventPerms are the events that a user may read, each with the permission
+// on the app that it takes: the one of the route that shows the same thing
+// (NEW-249). The client follows a scale, a deploy and a deletion with them. All
+// other types stay with cluster admins and the scope events:read: they hold env
+// or keys, or belong to no app.
+var userEventPerms = map[ct.EventType]string{
+	ct.EventTypeJob:             authz.PermAppJobsRead,     // GET /apps/:id/jobs
+	ct.EventTypeDeployment:      authz.PermAppActivityRead, // GET /apps/:id/deployments
+	ct.EventTypeScaleRequest:    authz.PermAppScaleRead,    // GET /apps/:id/formations
+	ct.EventTypeReleaseDeletion: authz.PermAppActivityRead, // GET /apps/:id/releases
+	ct.EventTypeAppDeletion:     authz.PermAppRead,         // GET /apps/:id
+}
+
+const eventsNotGranted = "this credential is not allowed to read events for this app"
+
+// readsEventsAsUser reports whether userEventPerms are for tok.
+func readsEventsAsUser(tok *authorizer.Token) bool {
+	return !tok.HasClusterAdmin() && authz.UserBound(tok)
+}
+
+// userEventTypes are the types of events that the user of tok may read of app.
+func userEventTypes(tok *authorizer.Token, app *ct.App) []string {
+	if app == nil || app.System() || authz.IsPlatformAppName(app.Name) || !authz.UserBound(tok) {
+		return nil
 	}
-	if app == nil && eventAppID != "" && c.appRepo != nil {
-		if data, err := c.appRepo.Get(eventAppID); err == nil {
-			app, _ = data.(*ct.App)
+	var types []string
+	perms := authz.GrantFor(tok, app.ID)
+	for typ, perm := range userEventPerms {
+		if authz.HasAppPermission(perms, perm) {
+			types = append(types, string(typ))
 		}
 	}
-	method, path := req.Method, req.URL.Path
+	sort.Strings(types)
+	return types
+}
+
+func refuseEvents(w http.ResponseWriter, req *http.Request, tok *authorizer.Token, reason, msg string) {
+	logTokenRejected(tok, req.Method, req.URL.Path, reason)
+	httphelper.Forbidden(w, msg)
+}
+
+// allowEventRead decides which events the caller gets, and answers the request
+// when it is none. asked are the object types of the request; none means all.
+// types are the ones to serve, and stillAllowed is the rule for the open stream.
+//
+// Cluster admin, including the cluster key, may omit the app and receives every
+// app. Every other caller must name an app. A token with the scope events:read
+// needs a grant on it, and a mismatched account is denied even if the grant
+// lists that app id; release env is stripped later by presentEvent because
+// events:read does not expand to app:env:read. A user gets the types of
+// userEventPerms.
+func allowEventRead(ctx context.Context, w http.ResponseWriter, req *http.Request, app *ct.App, asked []string) (types []string, stillAllowed func(*authorizer.Token) bool, ok bool) {
+	tok := authz.TokenFromContext(ctx)
+	if tok.HasClusterAdmin() {
+		// What is sent depends on the token that opened the stream.
+		return asked, (*authorizer.Token).HasClusterAdmin, true
+	}
 	if app == nil {
-		logTokenRejected(tok, method, path, "app_id required")
-		httphelper.Forbidden(w, "app_id is required")
-		return false
+		refuseEvents(w, req, tok, "app_id required", "app_id is required")
+		return nil, nil, false
 	}
-	if !authz.EventsGrantAllows(tok, app.ID, app.Name, app.OwnerAccount) {
-		logTokenRejected(tok, method, path, "app not granted")
-		httphelper.Forbidden(w, "this credential is not allowed to read events for this app")
-		return false
+	if !authz.UserBound(tok) {
+		stillAllowed = func(tok *authorizer.Token) bool {
+			return authz.EventsGrantAllows(tok, app.ID, app.Name, app.OwnerAccount)
+		}
+		if !stillAllowed(tok) {
+			refuseEvents(w, req, tok, "app not granted", eventsNotGranted)
+			return nil, nil, false
+		}
+		return asked, stillAllowed, true
 	}
-	return true
+	readable := userEventTypes(tok, app)
+	if len(readable) == 0 {
+		refuseEvents(w, req, tok, "app not granted", eventsNotGranted)
+		return nil, nil, false
+	}
+	if len(asked) == 0 {
+		asked = readable
+	}
+	stillAllowed = func(tok *authorizer.Token) bool {
+		readable := userEventTypes(tok, app)
+		return !slices.ContainsFunc(asked, func(typ string) bool { return !slices.Contains(readable, typ) })
+	}
+	if !stillAllowed(tok) {
+		refuseEvents(w, req, tok, "event type", "this credential may read only these events of this app: "+strings.Join(readable, ", ")+" (object_types)")
+		return nil, nil, false
+	}
+	return asked, stillAllowed, true
 }
 
 // maxEventsBehind is how many events the listener can be behind when a stream opens. What
 // it is behind more than that reaches the client twice.
 const maxEventsBehind = 500
 
-func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, eventListener *data.EventListener, app *ct.App, repo *data.EventRepo) (err error) {
+func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, eventListener *data.EventListener, app *ct.App, objectTypes []string, repo *data.EventRepo) (err error) {
 	var appIDs []string
 	if app != nil {
 		appIDs = []string{app.ID}
@@ -186,10 +267,6 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 		}
 	}
 
-	objectTypes := strings.Split(req.FormValue("object_types"), ",")
-	if len(objectTypes) == 1 && objectTypes[0] == "" {
-		objectTypes = []string{}
-	}
 	var objectIDs []string
 	if id := req.FormValue("object_id"); id != "" {
 		objectIDs = []string{id}

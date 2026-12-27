@@ -550,7 +550,7 @@ func (s *S) runStreamEvents(c *C, w http.ResponseWriter, query string, app *ct.A
 	c.Assert(err, IsNil)
 	ctx := ctxhelper.NewContextLogger(context.Background(), log15.New())
 	done := make(chan error, 1)
-	go func() { done <- streamEvents(ctx, w, req, listener, app, data.NewEventRepo(s.hc.db)) }()
+	go func() { done <- streamEvents(ctx, w, req, listener, app, nil, data.NewEventRepo(s.hc.db)) }()
 	return done
 }
 
@@ -641,7 +641,7 @@ func (s *S) TestStreamEventsSendsWhatWasNotThereYet(c *C) {
 		listener := data.NewEventListener(repo)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			ctx := ctxhelper.NewContextLogger(req.Context(), log15.New())
-			if err := streamEvents(ctx, w, req, listener, app, repo); err != nil {
+			if err := streamEvents(ctx, w, req, listener, app, []string{string(ct.EventTypeRoute)}, repo); err != nil {
 				w.WriteHeader(500)
 			}
 		}))

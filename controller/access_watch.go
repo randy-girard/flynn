@@ -73,15 +73,16 @@ func (c *controllerAPI) patCheck(hash string, allowed func(*authorizer.Token) bo
 // requestCheck makes the accessCheck of an HTTP request that muxHandler lets
 // through: may the caller still use its route? signed is the token before
 // expandToken. appID is the app that the handler works on, or "": the app that
-// the path names may be another one later.
-func (c *controllerAPI) requestCheck(r *http.Request, signed *authorizer.Token, byPAT bool) func(appID string) accessCheck {
+// the path names may be another one later. also is what the handler itself asked
+// of the caller, or nil.
+func (c *controllerAPI) requestCheck(r *http.Request, signed *authorizer.Token, byPAT bool) accessCheckFor {
 	method, path, hash := r.Method, r.URL.Path, ""
 	if byPAT {
 		hash = patHash(r)
 	}
-	return func(appID string) accessCheck {
+	return func(appID string, also func(*authorizer.Token) bool) accessCheck {
 		allowed := func(tok *authorizer.Token) bool {
-			return routeAllowed(tok, method, path, func(string) string { return appID })
+			return routeAllowed(tok, method, path, func(string) string { return appID }) && (also == nil || also(tok))
 		}
 		if byPAT {
 			return c.patCheck(hash, allowed)
@@ -179,16 +180,23 @@ func (c *controllerAPI) watch(check accessCheck, end func(error)) (stop func()) 
 
 type accessCheckKey struct{}
 
+type accessCheckFor func(appID string, also func(*authorizer.Token) bool) accessCheck
+
+// handlerRuleKey is where a handler that decides more than the route does puts
+// its rule, a func(*authorizer.Token) bool, for the check of the open stream.
+type handlerRuleKey struct{}
+
 // watchRequest is watch for the HTTP request of ctx, with the requestCheck that
 // muxHandler has stored there and the app that appLookup has.
 func watchRequest(ctx context.Context, end func(error)) (stop func()) {
 	var check accessCheck
-	if forApp, ok := ctx.Value(accessCheckKey{}).(func(appID string) accessCheck); ok {
+	if forApp, ok := ctx.Value(accessCheckKey{}).(accessCheckFor); ok {
 		appID := ""
 		if app, ok := ctx.Value("app").(*ct.App); ok {
 			appID = app.ID
 		}
-		check = forApp(appID)
+		also, _ := ctx.Value(handlerRuleKey{}).(func(*authorizer.Token) bool)
+		check = forApp(appID, also)
 	}
 	return apiFromContext(ctx).watch(check, end)
 }

@@ -46,7 +46,8 @@ const (
 	// or an app:write / app:admin grant may reach the handler, which checks
 	// the target app.
 	rkManageProvider
-	// rkEvents is GET /events and GET /events/:id for an events:read token.
+	// rkEvents is GET /events and GET /events/:id for an events:read token
+	// and for users.
 	// The handler still requires app_id and a matching app grant. Cluster
 	// admin is allowed above and may subscribe with no app_id.
 	rkEvents

@@ -257,7 +257,9 @@ func (r Requirement) Allows(tok *authorizer.Token, appRef string, resolve func(r
 	case rkManageProvider:
 		return UserBound(tok) || tokenCanManageSomeApp(tok)
 	case rkEvents:
-		return hasScope(tok, ScopeEventsRead) && hasEventsGrant(tok)
+		// Which events of which app a user may read is decided in the handler:
+		// the app is in the query, and it depends on the types.
+		return UserBound(tok) || hasScope(tok, ScopeEventsRead) && hasEventsGrant(tok)
 	case rkArtifactGet:
 		return hasScope(tok, ScopeGitreceiveBuild) && hasAnyGrantedApp(tok)
 	case rkAccountQuota:

@@ -265,7 +265,9 @@ webhook). A service token (`account:quota`, `acme:issue`,
 `gitreceive:build`) reaches only the routes that list its scope. The token of
 a build job (`build:artifacts`) or of one app's event stream (`events:read`)
 does not reach the catalogs or the routes of a user session either, whatever
-user it names. A plugin job
+user it names. `GET /events` and `GET /events/:id` are for that token and for users;
+the handler decides which events they get (see
+[events](#events-that-a-user-may-read)). A plugin job
 token (`plugin:job`, see [Plugin CLI jobs](#plugin-cli-jobs)) reaches only the
 plugin API proxy of its own app, and that proxy takes no other credential. A request
 that no route serves is cluster-only: the cluster key gets the router's
@@ -278,6 +280,34 @@ When a route's requirement refuses a token, the controller logs
 label of a token without one), the token's scopes, the method and the path. The
 scopes are empty for a `flynn login` or dashboard token. The token itself is
 never logged.
+
+### Events that a user may read
+
+A user's login token or personal access token may read the events of one app
+(`GET /events?app_id=<app>` and `GET /events/:id`), so that `flynn scale`,
+`limit:set`, `release:rollback`, `docker:push`, `release:destroy` and
+`apps:destroy` can say when they are done. Each type takes the permission on the
+app that the route with the same data takes:
+
+| `object_types` | Permission | Same as |
+| --- | --- | --- |
+| `job` | `app:jobs:read` | `GET /apps/:id/jobs` |
+| `deployment` | `app:activity:read` | `GET /apps/:id/deployments` |
+| `scale_request` | `app:scale:read` | `GET /apps/:id/formations` |
+| `release_deletion` | `app:activity:read` | `GET /apps/:id/releases` |
+| `app_deletion` | `app:read` | `GET /apps/:id` |
+
+A `deployment` event also says why a deployment failed, which the list of
+deployments does not. The deletion events say how many things were deleted, but
+give no env, no keys, no files and no other apps. Without `object_types` the user
+gets the types of this table that their role covers. A request for any other type
+is HTTP 403 and names the ones they may read. System apps, apps of others and apps
+that do not exist all get the same 403. The stream ends when the user loses the
+app or a permission that it takes, as every open stream does. A stream that a
+cluster admin opened ends when they are no cluster admin any more.
+
+With a controller that does not have this yet, a newer `flynn` does the work and
+then asks for the jobs or the deployments of the app until it is done.
 
 ## Plugin CLI jobs
 
