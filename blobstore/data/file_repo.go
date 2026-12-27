@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -916,6 +917,32 @@ FROM files f WHERE f.deleted_at IS NULL AND f.name ~ $1 ORDER BY f.name`, legacy
 // deleted after the commit; one that fails stays listed for
 // `flynn-blobstore cleanup`.
 func (r *FileRepo) DeleteIdleLayer(names []string, grace time.Duration) (bool, int64, error) {
+	deleted, freed, err := r.deleteIdleLayer(names, grace)
+	if err == ErrLayerInUse {
+		return false, 0, nil
+	}
+	return deleted, freed, err
+}
+
+// ErrLayerInUse is the answer to a delete of a layer that was stored too short a time ago, or that
+// is being uploaded.
+var ErrLayerInUse = errors.New("the layer was stored a short time ago or is being uploaded")
+
+var layerNameRegexp = regexp.MustCompile(layerNamePattern)
+
+// IsLayerObject reports whether name is the squashfs or the config of a tarreceive layer.
+func IsLayerObject(name string) bool { return layerNameRegexp.MatchString(name) }
+
+// DeleteLayer deletes the layer that name (its squashfs or its config) belongs to, both objects,
+// as DeleteIdleLayer does. It returns ErrLayerInUse when it keeps the layer, and no error when
+// there is none.
+func (r *FileRepo) DeleteLayer(name string, minAge time.Duration) error {
+	stem := strings.TrimSuffix(strings.TrimSuffix(name, ".squashfs"), ".json")
+	_, _, err := r.deleteIdleLayer([]string{stem + ".squashfs", stem + ".json"}, minAge)
+	return err
+}
+
+func (r *FileRepo) deleteIdleLayer(names []string, grace time.Duration) (bool, int64, error) {
 	sorted := append([]string(nil), names...)
 	sort.Strings(sorted)
 	tx, err := r.db.Begin()
@@ -937,7 +964,7 @@ func (r *FileRepo) DeleteIdleLayer(names []string, grace time.Duration) (bool, i
 	}
 	if busy {
 		tx.Rollback()
-		return false, 0, nil
+		return false, 0, ErrLayerInUse
 	}
 	rows, err := tx.Query(
 		"UPDATE files SET deleted_at = now() WHERE name = ANY($1) AND deleted_at IS NULL RETURNING file_id, external_id, backend, name, COALESCE(size, 0)::bigint", sorted,

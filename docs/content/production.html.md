@@ -968,7 +968,10 @@ the shared `/tarreceive/layers/` store, which no quota counts.
 ### Unused Docker layers
 
 Deleting a release deletes its image layers unless another artifact still
-names them. A layer that nothing names, because its push failed after the
+names them. A layer that was pushed or reused less than an hour ago can be part
+of a push that is still running, so it stays, and counts toward the quota, for
+another hour. Then it is deleted unless an artifact names it or a push reused it
+again. A layer that nothing names, because its push failed after the
 upload (for example the manifest upload or the release failed; a missing
 entrypoint is refused before the upload) or its artifact never made it into a
 release, is left behind. The layer GC deletes such a layer

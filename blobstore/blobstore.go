@@ -139,7 +139,22 @@ func handler(r *data.FileRepo, lim putLimits) http.Handler {
 			lim.objectDeleted()
 			w.WriteHeader(200)
 		case "DELETE":
-			err := r.Delete(path)
+			var err error
+			if s := req.Header.Get("Blobstore-Min-Age"); s != "" {
+				// only a layer that nobody stored or reused for this long (EDGE-90)
+				age, perr := time.ParseDuration(s)
+				if perr != nil || age <= 0 || !data.IsLayerObject(path) {
+					http.Error(w, "Blobstore-Min-Age needs a positive duration and the path of an image layer", http.StatusBadRequest)
+					return
+				}
+				err = r.DeleteLayer(path, age)
+			} else {
+				err = r.Delete(path)
+			}
+			if err == data.ErrLayerInUse {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 			if err != nil {
 				errorResponse(w, err)
 				return

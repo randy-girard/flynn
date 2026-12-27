@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
@@ -354,5 +355,72 @@ func TestDeleteIdleLayerReportsOnlyWhatItDeleted(t *testing.T) {
 	deleted, freed, err = r.DeleteIdleLayer(names, time.Hour)
 	if err != nil || deleted || freed != 0 {
 		t.Fatalf("second delete = %v %d %v, want nothing deleted", deleted, freed, err)
+	}
+}
+
+// EDGE-90: the worker that deletes the layers of a deleted release asks for a
+// minimum age. A push that reuses the layer stores its config again, so the
+// layer (squashfs and config, whichever is named) is refused until then.
+func TestDeleteLayerWithMinimumAge(t *testing.T) {
+	db, r := layerGCDB(t)
+	srv := httptest.NewServer(handler(r, putLimits{}))
+	defer srv.Close()
+	del := func(name, age string) int {
+		t.Helper()
+		req, err := http.NewRequest("DELETE", srv.URL+name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if age != "" {
+			req.Header.Set("Blobstore-Min-Age", age)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	const stem = "/tarreceive/apps/app-1/layers/reused"
+	for _, name := range []string{stem + ".squashfs", stem + ".json"} {
+		putObject(t, r, name)
+		ageObject(t, db, name, 48*time.Hour)
+	}
+	putObject(t, r, stem+".json") // the reuse
+
+	for _, name := range []string{stem + ".squashfs", stem + ".json"} {
+		if code := del(name, "1h"); code != http.StatusConflict {
+			t.Fatalf("DELETE %s = %d, want 409 for a layer reused just now", name, code)
+		}
+	}
+	if got := liveNames(t, db); len(got) != 2 {
+		t.Fatalf("objects = %v, want the whole layer", got)
+	}
+
+	ageObject(t, db, stem+".json", 2*time.Hour)
+	if code := del(stem+".squashfs", "1h"); code != http.StatusOK {
+		t.Fatalf("DELETE of an old layer = %d, want 200", code)
+	}
+	if got := liveNames(t, db); len(got) != 0 {
+		t.Fatalf("objects = %v, want none", got)
+	}
+	if code := del(stem+".json", "1h"); code != http.StatusOK {
+		t.Fatalf("DELETE of the config that went with its layer = %d, want 200", code)
+	}
+
+	// an age that cannot be checked deletes nothing
+	putObject(t, r, "/other")
+	putObject(t, r, stem+".squashfs")
+	for name, age := range map[string]string{"/other": "1h", stem + ".squashfs": "soon", stem + ".json": "-1h"} {
+		if code := del(name, age); code != http.StatusBadRequest {
+			t.Fatalf("DELETE %s with age %q = %d, want 400", name, age, code)
+		}
+	}
+	if got := liveNames(t, db); len(got) != 2 {
+		t.Fatalf("objects = %v, want both", got)
+	}
+	// without one it is deleted at once, as before
+	if code := del(stem+".squashfs", ""); code != http.StatusOK || len(liveNames(t, db)) != 1 {
+		t.Fatalf("plain DELETE = %d, objects %v", code, liveNames(t, db))
 	}
 }

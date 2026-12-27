@@ -23,6 +23,12 @@ All object operations fall under these three HTTP verbs:
  * DELETE: delete a file: `curl -u :$AUTH_KEY -X DELETE
    http://blobstore.discoverd/path/to/remote/file`
 
+A DELETE of an image layer (its `.squashfs` or its `.json` under
+`/tarreceive/layers/` or `/tarreceive/apps/<app-id>/layers/`) can carry the
+header `Blobstore-Min-Age: 1h`. It then deletes both objects of the layer, or
+answers `409` and deletes nothing when one of them was stored within that time or
+is being uploaded. On any other path the header gets `400`.
+
 Files can be copied by setting the `Blobstore-Copy-From` header in a PUT
 request. The source is not authorized separately, so only the cluster key (or a
 cluster-admin token) may use this header. Signed build cache URLs (`BUILD_CACHE_URL`, `BUILD_CACHE_PUT_URL`) and

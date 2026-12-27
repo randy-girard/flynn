@@ -66,6 +66,7 @@ func main() {
 			"app_deletion":           app_deletion.JobHandler(db, client, logger),
 			"domain_migration":       domain_migration.JobHandler(db, client, logger),
 			"release_cleanup":        release_cleanup.JobHandler(db, client, logger),
+			"release_layer_cleanup":  release_cleanup.LayerJobHandler(db, client, logger),
 			"app_garbage_collection": app_garbage_collection.JobHandler(db, client, logger),
 		},
 		workerCount,
