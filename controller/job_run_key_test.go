@@ -597,10 +597,10 @@ func (s *S) TestReleaseRunWaitsForAnEarlierDeployments(c *C) {
 	running := claim("d3", "0003")
 	onHost(running)
 	gets("d4", running)
-	gets("d4", running)
 	own, err := s.api.jobRunKeyRepo.Get(app.ID, "deployment:d4")
 	c.Assert(err, IsNil)
 	c.Assert(own.Started, Equals, true)
+	gets("d4", running)
 
 	// a request found the job on the host and died before it had a claim of its own
 	_, err = s.api.jobRunKeyRepo.MarkStarted(app.ID, "deployment:d3", running.ID)
@@ -672,7 +672,7 @@ func (s *S) TestReleaseRunWaitsForNothingElse(c *C) {
 	app, release, hc := s.runKeyFixture(c, "run-key-other-keys")
 	unsettled := func(key, arg string) {
 		req := &ct.NewJob{ReleaseID: release.ID, Type: "release", Args: []string{arg}, IdempotencyKey: key}
-		job := &ct.Job{ID: hc.ID() + "-00000000-0000-0000-0000-0000000000" + key[len(key)-2:], HostID: hc.ID(), ReleaseID: release.ID, Type: "release"}
+		job := &ct.Job{ID: hc.ID() + "-00000000-0000-0000-0001-0000000000" + key[len(key)-2:], HostID: hc.ID(), ReleaseID: release.ID, Type: "release"}
 		_, claimed, err := s.api.jobRunKeyRepo.Claim(app.ID, key, runKeyHash(c, req), job)
 		c.Assert(err, IsNil)
 		c.Assert(claimed, Equals, true)
