@@ -228,6 +228,13 @@ number of keys before they stop the old primary. After a failover that is too la
 keys are missing then, the plugin logs it, and the old primary keeps its volume and does not
 rejoin.
 
+A primary whose volume is lost can start again on another host with a new, empty volume.
+A follower with data does not copy from it, so it keeps the data. Its log and
+`flynn redis:wait` say so. `flynn redis:promote` is refused then, also with `--force`. Run
+`flynn redis:unfollow` to make the follower a primary of its own, and move your apps to it, or
+restore a backup on the empty primary: the follower copies that. A new follower is protected
+about a second after its first copy is complete.
+
 When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
 The failover follows about 30 seconds later, and not before the follower has noticed
 that its connection is dead (up to 60 seconds after the power failure). When only
