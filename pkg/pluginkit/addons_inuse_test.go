@@ -630,6 +630,35 @@ func TestAVariableThatAttachCannotName(t *testing.T) {
 	}
 }
 
+// A variable can have a name that a shell runs. No command has it.
+func TestNoCommandHasANameThatAShellRuns(t *testing.T) {
+	for _, name := range []string{"A$(touch ran)_URL", "A;touch ran;_URL", "A B_URL", "1A_URL"} {
+		for _, url := range []string{oldURL, oldURL + "&x=1", strings.Replace(oldURL, "/shop", "/other", 1)} {
+			f := afterFailover()
+			f.env["a1"] = map[string]string{name: url}
+			f.fresh.Apps = nil
+			f.old.Env["OTHER_URL"] = url
+			err := f.inUse("id-old")
+			if err == nil {
+				continue // the clients leave the variable
+			}
+			for _, m := range commandLine.FindAllStringSubmatch(err.Error(), -1) {
+				if strings.Contains(m[1], strings.TrimSuffix(name, "_URL")) {
+					t.Errorf("%s is in the command %s", name, m[1])
+				}
+			}
+			if strings.Contains(err.Error(), "First run") {
+				f.follow(t, err.Error())
+				if err := f.inUse("id-old"); err != nil {
+					t.Errorf("%s: after the commands: %v", name, err)
+				}
+			} else if !strings.Contains(err.Error(), "keep this one") {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	}
+}
+
 // The only other add-on has a URL that does not work, so a URL that the user made for the
 // new host would go as well.
 func TestAURLThatNothingSavesKeepsTheAddOn(t *testing.T) {

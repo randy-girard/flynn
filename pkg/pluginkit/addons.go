@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -339,27 +340,31 @@ func (u appURLs) keep(stay []*ct.Resource) (commands, stuck []string) {
 	return nil, stuck
 }
 
+// variableName is the names that a command may have: the user pastes it into a shell, and
+// an app can have a variable with any name.
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // keepWith is keep with the URL of r.
 func (u appURLs) keepWith(r *ct.Resource, stay []*ct.Resource) (commands, stuck []string) {
 	for _, key := range u.lost(stay) {
 		if !slices.Contains(u.lost(stay), key) {
 			continue // A command before this saves it too.
 		}
-		works := leadsTo(r.Env, u.instance, u.served)
+		works, named := leadsTo(r.Env, u.instance, u.served), variableName.MatchString(key)
 		plain, attach := u.attach(r, ""), fmt.Sprintf("`flynn -a %s addons:attach %s`", u.app, r.ID)
 		moved, set := u.renamed(key)
 		both, setToo := plain.renamed(key)
 		switch {
-		case u.replaces(key, r) && u.same(key, r):
+		case named && u.replaces(key, r) && u.same(key, r):
 			commands = append(commands, fmt.Sprintf("`flynn -a %s addons:attach %s --as %s`", u.app, r.ID, attachmentName(key)))
 			u = u.attach(r, attachmentName(key))
 		case works && !slices.Contains(plain.lost(stay), key):
 			commands = append(commands, attach)
 			u = plain
-		case !slices.Contains(moved.lost(stay), key):
+		case named && !slices.Contains(moved.lost(stay), key):
 			commands = append(commands, set)
 			u = moved
-		case works && !slices.Contains(both.lost(stay), key):
+		case named && works && !slices.Contains(both.lost(stay), key):
 			commands = append(commands, attach, setToo)
 			u = both
 		default:
