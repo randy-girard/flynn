@@ -1378,6 +1378,25 @@ func (s *Scheduler) shouldDeferVolumeAllocation(job *Job, volReq *ct.VolumeReq) 
 	return false
 }
 
+// surplus reports whether the formation of job has all the jobs that it wants without
+// it. That happens when a host comes back with its jobs running after the scheduler
+// gave it up and made others for them. The next rectify stops the surplus job; with a
+// volume it would first start next to the running one, on empty or old data (NEW-221).
+func (s *Scheduler) surplus(job *Job) bool {
+	if job.Formation == nil || job.Formation.ExpandedFormation == nil || job.Formation.App == nil {
+		return false
+	}
+	key := job.Formation.key()
+	running := 0
+	for _, other := range s.jobs {
+		if other.ID != job.ID && other.Type == job.Type && other.IsRunning() && other.IsInFormation(key) {
+			running++
+		}
+	}
+	want := job.Formation.GetProcesses()[job.Type]
+	return want > 0 && running >= want
+}
+
 func (s *Scheduler) busyVolumeHeldBySireniaSingleton(job *Job, req *ct.VolumeReq) bool {
 	vol := s.busyMatchingPersistentVolume(job, req)
 	if vol == nil || vol.JobID == nil {
@@ -1549,6 +1568,11 @@ func (s *Scheduler) HandlePlacementRequest(req *PlacementRequest) {
 			return
 		}
 		for _, volReq := range reqs {
+			if !volReq.DeleteOnStop && s.surplus(req.Job) {
+				log.Info("not placing a job with a volume that its formation does not need")
+				req.Error(ErrVolumeInUse)
+				return
+			}
 			if s.shouldDeferVolumeAllocation(req.Job, &volReq) {
 				log.Info("waiting to adopt in-use persistent volume rather than creating a new one")
 				req.Error(ErrVolumeInUse)
