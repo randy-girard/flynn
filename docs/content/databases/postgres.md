@@ -206,7 +206,9 @@ promote fails, the follower stays stopped and keeps its data: run the command ag
 them up, remove the follower and add a new one. `flynn pg:unfollow` refuses such a follower.
 For the platform replica a cluster admin does this; the plugin's README has the commands. After
 a failover, a follower that had more than the promoted one gets a new copy after 10 minutes:
-what only it had is lost. A one-host cluster stays unprotected. The watch
+what only it had is lost. One that did not answer at the failover gets one too, because it can
+have had more. Until then no failover goes to it, and `flynn pg:unfollow` refuses it. A one-host
+cluster stays unprotected. The watch
 runs on one plugin process, fences the running primary before promotion, and
 creates at most one new platform replica every five seconds.
 
