@@ -69,7 +69,7 @@ func rejectEnvSetAttachedURLs(client controller.Client, app string, env map[stri
 	}
 	locked := engines.LockedKeys(releaseEnv, envs...)
 	for key, value := range env {
-		if value == nil && resname.FreeToUnset(key, envs...) {
+		if value == nil && resname.FreeToUnset(key, releaseEnv[key], envs...) {
 			delete(locked, key)
 		}
 	}

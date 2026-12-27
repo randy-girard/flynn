@@ -320,7 +320,7 @@ func unsetCommands(app string, env map[string]string, keys []string, rows []map[
 	locked := resname.LockedKeys(env, rows...)
 	var free, held []string
 	for _, key := range keys {
-		if _, is := locked[key]; is && !resname.FreeToUnset(key, rows...) {
+		if _, is := locked[key]; is && !resname.FreeToUnset(key, env[key], rows...) {
 			held = append(held, fmt.Sprintf(`"%s": ""`, key))
 		} else {
 			free = append(free, key)

@@ -496,7 +496,7 @@ func TestCopiedAttachmentVarsAreFree(t *testing.T) {
 		locked := LockedKeys(release, c.envs...)
 		var free []string
 		for _, key := range []string{"DATABASE_URL", "FLYNN_POSTGRESQL_NAVY_URL", "FLYNN_REDIS_NAVY_URL", "NOTES"} {
-			if _, ok := locked[key]; ok && FreeToUnset(key, c.envs...) {
+			if _, ok := locked[key]; ok && FreeToUnset(key, release[key], c.envs...) {
 				free = append(free, key)
 			}
 		}
@@ -505,13 +505,17 @@ func TestCopiedAttachmentVarsAreFree(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"DATABASE_URL", "NOTES", "FLYNN_RABBITMQ_URL"} {
-		if FreeToUnset(key) {
+		if FreeToUnset(key, "x") {
 			t.Errorf("%s is no name of an engine", key)
 		}
 	}
 	mongo := map[string]string{"FLYNN_MONGO": "mongodb-cove-11111"}
-	if FreeToUnset("FLYNN_MONGODB_NAVY_URL", mongo) || !FreeToUnset("FLYNN_MONGODB_NAVY_URL", pg) {
+	if FreeToUnset("FLYNN_MONGODB_NAVY_URL", "x", mongo) || !FreeToUnset("FLYNN_MONGODB_NAVY_URL", "x", pg) {
 		t.Error("the two prefixes of MongoDB are one engine")
+	}
+	bare := map[string]string{"DATABASE_URL": release["DATABASE_URL"]}
+	if FreeToUnset("FLYNN_POSTGRESQL_NAVY_URL", release["FLYNN_POSTGRESQL_NAVY_URL"], bare) {
+		t.Error("an attached add-on gives this value")
 	}
 }
 

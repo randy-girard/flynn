@@ -538,9 +538,9 @@ func isAttachmentEnvKey(key string) bool {
 }
 
 // FreeToUnset is whether the locked key is a FLYNN_<RESOURCE>_* name of an
-// engine of which the app has no add-on. It came with a copy of another app's
+// engine of which the app has no add-on, and no add-on gives its value. It came with a copy of another app's
 // env, as in a preview app, so nothing else takes it away.
-func FreeToUnset(key string, resourceEnvs ...map[string]string) bool {
+func FreeToUnset(key, value string, resourceEnvs ...map[string]string) bool {
 	if !isAttachmentEnvKey(key) {
 		return false
 	}
@@ -548,7 +548,7 @@ func FreeToUnset(key string, resourceEnvs ...map[string]string) bool {
 	engine = strings.TrimSuffix(strings.TrimSuffix(engine, "QL"), "DB")
 	for _, env := range resourceEnvs {
 		for k, v := range env {
-			if v != "" && strings.HasPrefix(k, engine) {
+			if v != "" && (strings.HasPrefix(k, engine) || v == value) {
 				return false
 			}
 		}
