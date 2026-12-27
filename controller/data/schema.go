@@ -1877,6 +1877,8 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(117,
 		`CREATE INDEX http_routes_parent_ref_idx ON http_routes (parent_ref) WHERE deleted_at IS NULL`,
 		`CREATE INDEX http_routes_exact_service_idx ON http_routes (service) WHERE deleted_at IS NULL`,
+		// The last transfer of an app: see tenancyLeftoverQueries.
+		`CREATE INDEX core_audit_transfer_idx ON core_audit (app_id, id) WHERE action = 'app.transfer'`,
 	)
 }
 

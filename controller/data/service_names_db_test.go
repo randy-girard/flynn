@@ -803,3 +803,23 @@ func TestTheChecksOfARouteUseAnIndex(t *testing.T) {
 		}
 	}
 }
+
+// CORE-30-F3: the list asks for the last transfer of each app that somebody else owns. With
+// 3,000 of them it took 14 s, on one of the few connections.
+func TestTheLastTransferOfAnAppUsesAnIndex(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_leftovers_index")
+	for _, stmt := range []string{
+		`INSERT INTO core_audit (actor, action, app_id) SELECT 'a', CASE i % 10 WHEN 0 THEN 'app.transfer' ELSE 'app.create' END, gen_random_uuid() FROM generate_series(1, 5000) i`,
+		`ANALYZE core_audit`,
+	} {
+		if err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range tenancyLeftoverQueries {
+		plan := planOf(t, db, q.query)
+		if q.kind == ct.TenancyAppOfNoAdmin && !strings.Contains(plan, "core_audit_transfer_idx") {
+			t.Errorf("%s reads the whole audit log for each app:\n%s", q.kind, plan)
+		}
+	}
+}
