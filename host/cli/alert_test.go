@@ -82,3 +82,15 @@ func TestDashboardDoJSONError(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// DATA-99: an ID of an older dashboard can begin with "-".
+func TestAnAlertIDCanBeginWithADash(t *testing.T) {
+	for _, cmd := range []string{"alert:enable", "alert:disable", "alert:remove"} {
+		for _, args := range [][]string{{cmd, "--", "-aB_9"}, {cmd, "aB-9"}} {
+			parsed, err := docopt.Parse(commands[cmd].usage, args, false, "", true, false)
+			if err != nil || parsed.String["<id>"] != args[len(args)-1] {
+				t.Errorf("flynn-host %v: %v %v", args, parsed, err)
+			}
+		}
+	}
+}

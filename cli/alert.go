@@ -53,19 +53,25 @@ Examples:
     $ flynn -a demo alert:add --event H13 -t web --webhook https://hooks.example.com/flynn
 `)
 	register("alert:enable", runAppAlertEnable, `
-usage: flynn alert:enable <id>
+usage: flynn alert:enable [--] <id>
 
 Enable an app metric alert.
+
+Put -- before an ID that begins with a dash.
 `)
 	register("alert:disable", runAppAlertDisable, `
-usage: flynn alert:disable <id>
+usage: flynn alert:disable [--] <id>
 
 Disable an app metric alert.
+
+Put -- before an ID that begins with a dash.
 `)
 	register("alert:remove", runAppAlertRemove, `
-usage: flynn alert:remove <id>
+usage: flynn alert:remove [--] <id>
 
 Delete an app metric alert.
+
+Put -- before an ID that begins with a dash.
 `)
 }
 

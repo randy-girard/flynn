@@ -54,19 +54,25 @@ Examples:
     $ flynn-host alert:add --event A10 --webhook https://hooks.example.com/flynn
 `)
 	Register("alert:enable", runHostAlertEnable, `
-usage: flynn-host alert:enable <id>
+usage: flynn-host alert:enable [--] <id>
 
 Enable a cluster metric alert.
+
+Put -- before an ID that begins with a dash.
 `)
 	Register("alert:disable", runHostAlertDisable, `
-usage: flynn-host alert:disable <id>
+usage: flynn-host alert:disable [--] <id>
 
 Disable a cluster metric alert.
+
+Put -- before an ID that begins with a dash.
 `)
 	Register("alert:remove", runHostAlertRemove, `
-usage: flynn-host alert:remove <id>
+usage: flynn-host alert:remove [--] <id>
 
 Delete a cluster metric alert.
+
+Put -- before an ID that begins with a dash.
 `)
 }
 

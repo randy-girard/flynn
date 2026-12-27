@@ -131,3 +131,19 @@ func TestDashboardURLFromNestedControllerHost(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+// DATA-99: one ID in 64 that a dashboard before this version gave to an alert begins with "-".
+func TestAnAlertIDCanBeginWithADash(t *testing.T) {
+	for _, cmd := range []string{"alert:enable", "alert:disable", "alert:remove"} {
+		for _, args := range [][]string{{cmd, "--", "-aB_9"}, {cmd, "aB-9"}} {
+			parsed, err := docopt.Parse(commands[cmd].usage, args, false, "", commands[cmd].optsFirst, false)
+			if err != nil {
+				t.Errorf("flynn %s: %v", strings.Join(args, " "), err)
+				continue
+			}
+			if got := parsed.String["<id>"]; got != args[len(args)-1] {
+				t.Errorf("flynn %s: id %q", strings.Join(args, " "), got)
+			}
+		}
+	}
+}
