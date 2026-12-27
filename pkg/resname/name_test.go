@@ -474,6 +474,47 @@ func TestLockedKeysAttachmentVars(t *testing.T) {
 	}
 }
 
+// A preview app has a copy of the env of its base app and no add-on.
+func TestCopiedAttachmentVarsAreFree(t *testing.T) {
+	release := map[string]string{
+		"FLYNN_POSTGRES":            "postgresql-cove-11111",
+		"FLYNN_POSTGRESQL_NAVY_URL": "postgres://u:p@leader.postgresql-cove-11111.discoverd/x",
+		"DATABASE_URL":              "postgres://u:p@leader.postgresql-cove-11111.discoverd/x",
+		"FLYNN_REDIS_NAVY_URL":      "redis://leader.redis-pond-22222.discoverd",
+		"NOTES":                     "x",
+	}
+	redis := map[string]string{"FLYNN_REDIS": "redis-pond-22222", "FLYNN_REDIS_NAVY_URL": release["FLYNN_REDIS_NAVY_URL"]}
+	pg := map[string]string{"FLYNN_POSTGRES": "postgresql-fjord-99112", "FLYNN_POSTGRES_ROLE": "primary"}
+	for name, c := range map[string]struct {
+		envs []map[string]string
+		free string
+	}{
+		"no add-on":              {nil, "FLYNN_POSTGRESQL_NAVY_URL FLYNN_REDIS_NAVY_URL"},
+		"one of another engine":  {[]map[string]string{redis, nil}, "FLYNN_POSTGRESQL_NAVY_URL"},
+		"another of that engine": {[]map[string]string{pg}, "FLYNN_REDIS_NAVY_URL"},
+	} {
+		locked := LockedKeys(release, c.envs...)
+		var free []string
+		for _, key := range []string{"DATABASE_URL", "FLYNN_POSTGRESQL_NAVY_URL", "FLYNN_REDIS_NAVY_URL", "NOTES"} {
+			if _, ok := locked[key]; ok && FreeToUnset(key, c.envs...) {
+				free = append(free, key)
+			}
+		}
+		if got := strings.Join(free, " "); got != c.free {
+			t.Errorf("%s: %q, want %q", name, got, c.free)
+		}
+	}
+	for _, key := range []string{"DATABASE_URL", "NOTES", "FLYNN_RABBITMQ_URL"} {
+		if FreeToUnset(key) {
+			t.Errorf("%s is no name of an engine", key)
+		}
+	}
+	mongo := map[string]string{"FLYNN_MONGO": "mongodb-cove-11111"}
+	if FreeToUnset("FLYNN_MONGODB_NAVY_URL", mongo) || !FreeToUnset("FLYNN_MONGODB_NAVY_URL", pg) {
+		t.Error("the two prefixes of MongoDB are one engine")
+	}
+}
+
 func TestIdentity(t *testing.T) {
 	if name, key := Identity(nil); name != "" || key != "" {
 		t.Fatalf("nil: %q %q", name, key)

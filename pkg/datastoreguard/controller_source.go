@@ -1,6 +1,7 @@
 package datastoreguard
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -120,5 +121,5 @@ type targetedSource interface {
 
 func notFound(err error) bool {
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") || strings.Contains(msg, "404")
+	return errors.Is(err, ct.ErrNotFound) || strings.Contains(msg, "not found") || strings.HasSuffix(msg, "status 404")
 }

@@ -149,6 +149,35 @@ func TestUsedElsewhereByAVariableOfItsOwn(t *testing.T) {
 	}
 }
 
+// The CLI refuses env:unset of a variable that an add-on of the app can have given.
+func TestUsedElsewhereNamesACommandThatWorks(t *testing.T) {
+	const db = "postgresql-cove-11111"
+	url := "postgres://u:p@leader." + db + ".discoverd/x"
+	row := &ct.Resource{ID: "r1", Apps: []string{"shop"}, Env: map[string]string{"FLYNN_POSTGRES": db, "DATABASE_URL": url}}
+	other := &ct.Resource{ID: "r2", Apps: []string{"preview"}, Env: map[string]string{"FLYNN_POSTGRES": "postgresql-pond-22222"}}
+	for name, c := range map[string]struct {
+		env  map[string]string
+		list []*ct.Resource
+		says string
+	}{
+		"a copy of the whole env": {map[string]string{"DATABASE_URL": url, "FLYNN_POSTGRESQL_NAVY_URL": url}, nil, "First run `flynn -a preview-app env:unset DATABASE_URL FLYNN_POSTGRESQL_NAVY_URL`."},
+		"with a database of its own": {map[string]string{"MY_URL": url, "FLYNN_POSTGRESQL_NAVY_URL": url}, []*ct.Resource{other},
+			"First run `flynn -a preview-app env:unset MY_URL` and `flynn -a preview-app release:update <(echo '{\"env\": {\"FLYNN_POSTGRESQL_NAVY_URL\": \"\"}}')`."},
+		"only that": {map[string]string{"FLYNN_POSTGRESQL_NAVY_URL": url}, []*ct.Resource{other},
+			"First run `flynn -a preview-app release:update <(echo '{\"env\": {\"FLYNN_POSTGRESQL_NAVY_URL\": \"\"}}')`."},
+	} {
+		ctl := &users{env: map[string]map[string]string{}}
+		ctl.add("db", "", map[string]string{"flynn-system-app": "true"}, row.Env)
+		ctl.apps[0].Name = db
+		ctl.add("shop", "", nil, maps.Clone(row.Env))
+		ctl.add("preview", "", nil, c.env)
+		err := AddOns{AppKey: "FLYNN_POSTGRES"}.Destroy(append([]*ct.Resource{row}, c.list...), "r1").UsedElsewhere(ctl, db)
+		if err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v, want %s", name, err, c.says)
+		}
+	}
+}
+
 // A tenant does not learn the names of the apps of others.
 func TestUsedElsewhereNamesNoAppOfAnotherAccount(t *testing.T) {
 	const db = "db-cove-11111"

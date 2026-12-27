@@ -1433,7 +1433,9 @@ framing).
     because its host was back. Undo the failover then. Postgres and MySQL do all this.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
-    Detach frees them. `flynn env:set`/`env:unset` and every datastore
+    Detach frees them. `flynn env:unset` also takes a `FLYNN_<ENGINE>_*`
+    variable of an app without an add-on of that engine (a preview app has a
+    copy of its base app's env). `flynn env:set`/`env:unset` and every datastore
     plugin's `POST /<resources>/:id/env-set` (`EnvSetHandler`, body
     `{"app", "vars", "unset"}`) apply this one rule.
   - Instance log (`ResourceLog`): topology notes go into the instance app's

@@ -160,9 +160,17 @@ func TestControllerSourceLookupErrors(t *testing.T) {
 		t.Fatalf("missing release must be skipped, who=%q err=%v", who, err)
 	}
 
-	c.relErr = map[string]error{"a": errors.New("connection refused")}
-	if err := RefuseIfReferenced(NewControllerSource(c), harbor); err == nil {
-		t.Fatal("a failed release lookup must refuse the delete")
+	c.relErr = map[string]error{"a": errors.New("httpclient: raw req: unexpected status 404")}
+	if who, err := ReferencingApp(NewControllerSource(c), harbor); err != nil || who != "" {
+		t.Fatalf("missing release must be skipped, who=%q err=%v", who, err)
+	}
+
+	// The ID of an app can have 404 in it.
+	for _, text := range []string{"connection refused", `Get "http://controller.discoverd/apps/0c404f3a/release": EOF`} {
+		c.relErr = map[string]error{"a": errors.New(text)}
+		if err := RefuseIfReferenced(NewControllerSource(c), harbor); err == nil {
+			t.Fatalf("a failed release lookup must refuse the delete: %s", text)
+		}
 	}
 	c.relErr = nil
 	c.listErr = errors.New("list failed")

@@ -69,6 +69,8 @@ func provisionStatusError(status int, body []byte) error {
 		code = hh.ForbiddenErrorCode
 	case http.StatusConflict:
 		code = hh.ConflictErrorCode
+	case http.StatusServiceUnavailable:
+		code = hh.ServiceUnavailableErrorCode
 	}
 	return hh.JSONError{
 		Code:    code,
@@ -144,17 +146,14 @@ func DeprovisionAny(uri string, ids ...string) error {
 }
 
 func retryDeprovision(err error) bool {
-	if err == nil {
-		return false
-	}
-	// A refusal can name an app or an instance with 404 in its name.
-	var refused hh.JSONError
-	if errors.As(err, &refused) && refused.Code == hh.ConflictErrorCode {
+	// Without an answer the resource can still be there.
+	var answer hh.JSONError
+	if !errors.As(err, &answer) || answer.Code == hh.ConflictErrorCode || answer.Code == hh.ServiceUnavailableErrorCode {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "follower") {
 		return false
 	}
-	return strings.Contains(msg, "not found") || strings.Contains(msg, "404")
+	return answer.Code == hh.ObjectNotFoundErrorCode || strings.Contains(msg, "not found")
 }

@@ -280,14 +280,19 @@ func (d Destroy) usedBy(left remainingUsers, all []*ct.App, app *ct.App, env map
 			keys = append(keys, key)
 		}
 	}
+	var rows []map[string]string
 	for _, r := range left.list {
-		if attached(r, app) && datastoreguard.References(r.Env, left.instance) {
+		if !attached(r, app) {
+			continue
+		}
+		rows = append(rows, r.Env)
+		if datastoreguard.References(r.Env, left.instance) {
 			others = append(others, r.ID)
 		}
 	}
 	unset := "take " + listed(keys) + " from its env"
 	if !slices.ContainsFunc(keys, func(key string) bool { return !variableName.MatchString(key) }) {
-		unset = fmt.Sprintf("run `flynn -a %s env:unset %s`", app.Name, strings.Join(keys, " "))
+		unset = "run " + listed(unsetCommands(app.Name, env, keys, rows))
 	}
 	var why, first string
 	switch {
@@ -307,6 +312,27 @@ func (d Destroy) usedBy(left remainingUsers, all []*ct.App, app *ct.App, env map
 	// has the word follower (resource.DeprovisionAny).
 	return fmt.Sprintf(why, left.instance) + ". Flynn deletes no database that an app names, so nothing was deleted, no follower and no backup. First " + first +
 		". Then destroy this add-on again. If you see this for apps:delete, the first step is enough: the controller tries again and then goes on."
+}
+
+// unsetCommands takes keys from the env of an app with the add-ons of rows. The CLI refuses
+// env:unset of a variable that one of them can have given.
+func unsetCommands(app string, env map[string]string, keys []string, rows []map[string]string) (commands []string) {
+	locked := resname.LockedKeys(env, rows...)
+	var free, held []string
+	for _, key := range keys {
+		if _, is := locked[key]; is && !resname.FreeToUnset(key, rows...) {
+			held = append(held, fmt.Sprintf(`"%s": ""`, key))
+		} else {
+			free = append(free, key)
+		}
+	}
+	if len(free) > 0 {
+		commands = append(commands, fmt.Sprintf("`flynn -a %s env:unset %s`", app, strings.Join(free, " ")))
+	}
+	if len(held) > 0 {
+		commands = append(commands, fmt.Sprintf("`flynn -a %s release:update <(echo '{\"env\": {%s}}')`", app, strings.Join(held, ", ")))
+	}
+	return commands
 }
 
 // foreign is whether app is not of the account that the destroyed add-on is of.

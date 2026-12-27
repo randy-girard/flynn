@@ -312,6 +312,28 @@ func TestDeprovisionAnyDoesNotRetryFollowers(t *testing.T) {
 
 // The refusal names an app or an instance, and a name can have 404 in it. The next ID
 // would drop the backups (DATA-89).
+// Only the answer 404 says that the resource is not there. An ID and a name can have 404 too.
+func TestDeprovisionAnyDoesNotRetryAnOutage(t *testing.T) {
+	for name, answer := range map[string]http.HandlerFunc{
+		"503": func(w http.ResponseWriter, r *http.Request) {
+			hh.ServiceUnavailableError(w, "look for the apps that use redis-reef-40404: EOF")
+		},
+		"500":       func(w http.ResponseWriter, r *http.Request) { http.Error(w, "redis-reef-40404: EOF", 500) },
+		"no answer": func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) },
+	} {
+		var seen []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if seen = append(seen, r.URL.Query().Get("id")); seen[len(seen)-1] == "/clusters/0c404f3a" {
+				answer(w, r)
+			}
+		}))
+		defer srv.Close()
+		if err := DeprovisionAny(srv.URL+"/clusters", "/clusters/0c404f3a", "redis-reef-40404"); err == nil || strings.Contains(strings.Join(seen, " "), "reef") {
+			t.Errorf("%s: %v, asked for %v", name, err, seen)
+		}
+	}
+}
+
 func TestDeprovisionAnyDoesNotRetryAConflict(t *testing.T) {
 	for _, plain := range []bool{false, true} {
 		var seen []string

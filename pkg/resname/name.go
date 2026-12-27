@@ -537,6 +537,25 @@ func isAttachmentEnvKey(key string) bool {
 	return false
 }
 
+// FreeToUnset is whether the locked key is a FLYNN_<RESOURCE>_* name of an
+// engine of which the app has no add-on. It came with a copy of another app's
+// env, as in a preview app, so nothing else takes it away.
+func FreeToUnset(key string, resourceEnvs ...map[string]string) bool {
+	if !isAttachmentEnvKey(key) {
+		return false
+	}
+	engine := strings.Join(strings.SplitN(key, "_", 3)[:2], "_")
+	engine = strings.TrimSuffix(strings.TrimSuffix(engine, "QL"), "DB")
+	for _, env := range resourceEnvs {
+		for k, v := range env {
+			if v != "" && strings.HasPrefix(k, engine) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // LockedKeys are release env vars currently owned by a resource attachment.
 // FLYNN_<RESOURCE>_* keys are always locked. Legacy names (POSTGRES_ROLE, …)
 // are locked while a resource still defines that name or its prefixed form.

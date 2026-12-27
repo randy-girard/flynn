@@ -14,7 +14,8 @@ import (
 // rejectLockedSet blocks env:set and env:unset of keys currently injected by a
 // resource attachment (pluginkit.RejectAttachedEnvChange, the rule the
 // datastore plugins' env-set check uses too). After the resource is removed
-// those keys are gone, so a later env:set is allowed.
+// those keys are gone, so a later env:set is allowed. env:unset also takes one
+// that came with a copy of another app's env (resname.FreeToUnset).
 func rejectLockedSet(locked map[string]string, updates map[string]*string) error {
 	return pluginkit.RejectAttachedEnvChange(locked, updates)
 }
@@ -66,5 +67,11 @@ func rejectEnvSetAttachedURLs(client controller.Client, app string, env map[stri
 			return fmt.Errorf("cannot change %s: reading the plugin catalog, which says whether an add-on set it, failed: %w", strings.Join(keys, ", "), err)
 		}
 	}
-	return rejectLockedSet(engines.LockedKeys(releaseEnv, envs...), env)
+	locked := engines.LockedKeys(releaseEnv, envs...)
+	for key, value := range env {
+		if value == nil && resname.FreeToUnset(key, envs...) {
+			delete(locked, key)
+		}
+	}
+	return rejectLockedSet(locked, env)
 }

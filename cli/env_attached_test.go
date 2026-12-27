@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/resname"
 )
 
@@ -43,6 +44,26 @@ func TestRejectLockedSet(t *testing.T) {
 	}
 	if err := rejectLockedSet(map[string]string{}, map[string]*string{"DATABASE_URL": &next}); err != nil {
 		t.Fatalf("detached: %v", err)
+	}
+}
+
+// The destroy of a database names env:unset for the app that has a copy of its URL (DATA-89).
+func TestEnvUnsetOfACopiedAttachmentVariable(t *testing.T) {
+	c := newRabbitClient(t, rabbitEnv(t))
+	url := "postgres://u:p@leader.postgresql-cove-11111.discoverd/x"
+	app := c.addApp("preview", map[string]string{"FLYNN_POSTGRESQL_NAVY_URL": url, "DATABASE_URL": url})
+	change := func(value *string) error {
+		return rejectEnvSetAttachedURLs(c, "preview", map[string]*string{"FLYNN_POSTGRESQL_NAVY_URL": value, "DATABASE_URL": value})
+	}
+	if err := change(nil); err != nil {
+		t.Errorf("no add-on gives it: %v", err)
+	}
+	if err := change(&url); err == nil {
+		t.Error("env:set of an add-on's name went on")
+	}
+	c.resources = []*ct.Resource{{ID: "res-a", Apps: []string{app.ID}, Env: map[string]string{"FLYNN_POSTGRES": "postgresql-cove-11111", "FLYNN_POSTGRESQL_NAVY_URL": url}}}
+	if err := change(nil); err == nil || !strings.Contains(err.Error(), "FLYNN_POSTGRESQL_NAVY_URL") {
+		t.Errorf("an attached add-on gives it: %v", err)
 	}
 }
 
