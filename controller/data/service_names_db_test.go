@@ -3,6 +3,7 @@ package data
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -232,5 +233,200 @@ func TestServiceOwnersInOneQuery(t *testing.T) {
 				t.Errorf("one short service takes %d messages to the database, 100 services with many dashes take %d", got[0], got[1])
 			}
 		})
+	}
+}
+
+// The name of a new system app is looked up while everybody else waits. A tenant can
+// have any number of releases of 16 MiB, so the lookup must not read them.
+func TestSystemNameIsCheckedWithoutTheReleases(t *testing.T) {
+	const dbname = "controllertest_names_scan"
+	db := smallPoolDB(t, dbname)
+	routes := NewRouteRepo(db)
+	apps, releases := NewAppRepo(db, "", routes), NewReleaseRepo(db, nil, nil)
+	tag := "n190q-" + random.String(6)
+	tenant := &ct.App{Name: tag}
+	if err := apps.Add(tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := releases.Add(servicesRelease(tenant, tag+"-web", tag+"-1-web", tag+"-20")); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgtestutils.ConnConfigForDatabase(dbname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := pgx.Connect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	lock, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if _, err := lock.Exec("LOCK TABLE releases IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"-1": "in use as a service name", "-20": "in use as a service name", "-2": "", "-3": ""} {
+		done := make(chan error, 1)
+		go func() {
+			tx, err := db.Begin()
+			if err == nil {
+				err = lockSystemName(tx, &ct.App{Name: tag + name, Meta: map[string]string{"flynn-system-app": "true"}}, false)
+				tx.Rollback() // The next one gets this connection: a new one waits too.
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+				t.Errorf("%s: %v, want %q", name, err, want)
+			}
+		case <-time.After(3 * time.Second):
+			var waits string
+			if err := lock.QueryRow("SELECT string_agg(query, '; ') FROM pg_stat_activity WHERE wait_event_type = 'Lock'").Scan(&waits); err != nil {
+				t.Fatal(err)
+			}
+			t.Fatalf("%s: it reads the releases: %s", name, waits)
+		}
+	}
+}
+
+// The database keeps the services of each release that can run, whoever writes it.
+func TestReleaseServicesFollowTheReleases(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_names_services")
+	apps, releases := NewAppRepo(db, "", NewRouteRepo(db)), NewReleaseRepo(db, nil, nil)
+	app := &ct.App{Name: "n190v-" + random.String(6)}
+	if err := apps.Add(app); err != nil {
+		t.Fatal(err)
+	}
+	check := func(release *ct.Release, want ...string) {
+		t.Helper()
+		if got := storedServices(t, db, release.ID); strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	release := servicesRelease(app, app.Name+"-b", app.Name+"-c", app.Name+"-b", "")
+	release.Processes["db"] = ct.ProcessType{Service: app.Name}
+	release.Processes["none"] = ct.ProcessType{}
+	if err := releases.Add(release); err != nil {
+		t.Fatal(err)
+	}
+	check(release, app.Name+"-", app.Name+"-b-", app.Name+"-c-")
+	if err := releases.UpdateProcesses(release.ID, map[string]ct.ProcessType{"db": {Service: app.Name + "-d"}}); err != nil {
+		t.Fatal(err)
+	}
+	check(release, app.Name+"-d-")
+	if err := db.Exec("UPDATE releases SET deleted_at = now() WHERE release_id = $1", release.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(release)
+	// A name has at most 100 characters, so more of a service is of no use, and an
+	// index takes no value of any length.
+	long := &ct.Release{ID: random.UUID(), AppID: app.ID, Processes: map[string]ct.ProcessType{"a": {Service: strings.Repeat("a", 9000)}, "b": {Service: strings.Repeat("a", 101)}, "c": {Service: strings.Repeat("a", 100)}}}
+	if err := db.Exec("INSERT INTO releases (release_id, app_id, processes) VALUES ($1, $2, $3)", long.ID, app.ID, long.Processes); err != nil {
+		t.Fatal(err)
+	}
+	check(long, strings.Repeat("a", 100)+"-", strings.Repeat("a", 101))
+}
+
+func storedServices(t testing.TB, db *postgres.DB, release string) []string {
+	t.Helper()
+	var out []string
+	rows, err := db.Query("SELECT service FROM release_services WHERE release_id = $1 ORDER BY service", release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var service string
+		if err := rows.Scan(&service); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, service)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// What was there before the migration counts too: also a switch that the update of the
+// controller interrupts.
+func TestMigrateServiceNames(t *testing.T) {
+	const dbname = "controllertest_migrate_names"
+	if err := pgtestutils.SetupPostgres(dbname); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgtestutils.ConnConfigForDatabase(dbname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgx.NewConnPool(pgx.ConnPoolConfig{ConnConfig: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	db := postgres.New(pool, nil)
+	at := slices.IndexFunc(*migrations, func(m postgres.Migration) bool { return m.ID == 113 })
+	if at < 0 {
+		t.Fatal("no migration 113")
+	}
+	if err := (*migrations)[:at].Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(statement string, args ...interface{}) {
+		t.Helper()
+		if err := db.Exec(statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	system := map[string]string{"flynn-system-app": "true"}
+	former := map[string]string{
+		"redis-harbor-48291-retired1":       "redis-harbor-48291",
+		"redis-harbor-48292-retired1-12345": "redis-harbor-48292",
+		"redis-harbor-48293":                "",
+		"redis-harbor-48294-retired1-x":     "",
+	}
+	for name := range former {
+		exec("INSERT INTO apps (app_id, name, meta) VALUES ($1, $2, $3)", random.UUID(), name, system)
+	}
+	tenant := random.UUID()
+	exec("INSERT INTO apps (app_id, name) VALUES ($1, 'shop-retired1')", tenant)
+	former["shop-retired1"] = ""
+	releases := map[string]string{
+		`{"web": {"service": "shop-web", "ports": [{"port": 1}, {"service": {"name": "shop-db"}}, {"service": null}]}, "b": {}}`: "shop-db- shop-web-",
+		`{"web": {"service": 3, "ports": {"service": {"name": "x"}}}, "b": null, "c": [1]}`:                                      "x-",
+		`null`: "",
+		`[]`:   "",
+	}
+	ids := map[string]string{}
+	for processes := range releases {
+		ids[processes] = random.UUID()
+		exec("INSERT INTO releases (release_id, app_id, processes) VALUES ($1, $2, $3::text::jsonb)", ids[processes], tenant, processes)
+	}
+	deleted := random.UUID()
+	exec(`INSERT INTO releases (release_id, app_id, processes, deleted_at) VALUES ($1, $2, '{"web": {"service": "shop-old"}}', now())`, deleted, tenant)
+
+	if err := (*migrations)[at : at+1].Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range former {
+		var got string
+		if err := db.QueryRow("SELECT array_to_string(former_names, ' ') FROM apps WHERE name = $1", name).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s had the names %q, want %q", name, got, want)
+		}
+	}
+	for processes, want := range releases {
+		if got := strings.Join(storedServices(t, db, ids[processes]), " "); got != want {
+			t.Errorf("%s: %q, want %q", processes, got, want)
+		}
+	}
+	if got := storedServices(t, db, deleted); len(got) != 0 {
+		t.Errorf("a deleted release has the services %q", got)
 	}
 }

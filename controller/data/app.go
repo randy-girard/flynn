@@ -113,7 +113,7 @@ func (r *AppRepo) add(app *ct.App, ownerIsUser bool) error {
 		return err
 	}
 	// The last thing before the commit: see serviceNamesLock.
-	if err := lockSystemName(tx, app); err != nil {
+	if err := lockSystemName(tx, app, false); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -282,6 +282,18 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 		}
 	}
 
+	// See serviceNamesLock. Tenants can get the names of an app that is no longer of
+	// the system.
+	if prev.System() && !app.System() {
+		err = tx.Exec("app_clear_former_names", app.ID)
+	} else if prev.System() && app.Name != prev.Name {
+		err = tx.Exec("app_add_former_name", app.ID, prev.Name)
+	}
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
 	if err := CreateEvent(tx.Exec, &ct.Event{
 		AppID:      app.ID,
 		ObjectID:   app.ID,
@@ -294,7 +306,7 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 
 	// The last thing before the commit: see serviceNamesLock.
 	if app.Name != prev.Name || app.System() != prev.System() {
-		if err := lockSystemName(tx, app); err != nil {
+		if err := lockSystemName(tx, app, prev.System()); err != nil {
 			tx.Rollback()
 			return nil, err
 		}

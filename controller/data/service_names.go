@@ -3,7 +3,6 @@ package data
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/postgres"
@@ -21,7 +20,12 @@ import (
 // A transaction writes everything first and takes the lock as the last thing
 // before it commits. So whoever has the lock waits for nothing else, and no two
 // can wait for each other. All others wait for the lock, so what is done under it
-// must be short and must not grow with what a tenant sends.
+// must be short and must not grow with what a tenant sends or has.
+//
+// An app of the system keeps the names that it had (apps.former_names) until it is
+// deleted. An upgrade or a switchover of a database gives its name to another app,
+// and back when it fails (NEW-199): no tenant can get the name in between, and what
+// leads there is what a cluster admin made.
 const serviceNamesLock int64 = 83420190
 
 // Limits of a new release of an app that is not of the system. The part of a
@@ -132,7 +136,7 @@ func ownerNames(services []string) []string {
 }
 
 // serviceOwners are the apps that have one of the names, and those of the system that
-// serve one for another app. After a failover that keeps the service name, the new primary
+// had one or serve one for another app. After a failover that keeps the service name, the new primary
 // of a database answers on the name of the old one, and its current release says so in a
 // *_SERVICE_ALIAS variable. When the old app is deleted, no app has the name any more, but
 // the clients of the database still use it (NEW-174).
@@ -188,13 +192,23 @@ func (o serviceOwners) of(service string) *ct.App {
 
 // lockSystemName locks the name of an app of the system, which is new, has a new
 // name or was an app of a tenant. It refuses a name that another app uses for a
-// service: "<name>" or "<name>-*" in a release that can still run or in a route.
-func lockSystemName(tx *postgres.DBTx, app *ct.App) error {
+// service: "<name>" or "<name>-*" in a release that can still run or in a route. An
+// app that is only renamed may have a name that one of the system had or serves.
+func lockSystemName(tx *postgres.DBTx, app *ct.App, renamed bool) error {
 	if !app.System() {
 		return nil
 	}
 	if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
 		return err
+	}
+	if renamed {
+		owners, err := ownersNamed(tx, []string{app.Name})
+		if err != nil {
+			return err
+		}
+		if owners.serving[app.Name] != nil {
+			return nil
+		}
 	}
 	var routed bool
 	if err := tx.QueryRow("route_leads_to_app_name", app.Name).Scan(&routed); err != nil {
@@ -208,23 +222,13 @@ func lockSystemName(tx *postgres.DBTx, app *ct.App) error {
 	if len(names) == 0 {
 		return nil
 	}
-	rows, err := tx.Query("release_list_processes_by_app_names", names, app.Name)
-	if err != nil {
+	var declared bool
+	if err := tx.QueryRow("apps_declare_service", names, app.Name).Scan(&declared); err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var release ct.Release
-		if err := rows.Scan(&release.Processes); err != nil {
-			return err
-		}
-		for _, service := range release.ServiceNames() {
-			if service == app.Name || strings.HasPrefix(service, app.Name+"-") {
-				// A plugin can show this to a tenant, so it does not name the
-				// other app.
-				return ct.ValidationError{Field: "name", Message: fmt.Sprintf("%q is in use as a service name of another app", app.Name)}
-			}
-		}
+	if declared {
+		// A plugin can show this to a tenant, so it does not name the other app.
+		return ct.ValidationError{Field: "name", Message: fmt.Sprintf("%q is in use as a service name of another app", app.Name)}
 	}
-	return rows.Err()
+	return nil
 }

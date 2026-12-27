@@ -1777,6 +1777,52 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`CREATE TABLE login_limits (key text PRIMARY KEY, until timestamptz NOT NULL)`,
 		`CREATE INDEX login_limits_until_idx ON login_limits (until)`,
 	)
+
+	// serviceNamesLock (NEW-190, NEW-199). former_names are the names that an app of
+	// the system had before. An upgrade and a switchover of a database rename it, and
+	// no tenant may get the name in between. release_services has what
+	// Release.ServiceNames lists for each release that can run, so that nobody has to
+	// read the releases under the lock: the service with a dash at the end, so that
+	// "<app>-" finds "<app>" and "<app>-*", and no more of it than the longest name of
+	// an app with the dash. A trigger also sees an older controller that still runs.
+	migrations.Add(113,
+		`ALTER TABLE apps ADD COLUMN former_names text[] NOT NULL DEFAULT '{}'`,
+		`UPDATE apps SET former_names = ARRAY[regexp_replace(name, '-retired1(-[0-9]+)?$', '')]
+			WHERE deleted_at IS NULL AND meta->>'flynn-system-app' = 'true' AND name ~ '.-retired1(-[0-9]+)?$'`,
+		`CREATE INDEX apps_former_names_idx ON apps USING gin (former_names) WHERE deleted_at IS NULL AND former_names <> '{}'`,
+		`CREATE TABLE release_services (
+			app_id     uuid NOT NULL,
+			service    text COLLATE "C" NOT NULL,
+			release_id uuid NOT NULL REFERENCES releases (release_id) ON DELETE CASCADE,
+			PRIMARY KEY (release_id, service)
+		)`,
+		`CREATE INDEX release_services_app_idx ON release_services (app_id, service)`,
+		`CREATE FUNCTION release_service_prefixes(processes jsonb) RETURNS SETOF text AS $$
+			SELECT DISTINCT left((s #>> '{}') || '-', 101) FROM (
+				SELECT jsonb_path_query(processes, '$.*.service') AS s
+				UNION ALL
+				SELECT jsonb_path_query(processes, '$.*.ports[*].service.name')
+			) names WHERE jsonb_typeof(s) = 'string' AND s #>> '{}' <> ''
+		$$ LANGUAGE sql IMMUTABLE`,
+		`CREATE FUNCTION set_release_services() RETURNS TRIGGER AS $$
+			BEGIN
+				IF TG_OP = 'UPDATE' THEN
+					DELETE FROM public.release_services WHERE release_id = OLD.release_id;
+				END IF;
+				IF NEW.deleted_at IS NULL AND NEW.app_id IS NOT NULL THEN
+					INSERT INTO public.release_services (app_id, service, release_id)
+					SELECT NEW.app_id, service, NEW.release_id FROM public.release_service_prefixes(NEW.processes) service;
+				END IF;
+				RETURN NULL;
+			END;
+		$$ LANGUAGE plpgsql`,
+		`CREATE TRIGGER set_release_services AFTER INSERT OR UPDATE OF processes, app_id, deleted_at ON releases
+			FOR EACH ROW EXECUTE PROCEDURE set_release_services()`,
+		`INSERT INTO release_services (app_id, service, release_id)
+			SELECT r.app_id, service, r.release_id FROM releases r, release_service_prefixes(r.processes) service
+			WHERE r.deleted_at IS NULL AND r.app_id IS NOT NULL`,
+		`ANALYZE release_services`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

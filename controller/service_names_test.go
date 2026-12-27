@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -8,9 +9,11 @@ import (
 	. "github.com/flynn/go-check"
 	"github.com/jackc/pgx"
 	"github.com/randy-girard/flynn/controller/api"
+	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/pluginkit"
 	"github.com/randy-girard/flynn/pkg/random"
 	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 	router "github.com/randy-girard/flynn/router/types"
@@ -140,6 +143,187 @@ func (s *S) TestSystemAppCannotGetATenantsRoute(c *C) {
 	system := s.createTestApp(c, engineApp(tag+"s"))
 	c.Assert(s.c.CreateRoute(system.ID, tcpRoute(tag+"s-48291")), IsNil)
 	c.Assert(s.c.CreateApp(engineApp(tag+"s-48291")), IsNil)
+}
+
+// noJobs is the controller without a scheduler: nothing has to stop.
+type noJobs struct{ controller.Client }
+
+func (noJobs) ScaleAppRelease(string, string, ct.ScaleOptions) error { return nil }
+func (noJobs) JobList(string) ([]*ct.Job, error)                     { return nil, nil }
+
+// After flynn addons:expose a route of the tenant's app leads to the engine. An
+// upgrade and a switchover give the name of the engine to another one, and their undo
+// gives it back (NEW-199). In between nobody has the name, and no tenant gets it.
+func (s *S) TestAnExposedEngineKeepsItsNameInASwitch(c *C) {
+	broken := errors.New("broken")
+	tenantClient, account, _ := s.tenantAndAdmin(c)
+	for _, tc := range []struct {
+		what            string
+		prepare, verify error
+	}{
+		{"switch", nil, nil},
+		{"undo between the renames", broken, nil},
+		{"undo after the last step", nil, broken},
+	} {
+		comment := Commentf(tc.what)
+		tag := "n199-" + random.String(6)
+		// With this name its services can be called like the engines.
+		tenant := s.createTestApp(c, &ct.App{Name: tag + "-harbor"})
+		scoped := s.scopedClient(c, tenant)
+		shop := s.createTestApp(c, &ct.App{Name: tag + "shop"})
+		engine := func(n string) *ct.App {
+			app := s.createTestApp(c, engineApp(tenant.Name+"-"+n))
+			r := &ct.Release{ArtifactIDs: []string{s.createTestArtifact(c, &ct.Artifact{}).ID}, Env: map[string]string{"NAME": app.Name}, Processes: map[string]ct.ProcessType{"redis": {Service: app.Name}}}
+			c.Assert(s.c.CreateRelease(app.ID, r), IsNil)
+			c.Assert(s.c.SetAppRelease(app.ID, r.ID), IsNil)
+			return app
+		}
+		current, next := engine("48291"), engine("59302")
+		name, temp := current.Name, next.Name
+		for _, app := range []*ct.App{tenant, shop} {
+			c.Assert(s.c.CreateRoute(app.ID, tcpRoute(name)), IsNil)
+			c.Assert(s.c.CreateRoute(app.ID, httpRoute(name)), IsNil)
+		}
+		tenantGetsNothing := func() {
+			for _, service := range []string{name, name + "-web"} {
+				c.Check(httphelper.IsForbidden(scoped.CreateRoute(tenant.ID, httpRoute(service))), Equals, true, comment)
+				c.Check(httphelper.IsForbidden(scoped.CreateRoute(tenant.ID, tcpRoute(service))), Equals, true, comment)
+				c.Check(s.c.CreateRelease(tenant.ID, serviceRelease(tenant, service)), ErrorMatches, ".*belongs to another app.*", comment)
+				c.Check(s.api.releaseRepo.Add(serviceRelease(tenant, service)), ErrorMatches, ".*belongs to another app.*", comment)
+			}
+		}
+		named := func(app *ct.App, want string) {
+			got, err := s.c.GetApp(app.ID)
+			c.Assert(err, IsNil)
+			c.Assert(got.Name, Equals, want, comment)
+		}
+		adoption := pluginkit.Adoption{ProcessName: "redis", DefaultScale: ct.ScaleOptions{Processes: map[string]int{"redis": 1}}}
+		adoption.Prepare = func(*ct.Release, pluginkit.Identity) error {
+			_, err := s.c.GetApp(name)
+			c.Check(err, Equals, controller.ErrNotFound)
+			tenantGetsNothing()
+			// An app with this name would stop the switch and its undo.
+			c.Check(tenantClient.CreateApp(&ct.App{Name: name}), ErrorMatches, ".*name.*database.*", comment)
+			free := &ct.App{Name: "free-" + random.String(8), OwnerAccount: account}
+			c.Check(tenantClient.CreateApp(free), IsNil)
+			c.Check(tenantClient.UpdateApp(&ct.App{ID: free.ID, Name: name}), ErrorMatches, ".*name.*database.*", comment)
+			return tc.prepare
+		}
+		adoption.Verify = func(pluginkit.Identity) error { return tc.verify }
+		adopt := func() (string, error) {
+			retired, _, err := adoption.Adopt(noJobs{s.c}, pluginkit.Identity{App: name}, pluginkit.Identity{App: temp})
+			return retired, err
+		}
+
+		if tc.prepare != nil || tc.verify != nil {
+			_, err := adopt()
+			c.Assert(errors.Is(err, broken), Equals, true, Commentf("%s: %v", tc.what, err))
+			c.Assert(err, Not(ErrorMatches), "(?s).*undo failed.*", comment)
+			named(current, name)
+			named(next, temp)
+			tenantGetsNothing()
+			tc.prepare, tc.verify = nil, nil
+		}
+		// The next one works, and so does the one after it.
+		var all []*ct.App
+		for range 2 {
+			retired, err := adopt()
+			c.Assert(err, IsNil, comment)
+			named(current, retired)
+			named(next, name)
+			tenantGetsNothing()
+			all = append(all, current)
+			current, next = next, engine("6"+random.String(4))
+			temp = next.Name
+		}
+
+		// A new instance does not get the name while a route leads there: it can be
+		// another tenant's. That does not depend on the old ones that are still there.
+		remove := func(app *ct.App) {
+			c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", app.ID), IsNil)
+		}
+		remove(current)
+		c.Assert(s.c.CreateApp(engineApp(name)), ErrorMatches, ".*in use by a route of another app.*", comment)
+		tenantGetsNothing()
+		// When all of them are gone, the name is free.
+		for _, app := range all {
+			remove(app)
+		}
+		c.Assert(s.c.CreateApp(engineApp(name)), ErrorMatches, ".*in use by a route of another app.*", comment)
+		c.Assert(s.c.UpdateApp(&ct.App{ID: next.ID, Name: name}), ErrorMatches, ".*in use by a route of another app.*", comment)
+		c.Assert(scoped.CreateRoute(tenant.ID, httpRoute(name)), IsNil, comment)
+	}
+}
+
+// Only the names that an app had as one of the system are kept for it.
+func (s *S) TestOnlySystemAppsKeepTheNamesTheyHad(c *C) {
+	tag := "n199k-" + random.String(6)
+	tenant := s.createTestApp(c, &ct.App{Name: tag})
+	scoped := s.scopedClient(c, tenant)
+	name := func(n string) string { return tag + "-" + n }
+	rename := func(app *ct.App, n string) error { return s.c.UpdateApp(&ct.App{ID: app.ID, Name: name(n)}) }
+	mark := func(app *ct.App, system bool) {
+		meta := map[string]string{"note": "x"}
+		if system {
+			meta["flynn-system-app"] = "true"
+		}
+		c.Assert(s.c.UpdateAppMeta(&ct.App{ID: app.ID, Meta: meta}), IsNil)
+	}
+	const refused = ".*in use by a route of another app.*"
+
+	// An app that was no longer of the system for a while.
+	engine := s.createTestApp(c, engineApp(name("1")))
+	c.Assert(rename(engine, "2"), IsNil)
+	c.Assert(httphelper.IsForbidden(scoped.CreateRoute(tenant.ID, httpRoute(name("1")))), Equals, true)
+	mark(engine, false)
+	c.Assert(scoped.CreateRoute(tenant.ID, httpRoute(name("1"))), IsNil)
+	mark(engine, true)
+	c.Assert(rename(engine, "1"), ErrorMatches, refused)
+
+	// An app that had the name before it was of the system.
+	late := s.createTestApp(c, &ct.App{Name: name("3")})
+	c.Assert(rename(late, "4"), IsNil)
+	c.Assert(scoped.CreateRoute(tenant.ID, httpRoute(name("3"))), IsNil)
+	mark(late, true)
+	c.Assert(rename(late, "3"), ErrorMatches, refused)
+
+	// An app of a tenant that got the name meanwhile, and then the mark.
+	other := s.createTestApp(c, engineApp(name("7")))
+	c.Assert(rename(other, "8"), IsNil)
+	c.Assert(s.c.CreateRoute(tenant.ID, httpRoute(name("7"))), IsNil)
+	marked := s.createTestApp(c, &ct.App{Name: name("7")})
+	c.Assert(s.c.UpdateAppMeta(&ct.App{ID: marked.ID, Meta: map[string]string{"flynn-system-app": "true"}}), ErrorMatches, refused)
+
+	// Both at once.
+	both := s.createTestApp(c, &ct.App{Name: name("5")})
+	c.Assert(s.c.UpdateApp(&ct.App{ID: both.ID, Name: name("6"), Meta: map[string]string{"flynn-system-app": "true"}}), IsNil)
+	c.Assert(scoped.CreateRoute(tenant.ID, httpRoute(name("5"))), IsNil)
+	c.Assert(rename(both, "5"), ErrorMatches, refused)
+}
+
+// Of the routes and of the apps that own a service only those count that exist.
+func (s *S) TestOnlyRoutesAndAppsThatExistCount(c *C) {
+	tag := "n190e-" + random.String(6)
+	tenant := s.createTestApp(c, &ct.App{Name: tag})
+	scoped := s.scopedClient(c, tenant)
+	const refused = ".*in use by a route of another app.*"
+
+	gone := tcpRoute(tag + "-1")
+	c.Assert(scoped.CreateRoute(tenant.ID, gone), IsNil)
+	c.Assert(s.c.CreateApp(engineApp(tag+"-1")), ErrorMatches, refused)
+	c.Assert(scoped.DeleteRoute(tenant.ID, gone.FormattedID()), IsNil)
+	c.Assert(s.c.CreateApp(engineApp(tag+"-1")), IsNil)
+
+	// An app with a longer name owns the service as long as it exists.
+	c.Assert(scoped.CreateRoute(tenant.ID, httpRoute(tag+"-2-web")), IsNil)
+	longer := s.createTestApp(c, &ct.App{Name: tag + "-2-web"})
+	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", longer.ID), IsNil)
+	c.Assert(s.c.CreateApp(engineApp(tag+"-2")), ErrorMatches, refused)
+
+	// The name of this one only starts the same.
+	c.Assert(scoped.CreateRoute(tenant.ID, httpRoute(tag+"-3-webhook")), IsNil)
+	s.createTestApp(c, &ct.App{Name: tag + "-3-web"})
+	c.Assert(s.c.CreateApp(engineApp(tag+"-3")), ErrorMatches, refused)
 }
 
 // The routes of a tenant to its own services work as before, also when its app has

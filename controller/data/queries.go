@@ -25,6 +25,9 @@ var preparedStatements = map[string]string{
 	"app_insert":                               appInsertQuery,
 	"app_update_strategy":                      appUpdateStrategyQuery,
 	"app_update_name":                          appUpdateNameQuery,
+	"app_add_former_name":                      appAddFormerNameQuery,
+	"app_clear_former_names":                   appClearFormerNamesQuery,
+	"apps_declare_service":                     appsDeclareServiceQuery,
 	"app_update_meta":                          appUpdateMetaQuery,
 	"app_set_deletion_error":                   appSetDeletionErrorQuery,
 	"app_update_release":                       appUpdateReleaseQuery,
@@ -36,7 +39,6 @@ var preparedStatements = map[string]string{
 	"release_list_page":                        releaseListPageQuery,
 	"release_select":                           releaseSelectQuery,
 	"release_insert":                           releaseInsertQuery,
-	"release_list_processes_by_app_names":      releaseListProcessesByAppNamesQuery,
 	"release_update_processes":                 releaseUpdateProcessesQuery,
 	"release_mark_blob_reaped":                 releaseMarkBlobReapedQuery,
 	"release_app_list":                         releaseAppListQuery,
@@ -345,7 +347,12 @@ SELECT a.app_id, a.name, a.meta, a.strategy, a.release_id, a.deploy_timeout, a.c
 FROM apps a JOIN releases r ON r.release_id = a.release_id,
 jsonb_each_text(CASE jsonb_typeof(r.env) WHEN 'object' THEN r.env ELSE '{}' END) e
 WHERE a.deleted_at IS NULL AND a.meta->>'flynn-system-app' = 'true'
-AND right(e.key, 14) = '_SERVICE_ALIAS' AND btrim(e.value) = ANY($1::text[])`
+AND right(e.key, 14) = '_SERVICE_ALIAS' AND btrim(e.value) = ANY($1::text[])
+UNION ALL
+SELECT a.app_id, a.name, a.meta, a.strategy, a.release_id, a.deploy_timeout, a.created_at, a.updated_at, a.owner_account, a.created_by, f.name
+FROM apps a, unnest(a.former_names) f(name)
+WHERE a.deleted_at IS NULL AND a.former_names <> '{}' AND a.former_names && $1::text[]
+AND a.meta->>'flynn-system-app' = 'true' AND f.name = ANY($1::text[])`
 	appListByOwnerQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
 FROM apps WHERE deleted_at IS NULL AND owner_account = $1 ORDER BY created_at DESC`
@@ -419,6 +426,10 @@ INSERT INTO apps (app_id, name, meta, strategy, deploy_timeout, owner_account, c
 UPDATE apps SET strategy = $2, updated_at = now() WHERE app_id = $1`
 	appUpdateNameQuery = `
 UPDATE apps SET name = $2, updated_at = now() WHERE app_id = $1`
+	appAddFormerNameQuery = `
+UPDATE apps SET former_names = array_append(array_remove(former_names, $2::text), $2::text) WHERE app_id = $1`
+	appClearFormerNamesQuery = `
+UPDATE apps SET former_names = '{}' WHERE app_id = $1`
 	appUpdateMetaQuery = `
 UPDATE apps SET meta = $2, updated_at = now() WHERE app_id = $1`
 	appSetDeletionErrorQuery = `
@@ -484,11 +495,17 @@ FROM releases r WHERE r.release_id = $1 AND r.deleted_at IS NULL`
 	releaseInsertQuery = `
 INSERT INTO releases (release_id, app_id, env, processes, meta)
 VALUES ($1, $2, $3, $4, $5) RETURNING created_at`
-	releaseListProcessesByAppNamesQuery = `
-SELECT DISTINCT r.processes FROM apps a JOIN releases r USING (app_id)
-WHERE a.name = ANY($1::text[]) AND a.deleted_at IS NULL AND r.deleted_at IS NULL
-  AND a.meta->>'flynn-system-app' IS DISTINCT FROM 'true'
-  AND position($2::text in r.processes::text) > 0`
+	// A dot is what comes after a dash, so this is every service that starts with "$2-".
+	// The LIMIT keeps it one look into the index for each app.
+	appsDeclareServiceQuery = `
+SELECT EXISTS (
+  SELECT 1 FROM apps a, LATERAL (
+    SELECT 1 FROM release_services s
+    WHERE s.app_id = a.app_id AND s.service >= $2::text || '-' AND s.service < $2::text || '.'
+    LIMIT 1
+  ) declared
+  WHERE a.name = ANY($1::text[]) AND a.deleted_at IS NULL
+    AND a.meta->>'flynn-system-app' IS DISTINCT FROM 'true')`
 	releaseUpdateProcessesQuery = `
 UPDATE releases SET processes = $1 WHERE release_id = $2 AND deleted_at IS NULL`
 	releaseMarkBlobReapedQuery = `
