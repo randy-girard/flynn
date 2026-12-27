@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 func TestHeadReleaseIDPrefersNewestUnfinishedDeploy(t *testing.T) {
@@ -37,6 +39,35 @@ func (c releaseClient) GetAppRelease(string) (*ct.Release, error) {
 		return nil, c.err
 	}
 	return &ct.Release{ID: "r1", AppID: c.owner, Env: map[string]string{"SECRET": "x"}}, nil
+}
+
+// userClient answers as the controller does to a user of the app: GET /releases/:id is for
+// cluster admins.
+type userClient struct {
+	releaseClient
+	listErr error
+}
+
+func (userClient) DeploymentList(string) ([]*ct.Deployment, error) {
+	return []*ct.Deployment{{NewReleaseID: "r3"}}, nil
+}
+func (userClient) GetRelease(string) (*ct.Release, error) {
+	return nil, httphelper.JSONError{Code: httphelper.ForbiddenErrorCode}
+}
+func (c userClient) AppReleaseList(string) ([]*ct.Release, error) {
+	return []*ct.Release{{ID: "r3", AppID: "a1"}, {ID: "r1", AppID: "a1"}}, c.listErr
+}
+
+// During a deploy the change of a user began with the live release, and the change before
+// it was lost without a word.
+func TestHeadReleaseOfAUserDuringADeploy(t *testing.T) {
+	if rel, err := HeadRelease(userClient{}, "shop"); err != nil || rel.ID != "r3" {
+		t.Errorf("%+v, %v", rel, err)
+	}
+	down := errors.New("down")
+	if rel, err := HeadRelease(userClient{listErr: down}, "shop"); !errors.Is(err, down) {
+		t.Errorf("a release that cannot be read: %+v, %v", rel, err)
+	}
 }
 
 // CORE-52-F1: a push must not make a copy of the release of another app.

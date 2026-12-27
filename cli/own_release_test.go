@@ -78,10 +78,10 @@ func TestAUserReadsTheReleasesOfTheApp(t *testing.T) {
 		}
 	}
 	// A release that the app does not have.
-	if _, err := appRelease(&userClient{}, "shop", "r9"); err == nil || !strings.Contains(err.Error(), `"shop" has no release r9`) {
+	if _, err := controller.ReleaseOfApp(&userClient{}, "shop", "r9"); err == nil || !strings.Contains(err.Error(), `"shop" has no release r9`) {
 		t.Errorf("a foreign release: %v", err)
 	}
-	if _, err := appRelease(brokenClient{}, "shop", "r1"); err == nil || err.Error() != "down" {
+	if _, err := controller.ReleaseOfApp(brokenClient{}, "shop", "r1"); err == nil || err.Error() != "down" {
 		t.Errorf("a failing controller: %v", err)
 	}
 }

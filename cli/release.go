@@ -143,7 +143,7 @@ func runReleaseShow(args *docopt.Args, client controller.Client) error {
 	var err error
 	if args.String["<id>"] != "" {
 		name, _ := app() // a cluster admin needs none
-		release, err = appRelease(client, name, args.String["<id>"])
+		release, err = controller.ReleaseOfApp(client, name, args.String["<id>"])
 	} else {
 		release, err = client.GetAppRelease(mustApp())
 	}
@@ -233,7 +233,7 @@ func runReleaseUpdate(args *docopt.Args, client controller.Client) error {
 	}
 	var release *ct.Release
 	if args.String["<id>"] != "" {
-		release, err = appRelease(client, app.ID, args.String["<id>"])
+		release, err = controller.ReleaseOfApp(client, app.ID, args.String["<id>"])
 	} else {
 		release, err = controller.HeadRelease(client, app.ID)
 	}

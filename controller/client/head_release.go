@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 // HeadReleaseID is the newest unfinished deployment's new release, else liveID.
@@ -30,12 +31,38 @@ func HeadRelease(c Client, appID string) (*ct.Release, error) {
 	list, err := c.DeploymentList(appID)
 	if err == nil {
 		if id := HeadReleaseID("", list); id != "" {
-			if rel, rerr := c.GetRelease(id); rerr == nil {
-				return rel, nil
+			rel, err := ReleaseOfApp(c, appID, id)
+			if err != nil { // the live one would drop what this deploy changes
+				return nil, fmt.Errorf("read the release %s that is being deployed: %w", id, err)
 			}
+			return rel, nil
 		}
 	}
 	return c.GetAppRelease(appID)
+}
+
+// ReleaseOfApp is the release id of app. Only a cluster admin may read a release by its ID
+// alone: a user of the app gets it from the releases of the app (NEW-254).
+func ReleaseOfApp(c Client, app, id string) (*ct.Release, error) {
+	release, err := c.GetRelease(id)
+	if app == "" || !httphelper.IsForbidden(err) {
+		return release, err
+	}
+	// Most callers want the current one. It can belong to another app (CORE-52-F1), and
+	// then it is not in the list.
+	if release, err := c.GetAppRelease(app); err == nil && release.ID == id {
+		return release, nil
+	}
+	list, err := c.AppReleaseList(app)
+	if err != nil {
+		return nil, err
+	}
+	for _, release := range list {
+		if release.ID == id {
+			return release, nil
+		}
+	}
+	return nil, fmt.Errorf("%q has no release %s", app, id)
 }
 
 // OwnHeadRelease is HeadRelease for a push, which makes a new release of app (a

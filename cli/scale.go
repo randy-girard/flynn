@@ -314,7 +314,7 @@ func determineRelease(client controller.Client, releaseID, app string) (*ct.Rele
 		}
 		return release, nil
 	}
-	return appRelease(client, app, releaseID)
+	return controller.ReleaseOfApp(client, app, releaseID)
 }
 
 func scalingComplete(actual, expected map[string]int) bool {
