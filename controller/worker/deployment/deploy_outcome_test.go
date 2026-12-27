@@ -372,8 +372,13 @@ func TestTheNextQueuedDeploymentStartsAfterAFailedTry(t *testing.T) {
 		c, client, store, ops := newOutcomeFixture(fails)
 		store.startErrs = 2
 		for try := 1; try <= 2; try++ {
-			if err := c.HandleDeployment(deployQueJob(t)); err == nil || !strings.Contains(err.Error(), "connection refused") {
+			job := deployQueJob(t)
+			job.ErrorCount = 4
+			if err := c.HandleDeployment(job); err == nil || !strings.Contains(err.Error(), "connection refused") {
 				t.Fatalf("try %d: %v, want an error, so that que tries again", try, err)
+			}
+			if job.ErrorCount != 1 {
+				t.Errorf("try %d: the app waits as after %d errors", try, job.ErrorCount)
 			}
 			if got := store.view(client.dep); got.FinishedAt == nil || indexOf(*ops, "start_next") >= 0 {
 				t.Fatalf("try %d: %+v %v", try, got, *ops)
@@ -386,6 +391,18 @@ func TestTheNextQueuedDeploymentStartsAfterAFailedTry(t *testing.T) {
 		if store.finishCalls != 1 || atomic.LoadInt32(&client.performs) != performs {
 			t.Errorf("the finished deployment ran again: %v", *ops)
 		}
+	}
+}
+
+// Two workers can finish one deployment. The first one ends before it starts the next.
+func TestTheSecondToFinishStartsTheNextQueuedDeployment(t *testing.T) {
+	c, client, store, ops := newOutcomeFixture(false)
+	store.startErrs = 1
+	if err := c.finish(log15.New(), &client.dep, "complete", ""); err == nil {
+		t.Fatal("no error")
+	}
+	if err := c.finish(log15.New(), &client.dep, "complete", ""); err != nil || indexOf(*ops, "start_next") < 0 {
+		t.Errorf("%v %v", err, *ops)
 	}
 }
 

@@ -58,7 +58,7 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 		// que waits for (ErrorCount+1)^4+3 seconds, over 10 minutes after the fifth error. The
 		// other worker can be gone long before that, and the database be back, so the job is
 		// tried again after 19.
-		if e == errDeploymentClaimed || e == errRollbackInProgress || errors.Is(e, errNoClaimAnswer) {
+		if e == errDeploymentClaimed || e == errRollbackInProgress || errors.Is(e, errNoClaimAnswer) || errors.Is(e, errNextNotStarted) {
 			job.ErrorCount = 1
 		}
 	}()
@@ -275,17 +275,20 @@ func (c *context) finish(log log15.Logger, deployment *ct.Deployment, status, er
 		return err
 	}
 	if !finished {
+		// The worker that finished it perhaps ended before it started the next one.
 		log.Warn("the deployment was already finished, not writing an outcome", "status", status)
-		return nil
+		return c.startNextQueued(log, deployment.AppID)
 	}
 	c.clearAppBuilding(deployment.AppID)
 	return c.startNextQueued(log, deployment.AppID)
 }
 
+var errNextNotStarted = errors.New("could not start the next queued deployment")
+
 func (c *context) startNextQueued(log log15.Logger, appID string) error {
 	if err := c.store.StartNextQueued(appID); err != nil {
 		log.Error("error starting the next queued deployment", "err", err)
-		return fmt.Errorf("start the next queued deployment: %w", err)
+		return fmt.Errorf("%w: %v", errNextNotStarted, err)
 	}
 	return nil
 }
