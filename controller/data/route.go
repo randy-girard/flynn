@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,9 @@ func (r *RouteRepo) AddOwned(route *router.Route, app *ct.App) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := holdRouteApp(tx, route, app); err != nil {
+		return err
+	}
 	switch route.Type {
 	case "http":
 		err = r.addHTTP(tx, route)
@@ -81,6 +85,25 @@ func (r *RouteRepo) AddOwned(route *router.Route, app *ct.App) error {
 		return err
 	}
 	return routeCommitErr(tx.Commit())
+}
+
+// holdRouteApp takes the app of a route before the route, as a rename of the app does
+// (moveRenamedRoutes). So it waits for one that runs, and the next one sees the route.
+// The caller has read app before: a service with a name that the app had then is no
+// longer its own. A nil app is as in AddOwned.
+func holdRouteApp(tx *postgres.DBTx, route *router.Route, app *ct.App) error {
+	id := strings.TrimPrefix(route.ParentRef, ct.RouteParentRefPrefix)
+	if id == route.ParentRef || !idPattern.MatchString(id) {
+		return nil
+	}
+	var name string
+	if err := tx.QueryRow("app_hold", id).Scan(&name); err != nil && err != pgx.ErrNoRows {
+		return err
+	}
+	if app != nil && app.Name != name && !slices.Contains(ct.ServiceOwnerNames(route.Service), name) {
+		return ErrRouteServiceTaken
+	}
+	return nil
 }
 
 func lockRouteService(tx *postgres.DBTx, route *router.Route, app *ct.App) error {
@@ -802,6 +825,10 @@ func (r *RouteRepo) UpdateOwned(route *router.Route, app *ct.App) error {
 	if err != nil {
 		return err
 	}
+	if err := holdRouteApp(tx, route, app); err != nil {
+		tx.Rollback()
+		return err
+	}
 	switch route.Type {
 	case "http":
 		err = r.updateHTTP(tx, route)
@@ -1063,6 +1090,10 @@ func routeCommitErr(err error) error {
 func (r *RouteRepo) Delete(route *router.Route) error {
 	tx, err := r.db.Begin()
 	if err != nil {
+		return err
+	}
+	if err := holdRouteApp(tx, route, nil); err != nil {
+		tx.Rollback()
 		return err
 	}
 	switch route.Type {

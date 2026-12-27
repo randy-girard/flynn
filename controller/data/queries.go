@@ -27,6 +27,7 @@ var preparedStatements = map[string]string{
 	"app_update_name":                          appUpdateNameQuery,
 	"app_add_former_name":                      appAddFormerNameQuery,
 	"app_clear_former_names":                   appClearFormerNamesQuery,
+	"app_hold":                                 appHoldQuery,
 	"apps_declare_service":                     appsDeclareServiceQuery,
 	"app_update_meta":                          appUpdateMetaQuery,
 	"app_set_deletion_error":                   appSetDeletionErrorQuery,
@@ -430,6 +431,9 @@ UPDATE apps SET name = $2, updated_at = now() WHERE app_id = $1`
 UPDATE apps SET former_names = array_append(array_remove(former_names, $2::text), $2::text) WHERE app_id = $1`
 	appClearFormerNamesQuery = `
 UPDATE apps SET former_names = '{}' WHERE app_id = $1`
+	// It waits for a rename and for nothing else.
+	appHoldQuery = `
+SELECT name FROM apps WHERE app_id = $1 FOR KEY SHARE`
 	appUpdateMetaQuery = `
 UPDATE apps SET meta = $2, updated_at = now() WHERE app_id = $1`
 	appSetDeletionErrorQuery = `

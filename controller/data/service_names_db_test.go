@@ -236,6 +236,111 @@ func TestServiceOwnersInOneQuery(t *testing.T) {
 	}
 }
 
+// A rename moves the routes of its app. One that is created or changed meanwhile would
+// go on leading to the old name, which somebody else can take. The rename has the app
+// and then takes the routes, so a route that is taken before its app is a deadlock.
+func TestARouteWaitsForTheRenameOfItsApp(t *testing.T) {
+	const dbname = "controllertest_names_rename"
+	db := smallPoolDB(t, dbname)
+	routes := NewRouteRepo(db)
+	apps := NewAppRepo(db, "", routes)
+	cfg, err := pgtestutils.ConnConfigForDatabase(dbname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := pgx.Connect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	for _, typ := range []string{"http", "tcp"} {
+		for what, tc := range map[string]struct {
+			do   func(app *ct.App, r *router.Route, newRoute func(service string) *router.Route) error
+			want error
+		}{
+			"new": {func(app *ct.App, r *router.Route, newRoute func(string) *router.Route) error {
+				return routes.AddOwned(newRoute(app.Name+"-api"), app)
+			}, ErrRouteServiceTaken},
+			"new, with the new name": {func(app *ct.App, r *router.Route, newRoute func(string) *router.Route) error {
+				return routes.AddOwned(newRoute(app.Name+"-new-api"), app)
+			}, nil},
+			"changed": {func(app *ct.App, r *router.Route, _ func(string) *router.Route) error {
+				r.Leader = true
+				return routes.UpdateOwned(r, app)
+			}, ErrRouteServiceTaken},
+			"changed by an admin": {func(app *ct.App, r *router.Route, _ func(string) *router.Route) error {
+				r.Service = "postgres"
+				return routes.Update(r)
+			}, nil},
+			"deleted": {func(app *ct.App, r *router.Route, _ func(string) *router.Route) error { return routes.Delete(r) }, nil},
+		} {
+			t.Run(typ+" "+what, func(t *testing.T) {
+				app := &ct.App{Name: "n199r-" + random.String(8)}
+				if err := apps.Add(app); err != nil {
+					t.Fatal(err)
+				}
+				newRoute := func(service string) *router.Route {
+					r := domainRoute(app, service)
+					if typ == "tcp" {
+						r = (&router.TCPRoute{Service: service}).ToRoute()
+						r.ParentRef = ct.RouteParentRefPrefix + app.ID
+					}
+					return r
+				}
+				r := newRoute(app.Name + "-web")
+				if err := routes.Add(r); err != nil {
+					t.Fatal(err)
+				}
+				// What AppRepo.Update does.
+				tx, err := other.Begin()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				run := func(statement string, args ...interface{}) {
+					t.Helper()
+					if _, err := tx.Exec(statement, args...); err != nil {
+						t.Fatal(err)
+					}
+				}
+				run("SELECT 1 FROM apps WHERE app_id = $1 FOR UPDATE", app.ID)
+				run("UPDATE apps SET name = name || '-new' WHERE app_id = $1", app.ID)
+				done := make(chan error, 1)
+				go func() { done <- tc.do(app, r, newRoute) }()
+				for start, waiting := time.Now(), 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+					if err := tx.QueryRow("SELECT count(*)::int FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case err := <-done:
+						t.Fatalf("it did not wait: %v", err)
+					default:
+					}
+					if time.Since(start) > 10*time.Second {
+						t.Fatal("nobody waits")
+					}
+				}
+				run("SET LOCAL lock_timeout = '2s'")
+				run(fmt.Sprintf("UPDATE %s_routes SET service = $2 WHERE id = $1", typ), r.ID, app.Name+"-new-web")
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != tc.want {
+					t.Errorf("got %v, want %v", err, tc.want)
+				}
+				var old int
+				if err := db.QueryRow(fmt.Sprintf("SELECT count(*)::int FROM %s_routes WHERE deleted_at IS NULL AND service IN ($1::text || '-web', $1::text || '-api')", typ), app.Name).Scan(&old); err != nil {
+					t.Fatal(err)
+				}
+				if old != 0 {
+					t.Errorf("%d routes lead to the old name", old)
+				}
+			})
+		}
+	}
+}
+
 // The name of a new system app is looked up while everybody else waits. A tenant can
 // have any number of releases of 16 MiB, so the lookup must not read them.
 func TestSystemNameIsCheckedWithoutTheReleases(t *testing.T) {
