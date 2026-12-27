@@ -5,9 +5,11 @@ import (
 	"time"
 
 	. "github.com/flynn/go-check"
+	"github.com/jackc/pgx"
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/random"
+	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 )
 
 func engineApp(name string) *ct.App {
@@ -88,6 +90,12 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 	c.Assert(s.hc.db.Exec(fmt.Sprintf(`CREATE FUNCTION n190_gate() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_advisory_xact_lock(%d); RETURN NEW; END $$ LANGUAGE plpgsql`, gateLock)), IsNil)
 	defer s.hc.db.Exec("DROP FUNCTION n190_gate() CASCADE")
 	c.Assert(s.hc.db.Exec(`CREATE TRIGGER n190_gate BEFORE INSERT ON events FOR EACH ROW WHEN (NEW.object_type IN ('app', 'release')) EXECUTE PROCEDURE n190_gate()`), IsNil)
+	// The gate is no connection of the pool, which the requests need.
+	cfg, err := pgtestutils.ConnConfigForDatabase("controllertest")
+	c.Assert(err, IsNil)
+	conn, err := pgx.Connect(cfg)
+	c.Assert(err, IsNil)
+	defer conn.Close()
 	for _, releaseFirst := range []bool{true, false} {
 		tag := "n190r-" + random.String(6)
 		tenant := s.createTestApp(c, &ct.App{Name: tag})
@@ -103,10 +111,8 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 			want = ".*in use as a service name.*"
 		}
 
-		gate, err := s.hc.db.Begin()
+		_, err := conn.Exec("SELECT pg_advisory_lock($1)", int64(gateLock))
 		c.Assert(err, IsNil)
-		defer gate.Rollback()
-		c.Assert(gate.Exec("SELECT pg_advisory_xact_lock($1)", int64(gateLock)), IsNil)
 		var results []chan error
 		for i, do := range order {
 			done := make(chan error, 1)
@@ -114,7 +120,7 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 			results = append(results, done)
 			for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
 				var waiting int
-				c.Assert(s.hc.db.QueryRow("SELECT count(DISTINCT pid)::int FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting), IsNil)
+				c.Assert(conn.QueryRow("SELECT count(DISTINCT pid)::int FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting), IsNil)
 				if waiting == i+1 {
 					break
 				}
@@ -126,7 +132,8 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 				c.Assert(time.Since(start) < 20*time.Second, Equals, true, Commentf("%d requests wait", waiting))
 			}
 		}
-		c.Assert(gate.Rollback(), IsNil)
+		_, err = conn.Exec("SELECT pg_advisory_unlock($1)", int64(gateLock))
+		c.Assert(err, IsNil)
 		c.Assert(<-results[0], IsNil, Commentf("release first: %v", releaseFirst))
 		c.Assert(<-results[1], ErrorMatches, want, Commentf("release first: %v", releaseFirst))
 	}

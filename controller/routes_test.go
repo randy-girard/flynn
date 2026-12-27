@@ -457,9 +457,11 @@ func (s *S) TestCreateRouteServiceOwnership(c *C) {
 		stored := &ct.Release{
 			AppID:       app.ID,
 			ArtifactIDs: []string{art.ID},
-			Processes:   map[string]ct.ProcessType{"web": {Service: svc}},
+			Processes:   map[string]ct.ProcessType{"web": {}},
 		}
 		c.Assert(s.api.releaseRepo.Add(stored), IsNil)
+		// The repo refuses such a service too (NEW-190).
+		c.Assert(s.hc.db.Exec("UPDATE releases SET processes = $2 WHERE release_id = $1", stored.ID, map[string]ct.ProcessType{"web": {Service: svc}}), IsNil)
 		c.Assert(s.api.appRepo.SetRelease(app, stored.ID), IsNil)
 		err = scoped.CreateRoute(app.ID, (&router.HTTPRoute{Domain: "sec007-hijack-" + svc + ".example.com", Service: svc}).ToRoute())
 		c.Assert(err, NotNil)

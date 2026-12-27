@@ -98,6 +98,28 @@ func TestAppAddInvalidNameReleasesConnection(t *testing.T) {
 	assertPoolFree(t, db, apps)
 }
 
+// TestAppAddNeedsOneConnection: AppRepo.Add used to ask the pool for a second
+// connection while its transaction held one. Requests that wait for the lock of the
+// service names (NEW-190) would use up the pool, and the app got the wrong default.
+func TestAppAddNeedsOneConnection(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_tx_one_conn")
+	if err := db.Exec("UPDATE runtime_settings SET blob_gc_keep = 7"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < postgres.MaxPoolConnections-1; i++ {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+	}
+	app := &ct.App{Name: "one-" + random.String(8), Meta: map[string]string{"flynn-system-app": "true"}}
+	withDeadline(t, 10*time.Second, func() error { return NewAppRepo(db, "", NewRouteRepo(db)).Add(app) })
+	if got := app.Meta["gc.max_inactive_slug_releases"]; got != "7" {
+		t.Fatalf("the app keeps %s slug releases, want 7: the settings were not read", got)
+	}
+}
+
 // TestRouteAddInvalidTypeReleasesConnection covers the `default:` branch of
 // RouteRepo.Add, which returned ErrRouteInvalid with the transaction open.
 func TestRouteAddInvalidTypeReleasesConnection(t *testing.T) {

@@ -35,6 +35,13 @@ func (r *AppRepo) Add(data interface{}) error {
 			return err
 		}
 	}
+	if app.Meta == nil {
+		app.Meta = make(map[string]string)
+	}
+	// This takes a connection of its own, so not while the transaction has one.
+	if _, ok := app.Meta["gc.max_inactive_slug_releases"]; !ok {
+		app.Meta["gc.max_inactive_slug_releases"] = defaultInactiveSlugReleases(r.db)
+	}
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
@@ -61,12 +68,6 @@ func (r *AppRepo) Add(data interface{}) error {
 	}
 	if app.DeployTimeout == 0 {
 		app.DeployTimeout = ct.DefaultDeployTimeout
-	}
-	if app.Meta == nil {
-		app.Meta = make(map[string]string)
-	}
-	if _, ok := app.Meta["gc.max_inactive_slug_releases"]; !ok {
-		app.Meta["gc.max_inactive_slug_releases"] = defaultInactiveSlugReleases(r.db)
 	}
 
 	var owner, createdBy *string
