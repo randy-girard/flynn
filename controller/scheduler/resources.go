@@ -378,13 +378,9 @@ func (s *Scheduler) persistentSingletonCapBlocked(job *Job) bool {
 	if omni {
 		return false
 	}
-	needReserve := s.jobReservesResources(job)
 	saw := false
 	for _, h := range s.hosts {
-		if !hostCanPlace(h) || !s.jobMatchesHost(job, h) || !s.hostAllowsRole(job, h) || s.hostAtProcessCap(h, job) {
-			continue
-		}
-		if needReserve && !s.hostHasCapacity(h, job) {
+		if !s.hostTakes(h, job) {
 			continue
 		}
 		saw = true
@@ -549,8 +545,14 @@ func (s *Scheduler) hostActiveJobCounts() map[string]int {
 	return counts
 }
 
+// hostTakes reports whether h can start job: it is up and does not drain, its tags,
+// role and process cap allow it, and it has the CPU and memory that the job reserves.
+func (s *Scheduler) hostTakes(h *Host, job *Job) bool {
+	return hostCanPlace(h) && s.jobMatchesHost(job, h) && s.hostAllowsRole(job, h) && !s.hostAtProcessCap(h, job) &&
+		(!s.jobReservesResources(job) || s.hostHasCapacity(h, job))
+}
+
 func (s *Scheduler) pickHostExcept(job *Job, counts map[string]int, skip string) *Host {
-	needReserve := s.jobReservesResources(job)
 	spreadPersist := job.isPersistentSingleton() && !job.spreadsAcrossHosts()
 	omniPerHost, omni := job.omniPerHost()
 	var omniCounts map[string]int
@@ -566,16 +568,10 @@ func (s *Scheduler) pickHostExcept(job *Job, counts map[string]int, skip string)
 		spreadLoad = s.hostActiveJobCounts()
 	}
 	for _, h := range s.ShuffledHosts() {
-		if h.ID == skip || !hostCanPlace(h) || !s.jobMatchesHost(job, h) || !s.hostAllowsRole(job, h) {
-			continue
-		}
-		if s.hostAtProcessCap(h, job) {
+		if h.ID == skip || !s.hostTakes(h, job) {
 			continue
 		}
 		if omni && hostJobCount(omniCounts, h.ID) >= omniPerHost {
-			continue
-		}
-		if needReserve && !s.hostHasCapacity(h, job) {
 			continue
 		}
 		count := hostJobCount(counts, h.ID)

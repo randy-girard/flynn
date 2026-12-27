@@ -1320,12 +1320,12 @@ func (s *Scheduler) findVolume(job *Job, req *ct.VolumeReq) *Volume {
 			continue
 		}
 
-		// skip free volumes on a host that already runs a peer of this
-		// formation: adopting one pins a second HA peer to that host.
+		// A free volume on a host that already runs a peer of this
+		// formation pins a second HA peer to that host.
 		// Only a sirenia replica can start empty, because it copies the
 		// primary. Any other job (a Kafka broker) has its data nowhere
 		// else, so its own volume wins over the spread.
-		if job.isSireniaReplica() && vol.HostID != "" && s.formationHasPeerOnHost(job, vol.HostID) {
+		if job.isSireniaReplica() && vol.HostID != "" && s.formationHasPeerOnHost(job, vol.HostID) && !s.staysNextToPeer(job, vol.HostID) {
 			continue
 		}
 
@@ -1358,6 +1358,25 @@ func (s *Scheduler) findVolume(job *Job, req *ct.VolumeReq) *Volume {
 		}
 	}
 	return best
+}
+
+// staysNextToPeer reports whether a sirenia replica takes its volume on hostID, which
+// runs a peer: when that host can start it and pickHost knows none with fewer peers.
+// An empty volume would then cost a full copy, and leave this one behind, for nothing.
+func (s *Scheduler) staysNextToPeer(job *Job, hostID string) bool {
+	if !s.hostTakes(s.hosts[hostID], job) {
+		return false
+	}
+	key := job.Formation.key()
+	other := s.pickHost(job, s.jobs.GetHostSpreadCounts(key, job.Type))
+	if other == nil || other.ID == hostID {
+		return other != nil
+	}
+	if job.addJobFailedHost == hostID && job.addJobFailures >= maxSpreadRetriesOnRefusingHost {
+		return false
+	}
+	peers := s.jobs.GetHostJobCounts(key, job.Type)
+	return peers[other.ID] >= peers[hostID]
 }
 
 // volumesFreedTogether is how far apart the last uses of two volumes can be when

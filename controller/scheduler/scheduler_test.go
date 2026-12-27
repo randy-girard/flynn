@@ -1466,57 +1466,86 @@ func (TestSuite) TestFindVolumeCrossRelease(c *C) {
 	c.Assert(got.ID, Equals, "vol-stale")
 }
 
+// volumeCluster is a test cluster whose web jobs have a volume.
+type volumeCluster struct {
+	*TestScheduler
+	hosts   map[string]utils.HostClient
+	comment CommentInterface
+	env     map[string]string
+	done    chan struct{}
+}
+
+func newVolumeCluster(c *C, hosts int, env map[string]string, comment CommentInterface) *volumeCluster {
+	s := &volumeCluster{hosts: map[string]utils.HostClient{}, comment: comment, env: env, done: make(chan struct{})}
+	for i := 1; i <= hosts; i++ {
+		id := fmt.Sprintf("host%d", i)
+		s.hosts[id] = NewFakeHostClient(id, false)
+	}
+	s.TestScheduler = newTestScheduler(c, newTestCluster(s.hosts), true, map[string]int{"web": 1})
+	go func() { // the scheduler stops when nobody takes its events
+		for {
+			select {
+			case <-s.events:
+			case <-s.done:
+				return
+			}
+		}
+	}()
+	s.withVolume(testReleaseID)
+	go s.Run()
+	s.running(1)
+	return s
+}
+
+func (s *volumeCluster) close() {
+	s.Stop()
+	close(s.done)
+}
+
+func (s *volumeCluster) withVolume(release string) {
+	rel, err := s.GetRelease(release)
+	s.c.Assert(err, IsNil)
+	web := rel.Processes["web"]
+	web.Volumes = []ct.VolumeReq{{Path: "/data"}}
+	rel.Processes["web"] = web
+	rel.Env = s.env
+}
+
+func (s *volumeCluster) release(id string) {
+	art := &ct.Artifact{ID: "artifact-" + id}
+	s.CreateArtifact(art)
+	s.CreateRelease(testAppID, NewRelease(id, art, map[string]int{"web": 1}))
+	s.withVolume(id)
+}
+
+func (s *volumeCluster) scale(release string, n int) {
+	s.PutFormation(&ct.Formation{AppID: testAppID, ReleaseID: release, Processes: map[string]int{"web": n}})
+}
+
+// running waits until n jobs run, and returns the host of each volume they have.
+func (s *volumeCluster) running(n int) map[string]string {
+	for end := time.Now().Add(10 * time.Second); len(s.RunningJobs()) != n; time.Sleep(10 * time.Millisecond) {
+		s.c.Assert(time.Now().Before(end), Equals, true, Commentf("%s: %d jobs run, want %d", s.comment.CheckCommentString(), len(s.RunningJobs()), n))
+	}
+	out := map[string]string{}
+	for _, j := range s.RunningJobs() {
+		out[j.Volumes[0].ID] = j.HostID
+	}
+	return out
+}
+
 // TestSharedHostKeepsVolumes: a sirenia replica copies its data from the primary,
 // a Kafka broker does not. With more brokers than hosts, one that is replaced by a
 // new release, or stopped and started again, must come back on its own volume.
 func (TestSuite) TestSharedHostKeepsVolumes(c *C) {
 	for _, size := range []struct{ jobs, hosts int }{{3, 3}, {2, 1}, {3, 1}, {5, 3}} {
 		comment := Commentf("%d jobs on %d hosts", size.jobs, size.hosts)
-		hosts := map[string]utils.HostClient{}
-		for i := 1; i <= size.hosts; i++ {
-			id := fmt.Sprintf("host%d", i)
-			hosts[id] = NewFakeHostClient(id, false)
-		}
-		s := newTestScheduler(c, newTestCluster(hosts), true, map[string]int{"web": 1})
-		done := make(chan struct{})
-		go func() { // the scheduler stops when nobody takes its events
-			for {
-				select {
-				case <-s.events:
-				case <-done:
-					return
-				}
-			}
-		}()
-		withVolume := func(id string) {
-			rel, err := s.GetRelease(id)
-			c.Assert(err, IsNil)
-			web := rel.Processes["web"]
-			web.Volumes = []ct.VolumeReq{{Path: "/data"}}
-			rel.Processes["web"] = web
-		}
-		scale := func(release string, n int) {
-			s.PutFormation(&ct.Formation{AppID: testAppID, ReleaseID: release, Processes: map[string]int{"web": n}})
-		}
-		// volumes waits until n jobs run, and returns what they have.
-		volumes := func(n int) map[string]bool {
-			for end := time.Now().Add(10 * time.Second); len(s.RunningJobs()) != n; time.Sleep(10 * time.Millisecond) {
-				c.Assert(time.Now().Before(end), Equals, true, Commentf("%s: %d jobs run, want %d", comment.CheckCommentString(), len(s.RunningJobs()), n))
-			}
-			out := map[string]bool{}
-			for _, j := range s.RunningJobs() {
-				out[j.Volumes[0].ID] = true
-			}
-			return out
-		}
-		withVolume(testReleaseID)
-		go s.Run()
-		volumes(1)
+		s := newVolumeCluster(c, size.hosts, nil, comment)
 		for i := 2; i <= size.jobs; i++ {
-			scale(testReleaseID, i)
-			volumes(i)
+			s.scale(testReleaseID, i)
+			s.running(i)
 		}
-		before := volumes(size.jobs)
+		before := s.running(size.jobs)
 		c.Assert(before, HasLen, size.jobs, comment)
 
 		// The newest one stops, the formation shrinks and grows again.
@@ -1526,26 +1555,60 @@ func (TestSuite) TestSharedHostKeepsVolumes(c *C) {
 				last = j
 			}
 		}
-		c.Assert(hosts[last.HostID].StopJob(last.JobID), IsNil)
-		scale(testReleaseID, size.jobs-1)
-		volumes(size.jobs - 1)
-		scale(testReleaseID, size.jobs)
-		c.Assert(volumes(size.jobs), DeepEquals, before, comment)
+		c.Assert(s.hosts[last.HostID].StopJob(last.JobID), IsNil)
+		s.scale(testReleaseID, size.jobs-1)
+		s.running(size.jobs - 1)
+		s.scale(testReleaseID, size.jobs)
+		c.Assert(s.running(size.jobs), DeepEquals, before, comment)
 
 		// A new release takes them over one by one.
-		art := &ct.Artifact{ID: "artifact-2"}
-		s.CreateArtifact(art)
-		s.CreateRelease(testAppID, NewRelease("release-2", art, map[string]int{"web": 1}))
-		withVolume("release-2")
+		s.release("release-2")
 		for i := 1; i <= size.jobs; i++ {
-			scale(testReleaseID, size.jobs-i)
-			volumes(size.jobs - 1)
-			scale("release-2", i)
-			volumes(size.jobs)
+			s.scale(testReleaseID, size.jobs-i)
+			s.running(size.jobs - 1)
+			s.scale("release-2", i)
+			s.running(size.jobs)
 		}
-		c.Assert(volumes(size.jobs), DeepEquals, before, comment)
-		s.Stop()
-		close(done)
+		c.Assert(s.running(size.jobs), DeepEquals, before, comment)
+		s.close()
+	}
+}
+
+// TestSireniaRollReusesVolumes: a rolling release of a database starts each new peer
+// before it stops an old one. The peers spread over the hosts, and each roll after
+// the first finds the volumes that the one before left, also when peers share a host.
+func (TestSuite) TestSireniaRollReusesVolumes(c *C) {
+	const peers = 3
+	for _, hosts := range []int{1, 2, 3} {
+		comment := Commentf("%d peers on %d hosts", peers, hosts)
+		s := newVolumeCluster(c, hosts, map[string]string{"SIRENIA_PROCESS": "web"}, comment)
+		for i := 2; i <= peers; i++ {
+			s.scale(testReleaseID, i)
+			s.running(i)
+		}
+		old, known := testReleaseID, 0
+		for roll := 1; roll <= 4; roll++ {
+			id := fmt.Sprintf("roll-%d", roll)
+			s.release(id)
+			for i := 1; i <= peers; i++ {
+				s.scale(id, i)
+				s.running(peers + 1)
+				s.scale(old, peers-i)
+				s.running(peers)
+			}
+			old = id
+			used := map[string]bool{}
+			for _, host := range s.running(peers) {
+				used[host] = true
+			}
+			c.Assert(used, HasLen, hosts, comment)
+			volumes := len(s.InternalState().Volumes)
+			if roll > 2 {
+				c.Assert(volumes, Equals, known, Commentf("%s: roll %d made new volumes", comment.CheckCommentString(), roll))
+			}
+			known = volumes
+		}
+		s.close()
 	}
 }
 
@@ -1579,6 +1642,90 @@ func (TestSuite) TestFindVolumeSkipsHostWithFormationPeer(c *C) {
 	got := s.findVolume(next, &ct.VolumeReq{Path: "/data"})
 	c.Assert(got, NotNil)
 	c.Assert(got.ID, Equals, "vol-h1")
+}
+
+// TestFindVolumeSharesHostWithPeer: a sirenia replica takes a free volume next to
+// another one only when it would get no better host without the volume.
+func (TestSuite) TestFindVolumeSharesHostWithPeer(c *C) {
+	host := func(id string) *Host { return &Host{ID: id, Healthy: true} }
+	refused := func(id string, n int) func(*Scheduler, *Job) {
+		return func(_ *Scheduler, j *Job) { j.addJobFailedHost, j.addJobFailures = id, n }
+	}
+	on2 := func(change func(h *Host)) func(*Scheduler, *Job) {
+		return func(s *Scheduler, _ *Job) { change(s.hosts["h2"]) }
+	}
+	on1 := func(change func(h *Host)) func(*Scheduler, *Job) {
+		return func(s *Scheduler, _ *Job) { change(s.hosts["h1"]) }
+	}
+	drain := func(h *Host) { h.Shutdown = true }
+	for _, t := range []struct {
+		name  string
+		peers []string // the host of each peer; the free volume is on h1
+		hosts []string
+		setup func(*Scheduler, *Job)
+		takes bool
+	}{
+		{"one host", []string{"h1"}, []string{"h1"}, nil, true},
+		{"a host without a peer", []string{"h1"}, []string{"h1", "h2"}, nil, false},
+		{"a peer on each host", []string{"h1", "h2"}, []string{"h1", "h2"}, nil, true},
+		{"fewer peers on the other host", []string{"h1", "h1", "h2"}, []string{"h1", "h2"}, nil, false},
+		{"more peers on the other host", []string{"h1", "h2", "h2"}, []string{"h1", "h2"}, nil, true},
+		{"the other host drains", []string{"h1"}, []string{"h1", "h2"}, on2(drain), true},
+		{"the other host is down", []string{"h1"}, []string{"h1", "h2"}, on2(func(h *Host) { h.Healthy = false }), true},
+		{"the other host has other tags", []string{"h1"}, []string{"h1", "h2"}, func(s *Scheduler, j *Job) {
+			j.Formation.Tags = map[string]map[string]string{"postgres": {"disk": "ssd"}}
+			s.hosts["h1"].Tags = map[string]string{"disk": "ssd"}
+		}, true},
+		{"the other host is full", []string{"h1"}, []string{"h1", "h2"}, func(s *Scheduler, j *Job) {
+			s.hosts["h2"].Tags = map[string]string{ct.FormationMaxProcessesTag: "1"}
+			s.jobs["web"] = &Job{ID: "web", Type: "web", HostID: "h2", State: JobStateRunning, Formation: NewFormation(&ct.ExpandedFormation{
+				App: &ct.App{ID: "other"}, Release: &ct.Release{ID: "other"},
+			})}
+		}, true},
+		{"the other host refused it once", []string{"h1"}, []string{"h1", "h2"}, refused("h2", 1), false},
+		{"the other host refuses it", []string{"h1"}, []string{"h1", "h2"}, refused("h2", maxSpreadRetriesOnRefusingHost), true},
+		{"the volume's host drains", []string{"h1", "h2"}, []string{"h1", "h2"}, on1(drain), false},
+		{"the volume's host is gone", []string{"h1", "h2"}, []string{"h2"}, nil, false},
+		{"the volume's host refused it once", []string{"h1", "h2"}, []string{"h1", "h2"}, refused("h1", 1), true},
+		{"the volume's host refuses it", []string{"h1", "h2"}, []string{"h1", "h2"}, refused("h1", maxSpreadRetriesOnRefusingHost), false},
+		{"the only host refuses it", []string{"h1"}, []string{"h1"}, refused("h1", maxSpreadRetriesOnRefusingHost), true},
+	} {
+		comment := Commentf(t.name)
+		f := NewFormation(&ct.ExpandedFormation{
+			App:       &ct.App{ID: testAppID},
+			Release:   &ct.Release{ID: "r", Env: map[string]string{"SIRENIA_PROCESS": "postgres"}},
+			Processes: map[string]int{"postgres": len(t.peers) + 1},
+		})
+		s := &Scheduler{
+			volumes: make(map[string]*Volume), formations: make(Formations), jobs: make(Jobs), logger: log15.New(), hosts: make(map[string]*Host),
+		}
+		s.formations.Add(f)
+		for _, id := range t.hosts {
+			s.hosts[id] = host(id)
+		}
+		s.volumes["vol"] = &Volume{Volume: ct.Volume{
+			VolumeReq: ct.VolumeReq{Path: "/data"}, ID: "vol", AppID: testAppID, ReleaseID: "r", JobType: "postgres", HostID: "h1", State: ct.VolumeStateCreated,
+		}}
+		for i, h := range t.peers {
+			id := fmt.Sprintf("peer-%d", i)
+			s.jobs[id] = &Job{ID: id, AppID: testAppID, ReleaseID: "r", Type: "postgres", HostID: h, State: JobStateRunning, Formation: f}
+		}
+		next := &Job{ID: "next", AppID: testAppID, ReleaseID: "r", Type: "postgres", State: JobStatePending, Formation: f}
+		s.jobs[next.ID] = next
+		if t.setup != nil {
+			t.setup(s, next)
+		}
+		for i := 0; i < 20; i++ { // hosts come shuffled
+			c.Assert(s.findVolume(next, &ct.VolumeReq{Path: "/data"}) != nil, Equals, t.takes, comment)
+		}
+
+		// Nothing copies the data of another process type of the release.
+		s.volumes["vol"].JobType = "worker"
+		for _, j := range s.jobs {
+			j.Type = "worker"
+		}
+		c.Assert(s.findVolume(next, &ct.VolumeReq{Path: "/data"}), NotNil, comment)
+	}
 }
 
 // TestFindVolumePrefersHostWithoutPeer: volumes that were freed together, by a

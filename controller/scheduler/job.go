@@ -461,9 +461,10 @@ func (j *Job) spreadsAcrossHosts() bool {
 }
 
 // isSireniaReplica reports whether this job is one of several peers that
-// sirenia keeps equal.
+// sirenia keeps equal. Other process types of the release are not.
 func (j *Job) isSireniaReplica() bool {
-	return j.spreadsAcrossHosts() && j.Formation.ExpandedFormation != nil && j.Formation.Release.IsSirenia()
+	return j.spreadsAcrossHosts() && j.Formation.ExpandedFormation != nil && j.Formation.Release.IsSirenia() &&
+		j.Type == j.Formation.Release.Env["SIRENIA_PROCESS"]
 }
 
 // formationHasPeerOnHost reports whether another running job of the same

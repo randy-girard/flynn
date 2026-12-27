@@ -241,7 +241,13 @@ were freed within a minute of each other, one on a host that is up and has no
 replica is taken first. So after a `one-by-one` or `in-batches` deploy, which starts a job
 before it stops one, two replicas with volumes can be on one host although
 another is free, and they stay there. Database (sirenia) replicas copy their
-primary, so they never take a volume on a host that runs another one. Once another healthy eligible host runs none of them, the leader
+primary, so one of them takes a volume on a host that runs another one only when
+no eligible host runs fewer of them. With three replicas on one or two hosts, a
+deploy therefore starts on the volumes that are there, instead of copying the
+whole database to new ones. A deploy starts a replica before it stops one, so the
+first deploy leaves a free volume or more behind. The next deploy uses them.
+`volume:gc` keeps them, and they go when the app is deleted.
+Once another healthy eligible host runs none of them, the leader
 moves one: it starts a new job on that host and stops the stacked one
 (deregistered and drained, like a scale down) only when the new job is
 running, which for a routed service means up in the routers. One move runs at
