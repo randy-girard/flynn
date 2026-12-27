@@ -18,9 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/inconshreveable/log15"
 	"github.com/randy-girard/flynn/pkg/connutil"
-	router "github.com/randy-girard/flynn/router/types"
 	"golang.org/x/sys/unix"
 )
 
@@ -48,17 +46,6 @@ func listenSmallRcvBuf(t *testing.T) net.Listener {
 		t.Fatal(err)
 	}
 	return l
-}
-
-func newTestProxy(addr string) *ReverseProxy {
-	return NewReverseProxy(ReverseProxyConfig{
-		BackendListFunc: func() []*router.Backend {
-			return []*router.Backend{{Service: "test", Addr: addr}}
-		},
-		RequestTracker: nopTracker{},
-		Logger:         log15.New(),
-		Service:        "test",
-	})
 }
 
 // EDGE-100: a backend that is alive but stops reading a request body for a

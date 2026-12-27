@@ -145,3 +145,14 @@ type nopTracker struct{}
 
 func (nopTracker) TrackRequestStart(string) {}
 func (nopTracker) TrackRequestDone(string)  {}
+
+func newTestProxy(addr string) *ReverseProxy {
+	return NewReverseProxy(ReverseProxyConfig{
+		BackendListFunc: func() []*router.Backend {
+			return []*router.Backend{{Service: "test", Addr: addr}}
+		},
+		RequestTracker: nopTracker{},
+		Logger:         log15.New(),
+		Service:        "test",
+	})
+}

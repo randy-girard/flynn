@@ -127,6 +127,10 @@ client side the router waits up to 1 minute for request headers and keeps an
 idle keep-alive connection for 5 minutes; it sets no user timeout or write
 timeout there, so a client that downloads slowly is not cut off.
 
+A backend can answer before it has the whole body (a refused upload). The client gets
+that answer when it sends the rest, or after 5 s without any of it (`earlyAnswerWait`);
+then its connection is closed.
+
 ### Benefits over HAProxy/nginx
 
 The primary benefits are that it uses service discovery natively and supports
