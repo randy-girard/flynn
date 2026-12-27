@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,19 @@ func mustAddInstances(t *testing.T, s *Store, service string, from, n int) {
 			return
 		}
 	}
+}
+
+// addAtOnce adds n instances as the jobs of many hosts do: at the same time.
+func addAtOnce(t *testing.T, s *Store, service string, from, n int) {
+	var wg sync.WaitGroup
+	for i := from; i < from+n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mustAddInstances(t, s, service, i, 1)
+		}()
+	}
+	wg.Wait()
 }
 
 // within runs fn and fails the test if it does not return in d.
@@ -157,7 +171,7 @@ func TestStore_Subscribe_NonDrainingManyInstances(t *testing.T) {
 	other := make(chan *discoverd.Event, server.StreamBufferSize)
 	otherSub := s.Subscribe("svc", false, discoverd.EventKindUp, other)
 	defer otherSub.Close()
-	got := make(chan string, 1000)
+	got := make(chan string, 2*server.LiveHeadroom)
 	go func() {
 		for ev := range other {
 			got <- ev.Instance.ID
@@ -171,9 +185,9 @@ func TestStore_Subscribe_NonDrainingManyInstances(t *testing.T) {
 	})
 
 	// Enough writes to overflow the stuck subscriber's headroom.
-	const more = 3 * server.StreamBufferSize
-	within(t, 10*time.Second, "AddInstance with a stuck subscriber", func() {
-		mustAddInstances(t, s, "svc", manyInstances, more)
+	const more = server.LiveHeadroom + 3*server.StreamBufferSize
+	within(t, 30*time.Second, "AddInstance with a stuck subscriber", func() {
+		addAtOnce(t, s, "svc", manyInstances, more)
 	})
 
 	seen := 0
@@ -193,6 +207,43 @@ func TestStore_Subscribe_NonDrainingManyInstances(t *testing.T) {
 			t.Fatalf("stuck subscriber was not dropped, err=%v", stuckSub.Err())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// CORE-23-F2: when an app is scaled by hundreds of jobs, flynn-host reads an event and then
+// waits for its ipset command. Hosts that fall behind in such a burst were dropped, and all
+// of them asked for the whole list again.
+func TestStore_Subscribe_BurstWithASlowReader(t *testing.T) {
+	s := MustOpenStore()
+	defer s.Close()
+	if err := s.AddService("svc", nil); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan *discoverd.Event)
+	sub := s.Subscribe("svc", true, discoverd.EventKindUp, ch)
+	defer sub.Close()
+	const burst = 600
+	read := make(chan int, 1)
+	go func() {
+		n := 0
+		for range ch {
+			time.Sleep(3 * time.Millisecond)
+			if n++; n == burst {
+				break
+			}
+		}
+		read <- n
+	}()
+	start := time.Now()
+	addAtOnce(t, s, "svc", 0, burst)
+	added := time.Since(start)
+	select {
+	case n := <-read:
+		if n != burst {
+			t.Fatalf("the stream ended after %d of %d events (%v), added in %s", n, burst, sub.Err(), added)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the reader does not get the events")
 	}
 }
 

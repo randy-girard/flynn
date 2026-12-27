@@ -29,6 +29,12 @@ import (
 // count against it (CORE-23).
 const StreamBufferSize = 64
 
+// LiveHeadroom is how many live events a subscriber can be behind before it is dropped.
+// Raft commits writes in batches, so 600 jobs that start together are 600 events in half a
+// second, and flynn-host runs a command for each. A dropped subscriber connects again and
+// reads the whole service, on every host at the same time (CORE-23-F2). 16 KB each.
+const LiveHeadroom = 2048
+
 func loggerFn(handler http.Handler, logger log.Logger, clientIP string, rw *hh.ResponseWriter, req *http.Request) {
 	start := time.Now()
 	handler.ServeHTTP(rw, req)

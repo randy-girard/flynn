@@ -1414,10 +1414,10 @@ func (s *Store) catchingUp() bool {
 // The current instances, leader, meta and `current` marker are snapshotted
 // and the subscription registered under the store lock, so no live event is
 // lost or reordered around the snapshot. They are queued on a per-subscription
-// buffer sized for the snapshot plus StreamBufferSize of live events, and a
+// buffer sized for the snapshot plus LiveHeadroom of live events, and a
 // goroutine forwards that buffer to ch outside the lock. Subscribe therefore
 // never blocks, however many instances the service has or however slowly ch is
-// read (CORE-23). A subscriber that falls more than StreamBufferSize live
+// read (CORE-23). A subscriber that falls more than LiveHeadroom live
 // events behind is dropped with ErrSendBlocked, as before. ch is closed when
 // the subscription ends.
 func (s *Store) Subscribe(service string, sendCurrent bool, kinds discoverd.EventKind, ch chan *discoverd.Event) stream.Stream {
@@ -1471,7 +1471,7 @@ func (s *Store) Subscribe(service string, sendCurrent bool, kinds discoverd.Even
 
 	// The queue always has room for the whole snapshot, so these sends
 	// cannot block while the lock is held.
-	queue := make(chan *discoverd.Event, len(initial)+StreamBufferSize)
+	queue := make(chan *discoverd.Event, len(initial)+LiveHeadroom)
 	for _, ev := range initial {
 		queue <- ev
 	}
