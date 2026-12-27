@@ -170,3 +170,23 @@ func TestSetDNSStoreReusesAndClosesProxy(t *testing.T) {
 		t.Fatalf("promotion: store %T, proxy %v", s.GetStore(), m.dnsProxy)
 	}
 }
+
+func TestAHostThatHangsDoesNotEndThePoll(t *testing.T) {
+	end := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-end }))
+	defer srv.Close()
+	defer close(end)
+	done := make(chan error, 1)
+	go func() {
+		_, err := hostStatus(srv.Listener.Addr().String(), 50*time.Millisecond)()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("no error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it waits for ever")
+	}
+}

@@ -511,8 +511,7 @@ func (m *Main) openDNSServer(addr string, recursors []string, netcfg *host.Netwo
 	m.dnsServer = s
 	if netcfg != nil {
 		m.stopDNSPolicy = make(chan struct{})
-		h := cluster.NewHost("", fmt.Sprintf("http://%s:1113", hostIP), nil, nil)
-		go watchDNSClientPolicy(s, hostIP, networkPollInterval, h.GetStatus, m.stopDNSPolicy, tell)
+		go watchDNSClientPolicy(s, hostIP, networkPollInterval, hostStatus(hostIP+":1113", networkPollInterval), m.stopDNSPolicy, tell)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net"
+	"net/http"
 	"time"
 
 	discoverd "github.com/randy-girard/flynn/discoverd/client"
@@ -52,6 +53,12 @@ func applyDNSClientPolicy(s *server.DNSServer, netcfg *host.NetworkConfig, hostI
 
 // networkPollInterval is how often the network of the host is read again.
 const networkPollInterval = 15 * time.Second
+
+// hostStatus returns the call that asks the host at addr for its status. A flynn-host that
+// hangs must not end watchDNSClientPolicy, so it gives up after timeout.
+func hostStatus(addr string, timeout time.Duration) func() (*host.HostStatus, error) {
+	return cluster.NewHost("", addr, &http.Client{Timeout: timeout}, nil).GetStatus
+}
 
 // watchDNSClientPolicy follows the network of the host until stop is closed.
 // `flynn-host overlay:set` widens the overlay while discoverd runs, and new hosts then get

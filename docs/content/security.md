@@ -613,7 +613,9 @@ of its own routes: the router sends `/.well-known/acme-challenge/` to the app wh
 cluster's responder has no such token. The app serves those hosts anyway. A tenant cannot
 get that path of another app's host, since only a cluster administrator can create a route
 with a path. Certificates for hosts under the cluster's domain count toward the CA's limit
-for that domain, whoever asks for them.
+for that domain, whoever asks for them. Such a certificate stays valid until it expires (90
+days at most from Let's Encrypt), also when the app is deleted and another account takes its
+name. Only somebody who can redirect the traffic of that host can use it.
 
 ## Applications
 
