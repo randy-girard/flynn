@@ -304,6 +304,32 @@ func (s *S) TestVerifyDomainDoesNotReplaceOtherAccountClaim(c *C) {
 	c.Assert(verified, Equals, true)
 }
 
+// TestVerifyDomainReclaimKeepsVerification: CORE-55-F2. A second claim of a verified
+// name by its owner took the verification away, so new routes under it were refused.
+func (s *S) TestVerifyDomainReclaimKeepsVerification(c *C) {
+	a := "core55-a-" + core20Suffix()
+	tok := s.signUser(c, a, nil)
+	host := a + ".example.org"
+	defer s.hc.db.Exec(`DELETE FROM verified_domains WHERE hostname = $1`, host)
+	first := s.claimDomain(c, tok, host, "user:"+a)
+	c.Assert(s.hc.db.Exec(`UPDATE verified_domains SET verified_at = now(), checked_at = now() WHERE hostname = $1`, host), IsNil)
+
+	again := s.claimDomain(c, tok, host, "user:"+a)
+	c.Assert(again.Token, Equals, first.Token)
+	c.Assert(again.VerifiedAt, NotNil)
+	c.Assert(again.CheckedAt, NotNil)
+	_, token, verified := s.domainRow(c, host)
+	c.Assert(token, Equals, first.Token)
+	c.Assert(verified, Equals, true)
+
+	// A new token on purpose has to be published and checked again.
+	code, raw := s.domainCall(c, tok, "/domains/verify", fmt.Sprintf(`{"hostname":%q,"owner_account":%q,"rotate":true}`, host, "user:"+a))
+	c.Assert(code, Equals, 200, Commentf("%s", raw))
+	_, token, verified = s.domainRow(c, host)
+	c.Assert(token, Not(Equals), first.Token)
+	c.Assert(verified, Equals, false)
+}
+
 // TestDeleteDomainClaimOwnerOnly: CORE-55. An admin of the owning account or
 // the cluster key may delete a claim; nobody else may.
 func (s *S) TestDeleteDomainClaimOwnerOnly(c *C) {

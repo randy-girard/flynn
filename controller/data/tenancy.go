@@ -619,7 +619,7 @@ var ErrDomainClaimed = errors.New("hostname is already claimed by another accoun
 // claimed_at while the hold is running, so an owner cannot extend it by
 // claiming again. Another account may replace only an unverified claim
 // whose claimed_at is older than hold (CORE-55).
-func (r *TenancyRepo) InsertDomain(hostname, owner, token string, hold time.Duration) error {
+func (r *TenancyRepo) InsertDomain(hostname, owner, token string, hold time.Duration, rotate bool) error {
 	err := r.db.QueryRow(`
 		INSERT INTO verified_domains (hostname, owner_account, token, verified_at, claimed_at)
 		VALUES ($1, $2, $3, NULL, now())
@@ -628,11 +628,15 @@ func (r *TenancyRepo) InsertDomain(hostname, owner, token string, hold time.Dura
 				WHEN verified_domains.owner_account=EXCLUDED.owner_account
 					AND verified_domains.claimed_at >= now() - $4::bigint * interval '1 second'
 				THEN verified_domains.claimed_at ELSE now() END
-		WHERE verified_domains.owner_account=EXCLUDED.owner_account
+		WHERE (verified_domains.owner_account=EXCLUDED.owner_account AND ($5 OR verified_domains.verified_at IS NULL))
 			OR (verified_domains.verified_at IS NULL AND verified_domains.claimed_at < now() - $4::bigint * interval '1 second')
 		RETURNING hostname`,
-		hostname, owner, token, int64(hold/time.Second)).Scan(&hostname)
+		hostname, owner, token, int64(hold/time.Second), rotate).Scan(&hostname)
 	if err == pgx.ErrNoRows {
+		// The owner of a verified name keeps it as it is (CORE-55-F2).
+		if d, err := r.GetDomain(hostname); err == nil && d.OwnerAccount == owner && d.VerifiedAt != nil {
+			return nil
+		}
 		return ErrDomainClaimed
 	}
 	return err

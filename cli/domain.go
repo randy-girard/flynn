@@ -36,15 +36,18 @@ Options:
 	--all             every claim on the cluster (cluster key or cluster admin)
 `)
 	register("domain:claim", runDomainClaim, `
-usage: flynn domain:claim [--owner <handle>] <hostname>
+usage: flynn domain:claim [--owner <handle>] [--rotate] <hostname>
 
 Claim a custom domain for an account and print the TXT record that proves
 it. Publish the record, then run domain:check. A claim holds the name for 7
 days; after that another account may claim an unverified name. A verified
-name stays with its account until it is removed.
+name stays with its account until it is removed, and claiming it again changes
+nothing.
 
 Options:
 	--owner=<handle>  account to claim for [default: current context]
+	--rotate          issue a new token for a verified name; new routes under it
+	                  are refused until the new record is checked
 
 Examples:
 
@@ -132,10 +135,18 @@ func domainClaim(args *docopt.Args, c controller.Client, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	body := map[string]string{"hostname": args.String["<hostname>"], "owner_account": owner}
+	body := map[string]interface{}{"hostname": args.String["<hostname>"], "owner_account": owner}
+	if args.Bool["--rotate"] {
+		body["rotate"] = true
+	}
 	var d ct.DomainVerification
 	if err := v.Post("/domains/verify", body, &d); err != nil {
 		return err
+	}
+	if d.VerifiedAt != nil {
+		fmt.Fprintf(out, "%s is verified already; keep this TXT record published (--rotate issues a new token)\n\n", d.Hostname)
+		fmt.Fprintf(out, "  name:  %s\n  value: %s\n", d.TXTName, d.Token)
+		return nil
 	}
 	fmt.Fprintf(out, "Publish this TXT record, then run: flynn domain:check %s\n\n", d.Hostname)
 	fmt.Fprintf(out, "  name:  %s\n  value: %s\n", d.TXTName, d.Token)

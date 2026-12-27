@@ -88,7 +88,7 @@ func TestDomainClaimPrintsTXTRecord(t *testing.T) {
 	if call.method != "POST" || call.path != "/domains/verify" {
 		t.Fatalf("call = %+v", call)
 	}
-	var body map[string]string
+	var body map[string]interface{}
 	if err := json.Unmarshal([]byte(call.body), &body); err != nil || body["hostname"] != "Example.com" || body["owner_account"] != "org:o1" {
 		t.Fatalf("body = %s", call.body)
 	}
@@ -96,6 +96,37 @@ func TestDomainClaimPrintsTXTRecord(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("output missing %q:\n%s", want, out.String())
 		}
+	}
+}
+
+// CORE-55-F2: the claim of a name that is verified already changes nothing, and there is
+// nothing to publish.
+func TestDomainClaimOfAVerifiedName(t *testing.T) {
+	now := time.Now()
+	verified := &now
+	c, calls := domainTestServer(t, func(r *http.Request) (int, interface{}) {
+		return 200, ct.DomainVerification{Hostname: "example.com", Token: "abc123", TXTName: "_flynn-verify.example.com", VerifiedAt: verified}
+	})
+	var out bytes.Buffer
+	args := &docopt.Args{String: map[string]string{"<hostname>": "example.com", "--owner": "org:o1"}, Bool: map[string]bool{}}
+	if err := domainClaim(args, c, &out); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); !strings.Contains(s, "example.com is verified") || !strings.Contains(s, "--rotate") || strings.Contains(s, "then run") {
+		t.Errorf("output = %q", s)
+	}
+	if strings.Contains((*calls)[0].body, `"rotate":true`) {
+		t.Errorf("body = %s", (*calls)[0].body)
+	}
+
+	verified = nil
+	out.Reset()
+	args.Bool["--rotate"] = true
+	if err := domainClaim(args, c, &out); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); !strings.Contains(s, "abc123") || !strings.Contains((*calls)[1].body, `"rotate":true`) {
+		t.Errorf("output = %q, body = %s", s, (*calls)[1].body)
 	}
 }
 

@@ -551,8 +551,11 @@ it. During that time a claim for the same name by another account (the
 cluster key included) is `409` and the stored owner and token do not change.
 After 7 days another account may replace a claim that is still unverified. A
 verified claim is never replaced; it stays with its account until it is
-deleted. The owner may claim again at any time to get a new token; that
-clears verification and does not restart the 7 days. Before controller
+deleted. The owner may claim an unverified name again at any time to get a new
+token; that does not restart the 7 days. A claim of a verified name by its owner
+changes nothing and answers with the token it has. With `"rotate": true`
+(`flynn domain:claim --rotate`) it gets a new token and is unverified until that
+one is checked. Before controller
 migration 99 any account could overwrite an unverified claim and its token,
 so it could keep the real owner from verifying. Migration 99 adds
 `claimed_at`, set to the upgrade time for existing claims.

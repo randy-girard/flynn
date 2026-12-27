@@ -688,6 +688,8 @@ func (c *controllerAPI) VerifyDomain(ctx context.Context, w http.ResponseWriter,
 	var body struct {
 		Hostname     string `json:"hostname"`
 		OwnerAccount string `json:"owner_account"`
+		// Rotate gives a verified name a new token too, and takes its verification away.
+		Rotate bool `json:"rotate"`
 	}
 	if err := httphelper.DecodeJSON(req, &body); err != nil {
 		respondWithError(w, err)
@@ -714,7 +716,7 @@ func (c *controllerAPI) VerifyDomain(ctx context.Context, w http.ResponseWriter,
 		_, _ = c.recheckDomain(ctx, prev)
 	}
 	token := random.Hex(16)
-	if err := c.tenancy.InsertDomain(body.Hostname, body.OwnerAccount, token, domainClaimTTL); err != nil {
+	if err := c.tenancy.InsertDomain(body.Hostname, body.OwnerAccount, token, domainClaimTTL, body.Rotate); err != nil {
 		if err == data.ErrDomainClaimed {
 			httphelper.ConflictError(w, "hostname is already claimed by another account; an unverified claim can be replaced 7 days after it was made")
 			return
