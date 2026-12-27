@@ -128,8 +128,49 @@ func TestSurplusJobGetsNoVolumeOfItsOwn(t *testing.T) {
 		}
 	}
 
+	// Two jobs that wait do not wait for each other.
+	for _, state := range []JobState{JobStatePending, JobStateBlocked} {
+		_, next, err = place(func(s *Scheduler, _, old *Job) { old.State, old.HostID, s.volumes["vol"].JobID = state, "", nil })
+		if err != nil || next.HostID != "h2" {
+			t.Errorf("the other one is %s: %v, on host %q", state, err, next.HostID)
+		}
+	}
+
 	_, next, err = place(func(_ *Scheduler, _, old *Job) { old.State = JobStateStopping })
 	if err != nil || next.HostID != "h2" || next.Volumes[0].ID != "vol" {
 		t.Errorf("the other one stops: %v, on host %q with %v", err, next.HostID, next.Volumes)
+	}
+}
+
+// NEW-220: a change of state that could not be stored, because the controller was away
+// for too long, is stored at the next look at its list. A row that says blocked while
+// the job runs would hide the running primary from the failover watches.
+func TestAStoredStateIsRepaired(t *testing.T) {
+	for _, tc := range []struct {
+		row  ct.JobState // none: the row is not in the list of the active jobs
+		job  JobState
+		want ct.JobState // none: nothing to store
+	}{
+		{ct.JobStatePending, JobStateRunning, ct.JobStateUp},
+		{ct.JobStateBlocked, JobStateRunning, ct.JobStateUp},
+		{ct.JobStateBlocked, JobStateStarting, ct.JobStateStarting},
+		{ct.JobStateBlocked, JobStatePending, ct.JobStatePending},
+		{ct.JobStatePending, JobStateBlocked, ct.JobStateBlocked},
+		{"", JobStateBlocked, ct.JobStateBlocked},
+		{ct.JobStateBlocked, JobStateBlocked, ""},
+	} {
+		s, next := lostHostRig()
+		next.State = tc.job
+		if tc.job == JobStateRunning || tc.job == JobStateStarting {
+			next.HostID = "h1"
+		}
+		var rows []*ct.Job
+		if tc.row != "" {
+			rows = []*ct.Job{{UUID: "next", State: tc.row}}
+		}
+		s.applyControllerJobList(rows)
+		if got := stored(s, "next"); got != tc.want {
+			t.Errorf("row %q of a job that is %s: stored %q, want %q", tc.row, tc.job, got, tc.want)
+		}
 	}
 }

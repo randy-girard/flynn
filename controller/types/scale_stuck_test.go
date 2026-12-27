@@ -162,11 +162,25 @@ func TestScaleSatisfied(t *testing.T) {
 	if ScaleSatisfied(jobs, "old", map[string]int{}) {
 		t.Fatal("an up job of an omitted type must not satisfy")
 	}
-	starting := append(jobs, &Job{ID: "d", ReleaseID: "old", Type: "worker", State: JobStateStarting})
-	if ScaleSatisfied(starting, "old", map[string]int{"web": 1}) {
-		t.Fatal("a starting job must not satisfy")
+	for _, state := range []JobState{JobStateStarting, JobStatePending, JobStateBlocked} {
+		waits := append(jobs, &Job{ID: "d", ReleaseID: "old", Type: "worker", State: state})
+		if ScaleSatisfied(waits, "old", map[string]int{"web": 1}) {
+			t.Fatalf("a %s job must not satisfy", state)
+		}
 	}
 	if ScaleSatisfied(jobs, "old", nil) {
 		t.Fatal("nil processes must not satisfy")
+	}
+}
+
+// NEW-220: a job that waits for a host counts, like one that is about to start.
+func TestJobIsRunning(t *testing.T) {
+	for state, want := range map[JobState]bool{
+		JobStatePending: true, JobStateBlocked: true, JobStateStarting: true, JobStateUp: true,
+		JobStateStopping: false, JobStateDown: false,
+	} {
+		if got := JobIsRunning(&Job{State: state}); got != want {
+			t.Errorf("%s: %v, want %v", state, got, want)
+		}
 	}
 }

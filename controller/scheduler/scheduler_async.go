@@ -375,6 +375,7 @@ func (s *Scheduler) applyControllerJobList(jobs []*ct.Job) {
 			continue
 		}
 		if job.State == ct.JobStatePending && j.State != JobStatePending ||
+			job.State == ct.JobStateBlocked && j.State != JobStateBlocked ||
 			job.State == ct.JobStateStarting && j.State != JobStateStarting ||
 			job.State == ct.JobStateUp && j.State != JobStateRunning ||
 			job.State == ct.JobStateStopping {
@@ -384,7 +385,7 @@ func (s *Scheduler) applyControllerJobList(jobs []*ct.Job) {
 
 	for _, job := range s.jobs {
 		switch job.State {
-		case JobStatePending, JobStateStarting, JobStateRunning:
+		case JobStatePending, JobStateBlocked, JobStateStarting, JobStateRunning:
 			if _, active := activeControllerJobs[job.ID]; !active {
 				s.persistJob(job)
 			}
