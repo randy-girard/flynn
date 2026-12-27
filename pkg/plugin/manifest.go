@@ -65,7 +65,10 @@ type Manifest struct {
 	ImageEnv     map[string]string `json:"image_env,omitempty"`
 	Env          map[string]string `json:"env,omitempty"`
 	GenerateEnv  []string          `json:"generate_env,omitempty"`
-	CLI          *CLI              `json:"cli,omitempty"`
+	// RemoveEnv are keys that an earlier version set and this one does not need. An
+	// update keeps every other key of the previous release. See leftovers.go.
+	RemoveEnv []string `json:"remove_env,omitempty"`
+	CLI       *CLI     `json:"cli,omitempty"`
 	// ImageVersion is the version of what this plugin's image offers to the
 	// CLI actions that run in a resource's image (client tools, console and
 	// dump scripts). Bump it when such an action needs something an older
@@ -509,6 +512,9 @@ func (m *Manifest) validate() error {
 		if m.Provider == nil || m.Provider.Name == "" || m.Provider.URL == "" {
 			return fmt.Errorf("%s: kind %q requires provider.name and provider.url", ManifestName, KindResourceProvider)
 		}
+	}
+	if err := m.validateRemoveEnv(); err != nil {
+		return err
 	}
 	for i, p := range m.Setup {
 		if strings.TrimSpace(p.Env) == "" {

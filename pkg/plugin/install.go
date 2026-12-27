@@ -435,6 +435,9 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 		in.retirePreviousRelease(app, dep)
 		dep.retireAfterReady = false
 	}
+	if dep != nil && dep.leaveSirenia {
+		in.leaveSirenia(app, m)
+	}
 	if ping != "" {
 		in.startClusterUpgrades(m, jobs)
 	}
@@ -968,6 +971,7 @@ type pluginDeploy struct {
 	newID            string
 	newProcesses     map[string]ct.ProcessType
 	retireAfterReady bool
+	leaveSirenia     bool // removeLeftovers
 }
 
 // pluginScaleNoWait is true when install already polls PingURL. Waiting on
@@ -1042,11 +1046,18 @@ func runsJobs(f *ct.Formation) bool {
 
 func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact, cluster map[string]string) (*pluginDeploy, error) {
 	env := ReleaseEnv(m, image.ID, cluster)
-	var prev *ct.Release
-	if p, err := in.Client.GetAppRelease(app.ID); err == nil && p != nil {
-		prev = p
+	prev, err := in.Client.GetAppRelease(app.ID)
+	if err != nil && !errors.Is(err, controller.ErrNotFound) {
+		// Without it the new release would have another password, and no env of the old one.
+		return nil, fmt.Errorf("read the current release of %s: %w", app.Name, err)
+	}
+	leaveSirenia := false
+	if err != nil {
+		prev = nil // the client returns an empty release with ErrNotFound
+	} else if prev != nil {
 		PreserveGeneratedEnv(m, env, prev.Env)
 		PreservePreviousEnv(env, prev.Env)
+		leaveSirenia = in.removeLeftovers(app, m, prev, env)
 	}
 	EnsureClusterAuthEnv(env, cluster)
 	prevEnv := map[string]string{}
@@ -1071,7 +1082,7 @@ func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact,
 	if m.App.DeployTimeout > 0 {
 		timeout = time.Duration(m.App.DeployTimeout) * time.Second
 	}
-	dep := &pluginDeploy{prev: prev, timeout: timeout, newID: release.ID, newProcesses: release.Processes}
+	dep := &pluginDeploy{prev: prev, timeout: timeout, newID: release.ID, newProcesses: release.Processes, leaveSirenia: leaveSirenia}
 
 	if prev != nil && prev.ID != release.ID {
 		f, err := in.Client.GetFormation(app.ID, prev.ID)

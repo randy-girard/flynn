@@ -590,6 +590,31 @@ Sirenia appliances may set `app.strategy`, `app.scale` (use `0` for the data
 process until first provision), and `generate_env` (random secrets such as
 `MYSQL_PWD`, preserved across plugin upgrades).
 
+An update keeps every env key of the previous release that the new manifest does not
+set. `remove_env` names the keys of an earlier version that have to go:
+
+```json
+"remove_env": ["DB_PWD", "DB_HOST", "SIRENIA_PROCESS"]
+```
+
+A key that the manifest also sets is an error. When the new manifest has no sirenia
+process (no `app.strategy: sirenia` and no `SIRENIA_PROCESS`), a successful update also
+changes the app's strategy from `sirenia` to the one of the manifest, or `all-at-once`.
+The controller deploys no `sirenia` app without a database process, so `env:set` would
+fail.
+
+The update keeps both the keys and the strategy while a process that the new manifest
+does not have is in use: a formation asks for it, a job runs it, or it has a volume that
+is not decommissioned. It also keeps them when the controller cannot tell. The output
+says which one it was, and the next `plugin:update` looks again. To give up the data of
+the removed process, use `flynn -a <plugin app> volume:decommission <id>`, and then run
+`plugin:update` again.
+
+A `flynn-host` from before `remove_env` ignores it and keeps the keys and the strategy.
+The first update with a newer one removes them. After an update back to the old plugin
+version, that version gets new values for its `generate_env` keys; the app keeps the
+strategy `all-at-once`.
+
 The laptop never executes plugin binaries. With the user’s existing controller
 credentials, `flynn redis …` asks the controller to run a job on the user's app
 with argv from the stored spec. The CLI names the plugin and, for a client
