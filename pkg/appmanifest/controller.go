@@ -1,6 +1,7 @@
 package appmanifest
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -194,6 +195,16 @@ func (c controllerBackend) Resources(appID string) ([]*ct.Resource, error) {
 	return c.client.AppResourceList(appID)
 }
 
+// releaseNoExitGrace is how long a release command that is down may take to show its exit
+// status. The scheduler writes such a row when it stops following the host of the job.
+var releaseNoExitGrace = 2 * time.Minute
+
+// releaseUnsettledFor is how long a release command that showed none can still run on a
+// host that is away, as for a deployment.
+const releaseUnsettledFor = 10 * time.Minute
+
+// RunRelease runs the release command unless it has succeeded, and waits for one that runs:
+// a second blueprint:apply does not start it again beside the first (EDGE-127).
 func (c controllerBackend) RunRelease(appID string, rel *ct.Release) error {
 	req := ct.ReleasePhaseNewJob(rel)
 	if req == nil || rel == nil || rel.ID == "" {
@@ -205,6 +216,12 @@ func (c controllerBackend) RunRelease(appID string, rel *ct.Release) error {
 	}
 	if ct.ReleasePhaseCompleted(jobs, rel.ID) {
 		return nil
+	}
+	job := ct.ReleasePhaseRunning(jobs, rel.ID)
+	if job == nil {
+		if j := ct.ReleasePhaseUnsettled(jobs, rel.ID, releaseUnsettledFor, time.Now()); j != nil {
+			return fmt.Errorf("the release command (job %s) can still run on a host that is away: try again when the job has an exit status, or in %s", j.ID, releaseUnsettledFor)
+		}
 	}
 	timeout := time.Duration(ct.DefaultDeployTimeout) * time.Second
 	if app, err := c.client.GetApp(appID); err == nil && app != nil && app.DeployTimeout > 0 {
@@ -218,15 +235,28 @@ func (c controllerBackend) RunRelease(appID string, rel *ct.Release) error {
 	if cmd := ct.ProcessDisplayCommand(rel.Processes[ct.ProcessTypeRelease]); cmd != "" {
 		fmt.Fprintf(out, "       %s\n", cmd)
 	}
-	job, err := c.client.RunJobDetached(appID, req)
-	if err != nil {
+	if job != nil {
+		fmt.Fprintf(out, "       It runs already (job %s)\n", job.ID)
+	} else if job, err = c.startRelease(appID, req, jobs); err != nil {
 		return fmt.Errorf("release command: %w", err)
 	}
 	deadline := time.Now().Add(timeout)
+	var noExit time.Time
 	for {
 		got, err := c.client.GetJob(appID, job.ID)
 		if err == nil && got != nil && got.State == ct.JobStateDown {
-			if got.ExitStatus != nil && *got.ExitStatus != 0 {
+			if got.ExitStatus == nil {
+				if noExit.IsZero() {
+					noExit = time.Now()
+				}
+				failed := got.HostError != nil && *got.HostError != ""
+				if now := time.Now(); failed || now.Sub(noExit) >= releaseNoExitGrace || now.After(deadline) {
+					return ct.ReleasePhaseNoExitError(got)
+				}
+				time.Sleep(time.Second)
+				continue
+			}
+			if *got.ExitStatus != 0 {
 				return ct.ReleasePhaseExitError(int(*got.ExitStatus))
 			}
 			fmt.Fprintln(out, "-----> Release command complete")
@@ -237,6 +267,24 @@ func (c controllerBackend) RunRelease(appID string, rel *ct.Release) error {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// startRelease starts the command with a key that names this attempt: a request whose
+// answer was lost can have started it, and the job list can be behind.
+func (c controllerBackend) startRelease(appID string, req *ct.NewJob, jobs []*ct.Job) (*ct.Job, error) {
+	ended := 0
+	for _, j := range jobs {
+		if j != nil && j.ReleaseID == req.ReleaseID && ct.IsReleaseProcessType(j.Type) {
+			ended++
+		}
+	}
+	keyed := *req
+	keyed.IdempotencyKey = fmt.Sprintf("release:%s:%d", req.ReleaseID, ended)
+	job, err := c.client.RunJobDetached(appID, &keyed)
+	if errors.Is(err, controller.ErrNotFound) {
+		return c.client.RunJobDetached(appID, req) // a controller from before the keys
+	}
+	return job, err
 }
 
 func (c controllerBackend) RunCommand(appID string, rel *ct.Release, command string, resources resource.Resources) error {
