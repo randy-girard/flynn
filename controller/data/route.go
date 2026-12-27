@@ -1,12 +1,9 @@
 package data
 
 import (
-	"crypto/md5"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
-	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -1123,17 +1120,9 @@ func (r *RouteRepo) createEvent(tx *postgres.DBTx, route *router.Route, typ ct.E
 	if strings.HasPrefix(route.ParentRef, ct.RouteParentRefPrefix) {
 		appID = strings.TrimPrefix(route.ParentRef, ct.RouteParentRefPrefix)
 	}
-	hash := md5.New()
-	io.WriteString(hash, appID)
-	io.WriteString(hash, string(typ))
-	io.WriteString(hash, route.ID)
-	io.WriteString(hash, route.CreatedAt.String())
-	io.WriteString(hash, route.UpdatedAt.String())
-	uniqueID := fmt.Sprintf("%x", hash.Sum(nil))
 	return CreateEvent(tx.Exec, &ct.Event{
 		AppID:      appID,
 		ObjectID:   route.ID,
 		ObjectType: typ,
-		UniqueID:   uniqueID,
 	}, route)
 }
