@@ -233,6 +233,20 @@ func (s *S) TestRenameKeepsARouteToADatabase(c *C) {
 	}
 }
 
+// The new name can be the start of a service that the app has already. That service is still
+// its own, and moves too.
+func (s *S) TestRenameToTheNameOfAnOwnService(c *C) {
+	tenant, _, _ := s.tenantAndAdmin(c)
+	app := &ct.App{Name: "ro-" + random.String(8)}
+	c.Assert(tenant.CreateApp(app), IsNil)
+	route := httpAndTCP(app.Name + "-db-web")[0]
+	c.Assert(tenant.CreateRoute(app.ID, route), IsNil)
+	c.Assert(tenant.UpdateApp(&ct.App{ID: app.ID, Name: app.Name + "-db"}), IsNil)
+	got, err := s.c.GetRoute(app.ID, route.FormattedID())
+	c.Assert(err, IsNil)
+	c.Assert(got.Service, Equals, app.Name+"-db-db-web")
+}
+
 // The routes of an app move to its new name, and may not end at a service of
 // somebody else.
 func (s *S) TestRenameDoesNotMoveARouteToAForeignService(c *C) {
