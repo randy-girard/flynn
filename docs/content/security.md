@@ -326,13 +326,13 @@ redirect and no code. A login session cookie (`flynn_oauth_session`,
 SameSite=Lax, 12 hours) no longer issues a code by itself: the page shows
 the signed-in email and the redirect target, and the code is issued only
 after the user presses Continue. That POST is refused (HTTP 403) when the
-browser marks it cross-site or same-site (`Sec-Fetch-Site`) or when
-`Origin` is another host, so an app on another subdomain of the cluster
-domain cannot submit it. The dashboard's own `/oauth/authorize` applies
+browser marks it cross-site or same-site (`Sec-Fetch-Site`), when `Origin`
+(or `Referer`, when there is no `Origin`) is another host, or when the request
+says nothing of where it comes from, so an app on another subdomain of the
+cluster domain cannot submit it. The dashboard's own `/oauth/authorize` applies
 the same redirect rule and the same consent step: a dashboard session shows
 the signed-in email and redirect target, and the code is issued only by a
-POST of that page from the dashboard host (a missing `Origin` and `Referer`
-is refused too).
+POST of that page from the dashboard host.
 
 `POST /oauth/token` with `grant_type=authorization_code`, on the controller
 and on the dashboard, checks the code against the `redirect_uri`, the PKCE

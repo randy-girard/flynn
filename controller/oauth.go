@@ -200,8 +200,8 @@ func (c *controllerAPI) oauthAuthorizeLogin(w http.ResponseWriter, req *http.Req
 
 // oauthAuthorizeConsent issues a code for the session user after they
 // pressed Continue on the consent page. The session cookie is SameSite=Lax,
-// so a cross-site POST does not carry it; Sec-Fetch-Site and Origin are
-// checked as well for browsers that send them.
+// so a cross-site POST does not carry it; oauthCrossSiteRequest is a second
+// line of defence.
 func (c *controllerAPI) oauthAuthorizeConsent(w http.ResponseWriter, req *http.Request, q url.Values) {
 	if oauthCrossSiteRequest(req) {
 		httphelper.JSON(w, http.StatusForbidden, map[string]string{"error": "access_denied", "error_description": "cross-site authorize request"})
@@ -220,20 +220,20 @@ func (c *controllerAPI) oauthAuthorizeConsent(w http.ResponseWriter, req *http.R
 	c.completeAuthorize(w, req, q, u)
 }
 
+// oauthCrossSiteRequest reports whether req is not known to come from this
+// host: its Origin, or its Referer when it has no Origin, names another host or
+// is missing. A browser that says same-origin needs neither.
 func oauthCrossSiteRequest(req *http.Request) bool {
-	switch strings.ToLower(req.Header.Get("Sec-Fetch-Site")) {
-	case "cross-site", "same-site":
+	site := strings.ToLower(req.Header.Get("Sec-Fetch-Site"))
+	if site == "cross-site" || site == "same-site" {
 		return true
 	}
-	origin := req.Header.Get("Origin")
-	if origin == "" || origin == "null" {
-		return origin == "null"
+	from := firstNonEmpty(req.Header.Get("Origin"), req.Header.Get("Referer"))
+	if from == "" {
+		return site != "same-origin"
 	}
-	o, err := url.Parse(origin)
-	if err != nil {
-		return true
-	}
-	return !strings.EqualFold(o.Host, req.Host)
+	u, err := url.Parse(from)
+	return err != nil || u.Host == "" || !strings.EqualFold(u.Host, req.Host)
 }
 
 func (c *controllerAPI) completeAuthorize(w http.ResponseWriter, req *http.Request, q url.Values, u *ct.User) {

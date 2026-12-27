@@ -144,7 +144,7 @@ func (s *S) TestOAuthAuthorizeLoopbackNeedsConsentWithSession(c *C) {
 	// OOB still shows the code page after consent.
 	q := authorizeQuery("flynn-cli", "urn:ietf:wg:oauth:2.0:oob")
 	q.Set("consent", "1")
-	res := s.authorizePost(c, cookie, q, nil)
+	res := s.authorizePost(c, cookie, q, map[string]string{"Origin": s.srv.URL})
 	body, _ := io.ReadAll(res.Body)
 	res.Body.Close()
 	c.Assert(res.StatusCode, Equals, http.StatusOK)
@@ -155,18 +155,38 @@ func (s *S) TestOAuthAuthorizeConsentRejectsCrossSiteAndNoSession(c *C) {
 	cookie := s.oauthSessionFor(c, "csrf19@example.com")
 	q := authorizeQuery("flynn-cli", "http://127.0.0.1:8085/")
 	q.Set("consent", "1")
-	res := s.authorizePost(c, cookie, q, map[string]string{"Sec-Fetch-Site": "cross-site"})
-	res.Body.Close()
-	c.Assert(res.StatusCode, Equals, http.StatusForbidden)
-	c.Assert(res.Header.Get("Location"), Equals, "")
-
-	res = s.authorizePost(c, cookie, q, map[string]string{"Origin": "https://evil.example"})
-	res.Body.Close()
-	c.Assert(res.StatusCode, Equals, http.StatusForbidden)
-	c.Assert(res.Header.Get("Location"), Equals, "")
+	for _, hdr := range []map[string]string{
+		{"Sec-Fetch-Site": "cross-site"},
+		{"Sec-Fetch-Site": "same-site"},
+		{"Sec-Fetch-Site": "cross-site", "Origin": s.srv.URL},
+		{"Origin": "https://evil.example"},
+		{"Origin": "null"},
+		{"Origin": "https://evil.example", "Referer": s.srv.URL + "/oauth/authorize"},
+		{"Sec-Fetch-Site": "same-origin", "Origin": "https://evil.example"},
+		// A browser that says nothing of where the request is from is not
+		// trusted either (CORE-53-F2), as on the dashboard.
+		{},
+		{"Sec-Fetch-Site": "none"},
+		{"Referer": "https://evil.example/x"},
+		{"Referer": "/oauth/authorize"},
+	} {
+		res := s.authorizePost(c, cookie, q, hdr)
+		res.Body.Close()
+		c.Assert(res.StatusCode, Equals, http.StatusForbidden, Commentf("%v", hdr))
+		c.Assert(res.Header.Get("Location"), Equals, "", Commentf("%v", hdr))
+	}
+	for _, hdr := range []map[string]string{
+		{"Origin": s.srv.URL},
+		{"Referer": s.srv.URL + "/oauth/authorize?x=1"},
+		{"Sec-Fetch-Site": "same-origin"},
+	} {
+		res := s.authorizePost(c, cookie, q, hdr)
+		res.Body.Close()
+		c.Assert(res.StatusCode, Equals, http.StatusFound, Commentf("%v", hdr))
+	}
 
 	// No session: falls back to the login form, no code.
-	res = s.authorizePost(c, "", q, nil)
+	res := s.authorizePost(c, "", q, map[string]string{"Origin": s.srv.URL})
 	body, _ := io.ReadAll(res.Body)
 	res.Body.Close()
 	c.Assert(res.Header.Get("Location"), Equals, "")
