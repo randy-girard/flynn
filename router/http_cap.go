@@ -100,6 +100,15 @@ func (h *httpConcurrency) removeRoute(id string) {
 }
 
 // counterLocked returns key's counter, creating it with the default limit.
+func (h *httpConcurrency) count() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.apps)
+}
+
 func (h *httpConcurrency) counterLocked(key string) *httpAppCounter {
 	app := h.apps[key]
 	if app == nil {

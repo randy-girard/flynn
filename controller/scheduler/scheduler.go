@@ -104,7 +104,7 @@ type Scheduler struct {
 	downPersistFailed  map[string]struct{}
 	downPersistResults chan downPersistResult
 	volumes            map[string]*Volume
-	routes             map[string]map[string]struct{}
+	routes             *routerRoutes
 	services           map[string]*Service
 
 	jobEvents    chan *host.Event
@@ -171,6 +171,7 @@ type Scheduler struct {
 	generateJobUUID func() string
 
 	routerBackends map[string]*RouterBackend
+	routersCurrent map[string]routerCurrent // by router ID, while its first events come
 
 	// rebalance is the replica move in flight, rebalanceNext the earliest
 	// time for the next one, and rebalanceCh triggers a check (rebalance.go).
@@ -285,7 +286,7 @@ func NewScheduler(cluster utils.ClusterClient, cc utils.ControllerClient, disc D
 		hostVolumeIDs:         make(map[string]map[string]struct{}),
 		volumeMisses:          make(map[string]int),
 		services:              make(map[string]*Service),
-		routes:                make(map[string]map[string]struct{}),
+		routes:                newRouterRoutes(),
 		formations:            make(Formations),
 		sinks:                 make(map[string]*ct.Sink),
 		jobEvents:             make(chan *host.Event, eventBufferSize),
@@ -315,6 +316,7 @@ func NewScheduler(cluster utils.ClusterClient, cc utils.ControllerClient, disc D
 		resume:                make(chan struct{}),
 		generateJobUUID:       random.UUID,
 		routerBackends:        make(map[string]*RouterBackend),
+		routersCurrent:        make(map[string]routerCurrent),
 		loopApply:             make(chan func(), eventBufferSize),
 		hostFollowInFlight:    make(map[string]struct{}),
 		volListInFlight:       make(map[string]struct{}),
@@ -2406,8 +2408,8 @@ func (s *Scheduler) HandleServiceEvent(e *discoverd.Event) {
 
 	shouldWaitForRouterBackends := func() bool {
 		// don't wait if there are no routes for the service
-		routes, ok := s.routes[job.Service()]
-		if !ok {
+		routes := s.routes.count(job.Service())
+		if routes == 0 {
 			return false
 		}
 
@@ -2419,7 +2421,7 @@ func (s *Scheduler) HandleServiceEvent(e *discoverd.Event) {
 
 		// don't wait if the job is up in all the routers which
 		// have a route for the service
-		if backend, ok := s.routerBackends[jobID]; ok && len(backend.Routers) >= len(routes) {
+		if backend, ok := s.routerBackends[jobID]; ok && len(backend.Routers) >= routes {
 			return false
 		}
 
@@ -2451,17 +2453,40 @@ func (s *Scheduler) HandleRouterServiceEvent(e *discoverd.Event) {
 			r.Close()
 			delete(s.routers, id)
 		}
-		for _, b := range s.routerBackends {
-			s.HandleRouterStreamEvent(&RouterEvent{
-				RouterID: id,
-				Type:     router.EventTypeBackendDrained,
-				Backend:  b.Backend,
-			})
+		delete(s.routersCurrent, id)
+		s.keepOfRouter(id, routerCurrent{})
+	}
+}
+
+// keepOfRouter forgets the routes and backends of a router that are not in cur.
+func (s *Scheduler) keepOfRouter(id string, cur routerCurrent) {
+	s.routes.keep(id, cur.routes)
+	for jobID, b := range s.routerBackends {
+		if _, ok := cur.backends[jobID]; !ok {
+			s.routerBackendDrained(id, b)
+		}
+		// A job waits for no router that is gone or has no route any more.
+		if n := len(b.Routers); n > 0 && n >= s.routes.count(b.Backend.Service) {
+			s.markRouterBackendUp(b)
 		}
 	}
 }
 
+func (s *Scheduler) routerBackendDrained(routerID string, b *RouterBackend) {
+	if _, ok := b.Routers[routerID]; !ok {
+		return
+	}
+	delete(b.Routers, routerID)
+	if len(b.Routers) == 0 {
+		close(b.Drained)
+		delete(s.routerBackends, b.Backend.JobID)
+	}
+}
+
 func (s *Scheduler) HandleRouterStreamEvent(e *RouterEvent) {
+	if _, ok := s.routers[e.RouterID]; !ok {
+		return // it was removed while this event waited
+	}
 	log := s.logger.New("router.id", e.RouterID)
 	if e.Backend != nil {
 		log = log.New("job.id", e.Backend.JobID, "job.service", e.Backend.Service)
@@ -2470,49 +2495,50 @@ func (s *Scheduler) HandleRouterStreamEvent(e *RouterEvent) {
 		log = log.New("route.service", e.Route.Service)
 	}
 
+	cur := s.routersCurrent[e.RouterID]
 	switch e.Type {
+	case routerConnected:
+		s.routersCurrent[e.RouterID] = routerCurrent{routes: make(map[string]struct{}), backends: make(map[string]struct{})}
+	case router.EventTypeCurrent:
+		s.keepOfRouter(e.RouterID, cur)
+		delete(s.routersCurrent, e.RouterID)
+		log.Info("router is current", "route.count", len(cur.routes), "backend.count", len(cur.backends))
 	case router.EventTypeRouteSet:
-		routes, ok := s.routes[e.Route.Service]
-		if !ok {
-			routes = make(map[string]struct{})
-			s.routes[e.Route.Service] = routes
+		if cur.routes != nil {
+			cur.routes[e.Route.ID] = struct{}{}
 		}
-		routes[e.RouterID] = struct{}{}
-		log.Info("route added", "router.count", len(routes))
+		s.routes.set(e.RouterID, e.Route.ID, e.Route.Service)
+		if cur.routes == nil { // else it can be one of thousands
+			log.Info("route added", "router.count", s.routes.count(e.Route.Service))
+		}
 	case router.EventTypeRouteRemove:
-		routes, ok := s.routes[e.Route.Service]
-		if !ok {
-			return
-		}
-		delete(routes, e.RouterID)
-		log.Info("route removed", "router.count", len(routes))
-		if len(routes) == 0 {
-			delete(s.routes, e.Route.Service)
-		}
+		delete(cur.routes, e.Route.ID)
+		s.routes.remove(e.RouterID, e.Route.ID)
+		log.Info("route removed", "router.count", s.routes.count(e.Route.Service))
 	case router.EventTypeBackendUp:
+		if cur.backends != nil {
+			cur.backends[e.Backend.JobID] = struct{}{}
+		}
 		backend, ok := s.routerBackends[e.Backend.JobID]
 		if !ok {
 			backend = NewRouterBackend(e.Backend)
 			s.routerBackends[e.Backend.JobID] = backend
 		}
 		backend.Routers[e.RouterID] = struct{}{}
-		log.Info("router backend is up", "router.count", len(backend.Routers))
+		if cur.backends == nil {
+			log.Info("router backend is up", "router.count", len(backend.Routers))
+		}
 
 		// if the backend is up in all the routers which have a route
 		// for the service, mark it as running
-		if len(backend.Routers) >= len(s.routes[e.Backend.Service]) {
+		if len(backend.Routers) >= s.routes.count(e.Backend.Service) {
 			s.markRouterBackendUp(backend)
 		}
 	case router.EventTypeBackendDrained:
-		backend, ok := s.routerBackends[e.Backend.JobID]
-		if !ok {
-			return
-		}
-		delete(backend.Routers, e.RouterID)
-		log.Info("router backend has drained", "router.count", len(backend.Routers))
-		if len(backend.Routers) == 0 {
-			close(backend.Drained)
-			delete(s.routerBackends, e.Backend.JobID)
+		delete(cur.backends, e.Backend.JobID)
+		if backend, ok := s.routerBackends[e.Backend.JobID]; ok {
+			s.routerBackendDrained(e.RouterID, backend)
+			log.Info("router backend has drained", "router.count", len(backend.Routers))
 		}
 	}
 }

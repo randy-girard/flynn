@@ -330,7 +330,7 @@ func (h *httpSyncHandler) Set(data *router.Route) error {
 		existing.rp.Close()
 	}
 
-	go h.l.wm.Send(&router.Event{Event: router.EventTypeRouteSet, ID: domain, Route: r.ToRoute()})
+	h.l.wm.Send(&router.Event{Event: router.EventTypeRouteSet, ID: domain, Route: r.ToRoute()})
 	return nil
 }
 
@@ -353,7 +353,7 @@ func (h *httpSyncHandler) Remove(id string) error {
 	}
 	delete(h.l.routes, id)
 	h.l.unlinkRouteLocked(r)
-	go h.l.wm.Send(&router.Event{Event: router.EventTypeRouteRemove, ID: id, Route: r.ToRoute()})
+	h.l.wm.Send(&router.Event{Event: router.EventTypeRouteRemove, ID: id, Route: r.ToRoute()})
 	return nil
 }
 
@@ -686,7 +686,7 @@ func (s *service) Close() {
 
 func (s *service) watchBackends(events chan *discoverd.Event) {
 	for event := range events {
-		go s.handleBackendEvent(event)
+		s.handleBackendEvent(event)
 	}
 }
 
@@ -712,18 +712,21 @@ func (s *service) handleBackendEvent(event *discoverd.Event) {
 			Backend: backend,
 		})
 
-		// wait for in-flight requests to finish then send a
-		// drained event
-		s.cond.L.Lock()
-		for s.reqs[backend.Addr] > 0 {
-			s.cond.Wait()
-		}
-		s.cond.L.Unlock()
-		s.wm.Send(&router.Event{
-			Event:   router.EventTypeBackendDrained,
-			Backend: backend,
-		})
+		go s.waitForDrain(backend)
 	}
+}
+
+// waitForDrain sends the drained event when the requests in flight are done.
+func (s *service) waitForDrain(backend *router.Backend) {
+	s.cond.L.Lock()
+	for s.reqs[backend.Addr] > 0 {
+		s.cond.Wait()
+	}
+	s.cond.L.Unlock()
+	s.wm.Send(&router.Event{
+		Event:   router.EventTypeBackendDrained,
+		Backend: backend,
+	})
 }
 
 func (r *httpRoute) ServeHTTP(w http.ResponseWriter, req *http.Request) {

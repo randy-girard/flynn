@@ -310,6 +310,9 @@ const (
 	EventTypeBackendUp      EventType = "backend-up"
 	EventTypeBackendDown    EventType = "backend-down"
 	EventTypeBackendDrained EventType = "backend-drained"
+	// EventTypeCurrent comes after the routes and backends that there were at the start of a
+	// stream. A router from before 2027 does not send it.
+	EventTypeCurrent EventType = "current"
 )
 
 type Event struct {
@@ -336,6 +339,27 @@ type StreamEvent struct {
 
 type StreamEventsOptions struct {
 	EventTypes []EventType
+	// Once ends the stream when its connection drops, and tries to connect once.
+	Once bool
+}
+
+// State counts what one router process holds. A number that grows while the cluster's
+// routes do not is a leak.
+type State struct {
+	HTTP       ListenerState `json:"http"`
+	TCP        ListenerState `json:"tcp"`
+	Goroutines int           `json:"goroutines"`
+}
+
+type ListenerState struct {
+	Services int `json:"services"` // each one is a watch on discoverd
+	Routes   int `json:"routes"`
+	Watchers int `json:"watchers"` // event streams, one for each scheduler
+	// The rest is for HTTP. Domains have a tree of paths each, AppCounters are for the limit
+	// of requests in flight, and BackendConnections are in use or idle.
+	Domains            int   `json:"domains,omitempty"`
+	AppCounters        int   `json:"app_counters,omitempty"`
+	BackendConnections int64 `json:"backend_connections,omitempty"`
 }
 
 // ServiceMetrics is a snapshot of recent HTTP request latency for one

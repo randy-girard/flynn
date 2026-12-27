@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/inconshreveable/log15"
@@ -342,7 +343,31 @@ func customDial(network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, dialErr{err}
 	}
+	if c, ok := conn.(*net.TCPConn); ok {
+		backendConns.Add(1)
+		conn = &countedConn{TCPConn: c}
+	}
 	return conn, nil
+}
+
+var backendConns atomic.Int64
+
+// BackendConnections returns how many connections the HTTP routes hold to backends, in use
+// or idle. Upgraded connections and TCP routes are not counted.
+func BackendConnections() int64 {
+	return backendConns.Load()
+}
+
+type countedConn struct {
+	*net.TCPConn
+	closed atomic.Bool
+}
+
+func (c *countedConn) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		backendConns.Add(-1)
+	}
+	return c.TCPConn.Close()
 }
 
 type dialErr struct {

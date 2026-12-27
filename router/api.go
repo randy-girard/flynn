@@ -2,7 +2,9 @@ package main
 
 import (
 	"net/http"
+	"runtime"
 	"strings"
+	"sync/atomic"
 
 	"github.com/julienschmidt/httprouter"
 	"github.com/randy-girard/flynn/pkg/appliancehttp"
@@ -30,6 +32,7 @@ func apiHandler(rtr *Router, keys []string) http.Handler {
 
 	r.GET("/events", httphelper.WrapHandler(api.StreamEvents))
 	r.GET("/metrics", httphelper.WrapHandler(api.GetMetrics))
+	r.GET("/state", httphelper.WrapHandler(api.GetState))
 
 	r.HandlerFunc("GET", "/debug/*path", pprof.Handler.ServeHTTP)
 
@@ -45,8 +48,8 @@ func (api *API) StreamEvents(ctx context.Context, w http.ResponseWriter, req *ht
 	httpEvents := make(chan *router.Event, 32)
 	tcpEvents := make(chan *router.Event, 32)
 	sseEvents := make(chan *router.StreamEvent)
-	go httpListener.Watch(httpEvents, true)
-	go tcpListener.Watch(tcpEvents, true)
+	httpListener.Watch(httpEvents, true)
+	tcpListener.Watch(tcpEvents, true)
 	defer httpListener.Unwatch(httpEvents)
 	defer tcpListener.Unwatch(tcpEvents)
 
@@ -56,23 +59,30 @@ func (api *API) StreamEvents(ctx context.Context, w http.ResponseWriter, req *ht
 		eventTypes[router.EventType(typ)] = struct{}{}
 	}
 
+	done := make(chan struct{})
+	defer close(done)
+	var current atomic.Int32
 	sendEvents := func(events chan *router.Event) {
 		for {
 			select {
-			case e, ok := <-events:
-				if !ok {
-					return
-				}
+			case e := <-events:
 				if _, ok := eventTypes[e.Event]; !ok {
 					continue
 				}
-				sseEvents <- &router.StreamEvent{
+				if e.Event == router.EventTypeCurrent && current.Add(1) != 2 {
+					continue // the other listener is not at its end yet
+				}
+				select {
+				case sseEvents <- &router.StreamEvent{
 					Event:   e.Event,
 					Route:   e.Route,
 					Backend: e.Backend,
 					Error:   e.Error,
+				}:
+				case <-done:
+					return
 				}
-			case <-ctx.Done():
+			case <-done:
 				return
 			}
 		}
@@ -88,4 +98,34 @@ func (api *API) GetMetrics(ctx context.Context, w http.ResponseWriter, req *http
 		return
 	}
 	httphelper.JSON(w, 200, proxy.Snapshot())
+}
+
+func (api *API) GetState(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	state := router.State{Goroutines: runtime.NumGoroutine()}
+	if l, ok := api.router.HTTP.(*HTTPListener); ok {
+		state.HTTP = l.state()
+	}
+	if l, ok := api.router.TCP.(*TCPListener); ok {
+		state.TCP = l.state()
+	}
+	httphelper.JSON(w, 200, state)
+}
+
+func (s *HTTPListener) state() router.ListenerState {
+	s.mtx.RLock()
+	defer s.mtx.RUnlock()
+	return router.ListenerState{
+		Services:           len(s.services),
+		Routes:             len(s.routes),
+		Watchers:           s.wm.count(),
+		Domains:            len(s.domains),
+		AppCounters:        s.caps.count(),
+		BackendConnections: proxy.BackendConnections(),
+	}
+}
+
+func (l *TCPListener) state() router.ListenerState {
+	l.mtx.RLock()
+	defer l.mtx.RUnlock()
+	return router.ListenerState{Services: len(l.services), Routes: len(l.routes), Watchers: l.wm.count()}
 }

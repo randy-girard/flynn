@@ -114,6 +114,9 @@ type StreamOptions struct {
 	// connection drops, instead of reconnecting. The first connect is still
 	// retried. A caller that builds state from a list uses it to list again.
 	EndOnDisconnect bool
+	// ConnectOnce returns the error of a first connect that failed, for a
+	// caller that has its own pauses between tries.
+	ConnectOnce bool
 }
 
 func ResumingStreamWithOptions(connect func(int64) (*http.Response, error, bool), outputCh interface{}, opts StreamOptions) (stream.Stream, error) {
@@ -130,7 +133,12 @@ func ResumingStreamWithOptions(connect func(int64) (*http.Response, error, bool)
 			// nonRetryableErr will be set if a connection attempt should not
 			// be retried (for example if a 404 is returned).
 			var nonRetryableErr error
-			err := connectAttempts.Run(func() (err error) {
+			attempts := connectAttempts
+			if opts.ConnectOnce {
+				attempts = attempt.Strategy{Min: 1}
+				opts.ConnectOnce = false
+			}
+			err := attempts.Run(func() (err error) {
 				var retry bool
 				res, err, retry = connect(lastID)
 				if !retry {

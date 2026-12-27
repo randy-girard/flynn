@@ -272,7 +272,7 @@ func (h *tcpSyncHandler) Set(data *router.Route) error {
 	h.l.ports[r.Port] = r
 	go r.Serve(r.l)
 
-	go h.l.wm.Send(&router.Event{Event: router.EventTypeRouteSet, ID: data.ID, Route: r.ToRoute()})
+	h.l.wm.Send(&router.Event{Event: router.EventTypeRouteSet, ID: data.ID, Route: r.ToRoute()})
 	return nil
 }
 
@@ -316,7 +316,7 @@ func (l *TCPListener) dropRouteLocked(r *tcpRoute) {
 		delete(l.ports, r.Port)
 	}
 	l.releaseService(r.service)
-	go l.wm.Send(&router.Event{Event: router.EventTypeRouteRemove, ID: r.ID, Route: r.ToRoute()})
+	l.wm.Send(&router.Event{Event: router.EventTypeRouteRemove, ID: r.ID, Route: r.ToRoute()})
 }
 
 func (h *tcpSyncHandler) Remove(id string) error {
@@ -336,7 +336,7 @@ func (h *tcpSyncHandler) Remove(id string) error {
 	if h.l.ports[r.Port] == r {
 		delete(h.l.ports, r.Port)
 	}
-	go h.l.wm.Send(&router.Event{Event: router.EventTypeRouteRemove, ID: id, Route: r.ToRoute()})
+	h.l.wm.Send(&router.Event{Event: router.EventTypeRouteRemove, ID: id, Route: r.ToRoute()})
 	return nil
 }
 

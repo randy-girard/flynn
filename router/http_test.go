@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -2269,4 +2270,50 @@ func (s *S) TestRootRouteChangedToPathIsServed(c *C) {
 	c.Assert(err, IsNil)
 	res.Body.Close()
 	c.Assert(res.StatusCode, Equals, 404)
+}
+
+// EDGE-53: a leak of the router shows in a number that grows.
+func (s *S) TestStateCountsWhatTheRouterHolds(c *C) {
+	l := s.newHTTPListener(c)
+	defer l.Close()
+	tcp := s.newTCPListener(c)
+	defer tcp.Close()
+	api := httptest.NewServer(apiHandler(&Router{HTTP: l, TCP: tcp}, []string{"k1"}))
+	defer api.Close()
+	state := func() (st router.State) {
+		req, _ := http.NewRequest("GET", api.URL+"/state", nil)
+		req.SetBasicAuth("", "k1")
+		res, err := http.DefaultClient.Do(req)
+		c.Assert(err, IsNil)
+		defer res.Body.Close()
+		c.Assert(res.StatusCode, Equals, 200)
+		c.Assert(json.NewDecoder(res.Body).Decode(&st), IsNil)
+		return st
+	}
+	open := state().HTTP.BackendConnections
+	srv := httptest.NewServer(httpTestHandler("1"))
+	defer srv.Close()
+	var routes []*router.Route
+	for i, service := range []string{"test", "test", "other"} {
+		routes = append(routes, s.addRoute(c, l, router.HTTPRoute{
+			Domain: fmt.Sprintf("example%d.com", i), Service: service, ParentRef: "app-" + service,
+		}.ToRoute()))
+	}
+	unregister := discoverdRegisterHTTP(c, l, srv.Listener.Addr().String())
+	assertGet(c, "http://"+l.Addrs[0], "example0.com", "1")
+	st := state()
+	c.Assert(st.Goroutines > 0, Equals, true)
+	c.Assert(st.TCP.Services, Equals, 0)
+	c.Assert(st.HTTP.BackendConnections-open, Equals, int64(1))
+	st.HTTP.BackendConnections = 0
+	c.Assert(st.HTTP, DeepEquals, router.ListenerState{Services: 2, Routes: 3, Domains: 3, AppCounters: 2})
+	unregister()
+	for _, r := range routes {
+		s.removeRoute(c, l, r)
+	}
+	for i := 0; i < 100 && state().HTTP.BackendConnections > open; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	st = state()
+	c.Assert(st.HTTP, DeepEquals, router.ListenerState{BackendConnections: open})
 }

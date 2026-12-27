@@ -81,7 +81,8 @@ func (c *client) StreamEvents(opts *router.StreamEventsOptions, output chan *rou
 	for i, t := range opts.EventTypes {
 		types[i] = string(t)
 	}
-	return c.ResumingStream("GET", "/events?types="+strings.Join(types, ","), output)
+	return c.ResumingStreamWithOptions("GET", "/events?types="+strings.Join(types, ","), output,
+		httpclient.StreamOptions{EndOnDisconnect: opts.Once, ConnectOnce: opts.Once})
 }
 
 func (c *client) GetMetrics() ([]router.ServiceMetrics, error) {

@@ -10,10 +10,29 @@ name and the service name. PostgreSQL is used as a pluggable persistence backend
 so that all instances of router get the same configuration.
 
 The router's own API (`router-api`, port 5000 on the host network: `/events`,
-`/metrics`, `/debug`) requires the cluster key (`CONTROLLER_KEY` or an
+`/metrics`, `/state`, `/debug`) requires the cluster key (`CONTROLLER_KEY` or an
 `AUTH_KEY` entry) as HTTP Basic password or Bearer token. Only
 `/.well-known/status` is public. `router/client` sends the key from its
 environment.
+
+`GET /state` counts what this router process holds: for HTTP and TCP the services
+(each is a watch on discoverd), routes and event streams (`watchers`), for HTTP also
+domains, per-app request counters and connections to backends (in use or idle), and
+the goroutines. A number that grows while the cluster's routes do not is a leak.
+Fields that are 0 can be missing. Each host has its own router:
+
+```text
+curl -u ":$KEY" http://<node>:5000/state
+{"http":{"services":21,"routes":34,"watchers":3,"domains":30,"app_counters":19,"backend_connections":7},"tcp":{"services":2,"routes":2,"watchers":3},"goroutines":312}
+```
+
+A stream of `/events` begins with a `set` event for each route (ID, service and
+`parent_ref` only) and a `backend-up` event for each backend, and then one `current`
+event, for the types that the client asked for. The events come in the order in which the
+router did them. The scheduler opens one stream to each router and forgets the routes
+and backends of a router that are not in a new stream's beginning. After a failed
+connect it waits 100 ms, then twice as long each time up to 5 s, and logs the error once a
+minute.
 
 Each router process caps in-flight HTTP requests at 512 per app
 (`parent_ref`, which the controller sets to `controller/apps/<app id>`).

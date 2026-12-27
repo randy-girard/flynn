@@ -28,7 +28,7 @@ func TestRouterAPIRequiresClusterKey(t *testing.T) {
 		res.Body.Close()
 		return res.StatusCode
 	}
-	for _, path := range []string{"/events?types=set", "/metrics", "/debug/pprof/cmdline"} {
+	for _, path := range []string{"/events?types=set", "/metrics", "/state", "/debug/pprof/cmdline"} {
 		if c := get(path, ""); c != http.StatusUnauthorized {
 			t.Fatalf("GET %s without key = %d", path, c)
 		}
