@@ -344,3 +344,67 @@ func TestAPositionIsAmendedWithTheLastOne(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// Only x reads the primary while it has its second history. y, and a process that is new,
+// know of that one too when they decide on a failover.
+func TestAPositionIsAmendedWithWhatTheOthersSaw(t *testing.T) {
+	amend := func(last, next string) string {
+		for _, history := range strings.Split(last, "") {
+			if !strings.Contains(next, history) {
+				next += history
+			}
+		}
+		return next
+	}
+	for _, ahead := range []int{0, 3600, -3600} { // the clock of x
+		d := &pluginkittest.Discoverd{}
+		f := &lookFake{named: true, there: true, position: "a"}
+		x, y, z := f.process(d.Meta("failover")), f.process(d.Meta("failover")), f.process(d.Meta("failover"))
+		x.Amend, y.Amend, z.Amend = amend, amend, amend
+		look := func(s *Sightings, at int, job string) {
+			if s == x {
+				at += ahead
+			}
+			f.look(t, s, secs(at), upJob(job))
+			save(t, s, secs(at))
+		}
+		look(x, 0, "1")
+		look(y, 1, "1")
+		f.position = "b"
+		look(x, 5, "2")
+		look(x, 6, "2") // Before that it takes what y stored for new.
+		f.position = "d"
+		f.look(t, x, secs(7+ahead), upJob("2")) // It has not stored that.
+		save(t, y, secs(8))
+		f.position = "c"
+		look(y, 10, "3")
+		status, stop := int32(1), secs(12)
+		ended := []*ct.Job{lostJob("1", secs(4)), lostJob("2", secs(8)), lostJob("3", stop)}
+		ended[2].ExitStatus = &status
+		want := map[*Sightings]string{y: "ab", z: "ab"}
+		if ahead == 0 {
+			want[x] = "abd"
+		}
+		for s, histories := range want {
+			got := position(t, s, "db", stop, ended...)
+			for _, history := range strings.Split(histories, "") {
+				if got == "" || got[:1] != "c" || !strings.Contains(got, history) {
+					t.Errorf("x is %d s ahead: %q is without %s", ahead, got, history)
+				}
+			}
+		}
+		// The controller keeps no job for ever. y has seen how the clock of x is.
+		if got := position(t, y, "db", stop, ended[2]); !strings.Contains(got, "b") {
+			t.Errorf("x is %d s ahead, and its job is not listed: %q", ahead, got)
+		}
+		// The controller did not list the job of the next run yet. That history is no
+		// earlier one.
+		f.position = "e"
+		look(x, 14, "4")
+		for _, s := range []*Sightings{y, z} {
+			if got := position(t, s, "db", stop, ended...); got == "" || got[:1] != "c" || strings.Contains(got, "e") {
+				t.Errorf("x is %d s ahead, after the next run began: %q", ahead, got)
+			}
+		}
+	}
+}

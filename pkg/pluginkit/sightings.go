@@ -104,7 +104,8 @@ type Sightings struct {
 	// Amend gives the position to keep for next, which was read after last. It can add
 	// what the primary does not say itself, for example that it began another history
 	// since. With nil next stays as it is. last is "" when no process has seen the
-	// primary.
+	// primary. next can have such additions already: each process adds what it saw, and
+	// Last those of all processes.
 	Amend func(last, next string) string
 	// Dial is a net.Dialer's DialContext. Tests replace it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -942,6 +943,7 @@ func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, max
 	s.mu.Lock()
 	last, asked, quiet := s.own[app].by(now), s.own[app].Answered, by(s.quiet[app], now)
 	s.mu.Unlock()
+	saw := []Sighting{last}
 	if last.runsOn() && now.Sub(asked) < lastWord {
 		return Sighting{}, ErrRunsOn
 	}
@@ -954,6 +956,7 @@ func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, max
 		if err != nil {
 			return Sighting{}, err
 		}
+		saw = append(saw, s.all(app, records)...)
 		if last.Job != "" && theirs.Job != "" && last.Job != theirs.Job {
 			if last.RunsOn {
 				unlisted = append(unlisted, last)
@@ -980,6 +983,17 @@ func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, max
 	if !gaveUp(jobs) && stopped.Sub(last.At) > maxAge {
 		return Sighting{}, ErrNoSighting
 	}
+	if s.Amend != nil {
+		for _, seen := range saw {
+			// The controller can still have to list the run after the last one. By the
+			// time alone an earlier run can look like that: the clock of a process that
+			// ended is not known.
+			listed := slices.ContainsFunc(jobs, func(j *ct.Job) bool { return j != nil && jobRef(j) == seen.Job })
+			if listed || !seen.Answered.After(last.Answered) {
+				last.Position = s.Amend(seen.Position, last.Position)
+			}
+		}
+	}
 	return last, nil
 }
 
@@ -1000,6 +1014,19 @@ func (s *Sightings) heardFrom(now time.Time) (map[string]record, error) {
 		return nil, errors.New("discoverd failed a moment ago, so another process may not have said yet that the primary runs")
 	}
 	return records, nil
+}
+
+// all is each stored sighting of app, also those of earlier runs, in the clock of this
+// process.
+func (s *Sightings) all(app string, records map[string]record) (all []Sighting) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range slices.Sorted(maps.Keys(records)) {
+		if seen, ok := records[id].Sightings[app]; ok {
+			all = append(all, seen.shifted(s.clocks[id].shift))
+		}
+	}
+	return all
 }
 
 // theirs is what the other processes know of the last run of app, or ErrRunsOn when it
