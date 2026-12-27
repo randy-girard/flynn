@@ -250,8 +250,8 @@ that were retired when it was promoted, and the old instances that upgrades put
 aside. Those last ones also go a week after the upgrade.
 A failover that stops half way, because a step failed or the plugin process
 died, is finished by the next check; until the old primary is stopped and
-marked retired nothing takes writes. The
-promoted primary's claim on the old name (`FLYNN_REDIS_SERVICE_ALIAS`) does
+marked retired nothing takes writes. When you destroy the follower before that check,
+the old primary starts again first. The promoted primary's claim on the old name (`FLYNN_REDIS_SERVICE_ALIAS`) does
 not stop the old primary's app from being deleted: the controller's delete
 guard counts an app that reads another app's data, not one that only answers
 on its discoverd name. Postgres and MySQL `*_SERVICE_ALIAS` keys are treated
