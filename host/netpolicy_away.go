@@ -16,6 +16,11 @@ import (
 // the engine before the engine is gone.
 const engineBackWait = 30 * time.Second
 
+// engineLeaseWait is how long an engine stays after flannel has lost the network of its host.
+// flannel drops one by mistake when discoverd shows it an old list, and publishes it again
+// within 30 seconds.
+const engineLeaseWait = time.Minute
+
 // engineRecheck is when a look tells whether the host of an engine went with it: both
 // registrations end 10 seconds after their last heartbeat, which are 5 seconds apart. Tests
 // shorten it.
@@ -45,6 +50,7 @@ type knownEngine struct {
 	away bool          // its host was not registered for a time
 	back time.Duration // how long its host was registered
 	seen time.Time     // the last look, if its host was registered then
+	lost time.Time     // since when no host has its network
 }
 
 // clusterHosts is the hosts of the cluster at one time.
@@ -89,7 +95,7 @@ func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, sig
 		}
 		if e != nil && since == e.since {
 			registered[key] = true
-			e.away, e.back, e.seen = false, 0, time.Time{}
+			e.away, e.back, e.seen, e.lost = false, 0, time.Time{}, time.Time{}
 			continue
 		}
 		if hosts == nil {
@@ -115,14 +121,27 @@ func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, sig
 		if registered[key] {
 			continue
 		}
-		switch {
-		case hosts == nil:
-			e.seen = time.Time{}
-			out = append(out, e.inst)
+		if hosts == nil {
+			// Its host was there without it: that is no doubt about this engine.
+			if e.away || e.seen.IsZero() {
+				e.seen = time.Time{}
+				out = append(out, e.inst)
+			}
 			continue
-		case hosts.of(e.ip) != e.host:
+		}
+		switch host := hosts.of(e.ip); {
+		case host == e.host:
+			e.lost = time.Time{}
+		case host != "":
 			delete(a.known, key)
 			continue
+		case e.lost.IsZero():
+			e.lost = now
+		case now.Sub(e.lost) >= engineLeaseWait:
+			delete(a.known, key)
+			continue
+		}
+		switch {
 		case !hosts.registered[e.host]:
 			e.away, e.seen = true, time.Time{}
 		default:

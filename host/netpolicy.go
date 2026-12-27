@@ -50,9 +50,12 @@ type netPolicy struct {
 	// the log already. Only syncDatastorePeers uses it.
 	unsigned map[string]bool
 
-	// addSetIP and registerInstance are iptables.AddSetIP and the discoverd
-	// client's AddServiceAndRegisterInstance; tests replace them.
+	// addSetIP, delSetIP, replaceSetPairs and registerInstance are the ones of
+	// iptables and the discoverd client's AddServiceAndRegisterInstance; tests
+	// replace them.
 	addSetIP         func(set string, ip net.IP) error
+	delSetIP         func(set string, ip net.IP) error
+	replaceSetPairs  func(set string, pairs [][2]net.IP) error
 	registerInstance func(service string, inst *discoverd.Instance) (discoverd.Heartbeater, error)
 
 	// dataPeersChanged asks syncDatastorePeersLoop to rebuild the
@@ -80,11 +83,13 @@ func newNetPolicy(log log15.Logger) *netPolicy {
 		pending:  make(map[string]pendingIP),
 		inflight: make(map[string]struct{}),
 		addSetIP: iptables.AddSetIP,
+		delSetIP: iptables.DelSetIP,
 		hostKey:  func() string { return "" },
 		now:      time.Now,
 
 		dataPeersChanged:   make(chan struct{}, 1),
 		replaceSetIPs:      iptables.ReplaceSetIPs,
+		replaceSetPairs:    iptables.ReplaceSetPairs,
 		replaceEnginePorts: iptables.ReplaceSetPorts,
 	}
 }
@@ -129,11 +134,10 @@ func (p *netPolicy) Start(client *discoverd.Client) {
 // syncDatastorePeersLoop keeps iptables.DataPeerSet current: on every
 // nudge and every 15 seconds as a backstop.
 func (p *netPolicy) syncDatastorePeersLoop(client *discoverd.Client) {
-	lookup := func() ([]*discoverd.Instance, error) { return p.engines(client) }
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		if err := p.syncDatastorePeers(lookup, iptables.ReplaceSetPairs); err != nil {
+		if err := p.syncDatastorePeersOnce(client); err != nil {
 			p.log.Error("sync datastore peer ipset", "err", err)
 		}
 		select {
@@ -141,6 +145,10 @@ func (p *netPolicy) syncDatastorePeersLoop(client *discoverd.Client) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (p *netPolicy) syncDatastorePeersOnce(client *discoverd.Client) error {
+	return p.syncDatastorePeers(func() ([]*discoverd.Instance, error) { return p.engines(client) }, p.replaceSetPairs)
 }
 
 // syncDatastorePeers replaces the datastore peer pair set, the platform
@@ -444,9 +452,9 @@ func (p *netPolicy) Untrack(job *host.Job, ip net.IP) {
 	}
 	class := netpolicy.ClassifyJob(job)
 	if ip != nil {
-		_ = iptables.DelSetIP(netpolicy.ServiceForClass(class), ip)
+		_ = p.delSetIP(netpolicy.ServiceForClass(class), ip)
 		if netpolicy.PluginAPIJob(job) {
-			_ = iptables.DelSetIP(iptables.UserPluginAPISet, ip)
+			_ = p.delSetIP(iptables.UserPluginAPISet, ip)
 		}
 	}
 	p.mu.Lock()
@@ -490,43 +498,47 @@ func (p *netPolicy) watch(service string) {
 		stop := make(chan struct{})
 		go p.resyncLoop(client, service, stop)
 		for ev := range events {
-			if ev == nil {
-				continue
-			}
-			if service == netpolicy.ServiceData {
-				p.nudgeDatastorePeers()
-			}
-			switch ev.Kind {
-			case discoverd.EventKindUp, discoverd.EventKindUpdate:
-				if ip := p.setIP(service, ev.Instance); ip != nil {
-					if err := p.addSetIP(service, ip); err != nil {
-						p.log.Error("ipset add", "set", service, "ip", ip, "err", err)
-					}
-					if service == netpolicy.ServiceUser && netpolicy.PluginAPIInstance(ev.Instance.Meta) {
-						if err := p.addSetIP(iptables.UserPluginAPISet, ip); err != nil {
-							p.log.Error("ipset add", "set", iptables.UserPluginAPISet, "ip", ip, "err", err)
-						}
-					}
-				}
-			case discoverd.EventKindDown:
-				if service == netpolicy.ServiceData && !p.engineEnded(client, ev.Instance) {
-					continue
-				}
-				if ip := overlayInstanceIP(ev.Instance); ip != nil && !p.isLocalIP(ip) {
-					_ = iptables.DelSetIP(service, ip)
-					if service == netpolicy.ServiceUser {
-						_ = iptables.DelSetIP(iptables.UserPluginAPISet, ip)
-					}
-				}
-			case discoverd.EventKindCurrent:
-				if err := p.syncSet(client, service); err != nil {
-					p.log.Error("sync ipset", "service", service, "err", err)
-				}
+			if ev != nil {
+				p.handleEvent(client, service, ev)
 			}
 		}
 		close(stop)
 		stream.Close()
 		time.Sleep(time.Second)
+	}
+}
+
+// handleEvent applies one event of the watch of service to its set.
+func (p *netPolicy) handleEvent(client *discoverd.Client, service string, ev *discoverd.Event) {
+	if service == netpolicy.ServiceData {
+		p.nudgeDatastorePeers()
+	}
+	switch ev.Kind {
+	case discoverd.EventKindUp, discoverd.EventKindUpdate:
+		if ip := p.setIP(service, ev.Instance); ip != nil {
+			if err := p.addSetIP(service, ip); err != nil {
+				p.log.Error("ipset add", "set", service, "ip", ip, "err", err)
+			}
+			if service == netpolicy.ServiceUser && netpolicy.PluginAPIInstance(ev.Instance.Meta) {
+				if err := p.addSetIP(iptables.UserPluginAPISet, ip); err != nil {
+					p.log.Error("ipset add", "set", iptables.UserPluginAPISet, "ip", ip, "err", err)
+				}
+			}
+		}
+	case discoverd.EventKindDown:
+		if service == netpolicy.ServiceData && !p.engineEnded(client, ev.Instance) {
+			return
+		}
+		if ip := overlayInstanceIP(ev.Instance); ip != nil && !p.isLocalIP(ip) {
+			_ = p.delSetIP(service, ip)
+			if service == netpolicy.ServiceUser {
+				_ = p.delSetIP(iptables.UserPluginAPISet, ip)
+			}
+		}
+	case discoverd.EventKindCurrent:
+		if err := p.syncSet(client, service); err != nil {
+			p.log.Error("sync ipset", "service", service, "err", err)
+		}
 	}
 }
 

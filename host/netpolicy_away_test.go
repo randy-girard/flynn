@@ -29,8 +29,11 @@ type awayCluster struct {
 	engines  []*discoverd.Instance
 	hosts    []*discoverd.Instance
 	leases   []int
+	moved    int // host 0 has the network of this one
 	hostsErr bool
-	sets     map[string]string
+	// enginesErr is for the engines what hostsErr is for the hosts.
+	enginesErr bool
+	sets       map[string]string
 }
 
 func newAwayCluster(t *testing.T, hosts ...int) *awayCluster {
@@ -43,6 +46,10 @@ func newAwayCluster(t *testing.T, hosts ...int) *awayCluster {
 		case "/services/flannel/meta":
 			subnets := map[string]any{}
 			for _, n := range c.leases {
+				if n == 0 {
+					subnets[fmt.Sprintf("100.64.%d.0-24", c.moved)] = map[string]string{"PublicIP": "192.0.2.100"}
+					continue
+				}
 				subnets[fmt.Sprintf("100.64.%d.0-24", n)] = map[string]string{"PublicIP": fmt.Sprintf("192.0.2.%d", n)}
 			}
 			data, _ := json.Marshal(map[string]any{"config": map[string]string{"Network": "100.64.0.0/16"}, "subnets": subnets})
@@ -55,6 +62,10 @@ func newAwayCluster(t *testing.T, hosts ...int) *awayCluster {
 			}
 			insts = c.hosts
 		case "/services/" + netpolicy.ServiceData + "/instances":
+			if c.enginesErr {
+				httphelper.ValidationError(w, "", "no answer")
+				return
+			}
 			insts = c.engines
 		}
 		if insts == nil {
@@ -238,7 +249,8 @@ func TestAnEngineOfAHostThatStartsOverAndOver(t *testing.T) {
 	c.want("without the engine", 4*time.Second)
 }
 
-// The node is gone when flannel has given its network back. Another one can get it.
+// The node is gone when flannel has given its network back, or to another one. flannel can drop
+// a network by mistake and publishes it again within 30 seconds.
 func TestAnEngineGoesWithItsNode(t *testing.T) {
 	for what, leases := range map[string][]int{"gone": {1}, "none left": {}} {
 		c := newAwayCluster(t, 1, 2)
@@ -248,7 +260,100 @@ func TestAnEngineGoesWithItsNode(t *testing.T) {
 		c.up(1)
 		c.want("host2 has no power", 0, engineTwo)
 		c.leases = leases
-		c.want("its network is "+what, 40*time.Second)
+		c.want("its network is "+what, 40*time.Second, engineTwo)
+		c.leases = []int{1, 2}
+		c.want("its network is back", 10*time.Second, engineTwo)
+		c.leases = leases
+		c.want("its network is "+what, 40*time.Second, engineTwo)
+		c.want("for longer", engineLeaseWait-time.Second, engineTwo)
+		c.want("for good", time.Second)
+	}
+	c := newAwayCluster(t, 1, 2)
+	c.register(engineAt(engineTwo, "frobdb-harbor-48291", 1000))
+	c.want("it runs", 0, engineTwo)
+	c.register()
+	c.up(1)
+	c.leases = []int{1, 0}
+	c.moved = 2
+	c.want("host 0 has its network", 0)
+}
+
+// An engine that ended while its host was there is gone. That nobody can say later who is there
+// changes nothing.
+func TestAnEngineThatEndedDoesNotComeBack(t *testing.T) {
+	c := newAwayCluster(t, 1, 2)
+	c.register(engineAt(engineTwo, "frobdb-harbor-48291", 1000))
+	c.want("it runs", 0, engineTwo)
+	c.register()
+	c.want("it ends", 0)
+	c.hostsErr = true
+	c.want("who is there is not known", time.Second)
+	c.want("for an hour", time.Hour)
+	c.hostsErr = false
+	c.want("host2 is there", 0)
+	c.up(1)
+	c.want("and stops later", time.Second)
+}
+
+// A time without an answer is not a time that the host was there, and nobody is remembered then.
+func TestAwayEnginesWithoutAnAnswer(t *testing.T) {
+	engine := engineAt(engineTwo, "frobdb-harbor-48291", 1000)
+	c := newAwayCluster(t, 1, 2)
+	c.hostsErr = true
+	c.register(engine)
+	c.want("it runs", 0, engineTwo)
+	c.register()
+	c.want("it ends", 0)
+
+	c.hostsErr = false
+	c.register(engine)
+	c.want("it runs again", 0, engineTwo)
+	c.register()
+	c.up() // discoverd says not found
+	c.want("no flynn-host is registered", 0, engineTwo)
+	c.up(1, 2)
+	c.want("they are back", 0, engineTwo)
+	c.hostsErr = true
+	c.want("who is there is not known", 10*time.Second, engineTwo)
+	c.want("for an hour", time.Hour, engineTwo)
+	c.hostsErr = false
+	c.want("host2 is there", 0, engineTwo)
+	c.want("without the engine", engineBackWait)
+
+	c.enginesErr = true
+	if c.p.engineEnded(c.client, engine) {
+		t.Fatal("discoverd did not answer, and the engine leaves the set")
+	}
+}
+
+// The events of discoverd and the loop of the peers use the same list.
+func TestAnEngineOfAHostThatIsAwayStaysInTheSets(t *testing.T) {
+	const app = "frobdb-harbor-48291"
+	e1, e2 := engineAt(engineOne, app, 1000), engineAt(engineTwo, app, 1000)
+	c := newAwayCluster(t, 1, 2)
+	c.register(e1, e2)
+	c.want("both run", 0, engineOne, engineTwo)
+	var gone []string
+	c.p.delSetIP = func(set string, ip net.IP) error { gone = append(gone, set+" "+ip.String()); return nil }
+	down := func(inst *discoverd.Instance) {
+		c.p.handleEvent(c.client, netpolicy.ServiceData, &discoverd.Event{Kind: discoverd.EventKindDown, Instance: inst})
+	}
+	c.up(1)
+	c.register(e1)
+	down(e2)
+	if len(gone) != 0 {
+		t.Fatalf("host2 is away, and %v left the set", gone)
+	}
+	var pairs [][2]net.IP
+	c.p.replaceSetPairs = func(_ string, list [][2]net.IP) error { pairs = list; return nil }
+	if err := c.p.syncDatastorePeersOnce(c.client); err != nil || len(pairs) != 2 {
+		t.Fatalf("host2 is away: pairs %v, %v", pairs, err)
+	}
+	c.up(1, 2)
+	c.register(e2)
+	down(e1)
+	if want := netpolicy.ServiceData + " " + engineOne; len(gone) != 1 || gone[0] != want {
+		t.Fatalf("the engine of host1 ended, and %q left the set, want %q", gone, want)
 	}
 }
 
@@ -302,6 +407,11 @@ func TestAwayEnginesBelieveOnlyTheNewestSignature(t *testing.T) {
 	}
 	if n := len(c.p.away.known); n != 2 {
 		t.Fatalf("%d entries", n)
+	}
+	c.register(mine, old)
+	c.want("an older one, and its host is there", 0, engineOne, engineTwo)
+	if e := c.p.away.known[engineTwo]; e.since != 2000 {
+		t.Fatal("the older signature counts")
 	}
 	if e := c.p.away.known[engineTwo]; e.inst.Addr != v.Addr || e.inst.Meta["junk"] != "" || e.inst.Meta["job.id"] != "" {
 		t.Fatalf("kept %+v", e.inst)
