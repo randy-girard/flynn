@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	que "github.com/flynn/que-go"
+	"github.com/inconshreveable/log15"
 	"github.com/randy-girard/flynn/controller/schema"
 	ct "github.com/randy-girard/flynn/controller/types"
 	logagg "github.com/randy-girard/flynn/logaggregator/types"
@@ -206,6 +207,12 @@ func (c *controllerAPI) AppLog(ctx context.Context, w http.ResponseWriter, req *
 	s.Serve()
 	defer endWithAccess(ctx, s)()
 
+	relayLog(ctx, s.Done, ch, rc, l)
+}
+
+// relayLog sends the messages of rc to ch until rc ends, or nobody reads ch any more
+// (done), or ctx ends. The caller ends ctx after it.
+func relayLog(ctx context.Context, done <-chan struct{}, ch chan<- *ct.SSELogChunk, rc io.Reader, l log15.Logger) {
 	msgc := make(chan *json.RawMessage)
 	go func() {
 		defer close(msgc)
@@ -220,7 +227,7 @@ func (c *controllerAPI) AppLog(ctx context.Context, w http.ResponseWriter, req *
 			}
 			select {
 			case msgc <- &m:
-			case <-ctx.Done(): // the handler has returned
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -232,19 +239,20 @@ func (c *controllerAPI) AppLog(ctx context.Context, w http.ResponseWriter, req *
 			if m == nil {
 				select {
 				case ch <- &ct.SSELogChunk{Event: "eof"}:
-				case <-s.Done: // nobody reads ch any more
+				case <-done:
+				case <-ctx.Done():
 				}
 				return
 			}
 			// write to sse
 			select {
 			case ch <- &ct.SSELogChunk{Event: "message", Data: *m}:
-			case <-s.Done:
+			case <-done:
 				return
 			case <-ctx.Done():
 				return
 			}
-		case <-s.Done:
+		case <-done:
 			return
 		case <-ctx.Done():
 			return
