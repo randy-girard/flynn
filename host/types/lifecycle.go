@@ -46,6 +46,10 @@ func RunsToEnd(job *Job) bool {
 	return job != nil && strings.EqualFold(strings.TrimSpace(job.Metadata[MetaControllerType]), "release")
 }
 
+func stoppedBeforeItsEnd(job *ActiveJob) bool {
+	return job != nil && RunsToEnd(job.Job) && job.ExitStatus != nil && *job.ExitStatus == StoppedExitStatus
+}
+
 const jobNameMax = 9999
 
 // JobShortName is the allocated process name (web.1), from metadata or FLYNN_JOB_NAME.
@@ -224,6 +228,9 @@ func FormatJobLifecycleLog(event JobEventType, job *ActiveJob) string {
 	case JobEventStart:
 		return joinLifecycle(withCommand(fmt.Sprintf("%s process started", typ), job), extra)
 	case JobEventStop:
+		if stoppedBeforeItsEnd(job) {
+			return fmt.Sprintf("%s process stopped before its end (exit %d)", typ, StoppedExitStatus)
+		}
 		if JobStopReason(job) == JobReasonScaleDown {
 			return joinLifecycle(fmt.Sprintf("Scaling down %s process", typ), extra)
 		}
@@ -306,7 +313,7 @@ func JobLifecycleWebhook(event JobEventType, job *ActiveJob) (code, description,
 		if JobStopReason(job) == JobReasonScaleDown {
 			return CodeJobScaleDown, description, SeverityInfo
 		}
-		if job != nil && job.Status == StatusCrashed {
+		if job != nil && job.Status == StatusCrashed && !stoppedBeforeItsEnd(job) {
 			return CodeJobCrash, description, SeverityError
 		}
 		return CodeJobStop, description, SeverityInfo

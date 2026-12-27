@@ -38,8 +38,8 @@ import (
 // operation. A request that stalls inside the host call for the whole grace
 // (a paused controller process) and is then accepted: the controller tries
 // to stop its job when the call returns, but it may have run for a moment,
-// and a job stopped before its container exists is recorded by the host as
-// exit 0. And a host that ran the job while neither the controller nor the
+// and only a host with EDGE-126 records a job stopped before its container exists
+// as exit 143, an older one as exit 0. And a host that ran the job while neither the controller nor the
 // scheduler could reach it for jobRunKeyAbandonAfter.
 //
 // These are vars so tests can shorten them.

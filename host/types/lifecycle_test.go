@@ -211,6 +211,19 @@ func TestJobLifecycleWebhookCodes(t *testing.T) {
 	if code != CodeJobCrash || sev != SeverityError {
 		t.Fatalf("crash: %s %s", code, sev)
 	}
+	// "flynn kill" of a release job is no crash, only its status tells that it did not end
+	// (EDGE-126).
+	for typ, want := range map[string]string{
+		"release": CodeJobStop + " release process stopped before its end (exit 143) info",
+		"web":     CodeJobCrash + " web process crashed (exit 143) error",
+	} {
+		stopped := sampleJob("", "", typ)
+		stopped.Status, stopped.ExitStatus = StatusCrashed, &exit
+		code, desc, sev = JobLifecycleWebhook(JobEventStop, stopped)
+		if got := code + " " + desc + " " + sev; got != want {
+			t.Errorf("%s: got %q, want %q", typ, got, want)
+		}
+	}
 }
 
 func namedSampleJob(name, profile, procType string) *ActiveJob {

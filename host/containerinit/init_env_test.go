@@ -3,10 +3,15 @@
 package containerinit
 
 import (
+	"bufio"
+	"os/exec"
 	"sort"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/inconshreveable/log15"
 )
 
 func TestAppExitStatus(t *testing.T) {
@@ -55,6 +60,44 @@ func TestAStoppedCommandDidNotSucceed(t *testing.T) {
 	} {
 		if got := appExitStatus(tc.ws, tc.forwarded, tc.stopped, true); got != tc.want {
 			t.Errorf("%s: appExitStatus = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The same from the signal to the exit status of the init.
+func TestTheInitReportsAStoppedCommand(t *testing.T) {
+	defer func(l log15.Logger) { logger = l }(logger)
+	logger = log15.New()
+	logger.SetHandler(log15.DiscardHandler())
+	for _, tc := range []struct {
+		script   string
+		runToEnd bool
+		sig      syscall.Signal
+		want     int
+	}{
+		{"sleep 60", true, syscall.SIGTERM, 143},
+		{"sleep 60", false, syscall.SIGTERM, 0},
+		{"trap 'exit 0' TERM; echo; while :; do sleep 0.1; done", true, syscall.SIGTERM, 143},
+		{"trap 'exit 0' HUP; echo; while :; do sleep 0.1; done", true, syscall.SIGHUP, 0},
+	} {
+		init := newContainerInit(&Config{RunsToEnd: tc.runToEnd}, nil)
+		cmd := exec.Command("sh", "-c", "echo; "+tc.script)
+		out, err := cmd.StdoutPipe()
+		if err == nil {
+			err = cmd.Start()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := bufio.NewReader(out)
+		lines.ReadString('\n')
+		if strings.HasPrefix(tc.script, "trap") {
+			lines.ReadString('\n')
+		}
+		init.process = cmd.Process
+		time.AfterFunc(100*time.Millisecond, func() { init.forward(tc.sig) })
+		if got := babySit(init, nil); got != tc.want {
+			t.Errorf("%q, runs to its end: %v, after %s: %d, want %d", tc.script, tc.runToEnd, tc.sig, got, tc.want)
 		}
 	}
 }

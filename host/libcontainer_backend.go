@@ -536,6 +536,24 @@ func (l *LibcontainerBackend) SetHost(h *Host) {
 	}
 }
 
+// containerInitConfig is what the init of a container takes from its job.
+func containerInitConfig(job *host.Job, rootPath string) *containerinit.Config {
+	c := &containerinit.Config{
+		Args:      resolveContainerArgs(rootPath, job.Config.Args),
+		TTY:       job.Config.TTY,
+		OpenStdin: job.Config.Stdin,
+		WorkDir:   job.Config.WorkingDir,
+		Uid:       job.Config.Uid,
+		Gid:       job.Config.Gid,
+		Resources: job.Resources,
+		RunsToEnd: host.RunsToEnd(job),
+	}
+	for _, port := range job.Config.Ports {
+		c.Ports = append(c.Ports, port)
+	}
+	return c
+}
+
 func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimitBucket *RateLimitBucket) (err error) {
 	log := l.Logger.New("fn", "run", "job.id", job.ID)
 
@@ -1026,25 +1044,13 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	// release the write lock, we won't mutate global structures from here on out
 	l.State.mtx.Unlock()
 
-	initConfig := &containerinit.Config{
-		Args:      resolveContainerArgs(rootPath, job.Config.Args),
-		TTY:       job.Config.TTY,
-		OpenStdin: job.Config.Stdin,
-		WorkDir:   job.Config.WorkingDir,
-		Uid:       job.Config.Uid,
-		Gid:       job.Config.Gid,
-		Resources: job.Resources,
-		LogLevel:  l.InitLogLevel,
-		Hostname:  hostname,
-		MAC:       container.MAC,
-		RunsToEnd: host.RunsToEnd(job),
-	}
+	initConfig := containerInitConfig(job, rootPath)
+	initConfig.LogLevel = l.InitLogLevel
+	initConfig.Hostname = hostname
+	initConfig.MAC = container.MAC
 	if container.IP != nil {
 		initConfig.IP = container.IP.String() + "/24"
 		initConfig.Gateway = l.bridgeAddr.String()
-	}
-	for _, port := range job.Config.Ports {
-		initConfig.Ports = append(initConfig.Ports, port)
 	}
 
 	log.Info("writing config")
