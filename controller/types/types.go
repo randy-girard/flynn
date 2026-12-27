@@ -773,6 +773,9 @@ const (
 	// TenancyForeignRoute is a route (Subject) of an app that leads to a service of the
 	// app Other of another account.
 	TenancyForeignRoute = "route"
+	// TenancySharedPort is an add-on of the apps App with an instance port (Subject) that
+	// the add-on Other holds, also when both are of one account.
+	TenancySharedPort = "port"
 )
 
 // TenancyLeftover is one row of GET /cluster/tenancy-leftovers: something that crosses

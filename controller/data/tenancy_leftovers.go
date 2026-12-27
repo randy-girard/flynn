@@ -55,6 +55,16 @@ var tenancyLeftoverQueries = []struct{ kind, query string }{
 		  AND o.meta->>'flynn-system-app' IS DISTINCT FROM 'true'
 		  AND ` + differentAccountSQL + `
 		ORDER BY a.name, r.service, r.id`},
+	// CORE-39-F1: migration 97 gave the port to the oldest one. See migrateInstancePorts.
+	{ct.TenancySharedPort, `
+		SELECT COALESCE((SELECT string_agg(p.name, ', ' ORDER BY p.name) FROM app_resources ar JOIN apps p USING (app_id)
+		    WHERE ar.resource_id = a.resource_id AND ar.deleted_at IS NULL AND p.deleted_at IS NULL), ''),
+		  ` + accountHandleSQL("a.owner_account") + `, a.external_id || ' port ' || a.port, COALESCE(o.external_id, ''), ` + accountHandleSQL("o.owner_account") + `
+		FROM (SELECT resource_id, external_id, owner_account, ` + instancePortFromEnvSQL + ` AS port
+		  FROM resources WHERE deleted_at IS NULL AND instance_port IS NULL AND jsonb_typeof(env) = 'object') a
+		LEFT JOIN resources o ON o.instance_port = a.port AND o.deleted_at IS NULL
+		WHERE a.port IS NOT NULL
+		ORDER BY a.port, a.external_id`},
 }
 
 // ListLeftovers lists what a controller refuses now, and an older one did not.

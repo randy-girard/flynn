@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	. "github.com/flynn/go-check"
+	v1controller "github.com/randy-girard/flynn/controller/client/v1"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/instanceport"
 	"github.com/randy-girard/flynn/pkg/plugin"
@@ -267,4 +268,60 @@ func (s *S) TestLegacyDuplicateInstancePortStaysTakenAfterHolderIsDeleted(c *C) 
 	c.Assert(code, Equals, 200, Commentf(body))
 	defer s.deleteResources(c, []*ct.Resource{next})
 	c.Assert(instancePortOf(c, next), Not(Equals), port)
+}
+
+// CORE-39-F1: two add-ons that got one port before CORE-39 still share it, and nothing said so.
+func (s *S) TestSharedInstancePortsAreListed(c *C) {
+	_, a, _ := s.tenantAndAdmin(c)
+	_, b, _ := s.tenantAndAdmin(c)
+	p, done := s.instancePortProvider(c, random.String(6))
+	defer done()
+	code, holder, body := s.provisionAt(c, s.srv.URL, p.ID)
+	c.Assert(code, Equals, 200, Commentf(body))
+	c.Assert(s.hc.db.Exec("UPDATE resources SET owner_account = $2 WHERE resource_id = $1", holder.ID, a), IsNil)
+	port := strconv.Itoa(instancePortOf(c, holder))
+	tag := "c39f1-" + random.String(6)
+	legacy := func(name, port string, apps ...string) *ct.Resource {
+		r := &ct.Resource{ID: random.UUID(), ProviderID: p.ID, ExternalID: tag + name}
+		env, _ := json.Marshal(map[string]string{instanceport.EnvPort: port})
+		c.Assert(s.hc.db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env, owner_account) VALUES ($1, $2, $3, $4, $5)`,
+			r.ID, p.ID, r.ExternalID, string(env), b), IsNil)
+		for _, name := range apps {
+			app := s.createTestApp(c, &ct.App{Name: name})
+			c.Assert(s.hc.db.Exec("INSERT INTO app_resources (app_id, resource_id) VALUES ($1, $2)", app.ID, r.ID), IsNil)
+		}
+		return r
+	}
+	shared := legacy("-shared", port, tag+"-b", tag+"-a")
+	s.createTestApp(c, &ct.App{Name: tag + "-c"})
+	unused := legacy("-unused", port)
+	legacy("-none", "")
+	legacy("-text", "x")
+	gone := legacy("-gone", port, tag+"-gone")
+	c.Assert(s.hc.db.Exec("UPDATE resources SET deleted_at = now() WHERE resource_id = $1", gone.ID), IsNil)
+	list := func() map[ct.TenancyLeftover]bool {
+		var rows []*ct.TenancyLeftover
+		c.Assert(s.c.(*v1controller.Client).Get("/cluster/tenancy-leftovers", &rows), IsNil)
+		found := map[ct.TenancyLeftover]bool{}
+		for _, row := range rows {
+			if strings.HasPrefix(row.Subject, tag) {
+				found[*row] = true
+			}
+		}
+		return found
+	}
+	row := func(r *ct.Resource, app, other, account string) ct.TenancyLeftover {
+		return ct.TenancyLeftover{Kind: ct.TenancySharedPort, App: app, Account: s.handleOf(c, b), Subject: r.ExternalID + " port " + port, Other: other, OtherAccount: account}
+	}
+	apps := tag + "-a, " + tag + "-b"
+	c.Assert(list(), DeepEquals, map[ct.TenancyLeftover]bool{
+		row(shared, apps, holder.ExternalID, s.handleOf(c, a)): true, row(unused, "", holder.ExternalID, s.handleOf(c, a)): true,
+	})
+
+	// The remedy: when one of them is destroyed, the port goes to the next one.
+	s.deleteResources(c, []*ct.Resource{holder})
+	c.Assert(list(), DeepEquals, map[ct.TenancyLeftover]bool{row(unused, "", shared.ExternalID, s.handleOf(c, b)): true})
+	s.deleteResources(c, []*ct.Resource{shared})
+	c.Assert(list(), HasLen, 0)
+	s.deleteResources(c, []*ct.Resource{unused})
 }

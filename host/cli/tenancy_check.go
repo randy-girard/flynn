@@ -31,6 +31,10 @@ changes none by itself. The check prints the command that clears a row:
            POST /apps/<app> (the CLI has no command for it).
   route    A route of the app shows an app of another account. Remove it, or
            give it a service of its own app.
+  port     The add-on has the instance port of another add-on. The two
+           share one firewall port on the hosts. This can also be within one
+           account. Make a backup, destroy the add-on and create it again: the
+           new one gets a port of its own.
 
 System apps are not listed. The process exits 1 when it lists something.
 Routes that no app has are in flynn-host route:orphans, and apps that run a
@@ -49,6 +53,7 @@ var tenancyRemedies = []struct{ kind, text string }{
 	{ct.TenancyAppOfNoAdmin, "creator: OTHER created the app and does not administer ACCOUNT. Give the app to the\n  right account, or confirm the one it has:\n    flynn apps:transfer <app> <account>"},
 	{ct.TenancySharedName, "name: APP has the name of a service of OTHER. Rename one of the two\n  (POST /apps/<app>), or delete it:\n    flynn -a <app> apps:destroy"},
 	{ct.TenancyForeignRoute, "route: the route of APP shows OTHER. If nobody wants that, remove it:\n    flynn -a <app> route:remove <id>"},
+	{ct.TenancySharedPort, "port: the add-on shares its instance port with OTHER. Make a backup, then replace it:\n    flynn -a <app> addons:destroy <addon>\n    flynn -a <app> addons:create <type>"},
 }
 
 func runTenancyCheck(_ *docopt.Args) error {

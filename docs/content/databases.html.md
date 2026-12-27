@@ -232,7 +232,10 @@ in one database transaction under an advisory lock, and a unique index keeps
 two live resources from holding one port, so concurrent `addons:create` calls,
 on one controller or several, get different ports. A `PUT` that gives a
 resource another resource's port is refused, and one that leaves the port out keeps
-it. Deleting the resource frees its port. The range is shared by every instance-port provider, so the cluster
+it. Deleting the resource frees its port. Two resources that got one port from a controller before CORE-39 keep it, and
+share one firewall port on the hosts. `flynn-host tenancy:check` lists the one that does
+not hold the port (`port`). Make a backup of it, destroy it with `flynn addons:destroy`
+and create it again: the new one gets a port of its own. The range is shared by every instance-port provider, so the cluster
 holds at most 501 such instances at once; the next `addons:create` fails with
 `instance port range exhausted` until one is destroyed. The platform Postgres
 appliance does not get one. The port is

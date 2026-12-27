@@ -34,11 +34,13 @@ func TestTenancyCheckListsWhatCrossesAccounts(t *testing.T) {
 		{Kind: ct.TenancyAppOfNoAdmin, App: "shop", Account: "ada", Other: "bob"},
 		{Kind: ct.TenancySharedName, App: "shop-web", Account: "", Subject: "shop-web", Other: "shop", OtherAccount: "ada"},
 		{Kind: ct.TenancyForeignRoute, App: "blog", Account: "bob", Subject: "http/r1 to shop-web", Other: "shop", OtherAccount: "ada"},
+		{Kind: ct.TenancySharedPort, App: "", Account: "bob", Subject: "redis-harbor-48291 port 3001", Other: "redis-fjord-1", OtherAccount: "ada"},
 	}
 	want := map[string][]string{
 		ct.TenancyAppOfNoAdmin: {"shop", "ada", "bob", "flynn apps:transfer <app> <account>"},
 		ct.TenancySharedName:   {"shop-web", "none", "ada", "flynn -a <app> apps:destroy"},
 		ct.TenancyForeignRoute: {"blog", "http/r1 to shop-web", "flynn -a <app> route:remove <id>"},
+		ct.TenancySharedPort:   {"redis-harbor-48291 port 3001", "redis-fjord-1", "flynn -a <app> addons:destroy <addon>"},
 	}
 	for i, row := range rows {
 		api := &fakeLeftoverAPI{rows: rows[i : i+1]}
