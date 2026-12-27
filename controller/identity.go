@@ -206,10 +206,10 @@ func (c *controllerAPI) authenticatePAT(r *http.Request) (*authorizer.Token, err
 		return nil, authorizer.ErrInvalid
 	}
 	tok, err := patToken(c.tenancy, hash)
-	if err != nil {
+	if errors.Is(err, data.ErrNotFound) {
 		return nil, authorizer.ErrInvalid
 	}
-	return tok, nil
+	return tok, err
 }
 
 // patHash is the stored form of the personal access token on r, or "".

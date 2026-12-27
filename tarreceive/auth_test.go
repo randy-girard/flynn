@@ -13,7 +13,6 @@ import (
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/tokensigner"
 	ct "github.com/randy-girard/flynn/controller/types"
-	"github.com/randy-girard/flynn/pkg/callergrants"
 	"github.com/randy-girard/flynn/pkg/status"
 	"github.com/randy-girard/flynn/tarreceive/utils"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -88,7 +87,7 @@ func TestAnAdminTokenIsCheckedWithTheController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, now := newServer(authorizer.New([]string{"tar-secret"}, nil, pk, time.Hour), nil), time.Now()
+	now := time.Now()
 	adminTok, err := sign.Sign(&api.AccessToken{UserId: "u", Scopes: []string{"cluster:admin"},
 		IssueTime: timestamppb.New(now), ExpireTime: timestamppb.New(now.Add(10 * time.Minute))})
 	if err != nil {
@@ -101,7 +100,8 @@ func TestAnAdminTokenIsCheckedWithTheController(t *testing.T) {
 		json.NewEncoder(w).Encode(answer)
 	}))
 	defer ctrl.Close()
-	s.callers = callergrants.New(ctrl.URL)
+	t.Setenv("CONTROLLER_URL", ctrl.URL)
+	s := newServer(authorizer.New([]string{"tar-secret"}, nil, pk, time.Hour), nil)
 	s.fetchLayer = func(string, string) (*ct.ImageLayer, error) { return &ct.ImageLayer{}, nil }
 	s.upload = func(io.Reader, string) error { return nil }
 	s.layerExists = func(string) (bool, error) { return true, nil }

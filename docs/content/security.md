@@ -113,7 +113,8 @@ session token, or a personal access token), admin comes only from that
 user's `cluster_admin` flag. The controller drops `cluster:admin` and `*` from
 the token and adds `cluster:admin` back when the user is an admin, so a
 demoted admin loses admin at once, before the login token expires. When the
-user is deleted, their tokens get `401` at once.
+user is deleted, their tokens get `401` at once. When the controller cannot read
+its database, it answers `503`: the credential may be valid, so try again.
 The git server (`git push` and `git fetch`), tarreceive (`flynn docker:push`)
 and the blobstore ask the controller about the token of an admin on every
 request, so the same holds there. They answer `503` when the controller cannot
@@ -1115,8 +1116,7 @@ already leads to an instance goes on leading there until it is deleted. An upgra
 switchover gives the name of an instance to another one, and back when it fails. A system
 app therefore keeps the names it had until it is deleted: a tenant's service or route cannot
 have one of them in between, and an exposed route goes on leading to the database. An app
-of a tenant cannot get one either, except when its request runs in the same moment as the
-switch. These checks run
+of a tenant cannot get one either. These checks run
 one after the other in the whole cluster, so what one release can ask for has limits: 500
 services, 63 characters after `$APP-` in a service name, and 16 MiB in all. They are for
 new releases. One that exists can still be scaled, deployed and rolled back to. System

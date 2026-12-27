@@ -273,7 +273,14 @@ func appHandler(c handlerConfig) (http.Handler, *grpc.Server, *controllerAPI) {
 	return httphelper.ContextInjector("controller", handler), grpcSrv, &api
 }
 
-func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.Authorizer, api *controllerAPI) http.Handler {
+// couldNotCheck answers a request whose credential could not be looked up. A 401 would
+// make the client throw a valid one away.
+func couldNotCheck(w http.ResponseWriter, r *http.Request, err error) {
+	logger.Error("could not check the caller", "method", r.Method, "path", r.URL.Path, "err", err)
+	httphelper.ServiceUnavailableError(w, "could not check the caller's account, try again")
+}
+
+func muxHandler(main http.Handler, grpcSrv *grpc.Server, creds *authorizer.Authorizer, api *controllerAPI) http.Handler {
 	grpcWeb := grpcweb.WrapServer(grpcSrv)
 	return httphelper.CORSAllowAll.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if shutdown.IsActive() {
@@ -296,11 +303,15 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 			main.ServeHTTP(w, r)
 			return
 		}
-		auth, err := authorizer.AuthorizeRequest(r)
+		auth, err := creds.AuthorizeRequest(r)
 		byPAT := false
 		if err != nil && api != nil {
 			auth, err = api.authenticatePAT(r)
 			byPAT = err == nil
+			if err != nil && !errors.Is(err, authorizer.ErrInvalid) {
+				couldNotCheck(w, r, err)
+				return
+			}
 		}
 		if err != nil {
 			w.WriteHeader(401)
@@ -324,8 +335,11 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 			if authz.UserBound(auth) {
 				signed = auth.Clone()
 			}
-			if err := api.expandToken(auth); err != nil {
+			if err := api.expandToken(auth); credentialRefused(err) {
 				w.WriteHeader(401)
+				return
+			} else if err != nil {
+				couldNotCheck(w, r, err)
 				return
 			}
 		}

@@ -61,7 +61,6 @@ func main() {
 	auth := authorizer.New([]string{authKey}, nil, tokenKey, tokenMaxValidity)
 
 	srv := newServer(auth, client)
-	srv.callers = callergrants.FromEnv()
 	if srv.maxLayerSize, err = uploadlimit.FromEnv("MAX_LAYER_SIZE", defaultMaxLayerSize); err != nil {
 		log.Fatalln("error parsing MAX_LAYER_SIZE:", err)
 	}
@@ -134,6 +133,7 @@ func newServer(auth *authorizer.Authorizer, client controller.Client) *server {
 		router:       httprouter.New(),
 		auth:         auth,
 		client:       client,
+		callers:      callergrants.FromEnv(),
 		fetchLayer:   blobstoreLayer,
 		layerExists:  blobstoreHas,
 		maxLayerSize: defaultMaxLayerSize,
