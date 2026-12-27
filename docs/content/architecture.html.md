@@ -277,7 +277,13 @@ retries later. If the event is more than ten minutes old, the worker that
 wrote it is taken to be gone, and the new one rolls back from the
 deployment's original formation and marks the deployment failed. If the
 event cannot be written, the worker rolls nothing back and the job is
-retried. `flynn-host update`, `flynn release deploy`, `git push` and the
+retried. The same can happen while the worker still rolls the release out. So
+it claims the deployment (`claimed_by` and `claimed_at` in the `deployments`
+table) and refreshes the claim every 5 seconds. Another worker leaves the
+deployment alone until the claim is 30 seconds old, and then goes on with the
+deploy. A worker that finds that it lost its claim stops, and neither rolls
+back nor finishes the deployment. One that is told to stop gives the claim
+back. `flynn-host update`, `flynn release deploy`, `git push` and the
 other deploy commands succeed only on `complete` and fail on `failed`. A
 controller from before this change set `finished_at` before the rollback;
 against one, a deployment with `finished_at` and no outcome is waited on for

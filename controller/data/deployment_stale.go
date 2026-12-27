@@ -8,7 +8,7 @@ import (
 
 type deployQueJob struct {
 	Exists bool
-	Locked bool
+	Locked bool // a worker has the job, or runs the deployment without it (EDGE-78)
 }
 
 // openDeployIsStale is an unfinished deployments row that no worker is
@@ -49,11 +49,12 @@ func (r *DeploymentRepo) GetOpen(appID string) (*ct.Deployment, error) {
 
 func (r *DeploymentRepo) deploymentJobState(id string) deployQueJob {
 	var lockedUntil time.Time
-	err := r.db.QueryRow("deployment_que_job", id).Scan(&lockedUntil)
+	var claimed bool
+	err := r.db.QueryRow("deployment_que_job", id, DeploymentClaimTimeout.Seconds()).Scan(&lockedUntil, &claimed)
 	if err != nil {
 		return deployQueJob{}
 	}
-	return deployQueJob{Exists: true, Locked: lockedUntil.After(time.Now())}
+	return deployQueJob{Exists: true, Locked: claimed || lockedUntil.After(time.Now())}
 }
 
 func (r *DeploymentRepo) releaseStaleOpenDeploy(appID string) bool {

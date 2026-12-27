@@ -12,6 +12,7 @@ import (
 	"github.com/flynn/que-go"
 	"github.com/inconshreveable/log15"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/controller/worker/types"
 )
 
 // EDGE-75: a deployment's outcome and its finished_at are one write, made
@@ -31,6 +32,44 @@ type fakeDeployStore struct {
 	rollingBack bool
 	markErr     error
 	finishCalls int
+	claimedBy   string
+	claimedAt   time.Time
+}
+
+func (s *fakeDeployStore) Claim(id, worker string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.finishedAt != nil || s.claimedBy != "" && s.claimedBy != worker && time.Since(s.claimedAt) < claimTakeoverAfter {
+		return false, nil
+	}
+	s.claimedBy, s.claimedAt = worker, time.Now()
+	return true, nil
+}
+
+func (s *fakeDeployStore) KeepClaim(id, worker string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.claimedBy != worker {
+		return false, nil
+	}
+	s.claimedAt = time.Now()
+	return true, nil
+}
+
+func (s *fakeDeployStore) ReleaseClaim(id, worker string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.claimedBy == worker {
+		s.claimedBy = ""
+	}
+	return nil
+}
+
+// stealClaim is a worker that takes a claim that this one could not refresh.
+func (s *fakeDeployStore) stealClaim(at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claimedBy, s.claimedAt = "other", at
 }
 
 func (s *fakeDeployStore) op(o string) { *s.ops = append(*s.ops, o) }
@@ -131,6 +170,9 @@ type outcomeClient struct {
 	// beforeRestore runs (without any lock held) when the rollback writes
 	// the old formation back, before the write.
 	beforeRestore func()
+	// beforeScale runs (without any lock held) when Perform scales the new release up, and can
+	// return the error of the scale.
+	beforeScale func(opts ct.ScaleOptions) error
 	// seen is GetDeployment as another reader saw it during the rollback.
 	seen []*ct.Deployment
 }
@@ -154,9 +196,20 @@ func (c *outcomeClient) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOp
 			c.beforeRestore = nil
 			f()
 		}
+		select {
+		case <-opts.Stop:
+			return ct.ErrScalingStopped
+		default:
+		}
 		*c.ops = append(*c.ops, "restore:"+releaseID)
 	} else {
 		*c.ops = append(*c.ops, "scale:"+releaseID)
+		if f := c.beforeScale; f != nil {
+			c.beforeScale = nil
+			if err := f(opts); err != nil {
+				return err
+			}
+		}
 	}
 	return c.fakeFormationCluster.ScaleAppRelease(appID, releaseID, opts)
 }
@@ -383,5 +436,135 @@ func TestFailedEventCarriesTheRollbackError(t *testing.T) {
 	if last.Status != "failed" || !strings.Contains(last.Error, errWebFails.Error()+"; rollback: restore the original formation: ") ||
 		!strings.Contains(last.Error, "last error: old formation write refused") {
 		t.Errorf("last event %+v, want failed with the deploy and the rollback errors", last)
+	}
+}
+
+// shortClaims makes the claim of a deployment go stale fast. The worker refreshes it often.
+func shortClaims(t *testing.T) {
+	every, after := claimRefreshEvery, claimTakeoverAfter
+	claimRefreshEvery, claimTakeoverAfter = 5*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { claimRefreshEvery, claimTakeoverAfter = every, after })
+}
+
+// EDGE-78: the lock of que is lost when the platform Postgres is away for 10 s. A second worker
+// gets the job while the first one is still scaling. It must not scale the same formations.
+func TestSecondClaimDuringPerformDoesNotRunItAgain(t *testing.T) {
+	shortClaims(t)
+	c, client, store, ops := newOutcomeFixture(false)
+	c2 := &context{client: client, logger: log15.New(), store: store}
+	client.beforeScale = func(ct.ScaleOptions) error {
+		time.Sleep(3 * claimTakeoverAfter) // the claim must be fresh for as long as the deploy takes
+		before, n := atomic.LoadInt32(&client.performs), len(*ops)
+		if err := c2.HandleDeployment(deployQueJob(t)); err == nil {
+			t.Error("the second worker returned nil, so que drops the job of a deployment that is not finished")
+		}
+		if atomic.LoadInt32(&client.performs) != before || len(*ops) != n {
+			t.Errorf("the second worker ran the deployment too: %v", (*ops)[n:])
+		}
+		return nil
+	}
+	if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+		t.Fatal(err)
+	}
+	if store.finishCalls != 1 || indexOf(*ops, "finish:complete") < 0 {
+		t.Errorf("finish calls %d, ops %v", store.finishCalls, *ops)
+	}
+	if store.claimedBy != "" {
+		t.Error("the claim was not given back")
+	}
+}
+
+func TestClaimOfAWorkerThatIsGone(t *testing.T) {
+	c, client, store, ops := newOutcomeFixture(false)
+	store.stealClaim(time.Now())
+	if err := c.HandleDeployment(deployQueJob(t)); err == nil || len(*ops) != 0 {
+		t.Errorf("a fresh claim: got %v, ops %v", err, *ops)
+	}
+	store.stealClaim(time.Now().Add(-claimTakeoverAfter - time.Second))
+	if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+		t.Fatal(err)
+	}
+	if n := atomic.LoadInt32(&client.performs); n != 1 || indexOf(*ops, "finish:complete") < 0 {
+		t.Errorf("a stale claim: Perform ran %d times, ops %v", n, *ops)
+	}
+}
+
+// Another worker does the deployment now. This one stops, and neither finishes it nor rolls it
+// back, whatever its last step returned.
+func TestAWorkerThatLostItsClaimLeavesTheDeployment(t *testing.T) {
+	stopped := func(opts ct.ScaleOptions) error {
+		select {
+		case <-opts.Stop:
+			return ct.ErrScalingStopped
+		case <-time.After(5 * time.Second):
+			t.Error("the worker was not told to stop")
+			return nil
+		}
+	}
+	for what, last := range map[string]func(ct.ScaleOptions) error{
+		"stopped": stopped,
+		"failed":  func(ct.ScaleOptions) error { return nil }, // see newOutcomeFixture
+		"done":    func(ct.ScaleOptions) error { return nil },
+	} {
+		t.Run(what, func(t *testing.T) {
+			shortClaims(t)
+			if what != "stopped" {
+				claimRefreshEvery = time.Hour // it does not know yet
+			}
+			c, client, store, ops := newOutcomeFixture(what == "failed")
+			client.beforeScale = func(opts ct.ScaleOptions) error {
+				store.stealClaim(time.Now())
+				return last(opts)
+			}
+			if err := c.HandleDeployment(deployQueJob(t)); err == nil {
+				t.Error("it returned nil, so que drops the job")
+			}
+			if store.finishCalls != 0 || indexOf(*ops, "restore:old") >= 0 || indexOf(*ops, "mark:rolling_back") >= 0 {
+				t.Errorf("ops %v", *ops)
+			}
+			if store.claimedBy != "other" {
+				t.Errorf("the claim belongs to %q", store.claimedBy)
+			}
+		})
+	}
+}
+
+// A worker that is told to stop gives the claim back, so the next one goes on at once.
+func TestAStoppedWorkerGivesTheClaimBack(t *testing.T) {
+	c, client, store, ops := newOutcomeFixture(false)
+	job := deployQueJob(t)
+	client.beforeScale = func(opts ct.ScaleOptions) error {
+		close(job.Stop)
+		select {
+		case <-opts.Stop:
+			return ct.ErrScalingStopped
+		case <-time.After(5 * time.Second):
+			return errors.New("the stop of the worker did not come through")
+		}
+	}
+	if err := c.HandleDeployment(job); !errors.Is(err, worker.ErrStopped) {
+		t.Fatalf("got %v", err)
+	}
+	if err := c.HandleDeployment(deployQueJob(t)); err != nil || indexOf(*ops, "finish:complete") < 0 {
+		t.Errorf("the next worker: %v, ops %v", err, *ops)
+	}
+	if store.claimedBy != "" {
+		t.Errorf("claimed by %q", store.claimedBy)
+	}
+}
+
+// Nobody takes a rollback over for a long time, so it goes on when the claim is lost.
+func TestARollbackGoesOnWithoutTheClaim(t *testing.T) {
+	shortClaims(t)
+	c, client, store, ops := newOutcomeFixture(true)
+	client.beforeRestore = func() {
+		store.stealClaim(time.Now())
+		time.Sleep(10 * claimRefreshEvery)
+	}
+	if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+		t.Fatal(err)
+	}
+	if indexOf(*ops, "delete:new") < 0 || indexOf(*ops, "finish:failed") < 0 {
+		t.Errorf("ops %v", *ops)
 	}
 }

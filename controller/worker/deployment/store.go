@@ -23,6 +23,13 @@ type deploymentStore interface {
 	// failed) in one write. false means the deployment was already
 	// finished and nothing was written.
 	Finish(deploymentID, status, errMsg string) (bool, error)
+	// Claim makes worker the one that runs the deployment. false means that another worker
+	// runs it, or that it is finished.
+	Claim(deploymentID, worker string) (bool, error)
+	// KeepClaim refreshes the claim. false means that another worker has it now.
+	KeepClaim(deploymentID, worker string) (bool, error)
+	// ReleaseClaim lets another worker run the deployment at once.
+	ReleaseClaim(deploymentID, worker string) error
 	// StartNextQueued starts the app's next queued deployment.
 	StartNextQueued(appID string) error
 }
@@ -63,4 +70,21 @@ func (s *pgDeploymentStore) Finish(id, status, errMsg string) (finished bool, er
 
 func (s *pgDeploymentStore) StartNextQueued(appID string) error {
 	return data.StartNextQueuedDeployment(s.db, appID)
+}
+
+func (s *pgDeploymentStore) Claim(id, worker string) (ok bool, err error) {
+	err = execAttempts.Run(func() error {
+		var e error
+		ok, e = data.ClaimDeployment(s.db, id, worker, claimTakeoverAfter)
+		return e
+	})
+	return
+}
+
+func (s *pgDeploymentStore) KeepClaim(id, worker string) (bool, error) {
+	return data.KeepDeploymentClaim(s.db, id, worker)
+}
+
+func (s *pgDeploymentStore) ReleaseClaim(id, worker string) error {
+	return data.ReleaseDeploymentClaim(s.db, id, worker)
 }

@@ -48,7 +48,9 @@ const rollbackTakeoverAfter = 10 * time.Minute
 // Before rolling back, the worker records that it is doing so. que's lock is
 // a Postgres session lock: when the platform Postgres primary moves, another
 // worker can claim the same job while this one is still rolling back. That
-// claim finds the marker and does not run Perform again.
+// claim finds the marker and does not run Perform again. While this worker is in Perform,
+// its claim of the deployment keeps the others away (EDGE-78). A rollback that has begun
+// goes on without the claim.
 func (c *context) HandleDeployment(job *que.Job) (e error) {
 	log := c.logger.New("fn", "HandleDeployment")
 	log.Info("handling deployment", "job_id", job.ID, "error_count", job.ErrorCount)
@@ -82,6 +84,13 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 		"app_id", deployment.AppID,
 		"strategy", deployment.Strategy,
 	)
+
+	claim, err := c.claim(log, deployment.ID, job.Stop)
+	if err != nil {
+		log.Error("not running the deployment", "err", err)
+		return err
+	}
+	defer claim.release()
 
 	startedAt, startErr, rollingBack, err := c.store.RollbackStarted(deployment.ID)
 	if err != nil {
@@ -127,6 +136,10 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 			return
 		}
 		closeEvents()
+		if claim.lost() {
+			e = errDeploymentClaimed
+			return
+		}
 		status, errMsg := "complete", ""
 		if e != nil {
 			status, errMsg = "failed", e.Error()
@@ -166,7 +179,7 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 
 	// for recovery purposes, fetch old formation
 	log.Info("getting old formation")
-	err = retryAPICall("get old formation "+deployment.OldReleaseID, apiRetryBudget, job.Stop, log, func() (err error) {
+	err = retryAPICall("get old formation "+deployment.OldReleaseID, apiRetryBudget, claim.stop, log, func() (err error) {
 		f, err = c.client.GetFormation(deployment.AppID, deployment.OldReleaseID)
 		return err
 	})
@@ -180,7 +193,7 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 		client:       c.client,
 		deployEvents: events,
 		logger:       c.logger,
-		stop:         job.Stop,
+		stop:         claim.stop,
 	}
 
 	log.Info("performing deployment")
@@ -191,7 +204,7 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 	log.Info("setting the app release")
 	// Every process has rolled by now: a transient error here must not roll
 	// the finished deploy back (EDGE-65).
-	if err := retryAPICall("set the app release", apiRetryBudget, job.Stop, log, func() error {
+	if err := retryAPICall("set the app release", apiRetryBudget, claim.stop, log, func() error {
 		return c.client.SetAppRelease(deployment.AppID, deployment.NewReleaseID)
 	}); err != nil {
 		log.Error("error setting the app release", "err", err)

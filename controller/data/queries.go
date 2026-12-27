@@ -77,6 +77,9 @@ var preparedStatements = map[string]string{
 	"deployment_update_finished_at_now":        deploymentUpdateFinishedAtNowQuery,
 	"deployment_finish":                        deploymentFinishQuery,
 	"deployment_rollback_started":              deploymentRollbackStartedQuery,
+	"deployment_claim":                         deploymentClaimQuery,
+	"deployment_keep_claim":                    deploymentKeepClaimQuery,
+	"deployment_release_claim":                 deploymentReleaseClaimQuery,
 	"deployment_delete":                        deploymentDeleteQuery,
 	"event_select":                             eventSelectQuery,
 	"event_insert":                             eventInsertQuery,
@@ -638,6 +641,16 @@ UPDATE deployments SET finished_at = now() WHERE deployment_id = $1`
 UPDATE deployments SET finished_at = now()
 WHERE deployment_id = $1 AND finished_at IS NULL
 RETURNING app_id, new_release_id`
+	deploymentClaimQuery = `
+UPDATE deployments SET claimed_by = $2, claimed_at = now()
+WHERE deployment_id = $1 AND finished_at IS NULL
+  AND (claimed_by IS NULL OR claimed_by = $2 OR claimed_at < now() - $3::float8 * interval '1 second')
+RETURNING deployment_id::text`
+	deploymentKeepClaimQuery = `
+UPDATE deployments SET claimed_at = now() WHERE deployment_id = $1 AND claimed_by = $2
+RETURNING deployment_id::text`
+	deploymentReleaseClaimQuery = `
+UPDATE deployments SET claimed_by = NULL, claimed_at = NULL WHERE deployment_id = $1 AND claimed_by = $2`
 	deploymentRollbackStartedQuery = `
 SELECT created_at, COALESCE(data->>'progress', '') FROM events
 WHERE object_type = 'deployment' AND object_id = $1 AND data->>'rolling_back' = 'true'
@@ -656,8 +669,11 @@ FROM deployments
 WHERE app_id = $1 AND finished_at IS NULL AND started_at IS NOT NULL
 LIMIT 1`
 	deploymentQueJobQuery = `
-SELECT locked_until FROM que_jobs
-WHERE job_class = 'deployment' AND args->>'ID' = $1
+SELECT locked_until, EXISTS (
+  SELECT 1 FROM deployments
+  WHERE deployment_id = $1::text::uuid AND claimed_at >= now() - $2::float8 * interval '1 second')
+FROM que_jobs
+WHERE job_class = 'deployment' AND args->>'ID' = $1::text
 LIMIT 1`
 	deploymentSelectExpandedQuery = `
 SELECT d.deployment_id, d.app_id, d.old_release_id, d.new_release_id, d.strategy, deployment_status(d.deployment_id),
