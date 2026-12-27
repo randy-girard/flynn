@@ -20,11 +20,16 @@ const pgCaughtUpBytes = 16 << 20
 
 func init() {
 	Register("pg:status", runHostPgStatus, `
-usage: flynn-host pg:status
+usage: flynn-host pg:status [--state]
 
 Show each platform Postgres peer's role and replication progress: the
 pg_basebackup percent while a replica copies from its upstream, then how far
 it is behind the primary while it streams WAL.
+
+Options:
+	--state  show also the cluster state that the peers act on: its generation, the
+	         primary, the sync, the async replicas in their order with the peer that
+	         each copies from, and the deposed peers
 `)
 	Register("pg:wait", runHostPgWait, `
 usage: flynn-host pg:wait [--timeout=<duration>]
@@ -146,13 +151,89 @@ func writePgStatus(w io.Writer, rows []pgPeerRow) {
 	tw.Flush()
 }
 
-func runHostPgStatus(_ *docopt.Args) error {
+// writePgClusterState writes the newest cluster state that a peer reports.
+func writePgClusterState(w io.Writer, instances []*discoverd.Instance, status func(string) (*sireniaclient.Status, error)) {
+	seen := map[string]int{} // generation by peer
+	var cur *state.State
+	from := ""
+	for _, inst := range instances {
+		st, err := status(inst.Addr)
+		if err != nil || st == nil || st.Peer == nil || st.Peer.State == nil {
+			continue
+		}
+		seen[inst.Addr] = st.Peer.State.Generation
+		if cur == nil || st.Peer.State.Generation > cur.Generation {
+			cur, from = st.Peer.State, inst.Addr
+		}
+	}
+	if cur == nil {
+		fmt.Fprintln(w, "no peer reports the cluster state")
+		return
+	}
+	about := ""
+	if cur.Singleton {
+		about += ", singleton"
+	}
+	if cur.Freeze != nil {
+		about += fmt.Sprintf(", frozen (%s)", cur.Freeze.Reason)
+	}
+	fmt.Fprintf(w, "generation %d%s, read from %s\n", cur.Generation, about, from)
+
+	type row struct {
+		role     string
+		inst     *discoverd.Instance
+		upstream *discoverd.Instance
+	}
+	rows := []row{{"primary", cur.Primary, nil}, {"sync", cur.Sync, cur.Primary}}
+	upstream := cur.Sync
+	for i, inst := range cur.Async {
+		rows = append(rows, row{fmt.Sprintf("async %d", i+1), inst, upstream})
+		upstream = inst
+	}
+	for _, inst := range cur.Deposed {
+		rows = append(rows, row{"deposed", inst, nil})
+	}
+	const idKey = "POSTGRES_ID"
+	listed := map[string]int{}
+	for _, r := range rows {
+		if r.inst != nil {
+			listed[r.inst.Meta[idKey]]++
+		}
+	}
+	tw := tabwriter.NewWriter(w, 2, 8, 2, ' ', 0)
+	fmt.Fprintln(tw, "ROLE\tADDR\tID\tCOPIES FROM\tNOTE")
+	for _, r := range rows {
+		if r.inst == nil {
+			continue
+		}
+		id, up, note := r.inst.Meta[idKey], "-", ""
+		if r.upstream != nil {
+			up = r.upstream.Addr
+		}
+		if id != "" && listed[id] > 1 {
+			note = "listed twice"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.role, r.inst.Addr, id, up, note)
+	}
+	tw.Flush()
+	for _, inst := range instances {
+		if g, ok := seen[inst.Addr]; ok && g != cur.Generation {
+			fmt.Fprintf(w, "%s has generation %d\n", inst.Addr, g)
+		}
+	}
+}
+
+func runHostPgStatus(args *docopt.Args) error {
 	instances, status, err := pgPeerStatuses()
 	if err != nil {
 		return err
 	}
 	rows, _ := pgStatusRows(instances, status, nil)
 	writePgStatus(os.Stdout, rows)
+	if args.Bool["--state"] {
+		fmt.Println()
+		writePgClusterState(os.Stdout, instances, status)
+	}
 	return nil
 }
 
