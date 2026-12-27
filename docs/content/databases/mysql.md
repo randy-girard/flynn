@@ -98,6 +98,12 @@ A follower without `--runtime` gets the runtime of its primary. It has the CPU
 and memory that its primary has at that time, also when
 `flynn -a <instance> limit:set` changed them. The same goes for the copy of an
 upgrade and for the replacement after a failover.
+A follower that is made again, because it broke or by an upgrade, keeps its CPU,
+memory and disk when one of them differs from what its primary had until then.
+Else it gets what its primary has now. The disk is never smaller than the
+primary's. After a `limit:set` on the primary alone the follower differs, and
+keeps what it has: run `limit:set` on the follower too when both are to have the
+same.
 
 `mysql:wait` reads the follower itself. A follower still restoring its
 backup is not ready; it is ready when both replica threads run with no error,
