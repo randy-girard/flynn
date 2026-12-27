@@ -148,6 +148,11 @@ const MetaJobLaunchedAt = "flynn-launched-at"
 // shows the value. It is a reserved key, so a tenant cannot clear it.
 const AppMetaDeletionError = "flynn-controller.deletion-error"
 
+// AppMetaDeleting is set by the app deletion worker before it deletes the app's
+// resources: the time of the first attempt. A plugin that keeps a resource because
+// an app needs it does not count such an app. It is a reserved key.
+const AppMetaDeleting = "flynn-controller.deleting"
+
 // AppMetaKeepVolumes set to "true" keeps the app's data volumes when the app
 // is deleted (NEW-35). Without it, deleting an app decommissions its volumes
 // and the scheduler destroys them once no job holds them.

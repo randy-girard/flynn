@@ -1,12 +1,15 @@
 package pluginkit
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // MetaDestroyed on an instance's app lists the resources that were destroyed
@@ -93,15 +96,130 @@ func (d Destroy) Last(app *ct.App, refs ...string) bool {
 // Named is whether a resource that stays names the instance with one of refs.
 func (d Destroy) Named(refs ...string) bool { return d.others(nil, refs) > 0 }
 
-func (d Destroy) others(app *ct.App, refs []string) (n int) {
+func (d Destroy) others(app *ct.App, refs []string) int { return len(d.staying(app, refs)) }
+
+func (d Destroy) staying(app *ct.App, refs []string) (stay []*ct.Resource) {
 	refs = slices.DeleteFunc(slices.Clone(refs), func(s string) bool { return strings.TrimSpace(s) == "" })
 	destroyed := destroyedOf(app)
 	for _, r := range d.list {
 		if r != d.row && !slices.Contains(destroyed, r.ID) && d.keys.name(r, refs) {
-			n++
+			stay = append(stay, r)
 		}
 	}
-	return n
+	return stay
+}
+
+// InUseError is why the resource of an old primary stays: apps need its URLs.
+type InUseError struct{ text string }
+
+func (e *InUseError) Error() string { return e.text }
+
+// ReleaseGetter reads an app and its current release.
+type ReleaseGetter interface {
+	AppGetter
+	GetAppRelease(string) (*ct.Release, error)
+}
+
+// InUse is an *InUseError while an app uses the name of an old primary that another
+// instance serves since its promotion, when that instance stays for a resource of its
+// own. The URLs with the old name are of the old primary's resource. The controller
+// drops that one after the plugin's answer, and then the CLI and the dashboard take
+// every variable with its URLs from the app. They use the resource as it was before
+// the destroy, so moving the URLs during it does not help (NEW-222). An app that is
+// being deleted does not count.
+func (d Destroy) InUse(c ReleaseGetter, all Places) error {
+	if d.row == nil {
+		return nil
+	}
+	for _, by := range all {
+		old := strings.TrimSpace(by.Serves)
+		if by.Replica || by.Gone || old == "" || strings.EqualFold(old, by.App) || !leadsTo(d.row.Env, old) {
+			continue
+		}
+		server, err := c.GetApp(by.App)
+		if err != nil && !errors.Is(err, ct.ErrNotFound) {
+			return fmt.Errorf("read the app %s: %w", by.App, err)
+		}
+		stay := d.staying(server, all.Refs(by.App))
+		if len(stay) == 0 {
+			continue // The database goes too.
+		}
+		var uses, commands []string
+		for _, id := range d.row.Apps {
+			app, err := c.GetApp(id)
+			if errors.Is(err, ct.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("read the app %s: %w", id, err)
+			}
+			// The first attempt of an older controller fails here, and leaves the error.
+			if app.Meta[ct.AppMetaDeleting] != "" || app.Meta[ct.AppMetaDeletionError] != "" {
+				continue
+			}
+			release, err := c.GetAppRelease(app.ID)
+			if errors.Is(err, ct.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("read the release of the app %s: %w", app.Name, err)
+			}
+			var keys []string
+			for _, key := range slices.Sorted(maps.Keys(release.Env)) {
+				if strings.HasSuffix(key, "_URL") && resname.URLOfInstance(release.Env[key], old) {
+					keys = append(keys, key)
+					commands = append(commands, attachCommand(app.Name, release.Env, key, by.App, stay)...)
+				}
+			}
+			if len(keys) > 0 {
+				uses = append(uses, fmt.Sprintf("the app %s still uses that name in %s", app.Name, listed(keys)))
+			}
+		}
+		if len(uses) == 0 {
+			continue
+		}
+		// The controller tries another ID after some errors, but not after one about a follower.
+		text := fmt.Sprintf("A follower, %s, took over the name %s when it was promoted, and %s. Destroying this add-on takes that URL from the app. ", by.App, old, listed(uses))
+		if len(commands) > 0 {
+			text += fmt.Sprintf("Give the app the URL of %s first: run %s. Each command deploys the app. Then destroy this add-on again. ", by.App, listed(commands))
+		} else {
+			var ids []string
+			for _, r := range stay {
+				ids = append(ids, r.ID)
+			}
+			text += fmt.Sprintf("No other add-on of the database (%s) has a URL that works, so keep this one. ", listed(ids))
+		}
+		return &InUseError{text + "If you see this for apps:delete, do nothing: the controller tries again in a few seconds and then goes on."}
+	}
+	return nil
+}
+
+func leadsTo(env map[string]string, instance string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(env)), func(v string) bool { return resname.URLOfInstance(v, instance) })
+}
+
+// attachCommand is what gives key of the app the URL of one of the add-ons that leads
+// to instance, and nothing when none does.
+func attachCommand(app string, env map[string]string, key, instance string, addOns []*ct.Resource) []string {
+	as := strings.TrimSuffix(key, "_URL")
+	for _, r := range addOns {
+		url := func(name string) string { return resname.MergeAttachment(env, r.Env, name, false)[name+"_URL"] }
+		switch {
+		case resname.URLOfInstance(url(as), instance):
+			return []string{fmt.Sprintf("`flynn -a %s addons:attach %s --as %s`", app, r.ID, as)}
+		case resname.URLOfInstance(url("NEW"), instance):
+			return []string{fmt.Sprintf("`flynn -a %s env:set %s=<the URL of %s>`", app, key, r.ID)}
+		}
+	}
+	return nil
+}
+
+// listed is "a", "a and b" or "a, b and c".
+func listed(all []string) string {
+	if n := len(all) - 1; n > 0 {
+		return strings.Join(all[:n], ", ") + " and " + all[n]
+	}
+	return strings.Join(all, "")
 }
 
 // Note is the metadata of app once this resource is destroyed and the instance

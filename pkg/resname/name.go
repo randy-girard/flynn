@@ -988,7 +988,7 @@ func (es Engines) unsetAttachment(release, resource map[string]string, remaining
 	// ofInstance is whether v leads to the instance that the app gives up.
 	ofInstance := func(string) bool { return false }
 	if name, _ := es.Identity(resource); name != "" && !shared {
-		ofInstance = func(v string) bool { return urlOfInstance(v, name) }
+		ofInstance = func(v string) bool { return URLOfInstance(v, name) }
 	}
 	for k, v := range release {
 		if strings.HasSuffix(k, "_URL") && ofInstance(v) {
@@ -1074,9 +1074,9 @@ func hasValue(env map[string]string, value string) bool {
 	return false
 }
 
-// urlOfInstance is whether a host of the connection URL is the instance:
+// URLOfInstance is whether a host of the connection URL is the instance:
 // leader.<name>.discoverd, or another discoverd name of it.
-func urlOfInstance(raw, name string) bool {
+func URLOfInstance(raw, name string) bool {
 	_, rest, ok := strings.Cut(raw, "://")
 	if !ok {
 		return false

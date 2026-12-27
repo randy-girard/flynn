@@ -146,7 +146,9 @@ lists them and the CLI prints the apps and keys. Apps cannot write between
 the stop and their deploy. If a step fails after the new primary takes writes,
 the promote says what is left; run it again to finish. That also ends a promote
 whose plugin process died. The old primary stays stopped with its data;
-destroying its resource, or the promoted instance, deletes it. The promoted
+destroying its resource, or the promoted instance, deletes it. While an app uses the
+name of the old primary, the destroy of its resource is refused, because it takes that
+URL from the app: run the `addons:attach` commands of the answer first. The promoted
 instance stays until both resources that need it are destroyed: its own, and the
 one of the old primary. Until then both have the promoted instance's name.
 The add-on commands refuse that name and print both IDs, with the variables of
@@ -259,8 +261,8 @@ before the follower is restarted as the primary. A failure before that restart
 puts both back. A follower that has started as the primary stays the primary,
 because the old one is gone. The old primary stays stopped with its data, which
 can include writes that the follower never got. The new primary serves both
-names, so you can destroy the add-on of either one and the URLs of the other keep
-working. The old data goes with the old primary's add-on or with the new primary,
+names, so you can destroy its own add-on and the URLs of the old one keep working.
+The add-on of the old primary stays while an app uses its name. The old data goes with the old primary's add-on or with the new primary,
 whichever you destroy first. A replacement replica is
 then created for the tenant that owns the resource, on another host when one
 fits. Destroying that replacement turns auto-failover off for the primary,

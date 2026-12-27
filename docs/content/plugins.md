@@ -185,7 +185,9 @@ attachment of it from the app), not the env var. `addons:destroy` takes the
 add-on name and is owner-only. It asks the provider first; only after the
 provider accepted does it unset the attachment env, on the owning app and on
 every other attached app. Shared keys that another resource on the same app
-still provides stay. A promote leaves two resources with the promoted
+still provides stay. PostgreSQL, MySQL and Redis refuse the destroy of an old primary
+(409) while an app uses its name and a promoted follower serves it: the answer has the
+`addons:attach` commands that give the app the URL of the new primary. A promote leaves two resources with the promoted
 instance's name. Every command then refuses the name and prints both IDs with
 what tells them apart, and takes the ID. While one of the two stays on an app,
 destroying the other unsets nothing that the instance serves (a shared key such
