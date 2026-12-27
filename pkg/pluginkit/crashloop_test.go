@@ -532,3 +532,20 @@ func TestARunBeforeACrashLoopThatNobodyWatched(t *testing.T) {
 		}
 	}
 }
+
+// A process that never asked the primary does not know that it was silent. So each run that
+// nobody read counts with all its time.
+func TestAProcessThatNeverAskedThePrimary(t *testing.T) {
+	for long, want := range map[int]bool{70: true, 95: false, 500: false} {
+		l := newLoop(t)
+		l.look(l.x, 58, "100", nil, upJob("a"))
+		y := &Sightings{Store: l.d.Meta("failover"), Later: laterNumber}
+		// The controller does not say when a job began.
+		jobs := []*ct.Job{endedJob("a", secs(60)), endedJob("b", secs(long)), endedJob("c", secs(long+2))}
+		before := append(slices.Clone(jobs), waits("d", 3))
+		seen, err := y.CrashStopped("db", before, jobs, secs(long+10), 30*time.Second)
+		if got := err == nil && seen.Position == "100"; got != want || err != nil && !errors.Is(err, ErrNoSighting) {
+			t.Errorf("a run ended at %d s: %+v %v", long, seen, err)
+		}
+	}
+}
