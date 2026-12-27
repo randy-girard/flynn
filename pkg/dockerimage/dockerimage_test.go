@@ -8,11 +8,13 @@ import (
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/random"
 )
 
 func TestManifestPlatformUsesTheImageArch(t *testing.T) {
@@ -362,4 +364,35 @@ func packDir(w *bytes.Buffer, dir string) error {
 		_, err = tw.Write(data)
 		return err
 	})
+}
+
+// EDGE-117: the ENV of the last image is not a setting of the user.
+func TestNewAppReleaseTakesTheEnvOfTheNewImage(t *testing.T) {
+	image := func(env map[string]string) *ct.Artifact {
+		m := &ct.ImageManifest{Type: ct.ImageManifestTypeV1, Entrypoints: map[string]*ct.ImageEntrypoint{"_default": {Env: env}}}
+		return &ct.Artifact{ID: random.UUID(), RawManifest: m.RawManifest()}
+	}
+	first := image(map[string]string{"PATH": "/v1/bin:/bin", "GONE": "1", "SAME": "s", "CHANGED": "image", "UNSET": "image"})
+	second := image(map[string]string{"PATH": "/v2/bin:/bin", "NEW": "1", "SAME": "s", "CHANGED": "image 2", "OWN": "image 2", "UNSET": "image 2"})
+	prev := NewAppReleaseFromArtifact("shop", &ct.Release{Env: map[string]string{"OWN": "user"}}, first, ReleaseOptions{})
+	prev.Env["CHANGED"] = "user"
+	delete(prev.Env, "UNSET")
+	before := len(prev.Env)
+	for name, opts := range map[string]ReleaseOptions{
+		"the env of prev": {PrevImage: first},
+		"another env":     {PrevImage: first, Env: prev.Env},
+	} {
+		got := NewAppReleaseFromArtifact("shop", prev, second, opts).Env
+		want := map[string]string{"PATH": "/v2/bin:/bin", "NEW": "1", "SAME": "s", "CHANGED": "user", "OWN": "user", "UNSET": "image 2"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if len(prev.Env) != before {
+		t.Errorf("the previous release was changed: %v", prev.Env)
+	}
+	// An image that could not be read.
+	if got := NewAppReleaseFromArtifact("shop", prev, second, ReleaseOptions{}).Env; got["PATH"] != "/v1/bin:/bin" || got["GONE"] != "1" {
+		t.Errorf("without the last image: %v", got)
+	}
 }

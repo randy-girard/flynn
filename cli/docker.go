@@ -261,13 +261,16 @@ func runDockerPushLegacy(args *docopt.Args, client controller.Client) error {
 		return err
 	}
 
+	prevImage := lastDockerImage(client, prevRelease)
+
 	// create and deploy a release with the image config and created artifact
 	log.Printf("flynn: deploying release using artifact URI %s", artifact.URI)
 	release := dockerimage.NewAppRelease(app.Name, prevRelease, artifact.ID, dockerimage.BuildResultFromInspect(
 		config.Entrypoint, config.Cmd, config.Env, config.ExposedPorts,
 	), dockerimage.ReleaseOptions{
-		Env:  prevRelease.Env,
-		Meta: prevRelease.Meta,
+		Env:       prevRelease.Env,
+		Meta:      prevRelease.Meta,
+		PrevImage: prevImage,
 	})
 	if release.Meta == nil {
 		release.Meta = make(map[string]string, 1)
@@ -282,6 +285,14 @@ func runDockerPushLegacy(args *docopt.Args, client controller.Client) error {
 	}
 	log.Printf("flynn: image deployed, scale it with 'flynn scale app=N'")
 	return nil
+}
+
+func lastDockerImage(client controller.Client, prev *ct.Release) *ct.Artifact {
+	image, err := dockerimage.LastImage(client, prev)
+	if err != nil {
+		log.Printf("warning: cannot read the last image of the app, so the app keeps what its ENV set: %s", err)
+	}
+	return image
 }
 
 func dockerPush(client controller.Client, repo, tag string) (*ct.Artifact, error) {
@@ -419,9 +430,11 @@ func runDockerPushTar(args *docopt.Args, client controller.Client) error {
 		return err
 	}
 
+	prevImage := lastDockerImage(client, prevRelease)
 	release := dockerimage.NewAppRelease(app.Name, prevRelease, artifact.ID, build, dockerimage.ReleaseOptions{
-		Env:  prevRelease.Env,
-		Meta: prevRelease.Meta,
+		Env:       prevRelease.Env,
+		Meta:      prevRelease.Meta,
+		PrevImage: prevImage,
 	})
 
 	if err := client.CreateRelease(app.ID, release); err != nil {

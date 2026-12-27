@@ -872,20 +872,25 @@ func deployContainer(client controller.Client, app *ct.App, prevRelease *ct.Rele
 
 	receivePrintf("-----> Creating release...\n")
 
-	release := dockerfileRelease(app.Name, prevRelease, artifact, releaseEnv, meta)
+	prevImage, err := dockerimage.LastImage(client, prevRelease)
+	if err != nil {
+		receivePrintf("-----> WARNING: cannot read the last image of the app, so the app keeps what its ENV set: %s\n", err)
+	}
+	release := dockerfileRelease(app.Name, prevRelease, prevImage, artifact, releaseEnv, meta)
 	return finishDeploy(client, app, prevRelease, release, release.Processes, placeholderID)
 }
 
 // dockerfileRelease is the release of a Dockerfile build (no flynn.yml). Its
 // meta and extra processes come from the helpers the flynn.yml path uses
 // (BUILD-15), so the previous release's meta is copied, not written into.
-func dockerfileRelease(appName string, prev *ct.Release, artifact *ct.Artifact, releaseEnv, meta map[string]string) *ct.Release {
+func dockerfileRelease(appName string, prev *ct.Release, prevImage, artifact *ct.Artifact, releaseEnv, meta map[string]string) *ct.Release {
 	return dockerimage.NewAppReleaseFromArtifact(appName, prev, artifact, dockerimage.ReleaseOptions{
 		Env:                releaseEnv,
 		Meta:               containerReleaseMeta(prev, meta),
 		ProcessName:        dockerimage.GitProcessName(prev),
 		ServiceHealthCheck: true,
 		ExtraProcesses:     containerExtraProcesses(prev),
+		PrevImage:          prevImage,
 	})
 }
 

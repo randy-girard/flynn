@@ -272,7 +272,8 @@ Docker image deployed, scale it with 'flynn scale app=N'
 
 You now have a release with an `app` process which runs using the pushed image
 and has an `ENTRYPOINT`, `CMD` and `ENV` as taken from the Docker image's
-config.
+config. The next image, pushed with `docker:push` or built by `git push`, brings its own
+`ENV`. A variable that you changed with `flynn env:set` keeps your value.
 
 If this is the first deploy of the app, scale the `app` process to start it:
 

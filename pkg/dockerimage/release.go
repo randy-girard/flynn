@@ -16,7 +16,10 @@ type ReleaseOptions struct {
 	Meta               map[string]string
 	ProcessName        string
 	ServiceHealthCheck bool
-	ExtraProcesses     map[string]ct.ProcessType
+	// PrevImage is the image of the previous release (LastImage). What its ENV put
+	// into the environment makes room for the ENV of the new one (EDGE-117).
+	PrevImage      *ct.Artifact
+	ExtraProcesses map[string]ct.ProcessType
 }
 
 // NewAppRelease builds a release that runs an imported Docker image as the app
@@ -38,6 +41,11 @@ func NewAppRelease(appName string, prev *ct.Release, artifactID string, build *B
 		}
 		if release.Meta == nil && prev.Meta != nil {
 			release.Meta = copyStringMap(prev.Meta)
+		}
+	}
+	for k, v := range imageEnv(opts.PrevImage) {
+		if release.Env[k] == v {
+			delete(release.Env, k)
 		}
 	}
 	if release.Meta == nil {
@@ -119,6 +127,26 @@ func NewAppRelease(appName string, prev *ct.Release, artifactID string, build *B
 	}
 	release.Processes = procs
 	return release
+}
+
+// LastImage is the image that prev runs, or nil when there is none. Without an answer
+// the new release keeps the ENV of that image, as it did before EDGE-117.
+func LastImage(client interface {
+	GetArtifact(string) (*ct.Artifact, error)
+}, prev *ct.Release) (*ct.Artifact, error) {
+	if prev == nil || len(prev.ArtifactIDs) == 0 {
+		return nil, nil
+	}
+	return client.GetArtifact(prev.ArtifactIDs[0])
+}
+
+func imageEnv(image *ct.Artifact) map[string]string {
+	if image != nil && len(image.RawManifest) > 0 {
+		if ep := image.Manifest().DefaultEntrypoint(); ep != nil {
+			return ep.Env
+		}
+	}
+	return nil
 }
 
 // GitProcessName is the process type used for git-push container (Dockerfile)

@@ -119,7 +119,7 @@ func TestDockerfileReleaseIsUnchanged(t *testing.T) {
 	for i, prev := range deployFixtures() {
 		before := mustJSON(t, prev)
 		want := mustJSON(t, legacyDockerfileRelease("app", prev, artifact, env, meta))
-		got := mustJSON(t, dockerfileRelease("app", prev, artifact, env, meta))
+		got := mustJSON(t, dockerfileRelease("app", prev, nil, artifact, env, meta))
 		if got != want {
 			t.Errorf("fixture %d: release\n%s\nwant\n%s", i, got, want)
 		}
