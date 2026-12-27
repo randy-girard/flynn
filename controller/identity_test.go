@@ -363,6 +363,17 @@ func (s *S) TestOwnerInUpperCaseIsTheUser(c *C) {
 		c.Assert(code, Equals, http.StatusConflict, Commentf("%s: body=%s", how, body))
 		c.Assert(s.hc.db.Exec(`UPDATE apps SET deleted_at = now() WHERE app_id = $1`, app.ID), IsNil)
 	}
+	// The same in a path, in a query and for a domain.
+	code, body := s.keyStatus(c, http.MethodPost, "/domains/verify", `{"hostname":"core81.example.org","owner_account":"`+upper+`"}`)
+	c.Assert(code, Equals, http.StatusOK, Commentf("body=%s", body))
+	code, body = s.keyStatus(c, http.MethodGet, "/domains?owner_account="+upper, "")
+	c.Assert(code, Equals, http.StatusOK)
+	c.Assert(strings.Contains(body, "core81.example.org"), Equals, true, Commentf("body=%s", body))
+	code, _ = s.keyStatus(c, http.MethodPut, "/accounts/"+upper+"/quota", `{"max_apps":3}`)
+	c.Assert(code, Equals, http.StatusOK)
+	code, body = s.keyStatus(c, http.MethodGet, "/accounts/user:"+u.ID+"/quota", "")
+	c.Assert(code, Equals, http.StatusOK)
+	c.Assert(body, Matches, `(?s).*"max_apps":3\D.*`)
 	for in, want := range map[string]string{" " + upper + " ": "user:" + u.ID, "org:Acme": "org:Acme", "user:Not-An-ID": "user:Not-An-ID", "": ""} {
 		c.Assert(canonicalAccount(in), Equals, want)
 	}

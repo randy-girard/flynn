@@ -298,7 +298,7 @@ func (c *controllerAPI) ListMemberships(ctx context.Context, w http.ResponseWrit
 
 func accountParam(ctx context.Context) string {
 	params, _ := ctxhelper.ParamsFromContext(ctx)
-	return params.ByName("accounts_id")
+	return canonicalAccount(params.ByName("accounts_id"))
 }
 
 func (c *controllerAPI) accessFor(ctx context.Context, app *ct.App) access.Result {
@@ -738,7 +738,7 @@ func (c *controllerAPI) VerifyDomain(ctx context.Context, w http.ResponseWriter,
 // with their tokens, for its admins. With no owner_account only the cluster
 // key or a cluster admin may list, and gets every claim.
 func (c *controllerAPI) ListDomains(ctx context.Context, w http.ResponseWriter, req *http.Request) {
-	owner := strings.TrimSpace(req.URL.Query().Get("owner_account"))
+	owner := canonicalAccount(req.URL.Query().Get("owner_account"))
 	if owner == "" {
 		if tok := authz.TokenFromContext(ctx); tok == nil || !(tok.ClusterKey || tok.HasClusterAdmin()) {
 			httphelper.ValidationError(w, "owner_account", "is required")
