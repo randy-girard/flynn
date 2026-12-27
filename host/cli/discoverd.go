@@ -3,9 +3,11 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/flynn/go-docopt"
@@ -24,6 +26,46 @@ usage: flynn-host demote [-f|--force] ADDR
 
 Demotes a Flynn node, removing it from the consensus cluster.
 `)
+	Register("discover:remove", runDiscoverRemove, `
+usage: flynn-host discover:remove [--force] <service>
+
+Removes a service from discoverd: its instances, its leader and its metadata.
+A service with running instances or with metadata is refused.
+
+Options:
+  --force  remove it anyway. Jobs that still run register again after a moment.
+           The metadata is lost: for the platform Postgres it is the state that says
+           which peer is the primary.
+`)
+}
+
+func runDiscoverRemove(args *docopt.Args, client *cluster.Client) error {
+	return removeDiscoverdService(os.Stdout, discoverd.DefaultClient, args.String["<service>"], args.Bool["--force"])
+}
+
+func removeDiscoverdService(w io.Writer, dd *discoverd.Client, name string, force bool) error {
+	svc := dd.Service(name)
+	instances, err := svc.Instances()
+	if discoverd.IsNotFound(err) {
+		return fmt.Errorf("discoverd has no service %s", name)
+	} else if err != nil {
+		return fmt.Errorf("read the instances of %s: %w", name, err)
+	}
+	meta, err := svc.GetMeta()
+	if err != nil && !discoverd.IsNotFound(err) {
+		return fmt.Errorf("read the metadata of %s: %w", name, err)
+	}
+	if !force && len(instances) > 0 {
+		return fmt.Errorf("%s has %d running instances (flynn-host discover %s). Stop its jobs, or remove it with --force", name, len(instances), name)
+	}
+	if !force && err == nil && len(meta.Data) > 0 {
+		return fmt.Errorf("%s has metadata, which would be lost (flynn-host discover --json %s). Remove it with --force", name, name)
+	}
+	if err := dd.RemoveService(name); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "removed %s from discoverd (%d instances)\n", name, len(instances))
+	return nil
 }
 
 func runPromote(args *docopt.Args, client *cluster.Client) error {
