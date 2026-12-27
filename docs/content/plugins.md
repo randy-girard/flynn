@@ -760,8 +760,9 @@ compiled-in list.
   `pluginui.Toolbar(left, actions...)` is the head of a section with its actions
   at the top right. What adds something is called `Add <thing>` on the button, in
   the title of the panel and on its submit button. It and what sends a side panel is
-  `btn btn-primary btn-sm`; `pluginui.Button` makes the other small buttons. A
-  `<button>` without a class has no style in the dashboard. In a test,
+  `btn btn-primary btn-sm`; `pluginui.Button` makes the other small buttons.
+  `pluginui.Failed(task, started, reason)` tells at the top of a page that a task in
+  the background failed: no answer to a request told the user. A `<button>` without a class has no style in the dashboard. In a test,
   `pluginuitest.CheckButtons(t, page, "Add follower")` checks a rendered page.
 - `CheckButtons` also checks the forms of the page, because a browser says nothing
   about these faults. Each submit button is in a form or names one with the attribute

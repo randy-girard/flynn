@@ -131,9 +131,8 @@ primary is stopped, or the plugin process dies, run the promote again to finish
 it; it asks for `--force` only when the old primary was stopped but not yet
 marked deposed. One promote, failover or unfollow runs per primary at a time,
 also across the two plugin processes, and a promote or unfollow is refused while
-`mysql:upgrade` runs. If the controller does not answer, these commands,
-`mysql:info`, `mysql:follow`, `mysql:upgrade` and `addons:destroy` fail and can
-be run again; they change nothing. The old primary stays stopped with its data;
+an upgrade of it runs. If the controller does not answer, these commands,
+`mysql:info`, `mysql:follow` and `addons:destroy` fail and can be run again; they change nothing. The old primary stays stopped with its data;
 destroying its resource, or the promoted instance, deletes it. The promoted
 instance stays until both resources that need it are destroyed: its own, and the
 one of the old primary. Until then both have the promoted instance's name.
@@ -415,6 +414,12 @@ is only attached to another app's database gets Detach (Manage or Admin), which
 unbinds it and removes the env from that app; the database keeps running. The
 owning app gets Destroy instead (Admin on the app), which asks you to type the
 resource name and then deletes the database for every attached app.
+
+**Upgrade** on the Followers page does for one database what
+`flynn mysql:maintenance` does: a new follower on the current image takes over,
+and the old primary is deleted. Apps lose their connections for a moment. The page
+shows the running upgrade, and why the last one failed. When it does not have the
+reason, the log of the instance does.
 
 ## Safety
 

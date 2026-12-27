@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"html"
 	"strings"
+	"time"
 )
 
 // CSS is the one stylesheet of the plugin pages. It holds for a page that a plugin
@@ -103,6 +104,12 @@ func SubmitButton(label, form string, attrs ...[2]string) string {
 func Confirm(question string) string {
 	text, _ := json.Marshal(question)
 	return `onsubmit="` + html.EscapeString("return confirm("+string(text)+")") + `"`
+}
+
+// Failed is a note for the top of a page. A task in the background failed, so no answer
+// to a request told the user.
+func Failed(task string, started time.Time, reason string) string {
+	return `<p class="banner">` + html.EscapeString(task+", started "+started.UTC().Format("2 January 15:04 UTC")+", failed: "+reason) + `</p>`
 }
 
 // Toolbar is the head of a section: left, which is HTML such as a heading, and at the

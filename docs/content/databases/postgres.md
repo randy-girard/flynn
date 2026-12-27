@@ -257,7 +257,9 @@ replacement follower takes the old follower's name and is scaled back up to its
 original process count; a failed switch restores both apps. An old follower that
 you unfollow or destroy while its replacement still copies is not replaced. If
 you promote it, the upgrade ends with an error, and `flynn pg:upgrade` of that
-instance is the next step. A
+instance is the next step. **Upgrade** on the Followers page of the dashboard does the
+same. The page shows the running upgrade, and why the last one failed. When it does not
+have the reason, the log of the instance does. A
 follower may use a different `--runtime` name; without one it gets the runtime of
 its primary.
 

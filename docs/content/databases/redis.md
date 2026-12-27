@@ -158,7 +158,9 @@ fenced primary's offset, and the follower is restarted as a primary and
 checked with a `SET`/`GET`/`DEL` roundtrip before the old primary is stopped
 and the name moves. Any failure before that point lifts the pause, deletes the
 new follower, and leaves the old primary serving. Image refresh deletes the
-old primary only after the switch succeeded.
+old primary only after the switch succeeded. So does **Upgrade** on the Followers page
+of the dashboard. The page shows the running upgrade, and why the last one failed. When
+it does not have the reason, the log of the instance does.
 
 `flynn-host redis:availability` is `manual` or `system` for the whole cluster.
 Hosted and self-hosted use the same values. `manual` is the self-hosted

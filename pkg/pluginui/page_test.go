@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestButtonsLookTheSameInEveryPlugin(t *testing.T) {
@@ -46,8 +47,16 @@ func TestToolbarPutsTheActionsAtTheRight(t *testing.T) {
 	}
 }
 
+func TestFailedSaysWhatFailedAndWhen(t *testing.T) {
+	at := time.Date(2026, 12, 26, 15, 4, 0, 0, time.FixedZone("EST", -5*3600))
+	want := `<p class="banner">The upgrade of a&lt;b, started 26 December 20:04 UTC, failed: no &#34;room&#34;</p>`
+	if got := Failed("The upgrade of a<b", at, `no "room"`); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
 func TestStyleHasEveryClassOfTheHelpers(t *testing.T) {
-	page := AddLink("a", "b") + SubmitButton("a", "") + Button{Kind: Danger}.HTML() + Button{Kind: Ghost}.HTML() + Toolbar("a", "b")
+	page := Failed("a", time.Time{}, "b") + AddLink("a", "b") + SubmitButton("a", "") + Button{Kind: Danger}.HTML() + Button{Kind: Ghost}.HTML() + Toolbar("a", "b")
 	for _, m := range regexp.MustCompile(`class="([^"]*)"`).FindAllStringSubmatch(page, -1) {
 		for _, class := range strings.Fields(m[1]) {
 			if !regexp.MustCompile(`\.` + class + `[ ,.:{]`).MatchString(CSS) {
