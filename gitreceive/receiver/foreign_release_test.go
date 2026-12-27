@@ -20,7 +20,7 @@ func (c foreignClient) GetAppRelease(string) (*ct.Release, error) {
 	if c.owner == "none" {
 		return nil, controller.ErrNotFound
 	}
-	return &ct.Release{ID: "r1", AppID: c.owner, Env: map[string]string{"SECRET": "of-the-owner", "A": "old"}, Processes: map[string]ct.ProcessType{"web": {}}}, nil
+	return &ct.Release{ID: "r1", AppID: c.owner, Env: map[string]string{"FLYNN_STACK": "container", "SECRET": "of-the-owner", "A": "old"}, Processes: map[string]ct.ProcessType{"web": {}}}, nil
 }
 func (c foreignClient) GetFormation(_, id string) (*ct.Formation, error) {
 	if id != "r1" || !c.scaled {
@@ -51,6 +51,14 @@ func TestPushDoesNotStartFromTheReleaseOfAnotherApp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		wantStack := stackContainer
+		if tc.owner == "none" {
+			wantStack = stackHeroku24
+		}
+		if stack, err := resolveStack(base.env); err != nil || stack != wantStack {
+			t.Errorf("release of %q: builds with the stack %q (%v)", tc.owner, stack, err)
+		}
+		delete(base.env, "FLYNN_STACK")
 		if base.foreign != tc.foreign || len(base.env) != len(tc.env) || base.env["A"] != "new" || base.env["SECRET"] != tc.env["SECRET"] {
 			t.Errorf("release of %q: %d vars, foreign %q", tc.owner, len(base.env), base.foreign)
 		}

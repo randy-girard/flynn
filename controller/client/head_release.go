@@ -41,7 +41,8 @@ func HeadRelease(c Client, appID string) (*ct.Release, error) {
 // OwnHeadRelease is HeadRelease for a push, which makes a new release of app (a
 // name or an id) from it. An app can run the release of another one since before
 // CORE-18: then it is an empty release, because a copy would give app the image
-// and the env of the other one for good, and foreign is the id of what it runs.
+// and the env of the other one for good, and foreign is the id of what it runs. Only
+// the build stack stays: it is no secret, and stack:set refuses such an app.
 func OwnHeadRelease(c Client, app string) (release *ct.Release, foreign string, err error) {
 	release, err = HeadRelease(c, app)
 	if err != nil || release == nil || release.AppID == "" || release.AppID == app {
@@ -54,7 +55,11 @@ func OwnHeadRelease(c Client, app string) (release *ct.Release, foreign string, 
 	if release.AppID == a.ID {
 		return release, "", nil
 	}
-	return &ct.Release{}, release.ID, nil
+	empty := &ct.Release{}
+	if stack := release.Env["FLYNN_STACK"]; stack != "" {
+		empty.Env = map[string]string{"FLYNN_STACK": stack}
+	}
+	return empty, release.ID, nil
 }
 
 // ForeignReleaseNote tells the owner of app why a push starts from nothing.

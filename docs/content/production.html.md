@@ -1638,7 +1638,8 @@ flynn -a <app> release:rollback -y <own-release-id>
 Run these as a cluster admin: the tenant can no longer scale another app's
 release unless it is the app's current release. If the app has no release of
 its own, push a new build with `git push` or `flynn docker:push`. The new release
-gets neither the env nor the process types of the other app, and the push says so.
+gets neither the env (but the build stack) nor the process types of the other app,
+and the push says so.
 Set the env that the app needs with `flynn env:set` afterwards.
 
 `env:set`, `release:update`, `limit:set` and `apps:export` refuse such an app,
