@@ -184,6 +184,10 @@ plugin and from the follower looks the same as one without power. If your apps s
 reach the primary there, what they write after that is only on the old primary. That
 one is stopped when its host is back, and keeps its data.
 
+A primary that took connections and answered no question for the last 30 seconds before its
+host was lost, for example because it was overloaded, is not failed over by itself: it can
+have taken writes that nobody knows of. Promote by hand with `flynn mysql:promote --force`.
+
 A primary that starts and ends again and again has a job for most of the time, so it
 does not count as down. Flynn promotes its follower when all of this is true:
 
@@ -224,8 +228,11 @@ minute. `flynn mysql:promote <primary>` does it at once.
 
 A primary can come back without its data, when its volume is gone. Its follower then has
 the only copy. Flynn does not replace that follower, and the follower keeps the data and
-does not replicate. To use the copy, stop the primary and run
-`flynn mysql:promote <follower> --force`. To give it up, remove the follower and add a new one.
+does not replicate. `mysql:upgrade` and maintenance of that primary are refused, because they
+copy the followers again. They are refused as well while a follower does not answer, because
+that one can have the only copy: start or remove it, and try again. To use the copy, stop the
+primary and run `flynn mysql:promote <follower> --force`. To give it up, remove the follower
+and add a new one.
 
 The dashboard Followers tab can remove a follower while it is
 still replicating. Remove needs Admin on the app that owns the follower and the name

@@ -234,6 +234,10 @@ plugin and from the follower looks the same as one without power. If your apps s
 reach the primary there, what they write after that is only on the old primary. That
 one is stopped when its host is back, and keeps its data.
 
+A primary that took connections and answered no question for the last 30 seconds before its
+host was lost, for example because it was overloaded, is not failed over by itself: it can
+have taken writes that nobody knows of. Promote by hand with `flynn pg:promote --force`.
+
 A primary that starts and ends again and again has a job for most of the time, so it
 does not count as down. Flynn promotes its follower when all of this is true:
 
