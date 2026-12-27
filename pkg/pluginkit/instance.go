@@ -52,21 +52,83 @@ func InstanceApp(c AppGetter, name string, isolated func(name string) bool) (*ct
 	return app, nil
 }
 
-// AppsToDelete is which of the apps names a destroy may delete: instances, and
-// what upgrades put aside (RetiredFrom). An instance that cannot be read is one
-// of them. An app with another kind of name is left out. The answer is
+// AppToDelete is an app that a destroy may delete. ID is "" when the app was gone
+// or could not be read.
+type AppToDelete struct{ Name, ID string }
+
+// InstancesToDelete is which of the apps names a destroy may delete: instances, and
+// what upgrades put aside (RetiredFrom). An instance that is gone or cannot be read
+// is one of them. An app with another kind of name is left out. The answer is
 // ErrNoInstance when a tenant's app has the name of an instance: then the
 // destroy must delete nothing, and say so.
-func AppsToDelete(c AppGetter, names []string, isolated func(name string) bool) (out []string, err error) {
+func InstancesToDelete(c AppGetter, names []string, isolated func(name string) bool) (out []AppToDelete, err error) {
 	for _, name := range names {
 		app, err := c.GetApp(name)
 		_, aside := RetiredFrom(app, isolated)
 		if err == nil && !aside && isolated(name) && !IsInstance(app, isolated) {
 			return nil, fmt.Errorf("%s: %w", name, ErrNoInstance)
 		}
-		if aside || isolated(name) {
-			out = append(out, name)
+		if !aside && !isolated(name) {
+			continue
 		}
+		a := AppToDelete{Name: name}
+		if err == nil {
+			a.ID = app.ID
+		}
+		out = append(out, a)
 	}
 	return out, nil
+}
+
+// AppsToDelete is the names of InstancesToDelete.
+func AppsToDelete(c AppGetter, names []string, isolated func(name string) bool) (out []string, err error) {
+	apps, err := InstancesToDelete(c, names, isolated)
+	for _, app := range apps {
+		out = append(out, app.Name)
+	}
+	return out, err
+}
+
+// Read reads the app again, by its ID: a tenant's app can have the name by now. One
+// without an ID gets the check of InstancesToDelete again.
+func (a AppToDelete) Read(c AppGetter, isolated func(name string) bool) (*ct.App, error) {
+	ref := a.ID
+	if ref == "" {
+		ref = a.Name
+	}
+	app, err := c.GetApp(ref)
+	if err == nil && app == nil {
+		err = errors.New("no app")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if a.ID != "" {
+		return app, nil
+	}
+	if _, aside := RetiredFrom(app, isolated); !aside && !IsInstance(app, isolated) {
+		return nil, fmt.Errorf("%s: %w", a.Name, ErrNoInstance)
+	}
+	return app, nil
+}
+
+// AppDeleter deletes apps.
+type AppDeleter interface {
+	AppGetter
+	DeleteApp(id string) (*ct.AppDeletion, error)
+}
+
+// Delete deletes the app by its ID. The deletion of one app can take a minute, and
+// the next one can be gone after that, with a tenant's app under its name.
+func (a AppToDelete) Delete(c AppDeleter, isolated func(name string) bool) error {
+	id := a.ID
+	if id == "" {
+		app, err := a.Read(c, isolated)
+		if err != nil {
+			return err
+		}
+		id = app.ID
+	}
+	_, err := c.DeleteApp(id)
+	return err
 }

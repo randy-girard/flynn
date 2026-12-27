@@ -99,3 +99,76 @@ func TestAppsToDelete(t *testing.T) {
 		t.Errorf("a tenant's app: %v, %v", got, err)
 	}
 }
+
+// byRef is someApps by ID too. It records what is deleted.
+type byRef struct {
+	someApps
+	deleted []string
+}
+
+func (c *byRef) GetApp(ref string) (*ct.App, error) {
+	for _, app := range c.someApps {
+		if app.ID == ref {
+			return app, nil
+		}
+	}
+	return c.someApps.GetApp(ref)
+}
+
+func (c *byRef) DeleteApp(ref string) (*ct.AppDeletion, error) {
+	c.deleted = append(c.deleted, ref)
+	return nil, nil
+}
+
+// The name of an app that is to be deleted can be a tenant's by then.
+func TestAppToDelete(t *testing.T) {
+	isolated := func(n string) bool { return strings.HasPrefix(n, "db-") && !strings.Contains(n, "-retired") }
+	system, tenant := map[string]string{"flynn-system-app": "true"}, map[string]string{"owner": "a tenant"}
+	c := &byRef{someApps: someApps{}}
+	add := func(name, id string, meta map[string]string) {
+		c.someApps[name] = &ct.App{ID: id, Name: name, Meta: meta}
+	}
+	add("db-cove-11111", "own", system)
+	add("db-cove-11111-retired1", "aside", system)
+	names := []string{"shop", "db-cove-11111-retired1", "db-late-11111", "db-unread-11111", "db-cove-11111"}
+	refs, err := InstancesToDelete(c, names, isolated)
+	want := []AppToDelete{{names[1], "aside"}, {names[2], ""}, {names[3], ""}, {names[4], "own"}}
+	if err != nil || !slices.Equal(refs, want) {
+		t.Fatalf("got %v, %v, want %v", refs, err, want)
+	}
+
+	add("db-late-11111", "evil", tenant)
+	late, unread, own := refs[1], refs[2], refs[3]
+	for _, try := range []func(AppToDelete) error{
+		func(a AppToDelete) error { return a.Delete(c, isolated) },
+		func(a AppToDelete) error { _, err := a.Read(c, isolated); return err },
+	} {
+		if err := try(late); !errors.Is(err, ErrNoInstance) || !strings.Contains(err.Error(), late.Name) {
+			t.Errorf("a tenant's app: %v", err)
+		}
+		if err := try(unread); err == nil || errors.Is(err, ErrNoInstance) {
+			t.Errorf("an app that cannot be read: %v", err)
+		}
+		if err := try(AppToDelete{Name: "db-gone-11111"}); !errors.Is(err, ct.ErrNotFound) {
+			t.Errorf("an app that is gone: %v", err)
+		}
+	}
+	add("db-cove-11111", "evil", tenant)
+	c.someApps["elsewhere"] = &ct.App{ID: "own", Name: "elsewhere"} // Renamed meanwhile.
+	add("db-late-11111", "late", system)
+	add("db-late-11111-retired1-22", "late-aside", system)
+	for _, a := range []AppToDelete{own, late, {Name: "db-late-11111-retired1-22"}} {
+		if err := a.Delete(c, isolated); err != nil {
+			t.Errorf("%v: %v", a, err)
+		}
+	}
+	if app, err := own.Read(c, isolated); err != nil || app.Name != "elsewhere" {
+		t.Errorf("read by ID: %v, %v", app, err)
+	}
+	if want := []string{"own", "late", "late-aside"}; !slices.Equal(c.deleted, want) {
+		t.Errorf("deleted %v, want %v", c.deleted, want)
+	}
+	if _, err := (AppToDelete{Name: "db", ID: "x"}).Read(oneApp{}, isolated); err == nil {
+		t.Error("no app and no error")
+	}
+}
