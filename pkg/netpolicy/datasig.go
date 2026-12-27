@@ -24,6 +24,21 @@ const MetaDatastoreSig = "flynn-datastore-sig"
 // signature. The newest one for an address counts.
 const MetaDatastoreSince = "flynn-datastore-since"
 
+// signedMeta is what the signature says besides the address.
+var signedMeta = []string{MetaDatastoreApp, MetaDatastoreSystem, MetaDatastorePorts, MetaDatastoreSince}
+
+// SignedDatastoreMeta is the part of meta that flynn-host signed, and the signature. The
+// rest can be from anybody.
+func SignedDatastoreMeta(meta map[string]string) map[string]string {
+	signed := map[string]string{MetaDatastoreSig: meta[MetaDatastoreSig]}
+	for _, k := range signedMeta {
+		if v, ok := meta[k]; ok {
+			signed[k] = v
+		}
+	}
+	return signed
+}
+
 // SignDatastore signs meta, which flynn-host registers for the engine that has the
 // address ip since then. Without a host key there is no signature.
 func SignDatastore(meta map[string]string, key string, ip net.IP, since time.Time) {
@@ -37,7 +52,7 @@ func SignDatastore(meta map[string]string, key string, ip net.IP, since time.Tim
 func datastoreSig(meta map[string]string, key string, ip net.IP) string {
 	mac := hmac.New(sha256.New, []byte(key))
 	fmt.Fprintf(mac, "%s %q", MetaDatastoreSig, ip.String())
-	for _, k := range []string{MetaDatastoreApp, MetaDatastoreSystem, MetaDatastorePorts, MetaDatastoreSince} {
+	for _, k := range signedMeta {
 		fmt.Fprintf(mac, " %q", meta[k])
 	}
 	return hex.EncodeToString(mac.Sum(nil))

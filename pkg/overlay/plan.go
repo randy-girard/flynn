@@ -247,6 +247,12 @@ func formatIP4(v uint32) string {
 	return fmt.Sprintf("%d.%d.%d.%d", byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
 }
 
+// Leases is the networks that the hosts have, from the metadata of the flannel service.
+func Leases(meta []byte) ([]Lease, error) {
+	p, err := parseMeta(meta)
+	return p.leases, err
+}
+
 func parseMeta(meta []byte) (parsed, error) {
 	raw, err := unwrapMeta(meta)
 	if err != nil {

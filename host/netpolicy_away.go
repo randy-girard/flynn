@@ -1,28 +1,23 @@
 package main
 
 import (
-	"cmp"
+	"bytes"
+	"net"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/randy-girard/flynn/discoverd/client"
-	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/netpolicy"
+	"github.com/randy-girard/flynn/pkg/overlay"
 )
 
-const (
-	// engineAwayWindow is how long after an engine its host can go and take it along. Both
-	// registrations end 10 seconds after their last heartbeat, which are 5 seconds apart.
-	engineAwayWindow = 30 * time.Second
-	// engineBackWait is how long a flynn-host that is back has to register its engines.
-	engineBackWait = 30 * time.Second
-	// engineAwayLimit is flannel's lease of the network of a host. After it another host
-	// can have the network.
-	engineAwayLimit = 24 * time.Hour
-)
+// engineBackWait is how long the flynn-host of an engine must have been registered without
+// the engine before the engine is gone.
+const engineBackWait = 30 * time.Second
 
-// engineRecheck is when a look tells whether the host of an engine went with it. Tests
+// engineRecheck is when a look tells whether the host of an engine went with it: both
+// registrations end 10 seconds after their last heartbeat, which are 5 seconds apart. Tests
 // shorten it.
 var engineRecheck = 7 * time.Second
 
@@ -31,64 +26,147 @@ var engineRecheck = 7 * time.Second
 // starts again or hangs, the registration ends, but the engine runs on, and no follower is
 // promoted for that. An address that is not in flynn-net-data is closed to user jobs, so
 // each new connection to the engine from another host would be dropped.
+//
+// Every engine can write and remove any registration, also one that flynn-host signed for
+// another engine or for an earlier one with the same address. So there is one entry for
+// each address, only the parts with a signature count, and the newest one stays. An entry is
+// made only while the flynn-host of the address is registered, and goes with the node.
 type awayEngines struct {
 	mu    sync.Mutex
-	known map[string]*knownEngine // by address
+	known map[string]*knownEngine // by IP
 }
 
 type knownEngine struct {
-	inst *discoverd.Instance
-	host string
-	gone time.Time // when its registration ended, or zero
-	away bool      // its host was not registered after that
-	back time.Time // when the host was registered again, or zero
+	inst  *discoverd.Instance
+	ip    net.IP
+	since int64
+	host  string // public IP of its host
+	// These are about the time since its registration ended.
+	away bool          // its host was not registered for a time
+	back time.Duration // how long its host was registered
+	seen time.Time     // the last look, if its host was registered then
+}
+
+// clusterHosts is the hosts of the cluster at one time.
+type clusterHosts struct {
+	leases     []hostLease
+	registered map[string]bool // public IP -> its flynn-host is registered
+}
+
+// hostLease is the network that the jobs of a host get their addresses from.
+type hostLease struct {
+	host    string // public IP
+	network *net.IPNet
+}
+
+// of is the public IP of the host whose jobs get ip, or "" when no host has that network.
+func (h *clusterHosts) of(ip net.IP) string {
+	for _, l := range h.leases {
+		if l.network.Contains(ip) {
+			return l.host
+		}
+	}
+	return ""
 }
 
 // with is insts, the registered engines, and those that are only not registered because
-// their host is away. hosts is nil when nobody could say which hosts are registered.
-func (a *awayEngines) with(insts []*discoverd.Instance, hosts map[string]bool, keep func(*discoverd.Instance) bool, now time.Time) []*discoverd.Instance {
+// their flynn-host is away. hosts is nil when nobody could say. signed says since when an
+// engine has its address, and local whether a job of this host has it.
+func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, signed func(*discoverd.Instance) (int64, bool), local func(net.IP) bool, now time.Time) []*discoverd.Instance {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.known == nil {
-		a.known = make(map[string]*knownEngine)
-	}
 	registered := make(map[string]bool, len(insts))
 	for _, inst := range insts {
-		if inst == nil {
+		ip := overlayInstanceIP(inst)
+		if ip == nil || local(ip) {
 			continue
 		}
-		registered[inst.Addr] = true
-		delete(a.known, inst.Addr)
-		if host, err := cluster.ExtractHostID(inst.Meta["job.id"]); err == nil && keep(inst) {
-			a.known[inst.Addr] = &knownEngine{inst: inst, host: host}
+		since, ok := signed(inst)
+		key := ip.String()
+		e := a.known[key]
+		if !ok || e != nil && since < e.since {
+			continue
+		}
+		if e != nil && since == e.since {
+			registered[key] = true
+			e.away, e.back, e.seen = false, 0, time.Time{}
+			continue
+		}
+		if hosts == nil {
+			continue
+		}
+		host := hosts.of(ip)
+		if !hosts.registered[host] {
+			continue
+		}
+		registered[key] = true
+		if a.known == nil {
+			a.known = make(map[string]*knownEngine)
+		}
+		a.known[key] = &knownEngine{
+			inst:  &discoverd.Instance{Addr: net.JoinHostPort(key, netpolicy.DummyPort), Proto: "tcp", Meta: netpolicy.SignedDatastoreMeta(inst.Meta)},
+			ip:    ip,
+			since: since,
+			host:  host,
 		}
 	}
-	var kept []*discoverd.Instance
-	for addr, e := range a.known {
-		if registered[addr] {
+	out := slices.Clone(insts)
+	for key, e := range a.known {
+		if registered[key] {
 			continue
-		}
-		if e.gone.IsZero() {
-			e.gone = now
 		}
 		switch {
 		case hosts == nil:
-		case !hosts[e.host]:
-			e.away, e.back = true, time.Time{}
-		case e.away && e.back.IsZero():
-			e.back = now
+			e.seen = time.Time{}
+			out = append(out, e.inst)
+			continue
+		case hosts.of(e.ip) != e.host:
+			delete(a.known, key)
+			continue
+		case !hosts.registered[e.host]:
+			e.away, e.seen = true, time.Time{}
+		default:
+			if !e.seen.IsZero() {
+				e.back += now.Sub(e.seen)
+			}
+			e.seen = now
 		}
-		switch {
-		case now.Sub(e.gone) >= engineAwayLimit,
-			!e.away && now.Sub(e.gone) >= engineAwayWindow,
-			!e.back.IsZero() && now.Sub(e.back) >= engineBackWait:
-			delete(a.known, addr)
-		case e.away || hosts == nil:
-			kept = append(kept, e.inst)
+		if e.back >= engineBackWait {
+			delete(a.known, key)
+		} else if e.away {
+			out = append(out, e.inst)
 		}
 	}
-	slices.SortFunc(kept, func(a, b *discoverd.Instance) int { return cmp.Compare(a.Addr, b.Addr) })
-	return append(slices.Clone(insts), kept...)
+	return out
+}
+
+// clusterHosts asks discoverd for the hosts. It is nil without an answer.
+func (p *netPolicy) clusterHosts(client *discoverd.Client) *clusterHosts {
+	list, err := client.Service("flynn-host").Instances()
+	if err != nil && !discoverd.IsNotFound(err) {
+		return nil
+	}
+	meta, err := client.Service("flannel").GetMeta()
+	if err != nil || len(bytes.TrimSpace(meta.Data)) == 0 {
+		return nil
+	}
+	leases, err := overlay.Leases(meta.Data)
+	if err != nil {
+		p.log.Error("read the networks of the hosts", "err", err)
+		return nil
+	}
+	h := &clusterHosts{registered: make(map[string]bool, len(list))}
+	for _, l := range leases {
+		if _, network, err := net.ParseCIDR(l.CIDR); err == nil {
+			h.leases = append(h.leases, hostLease{l.PublicIP, network})
+		}
+	}
+	for _, inst := range list {
+		if inst.Meta["shutdown"] == "" {
+			h.registered[inst.Host()] = true
+		}
+	}
+	return h
 }
 
 // engines is the engines of the cluster: the registrations in flynn-net-data and the ones
@@ -98,40 +176,45 @@ func (p *netPolicy) engines(client *discoverd.Client) ([]*discoverd.Instance, er
 	if err != nil && !discoverd.IsNotFound(err) {
 		return nil, err
 	}
-	var hosts map[string]bool
-	if list, err := client.Service("flynn-host").Instances(); err == nil || discoverd.IsNotFound(err) {
-		hosts = make(map[string]bool, len(list))
-		for _, h := range list {
-			if h.Meta["shutdown"] == "" {
-				hosts[h.Meta["id"]] = true
-			}
-		}
-	}
 	key := p.hostKey()
-	// An engine can register any address, but only for as long as it runs.
-	signed := func(inst *discoverd.Instance) bool {
-		_, ok := netpolicy.DatastoreSigned(inst.Meta, key, overlayInstanceIP(inst))
-		return ok || key == ""
+	signed := func(inst *discoverd.Instance) (int64, bool) {
+		return netpolicy.DatastoreSigned(inst.Meta, key, overlayInstanceIP(inst))
 	}
-	return p.away.with(insts, hosts, signed, p.now()), nil
+	return p.away.with(insts, p.clusterHosts(client), signed, p.isLocalIP, p.now()), nil
 }
 
-// engineEnded reports whether an engine whose registration ended must leave the sets. If
-// its host is still there, that may only end a few seconds later: then a second look puts
-// the engine back.
+// engineEnded reports whether the address of an engine whose registration ended must leave
+// the sets. If its host is still there, that may only end a few seconds later: then a second
+// look puts the engine back.
 func (p *netPolicy) engineEnded(client *discoverd.Client, inst *discoverd.Instance) bool {
+	ip := overlayInstanceIP(inst)
 	insts, err := p.engines(client)
-	if err != nil || slices.ContainsFunc(insts, func(i *discoverd.Instance) bool { return i != nil && i.Addr == inst.Addr }) {
+	if err != nil || slices.ContainsFunc(insts, func(i *discoverd.Instance) bool { return ip.Equal(overlayInstanceIP(i)) }) {
 		return false // the next sync says
 	}
-	if p.rechecking.CompareAndSwap(false, true) {
-		time.AfterFunc(engineRecheck, func() {
-			p.rechecking.Store(false)
-			p.nudgeDatastorePeers()
-			if err := p.syncSet(client, netpolicy.ServiceData); err != nil {
-				p.log.Error("sync ipset", "service", netpolicy.ServiceData, "err", err)
-			}
-		})
-	}
+	p.recheckEngines(client)
 	return true
+}
+
+// recheckEngines looks at the engines again after engineRecheck, and once more when another
+// one ended before that.
+func (p *netPolicy) recheckEngines(client *discoverd.Client) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.rechecks++; p.rechecks > 1 {
+		return
+	}
+	time.AfterFunc(engineRecheck, func() {
+		p.mu.Lock()
+		more := p.rechecks > 1
+		p.rechecks = 0
+		p.mu.Unlock()
+		if more {
+			p.recheckEngines(client)
+		}
+		p.nudgeDatastorePeers()
+		if err := p.syncSet(client, netpolicy.ServiceData); err != nil {
+			p.log.Error("sync ipset", "service", netpolicy.ServiceData, "err", err)
+		}
+	})
 }

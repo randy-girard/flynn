@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/inconshreveable/log15"
@@ -63,11 +62,11 @@ type netPolicy struct {
 	// replaceSetIPs is iptables.ReplaceSetIPs for the platform Postgres
 	// set; tests replace it.
 	replaceSetIPs func(set string, ips []net.IP) error
-	// away has the engines of the hosts whose flynn-host is away. rechecking is
-	// whether engineEnded looks at them again.
-	away       awayEngines
-	rechecking atomic.Bool
-	now        func() time.Time
+	// away has the engines of the hosts whose flynn-host is away. rechecks is
+	// how often recheckEngines was called since its last look.
+	away     awayEngines
+	rechecks int
+	now      func() time.Time
 	// replaceEnginePorts is iptables.ReplaceSetPorts for the client ports of
 	// the engines that Flynn has no port list for; tests replace it.
 	replaceEnginePorts func(set string, ports []netpolicy.EnginePort) error
