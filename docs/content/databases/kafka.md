@@ -334,6 +334,11 @@ or `--all`. A resource that is already current is reported as
 `already current` and left running. `flynn-host kafka:maintenance
 <name>|<list>|--all` does the same for any resource on the cluster.
 
+Run it after each update of the plugin. An instance keeps its old image until then, so a
+fix in the image, also one for security, does not reach it before. Images from before
+December 2026 can show a password of the instance in the arguments of a process on its host. Maintenance does not change the passwords of an instance. To replace
+them, make a new resource and copy the data into it.
+
 The `image` line of `flynn kafka:info` and the Overview page of the resource in the
 dashboard say whether it needs maintenance.
 
