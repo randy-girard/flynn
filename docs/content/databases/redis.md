@@ -258,9 +258,10 @@ dump on the primary, or ask a cluster admin to put the copy in the place of the 
 `flynn -a redis-plugin run /bin/flynn-redis-api task promote <copy> --force`. The plugin deletes
 the copy when the primary has the data again.
 
-The replica that `system` makes has no resource, and cannot be unfollowed. Its name is in the
-`followers` of `flynn redis:info`. `flynn redis:promote --force` takes that name in the case
-above, and when Flynn does not promote the replica of a lost primary.
+The replica that `system` makes has no resource, so your app may not promote it, and it cannot be
+unfollowed. In the case above, and when Flynn does not promote the replica of a lost primary, a
+cluster admin can: `flynn -a redis-plugin run /bin/flynn-redis-api task promote <replica> --force`.
+Its name is in the `followers` of `flynn redis:info`.
 
 When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
 The failover follows about 30 seconds later, and not before the follower has noticed
