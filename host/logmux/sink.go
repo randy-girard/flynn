@@ -53,8 +53,8 @@ type SinkManager struct {
 	dbPath string
 	db     *bolt.DB
 
-	shutdownOnce sync.Once
-	shutdownCh   chan struct{}
+	closed     bool
+	shutdownCh chan struct{}
 }
 
 type JobStateGetter interface {
@@ -126,10 +126,12 @@ func (sm *SinkManager) RegisterRoutes(r *httprouter.Router) {
 	r.DELETE("/sinks/:id", api.RemoveSink)
 }
 
+// OpenDB opens the persistence DB and starts the sinks in it. After a CloseDB, for a host
+// update that failed, it starts the sinks that this process has (CORE-71).
 func (sm *SinkManager) OpenDB() error {
 	sm.mtx.Lock()
 	defer sm.mtx.Unlock()
-	if sm.dbPath == "" {
+	if sm.dbPath == "" || sm.db != nil {
 		return nil
 	}
 
@@ -151,24 +153,59 @@ func (sm *SinkManager) OpenDB() error {
 	}
 	sm.db = db
 
-	// restore previous state if any
-	if err := sm.restore(); err != nil {
+	if sm.closed {
+		sm.closed, sm.shutdownCh = false, make(chan struct{})
+		if err := sm.restart(); err != nil {
+			return err
+		}
+	} else if err := sm.restore(); err != nil { // restore previous state if any
 		return err
 	}
 
 	// start persistence routine
-	go sm.persistSinks()
+	go sm.persistSinks(sm.shutdownCh)
+	return nil
+}
+
+// restart starts every sink again that a CloseDB has ended. discoverd can have named a
+// new logaggregator since, or taken one away: what this process has counts, not the DB.
+func (sm *SinkManager) restart() error {
+	stored := make(map[string]struct{})
+	if err := sm.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("sinks")).ForEach(func(k, _ []byte) error {
+			stored[string(k)] = struct{}{}
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	for id, old := range sm.sinks {
+		sink, err := sm.newSink(old.Info())
+		if err != nil {
+			sm.logger.Warn("skipping sink", "id", id, "err", err)
+			continue
+		}
+		sm.sinks[id] = sink
+		stored[id] = struct{}{}
+		go sm.mux.addSink(sink)
+	}
+	for id := range stored {
+		if err := sm.persistSink(id); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 func (sm *SinkManager) CloseDB() error {
-	// Shutdown persistence routine
-	sm.shutdownOnce.Do(func() {
-		close(sm.shutdownCh)
-	})
-
 	sm.mtx.Lock()
 	defer sm.mtx.Unlock()
+
+	// Shutdown persistence routine
+	if !sm.closed {
+		sm.closed = true
+		close(sm.shutdownCh)
+	}
 
 	for id, s := range sm.sinks {
 		s.Shutdown()
@@ -258,14 +295,14 @@ func (sm *SinkManager) persistSink(id string) error {
 	return nil
 }
 
-func (sm *SinkManager) persistSinks() {
+func (sm *SinkManager) persistSinks(shutdownCh chan struct{}) {
 	log := sm.logger.New("fn", "persistSinks")
 	log.Info("starting sink persistence routine")
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-sm.shutdownCh:
+		case <-shutdownCh:
 			return
 		case <-ticker.C:
 			sm.mtx.Lock()

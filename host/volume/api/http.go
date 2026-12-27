@@ -2,6 +2,7 @@ package volumeapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -53,10 +54,19 @@ func (api *HTTPAPI) RegisterRoutes(r *httprouter.Router) {
 	r.GET("/storage/volumes/:volume_id/send", api.Send)
 }
 
+// writeError answers with err. A closed database is a retryable 503: flynn-host is being
+// updated, and the next one takes the request.
+func writeError(w http.ResponseWriter, err error) {
+	if errors.Is(err, volumemanager.ErrDBClosed) {
+		err = httphelper.JSONError{Code: httphelper.ServiceUnavailableErrorCode, Message: err.Error(), Retry: true}
+	}
+	httphelper.Error(w, err)
+}
+
 func (api *HTTPAPI) CreateProvider(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	pspec := &volume.ProviderSpec{}
 	if err := httphelper.DecodeJSON(r, &pspec); err != nil {
-		httphelper.Error(w, err)
+		writeError(w, err)
 		return
 	}
 	if pspec.ID == "" {
@@ -79,7 +89,7 @@ func (api *HTTPAPI) CreateProvider(w http.ResponseWriter, r *http.Request, ps ht
 			httphelper.ObjectExistsError(w, fmt.Sprintf("provider %q already exists", pspec.ID))
 			return
 		default:
-			httphelper.Error(w, err)
+			writeError(w, err)
 			return
 		}
 	}
@@ -95,7 +105,7 @@ func (api *HTTPAPI) Create(w http.ResponseWriter, r *http.Request, ps httprouter
 	var info volume.Info
 	defer r.Body.Close()
 	if err := json.NewDecoder(r.Body).Decode(&info); err != nil && err != io.EOF {
-		httphelper.Error(w, err)
+		writeError(w, err)
 		return
 	}
 	if err := volume.ValidateCreateVolumeID(info.ID); err != nil {
@@ -112,7 +122,7 @@ func (api *HTTPAPI) Create(w http.ResponseWriter, r *http.Request, ps httprouter
 			httphelper.ValidationError(w, "id", "must be a UUID")
 			return
 		default:
-			httphelper.Error(w, err)
+			writeError(w, err)
 			return
 		}
 	}
@@ -151,7 +161,7 @@ func (api *HTTPAPI) Destroy(w http.ResponseWriter, r *http.Request, ps httproute
 	volumeID := ps.ByName("volume_id")
 	if api.PrepareDestroy != nil {
 		if err := api.PrepareDestroy(volumeID); err != nil {
-			httphelper.Error(w, err)
+			writeError(w, err)
 			return
 		}
 	}
@@ -162,6 +172,10 @@ func (api *HTTPAPI) Destroy(w http.ResponseWriter, r *http.Request, ps httproute
 			httphelper.ObjectNotFoundError(w, fmt.Sprintf("no volume with id %q", volumeID))
 			return
 		default:
+			if errors.Is(err, volumemanager.ErrDBClosed) {
+				writeError(w, err)
+				return
+			}
 			// Preserve the ZFS text. A bare error becomes
 			// "unknown_error: Something went wrong" and hides "dataset is busy".
 			httphelper.Error(w, httphelper.JSONError{Code: httphelper.UnknownErrorCode, Message: err.Error()})
@@ -181,7 +195,7 @@ func (api *HTTPAPI) Snapshot(w http.ResponseWriter, r *http.Request, ps httprout
 			httphelper.ObjectNotFoundError(w, fmt.Sprintf("no volume with id %q", volumeID))
 			return
 		default:
-			httphelper.Error(w, err)
+			writeError(w, err)
 			return
 		}
 	}
@@ -200,31 +214,31 @@ func (api *HTTPAPI) Pull(w http.ResponseWriter, r *http.Request, ps httprouter.P
 
 	pull := &volume.PullCoordinate{}
 	if err := httphelper.DecodeJSON(r, &pull); err != nil {
-		httphelper.Error(w, err)
+		writeError(w, err)
 		return
 	}
 
 	hostClient, err := cluster.Host(pull.HostID)
 	if err != nil {
-		httphelper.Error(w, err)
+		writeError(w, err)
 		return
 	}
 
 	haves, err := api.vman.ListHaves(volumeID)
 	if err != nil {
-		httphelper.Error(w, err)
+		writeError(w, err)
 		return
 	}
 
 	reader, err := hostClient.SendSnapshot(pull.SnapshotID, haves)
 	if err != nil {
-		httphelper.Error(w, err)
+		writeError(w, err)
 		return
 	}
 
 	snap, err := api.vman.ReceiveSnapshot(volumeID, reader)
 	if err != nil {
-		httphelper.Error(w, err)
+		writeError(w, err)
 		return
 	}
 
@@ -242,7 +256,7 @@ func (api *HTTPAPI) Send(w http.ResponseWriter, r *http.Request, ps httprouter.P
 
 	var haves []json.RawMessage
 	if err := httphelper.DecodeJSON(r, &haves); err != nil {
-		httphelper.Error(w, err)
+		writeError(w, err)
 		return
 	}
 
@@ -253,7 +267,7 @@ func (api *HTTPAPI) Send(w http.ResponseWriter, r *http.Request, ps httprouter.P
 			httphelper.ObjectNotFoundError(w, fmt.Sprintf("no volume with id %q", volumeID))
 			return
 		default:
-			httphelper.Error(w, err)
+			writeError(w, err)
 			return
 		}
 	}

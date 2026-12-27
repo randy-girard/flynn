@@ -71,8 +71,12 @@ func (m *Manager) OpenDB() error {
 	if m.dbPath == "" {
 		return nil
 	}
-	m.dbMtx.Lock()
+	m.lockToOpen()
+	defer m.mutex.Unlock()
 	defer m.dbMtx.Unlock()
+	if m.db != nil {
+		return nil
+	}
 	// open/initialize db
 	if err := os.MkdirAll(filepath.Dir(m.dbPath), 0755); err != nil {
 		return fmt.Errorf("could not mkdir for volume persistence db: %s", err)
@@ -94,6 +98,20 @@ func (m *Manager) OpenDB() error {
 		return err
 	}
 	return m.maybeInitDefaultProvider()
+}
+
+// lockToOpen takes the manager mutex and then the DB mutex, as every volume operation
+// does. It waits for neither with the other one held: ReceiveSnapshot has the DB while
+// it wants the manager again (CORE-71).
+func (m *Manager) lockToOpen() {
+	for {
+		m.mutex.Lock()
+		if m.dbMtx.TryLock() {
+			return
+		}
+		m.mutex.Unlock()
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // CloseDB closes the persistence DB.
@@ -476,8 +494,12 @@ func (m *Manager) restore() error {
 				} else if err != nil {
 					return err
 				}
+				// Opened again after a failed update, the subscribers know it.
+				_, known := m.volumes[vol.Info().ID]
 				m.volumes[vol.Info().ID] = vol
-				m.sendEvent(vol, volume.EventTypeCreate)
+				if !known {
+					m.sendEvent(vol, volume.EventTypeCreate)
+				}
 				return nil
 			}); err != nil {
 				return err
@@ -498,8 +520,6 @@ func (m *Manager) restore() error {
 }
 
 func (m *Manager) maybeInitDefaultProvider() error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
 	if _, ok := m.providers["default"]; ok {
 		return nil
 	}
