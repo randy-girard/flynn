@@ -423,8 +423,9 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 	}
 
 	// The provider follows the release that serves it. An update that failed or was
-	// interrupted before has changed nothing here, and one that fails here goes back
-	// to the old release, which still has the old URL.
+	// interrupted before has changed nothing here. One that fails here goes back to
+	// the old release and has not changed the provider either, unless the controller
+	// did it and answers no more: the next update of the plugin sets it again.
 	if m.Kind == KindResourceProvider {
 		if err := in.ensureProvider(in.Client, app.ID, m.Provider); err != nil {
 			return failed(err)
@@ -1718,7 +1719,7 @@ func (in *Installer) startClusterUpgrades(m *Manifest, jobs *releaseJobs) {
 }
 
 // ensureProvider makes the provider row of the plugin app with the id appID follow
-// its manifest.
+// its manifest. A row that belongs to somebody else stays as it is.
 func (in *Installer) ensureProvider(client providerClient, appID string, want *Provider) error {
 	providers, err := client.ProviderList()
 	if err != nil {
@@ -1728,24 +1729,22 @@ func (in *Installer) ensureProvider(client providerClient, appID string, want *P
 		if p.Name != want.Name {
 			continue
 		}
-		next := ct.Provider{ID: p.ID, Name: p.Name, URL: p.URL, TenantSafe: want.TenantSafe}
-		if p.URL != want.URL {
-			// The controller sends the credentials of the add-ons to this URL.
-			apps, err := client.AppList()
-			if err != nil {
-				return fmt.Errorf("list the installed plugins: %w", err)
-			}
-			if user := providerUser(apps, p, appID); user != "" {
-				in.logf("warning: the provider %s keeps its URL %s, because it belongs to %s", p.Name, p.URL, user)
-			} else {
-				next.URL = want.URL
-			}
-		}
-		if next.URL == p.URL && next.TenantSafe == p.TenantSafe {
+		if p.URL == want.URL && p.TenantSafe == want.TenantSafe {
 			return nil
 		}
+		// The controller sends the credentials of the add-ons to this URL, and lets
+		// the tenants of a hosted cluster use a provider that is safe for them.
+		apps, err := client.AppList()
+		if err != nil {
+			return fmt.Errorf("list the installed plugins: %w", err)
+		}
+		if user := providerUser(apps, p, appID); user != "" {
+			in.logf("warning: the provider %s keeps its URL %s and tenant_safe=%t, because it belongs to %s", p.Name, p.URL, p.TenantSafe, user)
+			return nil
+		}
+		next := ct.Provider{ID: p.ID, Name: p.Name, URL: want.URL, TenantSafe: want.TenantSafe}
 		sent := next
-		if err := client.UpdateProvider(&sent); err != nil {
+		if err := client.UpdateProvider(&sent); err != nil && !providerIs(client, next) {
 			return fmt.Errorf("update provider %s url=%s tenant_safe=%t: %w", p.Name, next.URL, next.TenantSafe, err)
 		}
 		switch {
@@ -1761,6 +1760,15 @@ func (in *Installer) ensureProvider(client providerClient, appID string, want *P
 		return fmt.Errorf("create provider %s: %w", want.Name, err)
 	}
 	return nil
+}
+
+// providerIs tells whether the controller has this provider, after a change whose answer
+// can be lost.
+func providerIs(client providerClient, want ct.Provider) bool {
+	providers, err := client.ProviderList()
+	return err == nil && slices.ContainsFunc(providers, func(p *ct.Provider) bool {
+		return p.ID == want.ID && p.URL == want.URL && p.TenantSafe == want.TenantSafe
+	})
 }
 
 // providerUser is who else a provider belongs to: the platform, an app of the

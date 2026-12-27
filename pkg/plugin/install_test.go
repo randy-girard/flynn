@@ -605,10 +605,8 @@ func TestEnsureProviderUpdatesTheURL(t *testing.T) {
 						t.Errorf("tenant_safe %v", p.TenantSafe)
 					}
 				}
+				// The flag is about the service that the URL leads to.
 				want := tc.want
-				if want == "" && safe {
-					want = tc.url // only the flag is new
-				}
 				if want != "" {
 					want = "p1 " + want
 				}

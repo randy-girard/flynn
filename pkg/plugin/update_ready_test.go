@@ -37,7 +37,7 @@ func (f *rollFakeClient) UpdateProvider(p *ct.Provider) error {
 	}
 	f.provider = *p
 	f.step("provider " + p.URL)
-	return nil
+	return f.fail["answer of the provider"]
 }
 
 func (f *rollFakeClient) step(s string) {
@@ -235,6 +235,17 @@ func TestFailedUpdateGoesBack(t *testing.T) {
 	fc.types["rel-old"], fc.formations["rel-old"]["cron"] = "web,cron", 1
 	if err := fc.update(in, root, m); err == nil || fc.running() != "rel-old* rel-old" || fc.formations["rel-new"]["worker"] != 0 {
 		t.Fatalf("err %v, running %s, formations %v", err, fc.running(), fc.formations)
+	}
+}
+
+// The controller changed the provider, and the answer is lost. To go back would leave
+// the old release with the new URL.
+func TestUpdateWithALostAnswerOfTheProvider(t *testing.T) {
+	in, fc, m, root, addNew := newRoll(t)
+	addNew(answer(http.StatusOK))
+	fc.fail["answer of the provider"] = errors.New("connection reset")
+	if err := fc.update(in, root, m); err != nil || fc.running() != "rel-new* rel-new" || fc.provider.URL != m.Provider.URL {
+		t.Fatalf("err %v, running %s, provider %s", err, fc.running(), fc.provider.URL)
 	}
 }
 
