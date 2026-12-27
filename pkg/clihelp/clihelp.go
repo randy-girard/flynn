@@ -131,12 +131,17 @@ func ShortDescription(usage string) string {
 			strings.HasPrefix(line, "$"):
 			continue
 		}
-		if i := strings.IndexByte(line, '.'); i > 0 {
-			line = line[:i]
-		}
-		return line
+		return firstSentence(line)
 	}
 	return ""
+}
+
+// firstSentence is line up to a dot that ends a word.
+func firstSentence(line string) string {
+	if first, _, ok := strings.Cut(line, ". "); ok && first != "" {
+		return first
+	}
+	return strings.TrimSuffix(line, ".")
 }
 
 // CommandDescriptions maps a Commands: verb to its prose in a plugin cli.doc
@@ -168,10 +173,7 @@ func CommandDescriptions(doc string) map[string]string {
 		if i := strings.LastIndex(verb, ":"); i >= 0 {
 			verb = verb[i+1:]
 		}
-		desc := strings.TrimSpace(strings.TrimPrefix(trim, fields[0]))
-		if i := strings.IndexByte(desc, '.'); i > 0 {
-			desc = desc[:i]
-		}
+		desc := firstSentence(strings.TrimSpace(strings.TrimPrefix(trim, fields[0])))
 		if verb != "" && desc != "" {
 			out[verb] = desc
 		}

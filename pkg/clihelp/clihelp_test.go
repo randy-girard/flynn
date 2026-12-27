@@ -97,6 +97,17 @@ func TestCommandDescriptions(t *testing.T) {
 	}
 }
 
+// A dot inside a word, as in a manifest key or a file name, ends no sentence.
+func TestDescriptionKeepsADottedWord(t *testing.T) {
+	const want = "Run scripts.preview_destroy, then delete the preview app"
+	if got := CommandDescriptions("Commands:\n  pipeline:preview-destroy  " + want + ". It asks nothing.\n")["preview-destroy"]; got != want {
+		t.Errorf("%q", got)
+	}
+	if got := ShortDescription("usage: flynn x\n\n" + want + ".\n"); got != want {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestFormatItems(t *testing.T) {
 	got := FormatItems([]Item{{Name: "set", Desc: "Set env"}, {Name: "unset", Desc: "Unset env"}})
 	for _, want := range []string{"set", "Set env", "unset"} {
