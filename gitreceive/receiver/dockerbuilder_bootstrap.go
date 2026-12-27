@@ -18,7 +18,9 @@ var buildctlDaemonlessScript = `#!/bin/sh
 set -eu
 
 : ${BUILDCTL=buildctl}
-: ${BUILDCTL_CONNECT_RETRIES_MAX=10}
+# Flynn: 60 tries take 40 seconds. The 10 of moby/buildkit take 2, too few on a
+# busy host.
+: ${BUILDCTL_CONNECT_RETRIES_MAX=60}
 : ${BUILDKITD=buildkitd}
 : ${BUILDKITD_FLAGS=}
 : ${ROOTLESSKIT=rootlesskit}
