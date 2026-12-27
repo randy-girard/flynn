@@ -156,7 +156,7 @@ func TestServiceNamesLockIsTheLastOne(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- do() }()
 			for start, waiting := time.Now(), 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
-				if err := tx.QueryRow("SELECT count(*)::int FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+				if err := tx.QueryRow(pgtestutils.LockWaiters).Scan(&waiting); err != nil {
 					t.Fatal(err)
 				}
 				select {
@@ -363,7 +363,7 @@ func TestARouteWaitsForTheRenameOfItsApp(t *testing.T) {
 				done := make(chan error, 1)
 				go func() { done <- tc.do(app, r, newRoute) }()
 				for start, waiting := time.Now(), 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
-					if err := tx.QueryRow("SELECT count(*)::int FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+					if err := tx.QueryRow(pgtestutils.LockWaiters).Scan(&waiting); err != nil {
 						t.Fatal(err)
 					}
 					select {
@@ -618,7 +618,7 @@ func TestANewAppWaitsForARouteWithoutTheLock(t *testing.T) {
 	waiting := func(n int) {
 		t.Helper()
 		for start, got := time.Now(), 0; got != n; time.Sleep(10 * time.Millisecond) {
-			must(gate.QueryRow("SELECT count(DISTINCT pid)::int FROM pg_locks WHERE NOT granted").Scan(&got))
+			must(gate.QueryRow(pgtestutils.LockWaiters).Scan(&got))
 			if time.Since(start) > 10*time.Second {
 				t.Fatalf("%d wait, not %d", got, n)
 			}
@@ -750,7 +750,7 @@ func TestTwoRoutesWithDifferentLimitsAtOnce(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- routes.AddOwned(r, app) }()
 	for start, waiting := time.Now(), 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
-		if err := db.QueryRow("SELECT count(*)::int FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+		if err := db.QueryRow(pgtestutils.LockWaiters).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if time.Since(start) > 10*time.Second {

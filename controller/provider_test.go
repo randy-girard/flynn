@@ -8,6 +8,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/random"
+	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 )
 
 // platformProvider is the provider of the database of the platform. A test
@@ -148,7 +149,7 @@ func (s *S) TestDeleteProviderAndNewResourceAtTheSameTime(c *C) {
 			results = append(results, done)
 			for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
 				var waiting int
-				c.Assert(s.hc.db.QueryRow("SELECT count(DISTINCT pid)::int FROM pg_locks WHERE NOT granted").Scan(&waiting), IsNil)
+				c.Assert(s.hc.db.QueryRow(pgtestutils.LockWaiters).Scan(&waiting), IsNil)
 				if waiting == i+1 {
 					break
 				}

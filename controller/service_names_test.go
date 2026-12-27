@@ -496,7 +496,9 @@ func tcpRoute(service string) *router.Route {
 }
 
 // Both requests are in the database before one of them commits. The second one
-// must wait for the first and see it.
+// must wait for the first and see it. Whichever has the lock of the names first is
+// allowed: a route that overtakes the app refuses the app (NEW-242). So the second one
+// starts when the first one is in its commit, and only its own lock says that.
 func (s *S) TestAppAndTenantsServiceAtTheSameTime(c *C) {
 	// Each of them wrote an event. It waits in its commit, after all it did, while the
 	// test holds the lock.
@@ -584,8 +586,10 @@ func (s *S) TestAppAndTenantsServiceAtTheSameTime(c *C) {
 				results = append(results, done)
 				for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
 					var waiting int
-					c.Assert(conn.QueryRow("SELECT count(DISTINCT pid)::int FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting), IsNil)
-					if waiting == i+1 {
+					c.Assert(conn.QueryRow(pgtestutils.LockWaiters).Scan(&waiting), IsNil)
+					var inCommit bool
+					c.Assert(conn.QueryRow("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = $1::bigint AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))", gateLock).Scan(&inCommit), IsNil)
+					if inCommit && waiting == i+1 {
 						break
 					}
 					select {

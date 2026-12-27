@@ -9,6 +9,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/instanceport"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
+	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 )
 
 // An app and its resources change their account together, or not at all.
@@ -55,7 +56,7 @@ func TestTransferAppIsOneTransaction(t *testing.T) {
 func waitForALock(t *testing.T, db *postgres.DB, done <-chan error) {
 	t.Helper()
 	for start, waiting := time.Now(), 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
-		if err := db.QueryRow("SELECT count(*)::int FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+		if err := db.QueryRow(pgtestutils.LockWaiters).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		select {

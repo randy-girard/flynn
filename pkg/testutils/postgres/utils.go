@@ -99,3 +99,9 @@ func SetupPostgres(dbname string) error {
 	}
 	return nil
 }
+
+// LockWaiters counts the connections of this database that wait for a lock. pg_locks has those
+// of all databases of the server, also of the tests of another package that run at the same
+// time. A wait for a transaction names no database, but its connection has other locks that do.
+const LockWaiters = `SELECT count(DISTINCT pid)::int FROM pg_locks WHERE NOT granted AND pid IN (
+	SELECT pid FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()))`
