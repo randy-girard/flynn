@@ -27,6 +27,8 @@ if [[ "$(systemctl is-enabled flynn-host.service 2>/dev/null || true)" == "maske
   exit 0
 fi
 
+# From the next boot on, flynn-host waits for its log folder.
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/log-mount.sh"
 systemctl enable flynn-host.service >/dev/null 2>&1 || true
 systemctl start flynn-host.service
 

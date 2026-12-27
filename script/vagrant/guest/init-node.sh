@@ -20,6 +20,7 @@ if [[ -n "${FLYNN_MAX_PROCESSES:-}" ]]; then
   init_flags+=(--max-processes "${FLYNN_MAX_PROCESSES}")
 fi
 flynn-host init --peer-ips "${PEER_IPS}" --external-ip "${EXTERNAL_IP}" "${init_flags[@]}"
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/log-mount.sh"
 systemctl enable flynn-host.service
 systemctl restart flynn-host.service
 
