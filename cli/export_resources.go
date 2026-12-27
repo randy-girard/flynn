@@ -465,7 +465,10 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 	if addon == nil || addon.Backend != plugin.BackendResource {
 		return nil, fmt.Errorf("cannot restore %s: no installed plugin provisions %s resources", r.Name, r.Provider)
 	}
-	rtCat, _ := databaseRuntimeCatalog(client)
+	rtCat, err := databaseRuntimeCatalog(client)
+	if err != nil {
+		return nil, fmt.Errorf("error restoring %s: %w", r.Name, err)
+	}
 	raw, err := addon.ProvisionConfig(plugin.CreateInput{}, rtCat)
 	if err != nil {
 		return nil, fmt.Errorf("error building the %s config to restore %s: %s", addon.Type, r.Name, err)
