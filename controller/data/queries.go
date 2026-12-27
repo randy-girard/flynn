@@ -30,6 +30,10 @@ var preparedStatements = map[string]string{
 	"http_routes_of_others_to_name":            httpRoutesOfOthersToNameQuery,
 	"tcp_routes_of_others_to_name":             tcpRoutesOfOthersToNameQuery,
 	"routes_of_others_to_name":                 routesOfOthersToNameQuery,
+	"http_route_orphan_ids":                    httpRouteOrphanIDsQuery,
+	"tcp_route_orphan_ids":                     tcpRouteOrphanIDsQuery,
+	"http_route_app_for_update":                httpRouteAppForUpdateQuery,
+	"tcp_route_app_for_update":                 tcpRouteAppForUpdateQuery,
 	"other_accounts_use_name":                  otherAccountsUseNameQuery,
 	"app_uses_names_of_other_accounts":         appUsesNamesOfOtherAccountsQuery,
 	"app_update_meta":                          appUpdateMetaQuery,
@@ -1245,6 +1249,16 @@ SELECT EXISTS (
     AND NOT EXISTS (
       SELECT 1 FROM apps o WHERE o.deleted_at IS NULL AND length(o.name) > length($1)
         AND left(r.service || '-', length(o.name) + 1) = o.name || '-'))`
+	routeOrphanIDs = `_routes r
+WHERE r.deleted_at IS NULL AND NOT EXISTS (
+  SELECT 1 FROM apps a WHERE r.parent_ref = 'controller/apps/' || a.app_id AND a.deleted_at IS NULL)`
+	httpRouteOrphanIDsQuery = `SELECT COALESCE(array_agg(r.id::text ORDER BY r.domain, r.path), '{}') FROM http` + routeOrphanIDs
+	tcpRouteOrphanIDsQuery  = `SELECT COALESCE(array_agg(r.id::text ORDER BY r.port, r.domain), '{}') FROM tcp` + routeOrphanIDs
+	// Id and name of the app of a route, empty when it never was, and whether it is there.
+	routeAppForUpdate = `_routes r LEFT JOIN apps a ON r.parent_ref = 'controller/apps/' || a.app_id
+WHERE r.id = $1 AND r.deleted_at IS NULL FOR UPDATE OF r`
+	httpRouteAppForUpdateQuery = `SELECT COALESCE(a.app_id::text, ''), COALESCE(a.name, ''), a.app_id IS NOT NULL AND a.deleted_at IS NULL FROM http` + routeAppForUpdate
+	tcpRouteAppForUpdateQuery  = `SELECT COALESCE(a.app_id::text, ''), COALESCE(a.name, ''), a.app_id IS NOT NULL AND a.deleted_at IS NULL FROM tcp` + routeAppForUpdate
 	// The routes of other accounts, or of nobody, to a service that an app of the account $2
 	// has by its name $1. $3 is true when "$1" itself is the service of a database.
 	routesOfOthersToName = `_routes r LEFT JOIN apps p ON r.parent_ref = 'controller/apps/' || p.app_id

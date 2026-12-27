@@ -171,7 +171,9 @@ var subAliases = map[string]map[string]string{
 		"remove":  "alert:remove",
 	},
 	"route": {
-		"add": "route:add",
+		"add":     "route:add",
+		"orphans": "route:orphans",
+		"remove":  "route:remove",
 	},
 	"region": {
 		"list":   "region:list",

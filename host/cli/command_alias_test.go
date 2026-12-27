@@ -167,7 +167,7 @@ func TestHostNestedCommandsAreRegistered(t *testing.T) {
 		"db-runtime:remove", "db-runtime:ensure", "db-runtime:drop-engine",
 		"db-runtime:allow-custom",
 		"events", "events:visible",
-		"route:add",
+		"route:add", "route:orphans", "route:remove",
 		"firewall", "firewall:sync", "firewall:peer:add", "firewall:peer:remove",
 		"firewall:peer-add", "firewall:peer-remove",
 		"firewall:expose", "firewall:unexpose",

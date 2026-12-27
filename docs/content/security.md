@@ -1119,8 +1119,10 @@ route instead: its service becomes `refused.<start of the route id>.<old service
 router answers `503`. Nothing can register such a name. The app that has the route can
 delete it, or lead it to a service of its own with `flynn route:update`. Routes of apps of
 the same account and of system apps stay. A route whose app is gone, or that names none,
-is refused too. This also hits a route that a cluster admin made before the app existed:
-make it again when the app is there. Routes that led to another account's app before this
+is refused too; `flynn-host route:orphans` lists such routes for a cluster admin (`GET
+/cluster/orphan-routes`), and `flynn-host route:remove <id>` removes one (`DELETE
+/routes/<type>/<id>`). This also hits a route that a cluster admin made before the app
+existed: make it again when the app is there. Routes that led to another account's app before this
 rule stay.
 
 A release for a user app may only declare discoverd service names the app

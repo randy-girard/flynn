@@ -666,6 +666,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.DELETE("/apps/:apps_id/plugin-addons/:addon_type", authz.App(authz.PermAppResourcesWrite), httphelper.WrapHandler(api.appLookup(api.DeletePluginAddon)))
 
 	rt.GET("/routes", authz.UserSession().Also(authz.ScopeACMEIssue), httphelper.WrapHandler(api.GetRouteList))
+	rt.DELETE("/routes/:routes_type/:routes_id", authz.ClusterOnly(), httphelper.WrapHandler(api.DeleteOrphanRoute))
 	rt.POST("/apps/:apps_id/routes", authz.App(authz.PermAppRoutesWrite), httphelper.WrapHandler(api.appLookup(api.CreateRoute)))
 	rt.GET("/apps/:apps_id/routes", authz.App(authz.PermAppRoutesRead), httphelper.WrapHandler(api.appLookup(api.GetAppRouteList)))
 	rt.GET("/apps/:apps_id/routes/:routes_type/:routes_id", authz.App(authz.PermAppRoutesRead), httphelper.WrapHandler(api.appLookup(api.GetRoute)))
@@ -772,6 +773,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.PUT("/tenancy", authz.ClusterOnly(), httphelper.WrapHandler(api.PutTenancy))
 	rt.GET("/cluster/placement", authz.AnyAuth(), httphelper.WrapHandler(api.GetClusterPlacement))
 	rt.GET("/cluster/capacity", authz.ClusterOnly(), httphelper.WrapHandler(api.GetClusterCapacity))
+	rt.GET("/cluster/orphan-routes", authz.ClusterOnly(), httphelper.WrapHandler(api.ListOrphanRoutes))
 	rt.GET("/cluster/cross-app-releases", authz.ClusterOnly(), httphelper.WrapHandler(api.ListCrossAppReleases))
 	rt.PUT("/cluster/placement", authz.ClusterOnly(), httphelper.WrapHandler(api.PutClusterPlacement))
 	rt.GET("/tenant-backups", authz.ClusterOnly(), httphelper.WrapHandler(api.ListTenantBackups))

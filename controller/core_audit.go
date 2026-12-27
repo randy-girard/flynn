@@ -79,6 +79,8 @@ func auditHTTPAction(method, path string) (action, appRef string, ok bool) {
 		}
 	case "tokens", "sinks", "runtimes":
 		return strings.TrimSuffix(p[0], "s") + "." + verb, "", method != http.MethodPut || n == 2
+	case "routes":
+		return "route.delete", "", n == 3 && method == http.MethodDelete
 	case "db-runtimes":
 		return "db_runtime." + verb, "", true
 	case "cluster":
