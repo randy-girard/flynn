@@ -161,6 +161,9 @@ func (a *Applier) Prepare(appID string, raw []byte, opt PrepareOptions) (*Prepar
 	if err := a.validateCluster(app, &applied, opt.ExistingEnv); err != nil {
 		return nil, err
 	}
+	if err := a.refuseReleaseOfAnotherApp(app); err != nil {
+		return nil, err
+	}
 	if !pending {
 		if err := a.updateMeta(app, func(meta map[string]string) {
 			meta[MetaStatus] = StatusPending
@@ -655,6 +658,19 @@ func (a *Applier) writeEnv(app *ct.App, m *Manifest, opt PrepareOptions) (map[st
 		out[k] = v
 	}
 	return out, nil
+}
+
+// refuseReleaseOfAnotherApp keeps putEnv from making a copy of the release of
+// another app, which app can run since before CORE-18.
+func (a *Applier) refuseReleaseOfAnotherApp(app *ct.App) error {
+	head, err := a.b.Head(app.ID)
+	if err != nil {
+		return err
+	}
+	if head == nil || head.AppID == "" || head.AppID == app.ID {
+		return nil
+	}
+	return fmt.Errorf("%s runs release %s of another app, so its setup cannot go on: it would copy the image and env of that app. Deploy a release of its own first: `flynn -a %s release:rollback -y <own-release-id>`", app.Name, head.ID, app.Name)
 }
 
 // putEnv merges keys onto the current release. An empty value deletes the key

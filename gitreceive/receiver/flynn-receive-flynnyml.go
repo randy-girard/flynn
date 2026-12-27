@@ -103,7 +103,7 @@ func deployContainerManifest(client controller.Client, app *ct.App, prevRelease 
 		if tree.HasAppJSON {
 			receivePrintln(flynnyml.SetupIgnoredLine)
 		} else {
-			prevRelease, releaseEnv, err = applyFlynnYmlSetup(client, app, prevRelease, releaseEnv, pushEnv, manifest)
+			prevRelease, releaseEnv, err = applyFlynnYmlSetup(client, app, pushEnv, manifest)
 			if err != nil {
 				return err
 			}
@@ -154,7 +154,7 @@ func deployContainerManifest(client controller.Client, app *ct.App, prevRelease 
 	return finishDeploy(client, app, prevRelease, release, release.Processes, placeholderID)
 }
 
-func applyFlynnYmlSetup(client controller.Client, app *ct.App, prevRelease *ct.Release, releaseEnv, pushEnv map[string]string, manifest *flynnyml.Manifest) (*ct.Release, map[string]string, error) {
+func applyFlynnYmlSetup(client controller.Client, app *ct.App, pushEnv map[string]string, manifest *flynnyml.Manifest) (*ct.Release, map[string]string, error) {
 	ap, err := appmanifest.New(client, receiveWriter(), true)
 	if err != nil {
 		return nil, nil, err
@@ -180,24 +180,12 @@ func applyFlynnYmlSetup(client controller.Client, app *ct.App, prevRelease *ct.R
 	if _, err := ap.ApplyContainerSetup(app.ID, addons, manifest.Setup.Config); err != nil {
 		return nil, nil, err
 	}
-	head, err := controller.HeadRelease(client, app.ID)
+	base, err := pushBase(client, app, pushEnv)
 	if err != nil {
-		return nil, nil, fmt.Errorf("Error getting current app release: %s", err)
+		return nil, nil, err
 	}
-	if head == nil {
-		head = prevRelease
-	}
-	next := map[string]string{}
-	if head != nil && head.Env != nil {
-		for k, v := range head.Env {
-			next[k] = v
-		}
-	}
-	for k, v := range pushEnv {
-		next[k] = v
-	}
-	scrubReleaseEnv(next)
-	return head, next, nil
+	scrubReleaseEnv(base.env)
+	return base.release, base.env, nil
 }
 
 func containerBuildResources(prev *ct.Release) resource.Resources {

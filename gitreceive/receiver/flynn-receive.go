@@ -472,22 +472,14 @@ Options:
 	prevOut := receiveOut
 	receiveOut = progress
 	defer func() { receiveOut = prevOut }()
-	prevRelease, err := controller.HeadRelease(client, app.Name)
-	if err == controller.ErrNotFound {
-		prevRelease = &ct.Release{}
-	} else if err != nil {
-		return fmt.Errorf("Error getting current app release: %s", err)
+	base, err := pushBase(client, app, env)
+	if err != nil {
+		return err
 	}
-
-	releaseEnv := make(map[string]string, len(env))
-	if prevRelease.Env != nil {
-		for k, v := range prevRelease.Env {
-			releaseEnv[k] = v
-		}
+	if base.foreign != "" {
+		receivePrintf("-----> %s\n", controller.ForeignReleaseNote(app.Name, base.foreign))
 	}
-	for k, v := range env {
-		releaseEnv[k] = v
-	}
+	prevRelease, releaseEnv := base.release, base.env
 
 	buildInput = nil
 	resetFlynnTree()
@@ -502,16 +494,12 @@ Options:
 		// prepareReceiveManifest may have written a release. Rebuild the env
 		// the slug will copy so add-on URLs and generated secrets are present,
 		// then re-apply -e from this push.
-		if head, err := controller.HeadRelease(client, app.ID); err == nil && head != nil {
-			prevRelease = head
-			releaseEnv = map[string]string{}
-			for k, v := range head.Env {
-				releaseEnv[k] = v
-			}
-			for k, v := range env {
-				releaseEnv[k] = v
-			}
+		if next, err := pushBase(client, app, env); err == nil {
+			prevRelease, releaseEnv = next.release, next.env
 		}
+	}
+	if base.keepsScale(client, app) {
+		skipDefaultScale = true
 	}
 
 	stack, err := resolveStack(releaseEnv)
@@ -690,6 +678,40 @@ func sshClientKeyAllowed(apps string, app *ct.App) bool {
 		}
 	}
 	return false
+}
+
+// pushStart is what a push starts from.
+type pushStart struct {
+	release *ct.Release       // empty when the app has none of its own
+	env     map[string]string // of release, with that of the push
+	foreign string            // the release of another app that the app runs
+}
+
+// keepsScale is true when the deploy takes the scale over from the release of
+// another app. finishDeploy knows only releases of the app itself.
+func (p pushStart) keepsScale(client controller.Client, app *ct.App) bool {
+	if p.foreign == "" {
+		return false
+	}
+	_, err := client.GetFormation(app.ID, p.foreign)
+	return err != controller.ErrNotFound
+}
+
+func pushBase(client controller.Client, app *ct.App, pushEnv map[string]string) (pushStart, error) {
+	release, foreign, err := controller.OwnHeadRelease(client, app.ID)
+	if err == controller.ErrNotFound || err == nil && release == nil {
+		release = &ct.Release{}
+	} else if err != nil {
+		return pushStart{}, fmt.Errorf("Error getting current app release: %s", err)
+	}
+	env := make(map[string]string, len(release.Env)+len(pushEnv))
+	for k, v := range release.Env {
+		env[k] = v
+	}
+	for k, v := range pushEnv {
+		env[k] = v
+	}
+	return pushStart{release, env, foreign}, nil
 }
 
 func deployBuildpack(client controller.Client, app *ct.App, prevRelease *ct.Release, args *docopt.Args, releaseEnv map[string]string, meta map[string]string, stackName string) error {

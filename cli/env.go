@@ -271,7 +271,7 @@ func refuseReleaseOfAnotherApp(app *ct.App, release *ct.Release) error {
 	if release == nil || release.AppID == "" || release.AppID == app.ID {
 		return nil
 	}
-	return fmt.Errorf("release %s of %s belongs to another app, and this command would copy its image and env. Deploy a release of its own first: `flynn -a %s release:rollback -y <own-release-id>` (`flynn -a %s release` lists them), or push a new build. A cluster admin finds such apps with `flynn-host cross-app:check`",
+	return fmt.Errorf("release %s of %s belongs to another app, and this command would copy its image and env. Deploy a release of its own first: `flynn -a %s release:rollback -y <own-release-id>` (`flynn -a %s release` lists them), or push a new build, which starts without that env. A cluster admin finds such apps with `flynn-host cross-app:check`",
 		release.ID, app.Name, app.Name, app.Name)
 }
 

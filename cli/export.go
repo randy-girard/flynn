@@ -137,6 +137,9 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 	if err != nil && err != controller.ErrNotFound {
 		return fmt.Errorf("error retrieving app: %s", err)
 	}
+	if err := refuseReleaseOfAnotherApp(app, release); err != nil {
+		return err
+	}
 	// Decide what happens to every attached resource before writing, so an
 	// export that would leave out a database fails before it starts.
 	var plan *exportPlan
@@ -386,6 +389,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 
 	var (
 		app         *ct.App
+		sourceID    string
 		release     *ct.Release
 		artifacts   []*ct.Artifact
 		formation   *ct.Formation
@@ -461,7 +465,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			if err := json.NewDecoder(tr).Decode(app); err != nil {
 				return fmt.Errorf("error decoding app: %s", err)
 			}
-			app.ID = ""
+			sourceID, app.ID = app.ID, ""
 		case "release.json":
 			release = &ct.Release{}
 			if err := json.NewDecoder(tr).Decode(release); err != nil {
@@ -568,6 +572,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 	if app == nil {
 		return fmt.Errorf("missing app.json")
 	}
+	noteReleaseOfAnotherApp(sourceID, release)
 	oldName := app.Name
 	if name := args.String["--name"]; name != "" {
 		app.Name = name
@@ -1097,4 +1102,12 @@ cat "$resp"
 // The URL is an argument so it is not interpolated into the script.
 func blobstoreRawHTTPCommand(method, url string) []string {
 	return []string{"sh", "-c", blobstoreHTTPScript, "blobstore-http", method, url}
+}
+
+// noteReleaseOfAnotherApp is for an archive of an older CLI, which exported such
+// an app too. It can be all that is left of the data, so it is not refused.
+func noteReleaseOfAnotherApp(appID string, release *ct.Release) {
+	if appID != "" && release != nil && release.AppID != "" && release.AppID != appID {
+		log.Printf("Warning: the release in this archive is one of another app. The new app gets the image and env of that app: check them with `flynn env` and push a build of its own")
+	}
 }

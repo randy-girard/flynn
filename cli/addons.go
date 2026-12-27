@@ -370,6 +370,11 @@ func runAddonsCreate(args *docopt.Args, client controller.Client) error {
 		}
 		req.OwnerAccount = account
 	}
+	if !unattached {
+		if err := envMayChange(client, mustApp()); err != nil {
+			return err
+		}
+	}
 	res, err := client.ProvisionResource(req)
 	if err != nil {
 		return err
@@ -409,6 +414,9 @@ func runAddonsAttach(args *docopt.Args, client controller.Client) error {
 	}
 	appID, err := resolvedAppID(client)
 	if err != nil {
+		return err
+	}
+	if err := envMayChange(client, appID); err != nil {
 		return err
 	}
 	attached, err := client.AddResourceApp(spec.Provider, res.ID, appID)
@@ -481,6 +489,13 @@ func detachResourceAddon(client controller.Client, engines resname.Engines, spec
 	}
 	if res.OwnedByApp(app) {
 		return fmt.Errorf("%s belongs to this app; flynn addons:destroy %s deletes it (addons:detach is for an app attached to another app's add-on)", resourceDisplayName(res), res.ID)
+	}
+	if env, err := attachmentEnvToUnset(client, app.ID, res, engines.UnsetAttachmentDetaching); err != nil {
+		return err
+	} else if len(env) > 0 {
+		if err := envMayChange(client, app.ID); err != nil {
+			return err
+		}
 	}
 	if _, err := client.DeleteResourceApp(resourceProviderName(client, spec, res), res.ID, app.ID); err != nil {
 		return err
@@ -684,6 +699,13 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, engines r
 	if !res.OwnedByApp(app) {
 		return fmt.Errorf("cannot delete %s from %s; this app is attached but does not own the add-on. Use flynn addons:detach", resourceDisplayName(res), app.Name)
 	}
+	if env, err := attachmentEnvToUnset(client, app.ID, res, engines.UnsetAttachmentKeeping); err != nil {
+		return err
+	} else if len(env) > 0 {
+		if err := envMayChange(client, app.ID); err != nil {
+			return err
+		}
+	}
 	deleted, err := client.DeleteResource(resourceProviderName(client, spec, res), res.ID)
 	if err != nil {
 		return err
@@ -724,29 +746,52 @@ func destroyResourceAddon(args *docopt.Args, client controller.Client, engines r
 // res from that app's attachment record. An app with no release has no env to
 // change.
 func removeAttachmentFromApp(client controller.Client, appRef string, res *ct.Resource, unset func(release, resource map[string]string, remaining []map[string]string) map[string]*string) error {
-	release, err := client.GetAppRelease(appRef)
-	if err != nil && !errors.Is(err, controller.ErrNotFound) {
+	env, err := attachmentEnvToUnset(client, appRef, res, unset)
+	if err != nil {
 		return err
 	}
-	if release != nil {
-		// Without the list nothing says what the others still provide.
-		list, err := client.AppResourceList(appRef)
-		if err != nil {
+	if len(env) > 0 {
+		if _, err := setAppEnv(client, appRef, "", env); err != nil {
 			return err
-		}
-		var remaining []map[string]string
-		for _, r := range list {
-			if r != nil && r.ID != res.ID {
-				remaining = append(remaining, r.Env)
-			}
-		}
-		if env := unset(release.Env, res.Env, remaining); len(env) > 0 {
-			if _, err := setAppEnv(client, appRef, "", env); err != nil {
-				return err
-			}
 		}
 	}
 	return forgetAppAddonAttachments(client, appRef, res.ID, "")
+}
+
+// attachmentEnvToUnset is what removeAttachmentFromApp takes from the env.
+func attachmentEnvToUnset(client controller.Client, appRef string, res *ct.Resource, unset func(release, resource map[string]string, remaining []map[string]string) map[string]*string) (map[string]*string, error) {
+	release, err := client.GetAppRelease(appRef)
+	if errors.Is(err, controller.ErrNotFound) || err == nil && release == nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Without the list nothing says what the others still provide.
+	list, err := client.AppResourceList(appRef)
+	if err != nil {
+		return nil, err
+	}
+	var remaining []map[string]string
+	for _, r := range list {
+		if r != nil && r.ID != res.ID {
+			remaining = append(remaining, r.Env)
+		}
+	}
+	return unset(release.Env, res.Env, remaining), nil
+}
+
+// envMayChange is for a command that changes the add-on before the env: setAppEnv
+// would refuse to change that of an app which runs the release of another one.
+func envMayChange(client controller.Client, appRef string) error {
+	app, err := client.GetApp(appRef)
+	if err != nil {
+		return err
+	}
+	if _, err := headReleaseToCopy(client, app); err != nil && !errors.Is(err, controller.ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 func missingAddonType(typ string) error {
@@ -1006,6 +1051,11 @@ func detachStoredAttachment(client controller.Client, cat *plugin.Catalog, name 
 		if provider == "" {
 			if p, err := client.GetProvider(res.ProviderID); err == nil && p != nil {
 				provider = p.Name
+			}
+		}
+		if len(env) > 0 {
+			if err := envMayChange(client, appID); err != nil {
+				return err
 			}
 		}
 		if provider != "" {

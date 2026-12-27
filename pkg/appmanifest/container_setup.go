@@ -44,6 +44,9 @@ func (a *Applier) ApplyContainerSetup(appID string, addons []ContainerAddon, con
 		return nil, err
 	}
 	app := st.App
+	if err := a.refuseReleaseOfAnotherApp(app); err != nil {
+		return nil, fmt.Errorf("flynn.yml: %w", err)
+	}
 	if metaValue(app, MetaStatus) != StatusPending {
 		if err := a.updateMeta(app, func(meta map[string]string) {
 			meta[MetaStatus] = StatusPending

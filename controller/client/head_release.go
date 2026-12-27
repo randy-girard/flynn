@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -35,4 +36,28 @@ func HeadRelease(c Client, appID string) (*ct.Release, error) {
 		}
 	}
 	return c.GetAppRelease(appID)
+}
+
+// OwnHeadRelease is HeadRelease for a push, which makes a new release of app (a
+// name or an id) from it. An app can run the release of another one since before
+// CORE-18: then it is an empty release, because a copy would give app the image
+// and the env of the other one for good, and foreign is the id of what it runs.
+func OwnHeadRelease(c Client, app string) (release *ct.Release, foreign string, err error) {
+	release, err = HeadRelease(c, app)
+	if err != nil || release == nil || release.AppID == "" || release.AppID == app {
+		return release, "", err // an older controller does not say whose it is
+	}
+	a, err := c.GetApp(app)
+	if err != nil {
+		return nil, "", err
+	}
+	if release.AppID == a.ID {
+		return release, "", nil
+	}
+	return &ct.Release{}, release.ID, nil
+}
+
+// ForeignReleaseNote tells the owner of app why a push starts from nothing.
+func ForeignReleaseNote(app, foreign string) string {
+	return fmt.Sprintf("%s runs release %s of another app. This push takes over neither its env nor its process types: set what the app needs with `flynn -a %s env:set`", app, foreign, app)
 }

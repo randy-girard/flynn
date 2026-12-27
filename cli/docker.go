@@ -187,6 +187,20 @@ func runDockerPush(args *docopt.Args, client controller.Client) error {
 	return runDockerPushTar(args, client)
 }
 
+// dockerPushBase is the release whose env and processes a pushed image gets.
+func dockerPushBase(client controller.Client, app *ct.App) (*ct.Release, error) {
+	release, foreign, err := controller.OwnHeadRelease(client, app.ID)
+	if err == controller.ErrNotFound {
+		return &ct.Release{}, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("error getting current app release: %s", err)
+	}
+	if foreign != "" {
+		log.Printf("flynn: %s", controller.ForeignReleaseNote(app.Name, foreign))
+	}
+	return release, nil
+}
+
 func runDockerPushLegacy(args *docopt.Args, client controller.Client) error {
 	cluster, err := getCluster()
 	if err != nil {
@@ -203,11 +217,9 @@ func runDockerPushLegacy(args *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
-	prevRelease, err := controller.HeadRelease(client, app.ID)
-	if err == controller.ErrNotFound {
-		prevRelease = &ct.Release{}
-	} else if err != nil {
-		return fmt.Errorf("error getting current app release: %s", err)
+	prevRelease, err := dockerPushBase(client, app)
+	if err != nil {
+		return err
 	}
 
 	// get the image config to determine Cmd, Entrypoint and Env
@@ -359,11 +371,9 @@ func runDockerPushTar(args *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
-	prevRelease, err := controller.HeadRelease(client, app.ID)
-	if err == controller.ErrNotFound {
-		prevRelease = &ct.Release{}
-	} else if err != nil {
-		return fmt.Errorf("error getting current app release: %s", err)
+	prevRelease, err := dockerPushBase(client, app)
+	if err != nil {
+		return err
 	}
 
 	log.Printf("exporting image with 'docker save %s'", tag)
