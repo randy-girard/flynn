@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/randy-girard/flynn/controller/authz"
@@ -24,13 +23,7 @@ func (c *controllerAPI) CreateBuild(ctx context.Context, w http.ResponseWriter, 
 	if tok == nil || !tok.ClusterKey {
 		app := c.getApp(ctx)
 		if !authz.GitreceiveBuildAllowed(tok, app.ID, app.Name) {
-			authz.NoteScopedReject(tok, req.Method, req.URL.Path, "build")
-			caller, scope := "", ""
-			if tok != nil {
-				caller = tok.UserID
-				scope = strings.Join(tok.Scopes, ",")
-			}
-			logger.Info("scoped token rejected", "scope", scope, "caller", caller, "method", req.Method, "path", req.URL.Path, "reason", "build")
+			logTokenRejected(tok, req.Method, req.URL.Path, "build")
 			httphelper.Forbidden(w, "build creation requires the cluster controller key or a gitreceive token for this app")
 			return
 		}

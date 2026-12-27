@@ -349,9 +349,8 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 			}
 		}
 		if !routeAllowed(auth, r.Method, r.URL.Path, resolveApp) {
-			if auth != nil && !auth.HasClusterAdmin() && len(auth.Scopes) > 0 {
-				authz.NoteScopedReject(auth, r.Method, r.URL.Path, "route")
-				logger.Info("scoped token rejected", "scope", strings.Join(auth.Scopes, ","), "caller", auth.UserID, "method", r.Method, "path", r.URL.Path, "reason", "route")
+			if !auth.ClusterKey {
+				logTokenRejected(auth, r.Method, r.URL.Path, "route")
 			}
 			const msg = "this credential is not allowed to perform this operation on the controller"
 			if req, appRef, ok := controllerRoutes.Lookup(r.Method, r.URL.Path); ok && req.AppRole() && authz.UserBound(auth) && !authz.IsPlatformAppName(appRef) {
@@ -382,6 +381,13 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, authorizer *authorizer.
 			api.auditRequest(auth, r, rw.Status())
 		}
 	}))
+}
+
+// logTokenRejected logs who was refused what. It gets the path without the
+// query, and never the token.
+func logTokenRejected(tok *authorizer.Token, method, path, reason string) {
+	r := authz.NoteScopedReject(tok, method, path, reason)
+	logger.Info("scoped token rejected", "scope", r.Scope, "caller", r.Caller, "method", r.Method, "path", r.Path, "reason", r.Reason)
 }
 
 type controllerAPI struct {

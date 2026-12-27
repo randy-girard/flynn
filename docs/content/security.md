@@ -255,6 +255,12 @@ that no route serves is cluster-only: the cluster key gets the router's
 requirement, and `controller/testdata/route_authz.golden` records, for every
 route and a matrix of callers, who gets through.
 
+When a route's requirement refuses a token, the controller logs
+`scoped token rejected`, with the `caller` (the user id, or the
+label of a token without one), the token's scopes, the method and the path. The
+scopes are empty for a `flynn login` or dashboard token. The token itself is
+never logged.
+
 ## Plugin CLI jobs
 
 Plugin commands that start a job (`flynn redis:cli`, `redis:info`,

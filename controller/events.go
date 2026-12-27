@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -149,27 +148,16 @@ func (c *controllerAPI) allowEventRead(ctx context.Context, w http.ResponseWrite
 	}
 	method, path := req.Method, req.URL.Path
 	if app == nil {
-		c.rejectScopedEvent(tok, method, path, "app_id required")
+		logTokenRejected(tok, method, path, "app_id required")
 		httphelper.Forbidden(w, "app_id is required")
 		return false
 	}
 	if !authz.EventsGrantAllows(tok, app.ID, app.Name, app.OwnerAccount) {
-		c.rejectScopedEvent(tok, method, path, "app not granted")
+		logTokenRejected(tok, method, path, "app not granted")
 		httphelper.Forbidden(w, "this credential is not allowed to read events for this app")
 		return false
 	}
 	return true
-}
-
-func (c *controllerAPI) rejectScopedEvent(tok *authorizer.Token, method, path, reason string) {
-	authz.NoteScopedReject(tok, method, path, reason)
-	caller := ""
-	scope := ""
-	if tok != nil {
-		caller = tok.UserID
-		scope = strings.Join(tok.Scopes, ",")
-	}
-	logger.Info("scoped token rejected", "scope", scope, "caller", caller, "method", method, "path", path, "reason", reason)
 }
 
 func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, eventListener *data.EventListener, app *ct.App, repo *data.EventRepo) (err error) {

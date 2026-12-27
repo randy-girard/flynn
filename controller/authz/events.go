@@ -20,22 +20,22 @@ type ScopedRejection struct {
 // Tests set this to prove the token itself is not recorded.
 var OnScopedReject func(ScopedRejection)
 
-// NoteScopedReject records scope and caller for a denied scoped token.
-func NoteScopedReject(tok *authorizer.Token, method, path, reason string) {
-	if tok == nil || OnScopedReject == nil {
-		return
+// NoteScopedReject records scope and caller for a denied token, and returns
+// them for the log.
+func NoteScopedReject(tok *authorizer.Token, method, path, reason string) ScopedRejection {
+	r := ScopedRejection{Method: method, Path: path, Reason: reason}
+	if tok == nil {
+		return r
 	}
-	caller := strings.TrimSpace(tok.UserID)
-	if caller == "" {
-		caller = strings.TrimSpace(tok.User)
+	r.Scope = strings.Join(tok.Scopes, ",")
+	r.Caller = strings.TrimSpace(tok.UserID)
+	if r.Caller == "" {
+		r.Caller = strings.TrimSpace(tok.User)
 	}
-	OnScopedReject(ScopedRejection{
-		Scope:  strings.Join(tok.Scopes, ","),
-		Caller: caller,
-		Method: method,
-		Path:   path,
-		Reason: reason,
-	})
+	if OnScopedReject != nil {
+		OnScopedReject(r)
+	}
+	return r
 }
 
 func hasScope(tok *authorizer.Token, scope string) bool {
