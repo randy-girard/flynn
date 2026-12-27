@@ -150,6 +150,7 @@ func TestReaperKeepsTheLastCopy(t *testing.T) {
 			f.jobs[retired] = []*ct.Job{{State: ct.JobStateUp}}
 		},
 		"nobody has the name or asks for the role": func(f *fakeRetired, r *RetiredReaper) { f.apps, r.Serving = f.apps[:1], nil },
+		"a tenant has the name":                    func(f *fakeRetired, _ *RetiredReaper) { delete(f.apps[1].Meta, "flynn-system-app") },
 		"unknown resources":                        func(f *fakeRetired, _ *RetiredReaper) { f.apps, f.resErr = f.apps[:1], errors.New("no") },
 		"no job":                                   down(),
 		"the job is down":                          down(ct.JobStateDown, ct.JobStateFailed),

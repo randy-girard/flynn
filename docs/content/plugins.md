@@ -1231,6 +1231,10 @@ framing).
     an instance (`redis-evil-33333`), and give it any env and most metadata.
     Only the platform can set `flynn-system-app`, so ask for that too, before
     you read the env or a record of such an app, or write anything to it.
+    `InstanceApp` reads the app of an instance by its name. It is
+    `ErrNoInstance` when a tenant took the name of an instance that was
+    destroyed: then the instance is gone, and a destroy changes nothing and
+    says so.
   - Instance releases (`Releases`): each API process has its own memory, and
     what another one did to an instance (promote, unfollow, failover) is only in
     the instance's release. `Reader` lists the apps and reads only the releases
@@ -1242,8 +1246,9 @@ framing).
     attached app still points at it, or `Serving` does not say that the app
     under its old name does its work; without `Serving` it deletes nothing.
     When no app has the old name, it goes only when no resource names it any
-    more. `Of` lists those of one instance, to delete them with the resource.
-    Postgres, MySQL and Redis use both.
+    more. While an app that is no instance has the old name, it stays. `Of`
+    lists those of one instance, to delete them with the resource. Postgres,
+    MySQL and Redis use both.
   - Resources of one instance (`AddOns`): after a promote the resource of the
     old primary is on the promoted instance, which has a resource of its own.
     A DELETE of either one takes the instance only when `Destroy.Last` says that

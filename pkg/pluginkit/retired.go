@@ -57,9 +57,10 @@ type RetiredReaper struct {
 }
 
 // Reap deletes the retired apps whose RetiredGrace is over. A retired app can
-// be the last copy of the data (DATA-21), so it goes only when another app has
-// its name, runs and serves (Serving), or when no app has it and no resource
-// names it: then the resource was destroyed. Reap also keeps one that runs, that an
+// be the last copy of the data (DATA-21), so it goes only when another instance
+// has its name, runs and serves (Serving), or when no app has it and no resource
+// names it: then the resource was destroyed. A tenant's app that has the name
+// says nothing. Reap also keeps one that runs, that an
 // attached app still points at, or that is part of an unsettled switch. One
 // without a readable stamp (retired by an older plugin) gets its stamp now. An
 // error with one app does not stop the others; the first error is returned.
@@ -106,7 +107,7 @@ func (r RetiredReaper) Reap(c RetiredController) (deleted []string, err error) {
 
 // replaced tells whether nobody needs retired any more. Every doubt is a no.
 func (r RetiredReaper) replaced(c RetiredController, original string, current, retired *ct.App) (bool, error) {
-	if r.Serving == nil || current != nil && (current.ID == retired.ID || current.Meta[MetaSwitch] != "") {
+	if r.Serving == nil || current != nil && (!IsInstance(current, r.Isolated) || current.ID == retired.ID || current.Meta[MetaSwitch] != "") {
 		return false, nil
 	}
 	if runs, err := appRuns(c, retired.ID, occupies); err != nil || runs {
