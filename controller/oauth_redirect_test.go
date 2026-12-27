@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -191,6 +192,34 @@ func (s *S) TestOAuthAuthorizeConsentRejectsCrossSiteAndNoSession(c *C) {
 	res.Body.Close()
 	c.Assert(res.Header.Get("Location"), Equals, "")
 	c.Assert(strings.Contains(string(body), `name="password"`), Equals, true)
+}
+
+// Host names have no case, and neither has what a proxy makes of the headers.
+func TestOAuthCrossSiteRequestIgnoresCase(t *testing.T) {
+	for _, tc := range []struct {
+		host, origin, site string
+		cross              bool
+	}{
+		{"auth.example.com", "https://auth.example.com", "", false},
+		{"Auth.Example.com", "https://auth.example.com", "", false},
+		{"auth.example.com", "https://AUTH.example.com", "same-origin", false},
+		{"auth.example.com", "", "Same-Origin", false},
+		{"auth.example.com", "https://auth.example.com", "Cross-Site", true},
+		{"auth.example.com", "https://auth.example.com", "SAME-SITE", true},
+		{"auth.example.com", "https://auth.example.com.evil.example", "", true},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/oauth/authorize", nil)
+		req.Host = tc.host
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		if tc.site != "" {
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+		}
+		if got := oauthCrossSiteRequest(req); got != tc.cross {
+			t.Errorf("%+v: cross-site %v", tc, got)
+		}
+	}
 }
 
 // CORE-54: a code is bound to the client it was issued for (RFC 6749
