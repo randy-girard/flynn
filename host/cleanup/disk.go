@@ -59,11 +59,19 @@ func ImageData(hostID string, jobs map[string]host.ActiveJob, vols []*volume.Inf
 		}
 		return err
 	}
-	for _, id := range unreferencedLayerIDs(cacheEntries, keepLayers) {
-		_ = os.Remove(filepath.Join(LayerCacheDir, id+LayerCacheSuff))
-		_ = os.Remove(filepath.Join(LayerCacheDir, id+".json"))
-	}
+	removeLayers(LayerCacheDir, unreferencedLayerIDs(cacheEntries, keepLayers))
 	return nil
+}
+
+// removeLayers deletes the squashfs of each ID from dir. A layer that has a
+// builder sidecar by now was finished after the directory was read, so it stays.
+func removeLayers(dir string, ids []string) {
+	for _, id := range ids {
+		if _, err := os.Lstat(filepath.Join(dir, id+".json")); err == nil {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, id+LayerCacheSuff))
+	}
 }
 
 func keepJobIDs(jobs map[string]host.ActiveJob) map[string]struct{} {

@@ -46,6 +46,13 @@ func TestPruneLayerCache(t *testing.T) {
 	if err := os.Chtimes(orphan, old, old); err != nil {
 		t.Fatal(err)
 	}
+	partial := filepath.Join(dir, "killed"+partialLayerInfix+"123")
+	if err := os.WriteFile(partial, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(partial, old, old); err != nil {
+		t.Fatal(err)
+	}
 	// Unrelated files are never touched.
 	if err := os.WriteFile(filepath.Join(dir, "README"), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
@@ -58,7 +65,7 @@ func TestPruneLayerCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"orphan", "unreferenced-old"}; !reflect.DeepEqual(removed, want) {
+	if want := []string{"killed" + partialLayerInfix + "123", "orphan", "unreferenced-old"}; !reflect.DeepEqual(removed, want) {
 		t.Fatalf("dry-run removed = %v, want %v", removed, want)
 	}
 	if kept != 3 {
@@ -72,10 +79,10 @@ func TestPruneLayerCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(removed) != 2 {
+	if len(removed) != 3 {
 		t.Fatalf("removed = %v", removed)
 	}
-	for _, gone := range []string{"unreferenced-old.squashfs", "unreferenced-old.json", "orphan.json"} {
+	for _, gone := range []string{"unreferenced-old.squashfs", "unreferenced-old.json", "orphan.json", filepath.Base(partial)} {
 		if _, err := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
 			t.Fatalf("%s should have been removed (err=%v)", gone, err)
 		}

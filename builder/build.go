@@ -1872,19 +1872,33 @@ func (b *Builder) BuildLayer(l *Layer, id, name string, run []string, env map[st
 	if err != nil {
 		return nil, fmt.Errorf("error opening SquashFS layer: %s", err)
 	}
+	return b.storeLayer(id, f, stat.Size())
+}
+
+// storeLayer copies a built squashfs into the layer cache. The blob gets its
+// name last: flynn-host removes a squashfs without a sidecar from the cache
+// every 15 minutes (host/cleanup), also one that is being written.
+func (b *Builder) storeLayer(id string, src io.Reader, length int64) (*ct.ImageLayer, error) {
 	h := sha512.New512_256()
-	dst, err := os.Create(b.layerPath(id))
+	dst, err := os.CreateTemp(b.layerCache(), id+partialLayerInfix+"*")
 	if err != nil {
 		return nil, fmt.Errorf("error writing to layer cache: %s", err)
 	}
+	defer os.Remove(dst.Name())
 	defer dst.Close()
-	if _, err := io.Copy(dst, io.TeeReader(f, h)); err != nil {
+	if _, err := io.Copy(dst, io.TeeReader(src, h)); err != nil {
 		return nil, fmt.Errorf("error writing to layer cache: %s", err)
 	}
-	layer = &ct.ImageLayer{
+	if err := dst.Chmod(0644); err != nil {
+		return nil, fmt.Errorf("error writing to layer cache: %s", err)
+	}
+	if err := dst.Close(); err != nil {
+		return nil, fmt.Errorf("error writing to layer cache: %s", err)
+	}
+	layer := &ct.ImageLayer{
 		ID:     id,
 		Type:   ct.ImageLayerTypeSquashfs,
-		Length: stat.Size(),
+		Length: length,
 		Hashes: map[string]string{
 			"sha512_256": hex.EncodeToString(h.Sum(nil)),
 		},
@@ -1894,6 +1908,9 @@ func (b *Builder) BuildLayer(l *Layer, id, name string, run []string, env map[st
 		return nil, fmt.Errorf("error encoding layer config: %s", err)
 	}
 	if err := ioutil.WriteFile(b.layerConfigPath(id), data, 0644); err != nil {
+		return nil, fmt.Errorf("error writing to layer cache: %s", err)
+	}
+	if err := os.Rename(dst.Name(), b.layerPath(id)); err != nil {
 		return nil, fmt.Errorf("error writing to layer cache: %s", err)
 	}
 	return layer, nil
@@ -1912,7 +1929,11 @@ func (b *Builder) GoInputsFor(platform GoPlatform) *GoInputs {
 
 const (
 	defaultLayerCacheDir = "/var/lib/flynn/layer-cache"
-	layerURLTemplate     = "file://" + defaultLayerCacheDir + "/{id}.squashfs"
+
+	// partialLayerInfix follows the layer ID in the name of a blob that is
+	// still being copied to the cache.
+	partialLayerInfix = ".partial-"
+	layerURLTemplate  = "file://" + defaultLayerCacheDir + "/{id}.squashfs"
 )
 
 // layerCache returns the layer cache directory (b.layerCacheDir when set,

@@ -89,7 +89,8 @@ func addArtifactLayerIDs(ids map[string]struct{}, a *ct.Artifact) {
 }
 
 // pruneLayerCache removes <id>.squashfs / <id>.json pairs from dir that are
-// not in referenced and whose newest file is older than cutoff. It returns
+// not in referenced and whose newest file is older than cutoff, and what a
+// build that was killed in the middle of a copy left behind. It returns
 // the removed IDs (sorted) and the number of IDs kept.
 func pruneLayerCache(dir string, referenced map[string]struct{}, cutoff time.Time, dryRun bool) ([]string, int, error) {
 	entries, err := os.ReadDir(dir)
@@ -112,6 +113,8 @@ func pruneLayerCache(dir string, referenced map[string]struct{}, cutoff time.Tim
 			id = strings.TrimSuffix(name, ".squashfs")
 		case strings.HasSuffix(name, ".json"):
 			id = strings.TrimSuffix(name, ".json")
+		case strings.Contains(name, partialLayerInfix):
+			id = name
 		default:
 			continue
 		}

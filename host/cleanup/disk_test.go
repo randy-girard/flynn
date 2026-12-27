@@ -2,6 +2,9 @@ package cleanup
 
 import (
 	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -166,5 +169,26 @@ func TestUnreferencedLayerIDsKeepsBuilderSidecar(t *testing.T) {
 	got := unreferencedLayerIDs(entries, nil)
 	if len(got) != 1 || got[0] != "downloaded" {
 		t.Fatalf("unreferencedLayerIDs = %v, want [downloaded] (builder json pins built)", got)
+	}
+}
+
+func TestRemoveLayersKeepsALayerFinishedSince(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"old.squashfs", "built.squashfs", "built.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeLayers(dir, []string{"old", "built"})
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if want := []string{"built.json", "built.squashfs"}; !reflect.DeepEqual(left, want) {
+		t.Fatalf("left %v, want %v", left, want)
 	}
 }
