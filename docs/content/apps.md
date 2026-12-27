@@ -47,7 +47,8 @@ an account where it is an admin collaborator. Any other owner is `403`, so
 one tenant cannot use another account's quota, app list, app names, or
 datastore-guard "same account" rule. `created_by` is always set from the
 token. The cluster key and `cluster:admin` (bootstrap, plugins, operators) may
-still name any account and creator. `flynn apps:import` does not send the owner
+still name any account and creator; a creator that is not a user of the cluster
+is left out. `flynn apps:import` does not send the owner
 or the creator that the archive names; `--owner <handle>` sets the account.
 
 The same rules apply on a hosted cluster and on a large self-hosted

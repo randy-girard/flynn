@@ -15,9 +15,13 @@ import (
 	"golang.org/x/net/context"
 )
 
-func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) error {
+// prepareNewApp checks and fills in the owner and the creator of app.
+// ownerIsUser is true when the owner is a user that must still be there when
+// the app is written: any that a user token names, and any that is there now.
+// Only an operator may name a user that this cluster never had.
+func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) (ownerIsUser bool, err error) {
 	if c == nil || app == nil {
-		return nil
+		return false, nil
 	}
 	tok := authz.TokenFromContext(ctx)
 	// Only the cluster key and cluster admins (bootstrap, plugins, operator
@@ -27,7 +31,7 @@ func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) error {
 	if !operator {
 		app.CreatedBy = tok.UserID
 		if err := c.pluginServiceError(ctx, "app name", app.Name); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if tok != nil && tok.UserID != "" && app.CreatedBy == "" {
@@ -41,12 +45,12 @@ func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) error {
 		app.CreatedBy = ""
 	}
 	if c.tenancy == nil {
-		return nil
+		return false, nil
 	}
 	if app.CreatedBy != "" {
 		if _, err := c.tenancy.GetUser(app.CreatedBy); err != nil {
 			if err == data.ErrNotFound && authz.UserBound(tok) && app.CreatedBy == tok.UserID {
-				return httphelper.JSONError{Code: httphelper.UnauthorizedErrorCode, Message: errUserDeleted.Error()}
+				return false, userDeletedError()
 			}
 			app.CreatedBy = ""
 		}
@@ -56,22 +60,57 @@ func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) error {
 	}
 	app.OwnerAccount = strings.TrimSpace(app.OwnerAccount)
 	if app.OwnerAccount == "" {
-		return nil
+		return false, nil
 	}
 	if !operator && app.OwnerAccount != "user:"+tok.UserID && !c.canCreateAppIn(ctx, app.OwnerAccount) {
-		return httphelper.JSONError{
+		return false, httphelper.JSONError{
 			Code:    httphelper.ForbiddenErrorCode,
 			Message: "you can create apps only in your own account or an account you administer",
 		}
 	}
 	if err := c.rejectIfSuspended(app.OwnerAccount); err != nil {
-		return err
+		return false, err
+	}
+	if ownerIsUser, err = c.ownerIsUser(app, operator); err != nil {
+		return false, err
 	}
 	usage, err := c.tenancy.Usage(app.OwnerAccount)
 	if err != nil {
+		return false, err
+	}
+	return ownerIsUser, c.quotaAllows(app.OwnerAccount, usage.Apps+1, 0, 0, 0, 0)
+}
+
+func (c *controllerAPI) ownerIsUser(app *ct.App, operator bool) (bool, error) {
+	id, ok := splitUserAccount(app.OwnerAccount)
+	if !ok || !validUserUUID(id) {
+		return false, nil
+	}
+	if !operator {
+		return true, nil
+	}
+	_, err := c.tenancy.GetUser(id)
+	if err == data.ErrNotFound {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func userDeletedError() error {
+	return httphelper.JSONError{Code: httphelper.UnauthorizedErrorCode, Message: errUserDeleted.Error()}
+}
+
+// orUserDeleted is err, or the 401 of a deleted user when the write failed
+// because the caller was deleted after their token was checked.
+func (c *controllerAPI) orUserDeleted(ctx context.Context, err error) error {
+	tok := authz.TokenFromContext(ctx)
+	if err == nil || c == nil || c.tenancy == nil || !authz.UserBound(tok) || !validUserUUID(tok.UserID) {
 		return err
 	}
-	return c.quotaAllows(app.OwnerAccount, usage.Apps+1, 0, 0, 0, 0)
+	if _, uerr := c.tenancy.GetUser(tok.UserID); uerr == data.ErrNotFound {
+		return userDeletedError()
+	}
+	return err
 }
 
 // canCreateAppIn reports whether the caller may put a new app in account: an

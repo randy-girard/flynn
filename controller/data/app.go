@@ -27,8 +27,18 @@ func NewAppRepo(db *postgres.DB, defaultDomain string, routes *RouteRepo) *AppRe
 	return &AppRepo{db: db, defaultDomain: defaultDomain, routes: routes}
 }
 
+// Add writes a new app. A user that owns it does not have to exist.
 func (r *AppRepo) Add(data interface{}) error {
-	app := data.(*ct.App)
+	return r.add(data.(*ct.App), false)
+}
+
+// AddToUser is Add for an app that must not be left without its owner: a user
+// that it names must exist, and is not deleted meanwhile.
+func (r *AppRepo) AddToUser(app *ct.App) error {
+	return r.add(app, true)
+}
+
+func (r *AppRepo) add(app *ct.App, ownerIsUser bool) error {
 	// Reject a bad name before taking a pool connection.
 	if app.Name != "" {
 		if err := utils.ValidateAppName(app.Name, app.System() || app.Plugin()); err != nil {
@@ -70,8 +80,10 @@ func (r *AppRepo) Add(data interface{}) error {
 		app.DeployTimeout = ct.DefaultDeployTimeout
 	}
 
-	if err := lockAppOwner(tx, app.OwnerAccount); err != nil {
-		return err
+	if ownerIsUser {
+		if err := lockAppOwner(tx, app.OwnerAccount); err != nil {
+			return err
+		}
 	}
 	var owner, createdBy *string
 	if app.OwnerAccount != "" {
@@ -84,6 +96,9 @@ func (r *AppRepo) Add(data interface{}) error {
 		tx.Rollback()
 		if postgres.IsUniquenessError(err, "apps_name_idx") {
 			return httphelper.ObjectExistsErr(fmt.Sprintf("application %q already exists", app.Name))
+		}
+		if e, ok := err.(pgx.PgError); ok && e.Code == postgres.ForeignKeyViolation && e.ConstraintName == "apps_created_by_fkey" {
+			return ct.ValidationError{Field: "created_by", Message: "names a user that does not exist"}
 		}
 		return err
 	}

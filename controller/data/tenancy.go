@@ -253,21 +253,18 @@ func (r *TenancyRepo) DeleteUser(id string) error {
 }
 
 // lockAppOwner keeps the user that owner names from being deleted until tx
-// ends, and refuses an owner that is being deleted (CORE-51-F2). An owner that
-// has no users row is let through: apps may belong to accounts that only the
-// dashboard knows.
+// ends, and refuses a user that is not there. It waits for a delete that has
+// begun (CORE-51-F2). Every users.id is a UUID: an owner that is none is an
+// organization, or an account that only the dashboard knows.
 func lockAppOwner(tx *postgres.DBTx, owner string) error {
 	id, ok := strings.CutPrefix(owner, "user:")
 	if !ok || !utils.AppIDPattern.MatchString(strings.ToLower(id)) {
 		return nil
 	}
 	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE id = $1`, id).Scan(&n); err != nil || n == 0 {
-		return err
-	}
 	err := tx.QueryRow(`SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE`, id).Scan(&n)
 	if err == pgx.ErrNoRows {
-		return ct.ValidationError{Field: "owner_account", Message: "names a user that was deleted"}
+		return ct.ValidationError{Field: "owner_account", Message: "names a user that does not exist"}
 	}
 	return err
 }

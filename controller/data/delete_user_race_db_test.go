@@ -94,7 +94,7 @@ func TestNoAppIsLeftToADeletedUser(t *testing.T) {
 	}
 	for name, give := range map[string]func(r *userRace) error{
 		"create": func(r *userRace) error {
-			return r.apps.Add(&ct.App{Name: "race-new-" + r.user[:8], OwnerAccount: "user:" + r.user})
+			return r.apps.AddToUser(&ct.App{Name: "race-new-" + r.user[:8], OwnerAccount: "user:" + r.user})
 		},
 		"transfer": func(r *userRace) error {
 			return r.tenancy.TransferApp(r.app, "user:"+r.user)
@@ -150,9 +150,10 @@ func TestNoAppIsLeftToADeletedUser(t *testing.T) {
 	}
 }
 
-// The owner of an app does not have to have a users row: the cluster key names
-// accounts of the dashboard's single sign-on, and any other. The id of the
-// user to delete may be written in upper case.
+// The owner of a new app does not have to have a users row: the cluster key
+// names accounts of the dashboard's single sign-on, and any other. A transfer,
+// and a new app for a user that was there, need the row when the owner is a
+// UUID. An id may be written in upper case.
 func TestAppOwnersWithoutAUserRow(t *testing.T) {
 	db := smallPoolDB(t, "controllertest_owner_without_row")
 	tenancy, apps := NewTenancyRepo(db), NewAppRepo(db, "", NewRouteRepo(db))
@@ -164,9 +165,29 @@ func TestAppOwnersWithoutAUserRow(t *testing.T) {
 		if err := apps.Add(&ct.App{Name: fmt.Sprintf("no-row-%d", i), OwnerAccount: owner}); err != nil {
 			t.Errorf("create for %q: %v", owner, err)
 		}
+	}
+	for i, owner := range []string{"", "org:y", "user:pXw3kq0Hn8vG1mZt7uYb5cRd2eFa9sLj4oIiQhTgNfM", "user:"} {
+		if err := apps.AddToUser(&ct.App{Name: fmt.Sprintf("no-uuid-%d", i), OwnerAccount: owner}); err != nil {
+			t.Errorf("create for the user %q: %v", owner, err)
+		}
 		if err := tenancy.TransferApp(app.ID, owner); err != nil {
 			t.Errorf("transfer to %q: %v", owner, err)
 		}
+	}
+	gone := random.UUID()
+	for _, owner := range []string{"user:" + gone, "user:" + strings.ToUpper(gone)} {
+		for what, err := range map[string]error{
+			"create":   apps.AddToUser(&ct.App{Name: "no-user", OwnerAccount: owner}),
+			"transfer": tenancy.TransferApp(app.ID, owner),
+		} {
+			if invalid, ok := err.(ct.ValidationError); !ok || invalid.Field != "owner_account" {
+				t.Errorf("%s for %s: %v", what, owner, err)
+			}
+		}
+	}
+	err := apps.Add(&ct.App{Name: "no-creator", OwnerAccount: "org:x", CreatedBy: gone})
+	if invalid, ok := err.(ct.ValidationError); !ok || invalid.Field != "created_by" {
+		t.Errorf("create by a user that is gone: %v", err)
 	}
 
 	user := &ct.User{ID: "abcdef00-1111-4222-8333-444455556666", Handle: "upper", Email: "upper@flynn.test"}

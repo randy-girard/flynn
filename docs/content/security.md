@@ -1228,7 +1228,10 @@ transaction. While the user still owns a live app (one in their personal
 account, or one with no owner account that they created) it answers `409`
 and deletes nothing; transfer or delete those apps first. An app that is being
 created for the user or transferred to them at that moment counts too, and once
-the delete has begun the create or transfer is refused. Deleted apps keep
+the delete has begun the create or transfer is refused: `400`, or `401` to the
+user themself. A transfer to a user id that does not exist is always refused.
+Only the cluster key and a cluster admin may name such an id as the owner of a
+new app, for example of an app from another cluster. Deleted apps keep
 their row, so the delete clears `created_by` on every app the user created,
 and an app they created in another account stays with that account. Any
 other row that still references the user is also a `409` naming the table,

@@ -53,13 +53,21 @@ func crudRegister(r *routeTable, resource string, example interface{}, repo Repo
 				return
 			}
 
+			add := repo.Add
 			if resource == "apps" {
 				if app, ok := thing.(*ct.App); ok {
 					stripSystemAppMetaUnlessAdmin(ctx, app.Meta)
 					if api := apiFromContext(ctx); api != nil {
-						if err := api.prepareNewApp(ctx, app); err != nil {
+						ownerIsUser, err := api.prepareNewApp(ctx, app)
+						if err != nil {
 							respondWithError(rw, err)
 							return
+						}
+						add = func(interface{}) error {
+							if ownerIsUser {
+								return api.orUserDeleted(ctx, api.appRepo.AddToUser(app))
+							}
+							return api.orUserDeleted(ctx, api.appRepo.Add(app))
 						}
 					}
 				}
@@ -72,7 +80,7 @@ func crudRegister(r *routeTable, resource string, example interface{}, repo Repo
 				}
 			}
 
-			if err := repo.Add(thing); err != nil {
+			if err := add(thing); err != nil {
 				respondWithError(rw, err)
 				return
 			}

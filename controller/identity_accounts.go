@@ -664,7 +664,7 @@ func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, 
 	}
 	from := app.OwnerAccount
 	if err := c.tenancy.TransferApp(app.ID, body.OwnerAccount); err != nil {
-		respondWithError(w, err)
+		respondWithError(w, c.orUserDeleted(ctx, err))
 		return
 	}
 	cutover := time.Now().UTC().Format(time.RFC3339)
