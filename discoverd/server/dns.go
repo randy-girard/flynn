@@ -209,7 +209,32 @@ func (d dnsAPI) Recurse(w dns.ResponseWriter, req *dns.Msg) {
 	w.WriteMsg(res)
 }
 
+// dnsCatchUpWait is how long a query waits for a store that catches up. It is less than the 5 s
+// after which a resolver asks again.
+var dnsCatchUpWait = 3 * time.Second
+
+// waitCaughtUp waits until the store has re-applied its log: see Store.CatchingUp. Until then it
+// does not know the services and addresses of today (EDGE-79). The jobs of the host have no
+// other name server, so it is better to wait than to fail.
+func (d dnsAPI) waitCaughtUp() bool {
+	for deadline := time.Now().Add(dnsCatchUpWait); ; time.Sleep(20 * time.Millisecond) {
+		store, ok := d.GetStore().(interface{ CatchingUp() bool })
+		if !ok || !store.CatchingUp() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
 func (d dnsAPI) ServiceLookup(w dns.ResponseWriter, req *dns.Msg) {
+	if !d.waitCaughtUp() {
+		res := &dns.Msg{}
+		res.SetRcode(req, dns.RcodeServerFailure)
+		w.WriteMsg(res)
+		return
+	}
 	qName := req.Question[0].Name
 	qType := req.Question[0].Qtype
 	name := strings.TrimSuffix(strings.ToLower(dns.Fqdn(qName)), d.Domain)

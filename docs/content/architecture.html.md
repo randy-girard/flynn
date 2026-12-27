@@ -125,7 +125,10 @@ over from an older discoverd also drops what removed services left behind,
 on its first expiry sweep.
 
 Services are also exposed via DNS to allow clients that are not aware of
-discoverd's HTTP API to find and communicate with each other.
+discoverd's HTTP API to find and communicate with each other. For about a
+second after a restart, a discoverd still knows only the services and
+addresses of its last snapshot. A `*.discoverd` query waits until it has
+caught up, for up to 3 seconds, and then fails with `SERVFAIL`.
 
 Each `*.discoverd` query first finds the client's job class from its source
 IP. discoverd keeps the four netpolicy services (`flynn-net-user`,
