@@ -765,8 +765,15 @@ func actionUsesResourceEnv(action *plugin.CLIAction) bool {
 // that the option is refused here.
 func appendPluginOptions(jobArgs []string, spec *plugin.CLI, action *plugin.CLIAction, args *docopt.Args, resource string) ([]string, error) {
 	const runtimeOption = "--runtime"
+	if name := cliutil.String(args, runtimeOption); strings.HasPrefix(name, "-") {
+		// The parser took the next option for the name that is missing.
+		return nil, fmt.Errorf("give the name of a database runtime after --runtime, not %s", name)
+	}
 	if name := cliutil.String(args, runtimeOption); name != "" && action.Name == "follow" && action.Append != runtimeOption {
 		typ := strings.TrimSuffix(spec.App, "-plugin")
+		if args.Bool["--auto-failover"] {
+			name += " --auto-failover"
+		}
 		return nil, fmt.Errorf("%s ignores --runtime in the installed version of the %s plugin: the follower would get the size of %s. Use flynn addons:create %s --follow %s --runtime %s, or ask an operator to run flynn-host plugin:update %s",
 			pluginActionName(spec, action), typ, resource, typ, resource, name, typ)
 	}

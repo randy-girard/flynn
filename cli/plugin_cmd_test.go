@@ -1403,8 +1403,8 @@ func TestPluginPromoteForwardsForce(t *testing.T) {
 
 // NEW-192: --runtime of redis:follow, pg:follow and mysql:follow was dropped,
 // and the follower had the size of its leader. An action that takes the option
-// has it in append, which every CLI since v20260918.0 sends as an argument of
-// the job. An older plugin does not take it: then the CLI refuses.
+// has it in append, which older CLIs send as an argument of the job too. An
+// older plugin does not take it: then the CLI refuses.
 func TestPluginFollowForwardsRuntime(t *testing.T) {
 	old := flagApp
 	t.Cleanup(func() { flagApp = old })
@@ -1431,6 +1431,8 @@ func TestPluginFollowForwardsRuntime(t *testing.T) {
 			{"", "redis:follow --auto-failover", task + " --auto-failover", ""},
 			{"", "redis:follow --runtime perf-l", "", "flynn addons:create redis --follow " + instance + " --runtime perf-l"},
 			{"<argument>", "redis:follow --runtime perf-l", "", "flynn-host plugin:update redis"},
+			{"", "redis:follow --runtime perf-l --auto-failover", "", " --runtime perf-l --auto-failover, or"},
+			{"--runtime", "redis:follow --runtime --auto-failover", "", "give the name of a database runtime after --runtime"},
 		} {
 			spec := &plugin.CLI{
 				Command: "redis", App: "redis-plugin", ResourceEnv: "FLYNN_REDIS", JobToken: jobToken,
