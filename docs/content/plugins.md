@@ -729,7 +729,8 @@ compiled-in list.
   `"volumes": [{"path": "/tmp", "delete_on_stop": true}]`. An update of a
   plugin that runs a process with a data volume stops the old jobs first. A
   volume that is deleted with its job does not count, so an API with two jobs
-  keeps serving. The postgres, mongodb and clickhouse plugins use these helpers.
+  keeps serving. The postgres, mongodb and clickhouse plugins use these helpers;
+  redis and mysql use `ReadDumpUpload` only.
   The Kafka API has the same volume.
 - The dashboard shows a plugin page without its scripts: it removes `<script>`,
   `on…` attributes and script addresses, and the proxy forbids scripts on the

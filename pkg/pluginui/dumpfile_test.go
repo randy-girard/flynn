@@ -300,11 +300,15 @@ func TestReadDumpUploadRefusesNoOrAnIncompleteFile(t *testing.T) {
 	cut := upload(t, "file", strings.Repeat("x", 4096), nil)
 	body, _ := io.ReadAll(cut.Body)
 	cut.Body = io.NopCloser(bytes.NewReader(body[:len(body)/2]))
+	// The form of DumpForms from a dashboard that does not send the file: the body is no dump.
+	form := httptest.NewRequest("POST", "/restore?from_page=1", strings.NewReader("app_id=a"))
+	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	for name, r := range map[string]*http.Request{
 		"no file part":     upload(t, "other", "x", nil),
 		"empty body":       httptest.NewRequest("POST", "/restore", nil),
 		"empty file":       upload(t, "file", "", nil),
 		"upload cut short": cut,
+		"form, no file":    form,
 	} {
 		f, err := ReadDumpUpload(r, 1<<20)
 		if err == nil {

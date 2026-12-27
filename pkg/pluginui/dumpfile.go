@@ -18,7 +18,7 @@ import (
 // the engine's own tools, or from a scheduled backup, which has no limit.
 const MaxDumpUpload = 512 << 20
 
-var errNoDumpFile = errors.New("missing dump file")
+var errNoDumpFile = errors.New("the dump file is missing or empty")
 
 // uploadFormRoom is what a form around the file may add to the body, and all
 // that is kept of it in memory.
@@ -120,19 +120,23 @@ func (e *storageError) Error() string {
 
 func (e *storageError) Unwrap() error { return e.err }
 
-// WriteUploadError answers a ReadDumpUpload error: 413 for one that is too
-// large, 500 for one the server could not store, else 400.
-func WriteUploadError(w http.ResponseWriter, err error) {
-	code := http.StatusBadRequest
+// UploadErrorCode is the status for a ReadDumpUpload error: 413 for one that is
+// too large, 500 for one the server could not store, else 400.
+func UploadErrorCode(err error) int {
 	var large *UploadTooLargeError
 	var storage *storageError
 	switch {
 	case errors.As(err, &large):
-		code = http.StatusRequestEntityTooLarge
+		return http.StatusRequestEntityTooLarge
 	case errors.As(err, &storage):
-		code = http.StatusInternalServerError
+		return http.StatusInternalServerError
 	}
-	http.Error(w, err.Error(), code)
+	return http.StatusBadRequest
+}
+
+// WriteUploadError answers a ReadDumpUpload error with UploadErrorCode.
+func WriteUploadError(w http.ResponseWriter, err error) {
+	http.Error(w, err.Error(), UploadErrorCode(err))
 }
 
 // DumpUpload is an uploaded dump in a temporary file, at its start. Closing
@@ -154,6 +158,8 @@ func (f *DumpUpload) Close() error {
 // The dump is the "file" or "dump" part of a multipart form, or the whole
 // body of any other request. It is read to its end first: a restore must not
 // start on an upload that turns out to be cut short or larger than max bytes.
+// The form of DumpForms without its file, as an older dashboard sends it, is
+// refused.
 // Other form fields and the query are in r.Form afterwards.
 //
 // A job's /tmp is in memory, so the API process needs a volume there:
@@ -168,6 +174,9 @@ func ReadDumpUpload(r *http.Request, max int64) (*DumpUpload, error) {
 	}
 	mr, err := r.MultipartReader()
 	if errors.Is(err, http.ErrNotMultipart) {
+		if r.URL.Query().Has(fromPage) {
+			return nil, errNoDumpFile
+		}
 		if r.ContentLength > max {
 			return nil, &UploadTooLargeError{Max: max}
 		}
