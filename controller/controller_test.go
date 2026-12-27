@@ -125,8 +125,7 @@ func (s *S) SetUpTest(c *C) {
 	// Every test signs in from 127.0.0.1; a shared limiter would carry one
 	// test's failed logins into the next.
 	c.Assert(s.hc.db.Exec(`DELETE FROM login_limits`), IsNil)
-	s.api.loginLimiter = newLoginLimiter(defaultLoginLimits())
-	s.api.loginLimiter.store = data.NewLoginLimitRepo(s.hc.db)
+	s.api.loginLimiter = newSharedLoginLimiter(defaultLoginLimits(), s.hc)
 }
 
 func (s *S) TestBadAuth(c *C) {

@@ -211,9 +211,6 @@ func appHandler(c handlerConfig) (http.Handler, *grpc.Server, *controllerAPI) {
 	dbRuntimeRepo := data.NewDBRuntimeRepo(c.db)
 	githubAppRepo := data.NewGitHubAppRepo(c.db)
 
-	logins := newLoginLimiter(loginLimitsFromEnv())
-	logins.store = data.NewLoginLimitRepo(c.db)
-
 	api := controllerAPI{
 		domainMigrationRepo:    domainMigrationRepo,
 		appRepo:                appRepo,
@@ -251,7 +248,7 @@ func appHandler(c handlerConfig) (http.Handler, *grpc.Server, *controllerAPI) {
 		authorizer:             authorizer.New(c.keys, c.keyIDs, c.tokenKey, c.tokenMaxValidity),
 		tokenSigner:            c.tokenSigner,
 		limiter:                limiterFromEnv(),
-		loginLimiter:           logins,
+		loginLimiter:           newSharedLoginLimiter(loginLimitsFromEnv(), c),
 		patLifetime:            patLifetimeFromEnv(),
 	}
 	if strings.TrimSpace(api.githubPluginURL) == "" {

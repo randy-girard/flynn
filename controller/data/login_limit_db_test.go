@@ -28,8 +28,9 @@ func TestLoginLimitRepo(t *testing.T) {
 		}
 	}
 
-	// Failures at the same time add up, and do not wait for each other in a
-	// circle.
+	// Failures at the same time add up to a full bucket and no more, and do not
+	// wait for each other in a circle.
+	full := map[string]time.Duration{"a": 5 * time.Minute, "b": 20 * time.Minute, "c": 41 * time.Minute}
 	var wg sync.WaitGroup
 	for i := 0; i < 40; i++ {
 		keys := []string{"a", "b", "c"}
@@ -39,15 +40,15 @@ func TestLoginLimitRepo(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := r.Extend(keys, []time.Duration{time.Minute, time.Minute, time.Minute}); err != nil {
+			if err := r.Extend(keys, []time.Duration{time.Minute, time.Minute, time.Minute}, []time.Duration{full[keys[0]], full[keys[1]], full[keys[2]]}); err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
-	for _, key := range []string{"a", "b", "c"} {
-		near(key, left(key), 40*time.Minute)
-	}
+	near("a", left("a"), 5*time.Minute)
+	near("b", left("b"), 20*time.Minute)
+	near("c", left("c"), 40*time.Minute)
 
 	// What has run out starts again from now.
 	if err := db.Exec(`UPDATE login_limits SET until = now() - interval '1 day' WHERE key = 'a'`); err != nil {
@@ -56,7 +57,7 @@ func TestLoginLimitRepo(t *testing.T) {
 	if got := left("a"); got != 0 {
 		t.Errorf("an old row has %s left", got)
 	}
-	if err := r.Extend([]string{"a"}, []time.Duration{time.Minute}); err != nil {
+	if err := r.Extend([]string{"a"}, []time.Duration{time.Minute}, []time.Duration{5 * time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	near("again", left("a"), time.Minute)

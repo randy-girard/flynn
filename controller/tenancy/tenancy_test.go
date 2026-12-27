@@ -1,6 +1,7 @@
 package tenancy
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,36 @@ func TestPasswordRoundTrip(t *testing.T) {
 	}
 	if _, err := HashPassword(""); err == nil {
 		t.Fatal("empty password")
+	}
+}
+
+// A user without a password, and none at all, must take as long as a wrong
+// password. The time would tell who has an account.
+func TestCheckPasswordWithoutAHashTakesAsLong(t *testing.T) {
+	good, err := HashPassword("s3cret-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, derived := deriveKey, 0
+	defer func() { deriveKey = real }()
+	deriveKey = func(password, salt []byte, N, r, p, keyLen int) ([]byte, error) {
+		derived++
+		if len(salt) != 16 || N != 1<<14 || r != 8 || p != 1 || keyLen != 32 {
+			t.Errorf("salt of %d bytes, N %d, r %d, p %d, %d bytes", len(salt), N, r, p, keyLen)
+		}
+		return real(password, salt, N, r, p, keyLen)
+	}
+	noSalt, err := real([]byte("nope"), make([]byte, 16), 1<<14, 8, 1, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, hash := range []string{good, "scrypt$16384$8$1$?$" + base64.RawURLEncoding.EncodeToString(noSalt), "", "!", "bcrypt$16384$8$1$c2FsdA$a2V5", "scrypt$16384$8$1$?$a2V5", "scrypt$16384$8$1$c2FsdA$?", "scrypt$16384$8$1$$"} {
+		if CheckPassword(hash, "nope") || CheckPassword(hash, "") {
+			t.Errorf("%q accepts a wrong password", hash)
+		}
+		if derived != 2*(i+1) {
+			t.Errorf("%q: %d keys derived, want %d", hash, derived, 2*(i+1))
+		}
 	}
 }
 

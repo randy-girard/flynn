@@ -543,13 +543,12 @@ func (c *controllerAPI) authenticatePassword(identifier, password string) (*ct.U
 	if err != nil && err != data.ErrNotFound {
 		return nil, loginStoreError{err}
 	}
-	if err != nil || u == nil {
-		return nil, fmt.Errorf("invalid credentials")
+	// Compared for every login name: the time must not tell who is a user.
+	hash := ""
+	if err == nil {
+		hash = u.PasswordHash
 	}
-	if u.Disabled || u.Suspended {
-		return nil, fmt.Errorf("invalid credentials")
-	}
-	if !tenancy.CheckPassword(u.PasswordHash, password) {
+	if !tenancy.CheckPassword(hash, password) || u.Disabled || u.Suspended {
 		return nil, fmt.Errorf("invalid credentials")
 	}
 	if err := c.loginBlocked(u); err != nil {
@@ -577,7 +576,8 @@ func (c *controllerAPI) loginBlocked(u *ct.User) error {
 
 func (c *controllerAPI) lookupLoginUser(identifier string) (*ct.User, error) {
 	id := strings.ToLower(strings.TrimSpace(identifier))
-	if id == "" || !strings.Contains(id, "@") {
+	// Postgres has no text with a NUL byte, and answers it with an error.
+	if !strings.Contains(id, "@") || strings.Contains(id, "\x00") {
 		return nil, data.ErrNotFound
 	}
 	return c.tenancy.GetUserByEmail(id)

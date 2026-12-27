@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -189,9 +191,9 @@ func (b *brokenLoginStore) fail() error { b.calls++; return errors.New("no datab
 func (b *brokenLoginStore) Remaining([]string) (map[string]time.Duration, error) {
 	return nil, b.fail()
 }
-func (b *brokenLoginStore) Extend([]string, []time.Duration) error { return b.fail() }
-func (b *brokenLoginStore) Keep(string, time.Duration) error       { return b.fail() }
-func (b *brokenLoginStore) Sweep() error                           { return b.fail() }
+func (b *brokenLoginStore) Extend([]string, []time.Duration, []time.Duration) error { return b.fail() }
+func (b *brokenLoginStore) Keep(string, time.Duration) error                        { return b.fail() }
+func (b *brokenLoginStore) Sweep() error                                            { return b.fail() }
 
 // Without the database each process counts on its own, as before: nobody is
 // refused for it, and guessing is still slowed down.
@@ -258,7 +260,7 @@ func TestLoginLimiterWaitFromTheDatabase(t *testing.T) {
 		{"four failures", map[string]time.Duration{pair: 4 * lim.pairEvery}, 0},
 		{"a moment after five", map[string]time.Duration{pair: 5*lim.pairEvery - time.Second}, lim.pairEvery - time.Second},
 		{"almost refilled", map[string]time.Duration{pair: 4*lim.pairEvery + time.Millisecond}, time.Second},
-		{"ten at the same time", map[string]time.Duration{pair: 10 * lim.pairEvery}, 6 * lim.pairEvery},
+		{"a full bucket", map[string]time.Duration{pair: 5 * lim.pairEvery}, lim.pairEvery},
 		{"the account", map[string]time.Duration{all: 20 * lim.accountEvery}, lim.accountEvery},
 		{"the account, from a known address", map[string]time.Duration{all: 20 * lim.accountEvery, loginTrustedKey(account, ip): time.Hour}, 0},
 		{"the address", map[string]time.Duration{addr: 30 * lim.ipEvery}, lim.ipEvery},
@@ -266,7 +268,7 @@ func TestLoginLimiterWaitFromTheDatabase(t *testing.T) {
 	} {
 		store := &fixedLoginStore{left: map[string]time.Duration{}}
 		for k, d := range tc.left {
-			store.left[loginKey(k)] = d
+			store.left[loginKey(nil, k)] = d
 		}
 		l := newTestLoginLimiter(&fakeClock{t: time.Unix(1700000000, 0)})
 		l.store = store
@@ -284,7 +286,7 @@ func TestLoginLimiterKnownAddressOfAnotherProcess(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 	lim := defaultLoginLimits()
 	l := newTestLoginLimiter(&fakeClock{t: time.Unix(1700000000, 0)})
-	l.store = &fixedLoginStore{left: map[string]time.Duration{loginKey(loginTrustedKey("a@example.com", "192.0.2.9")): time.Hour}}
+	l.store = &fixedLoginStore{left: map[string]time.Duration{loginKey(nil, loginTrustedKey("a@example.com", "192.0.2.9")): time.Hour}}
 	for i := 0; i < lim.accountBurst; i++ {
 		failN(t, l, "a@example.com", fmt.Sprintf("10.9.0.%d", i+1), 1)
 	}
@@ -293,5 +295,121 @@ func TestLoginLimiterKnownAddressOfAnotherProcess(t *testing.T) {
 	}
 	if _, _, ok := l.reserve("a@example.com", "192.0.2.9"); !ok {
 		t.Fatal("the known address was throttled")
+	}
+
+	// And the other way round: the database could not record the address.
+	r, _, ok := l.reserve("b@example.com", "192.0.2.10")
+	if !ok {
+		t.Fatal("refused without a failure")
+	}
+	r.success()
+	l.store = &fixedLoginStore{left: map[string]time.Duration{loginKey(nil, loginAccountKey("b@example.com")): time.Duration(lim.accountBurst) * lim.accountEvery}}
+	if _, _, ok := l.reserve("b@example.com", "10.9.1.2"); ok {
+		t.Fatal("an unknown address was not throttled")
+	}
+	if _, _, ok := l.reserve("b@example.com", "192.0.2.10"); !ok {
+		t.Fatal("the address that this process knows was throttled")
+	}
+}
+
+// countingLoginStore is a database that knows of no failure. It counts what it
+// is asked. Remaining waits for hold, if that is set.
+type countingLoginStore struct {
+	fixedLoginStore
+	asked, extended, swept atomic.Int32
+	hold                   chan struct{}
+}
+
+func (f *countingLoginStore) Remaining(keys []string) (map[string]time.Duration, error) {
+	f.asked.Add(1)
+	if f.hold != nil {
+		<-f.hold
+	}
+	return f.fixedLoginStore.Remaining(keys)
+}
+func (f *countingLoginStore) Extend([]string, []time.Duration, []time.Duration) error {
+	f.extended.Add(1)
+	return nil
+}
+func (f *countingLoginStore) Keep(string, time.Duration) error { return nil }
+func (f *countingLoginStore) Sweep() error                     { f.swept.Add(1); return nil }
+
+// An attempt that this process refuses costs no query, and the attempts of one
+// address are counted before the database is asked, so they cannot take its
+// connections.
+func TestLoginLimiterAsksItsMemoryFirst(t *testing.T) {
+	lim := defaultLoginLimits()
+	const account, ip = "a@example.com", "192.0.2.9"
+	store := &countingLoginStore{}
+	l := newTestLoginLimiter(&fakeClock{t: time.Unix(1700000000, 0)})
+	l.store = store
+	failN(t, l, account, ip, lim.pairBurst)
+	for i := 0; i < 50; i++ {
+		if _, _, ok := l.reserve(account, ip); ok {
+			t.Fatal("not throttled")
+		}
+	}
+	if n := store.asked.Load(); n != int32(lim.pairBurst) {
+		t.Errorf("asked %d times for %d attempts", n, lim.pairBurst)
+	}
+
+	store = &countingLoginStore{hold: make(chan struct{})}
+	l = newTestLoginLimiter(&fakeClock{t: time.Unix(1700000000, 0)})
+	l.store = store
+	var wg sync.WaitGroup
+	var passed atomic.Int32
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, ok := l.reserve(account, ip); ok {
+				passed.Add(1)
+			}
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := store.asked.Load(); n != int32(lim.pairBurst) {
+		t.Errorf("%d attempts ask at once, want %d", n, lim.pairBurst)
+	}
+	close(store.hold)
+	wg.Wait()
+	if n := passed.Load(); n != int32(lim.pairBurst) {
+		t.Errorf("%d attempts passed, want %d", n, lim.pairBurst)
+	}
+}
+
+// An attempt that the database refuses is no attempt for this process.
+func TestLoginLimiterRefusedByTheDatabaseTakesNothing(t *testing.T) {
+	lim := defaultLoginLimits()
+	const account, ip = "a@example.com", "192.0.2.9"
+	store := &fixedLoginStore{left: map[string]time.Duration{loginKey(nil, loginPairKey(account, ip)): time.Duration(lim.pairBurst) * lim.pairEvery}}
+	l := newTestLoginLimiter(&fakeClock{t: time.Unix(1700000000, 0)})
+	l.store = store
+	for i := 0; i < 2*lim.ipBurst; i++ {
+		if _, _, ok := l.reserve(account, ip); ok {
+			t.Fatal("not throttled")
+		}
+	}
+	store.left = nil
+	log.SetOutput(io.Discard) // the store does not record
+	defer log.SetOutput(os.Stderr)
+	failN(t, l, account, ip, lim.pairBurst)
+}
+
+// Old rows are deleted, at most once a minute.
+func TestLoginLimiterSweepsTheDatabase(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1700000000, 0)}
+	store := &countingLoginStore{}
+	l := newTestLoginLimiter(clk)
+	l.store = store
+	for i, tc := range []struct {
+		wait time.Duration
+		want int32
+	}{{0, 1}, {0, 1}, {59 * time.Second, 1}, {time.Second, 2}, {time.Second, 2}, {time.Hour, 3}} {
+		clk.add(tc.wait)
+		failN(t, l, fmt.Sprintf("a%d@example.com", i), "192.0.2.9", 1)
+		if n := store.swept.Load(); n != tc.want {
+			t.Errorf("after failure %d: swept %d times, want %d", i+1, n, tc.want)
+		}
 	}
 }

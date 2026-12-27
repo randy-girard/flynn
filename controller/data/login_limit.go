@@ -39,19 +39,26 @@ func (r *LoginLimitRepo) Remaining(keys []string) (map[string]time.Duration, err
 	return left, rows.Err()
 }
 
-// Extend adds every[i] to what keys[i] still has. The rows are locked in the
-// order of the keys, so that two calls do not wait for each other.
-func (r *LoginLimitRepo) Extend(keys []string, every []time.Duration) error {
-	seconds := make([]float64, len(every))
-	for i, d := range every {
-		seconds[i] = d.Seconds()
-	}
+// Extend adds every[i] to what keys[i] still has, but does not let it have more
+// than full[i]. The rows are locked in the order of the keys, so that two calls
+// do not wait for each other.
+func (r *LoginLimitRepo) Extend(keys []string, every, full []time.Duration) error {
 	return r.db.Exec(`
-INSERT INTO login_limits (key, until)
-SELECT key, now() + seconds * interval '1 second'
-FROM unnest($1::text[], $2::float8[]) AS t (key, seconds) ORDER BY key
+INSERT INTO login_limits AS l (key, until)
+SELECT key, now() + every * interval '1 second'
+FROM unnest($1::text[], $2::float8[]) AS t (key, every) ORDER BY key
 ON CONFLICT (key) DO UPDATE
-SET until = GREATEST(login_limits.until, now()) + (EXCLUDED.until - now())`, keys, seconds)
+SET until = LEAST(GREATEST(l.until, now()) + (EXCLUDED.until - now()),
+	now() + (SELECT f FROM unnest($1::text[], $3::float8[]) AS t (k, f) WHERE k = l.key) * interval '1 second')`,
+		keys, seconds(every), seconds(full))
+}
+
+func seconds(ds []time.Duration) []float64 {
+	out := make([]float64, len(ds))
+	for i, d := range ds {
+		out[i] = d.Seconds()
+	}
+	return out
 }
 
 // Keep lets key have ttl from now. It writes only when that is at least a

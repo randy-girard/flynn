@@ -366,9 +366,12 @@ Password sign-in (`POST /oauth/token` with `grant_type=password`, which
 /oauth/authorize`) is throttled. All controller `web` processes count
 together, in the controller database, so a restart or `web=2` gives nobody
 more attempts. Attempts that several processes check at the same moment can
-pass together; each one still counts and makes the wait longer. While the database cannot be read or written, each process
-counts on its own. The table (`login_limits`, controller migration 112) holds
-hashes, not emails or addresses, and old rows are deleted. Only failed attempts
+pass together, but a wait is never longer than one refill of the budget below.
+While the database cannot be read or written, each process counts on its own.
+The table (`login_limits`, controller migration 112) holds hashes that are keyed
+with the controller key (the first one of `AUTH_KEY`), so whoever has only this
+table cannot find out which emails and addresses are in it. A new first key
+starts the counts again. Old rows are deleted. Only failed attempts
 count; a correct password gives its attempt back, also when the user may not
 sign in because their email is not verified. Three
 budgets apply, each refilling at a steady rate, so a client that keeps
@@ -383,7 +386,7 @@ failing is slowed down but never locked out for good:
 An address that signed in to the account in about the last 24 hours skips the
 account-wide budget, so failures from other addresses cannot keep the
 owner out from where they usually sign in. Unknown emails are counted the
-same way as real ones. A request over a budget is HTTP 429 with
+same way as real ones, and the answer takes as long. A request over a budget is HTTP 429 with
 `Retry-After`; the token endpoint answers `{"error":"too_many_attempts"}`
 and the authorize form shows the wait. The address is the last
 `X-Forwarded-For` entry (the one the router appends) or the TCP peer. The

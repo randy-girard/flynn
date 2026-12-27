@@ -163,32 +163,36 @@ func HashPassword(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	dk, err := scrypt.Key([]byte(password), salt, 1<<14, 8, 1, 32)
+	dk, err := deriveKey([]byte(password), salt, 1<<14, 8, 1, 32)
 	if err != nil {
 		return "", err
 	}
 	return "scrypt$16384$8$1$" + base64.RawURLEncoding.EncodeToString(salt) + "$" + base64.RawURLEncoding.EncodeToString(dk), nil
 }
 
-// CheckPassword reports whether password matches a HashPassword value.
+// deriveKey is replaced in tests, to count.
+var deriveKey = scrypt.Key
+
+// CheckPassword reports whether password matches a HashPassword value. A hash
+// that is none, as of a user without a password, matches nothing and takes as
+// long.
 func CheckPassword(hash, password string) bool {
+	salt, want, ok := parsePasswordHash(hash)
+	if !ok {
+		salt = make([]byte, 16)
+	}
+	dk, err := deriveKey([]byte(password), salt, 1<<14, 8, 1, 32)
+	return ok && err == nil && subtle.ConstantTimeCompare(dk, want) == 1
+}
+
+func parsePasswordHash(hash string) (salt, key []byte, ok bool) {
 	parts := strings.Split(hash, "$")
 	if len(parts) != 6 || parts[0] != "scrypt" {
-		return false
+		return nil, nil, false
 	}
-	salt, err := base64.RawURLEncoding.DecodeString(parts[4])
-	if err != nil {
-		return false
-	}
-	want, err := base64.RawURLEncoding.DecodeString(parts[5])
-	if err != nil {
-		return false
-	}
-	dk, err := scrypt.Key([]byte(password), salt, 1<<14, 8, 1, 32)
-	if err != nil || len(dk) != len(want) {
-		return false
-	}
-	return subtle.ConstantTimeCompare(dk, want) == 1
+	salt, saltErr := base64.RawURLEncoding.DecodeString(parts[4])
+	key, keyErr := base64.RawURLEncoding.DecodeString(parts[5])
+	return salt, key, saltErr == nil && keyErr == nil && len(salt) > 0 && len(key) > 0
 }
 
 var reservedLabels = map[string]struct{}{

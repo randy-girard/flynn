@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/randy-girard/flynn/controller/data"
 )
 
 // Password sign-in (POST /oauth/token grant_type=password and the form on
@@ -33,7 +36,8 @@ import (
 // The failures and the known addresses are in the database, for all controller
 // processes together and over a restart (CORE-31-F1); only failures, and an
 // address that is new, are written. Each process also keeps its own buckets in
-// memory, bounded by maxEntries. They hold the attempts whose password is being
+// memory, bounded by maxEntries. They come first, so an attempt that they
+// refuse costs no query. They also hold the attempts whose password is being
 // checked, and they are all there is while the database does not answer.
 type loginLimits struct {
 	pairBurst    int
@@ -94,13 +98,15 @@ func (b *loginBucket) wait() time.Duration {
 // it is full: each failure adds the time of one refill to it.
 type loginStore interface {
 	Remaining(keys []string) (map[string]time.Duration, error)
-	Extend(keys []string, every []time.Duration) error
+	Extend(keys []string, every, full []time.Duration) error
 	Keep(key string, ttl time.Duration) error
 	Sweep() error
 }
 
 type loginLimiter struct {
 	store loginStore // nil: this process only
+	// secret keys the hashes in the store. All processes have the same.
+	secret []byte
 
 	mu        sync.Mutex
 	limits    loginLimits
@@ -121,6 +127,16 @@ func newLoginLimiter(l loginLimits) *loginLimiter {
 	}
 }
 
+// newSharedLoginLimiter counts together with the other controller processes.
+func newSharedLoginLimiter(l loginLimits, c handlerConfig) *loginLimiter {
+	limiter := newLoginLimiter(l)
+	limiter.store = data.NewLoginLimitRepo(c.db)
+	if len(c.keys) > 0 {
+		limiter.secret = []byte(c.keys[0])
+	}
+	return limiter
+}
+
 // loginReservation is one attempt's tokens. Call success or failure once.
 type loginReservation struct {
 	l       *loginLimiter
@@ -136,11 +152,16 @@ type loginWant struct {
 	every time.Duration
 }
 
+// full is how long an empty bucket takes to refill.
+func (w loginWant) full() time.Duration { return time.Duration(w.burst) * w.every }
+
 // loginKey is the key of a bucket, or of a known address, in the database. An
-// identifier can be anything, even a password typed in the wrong field.
-func loginKey(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:])
+// identifier can be anything, even a password typed in the wrong field, and
+// without the secret nobody can find out from the table what it was.
+func loginKey(secret []byte, key string) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte("login limits\x00" + key))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func loginPairKey(account, ip string) string    { return "p\x00" + account + "\x00" + ip }
@@ -153,36 +174,47 @@ func normalizeLoginAccount(identifier string) string {
 }
 
 // reserve takes a token from every bucket that applies, or none if any is
-// empty; then it returns how long until the emptiest one has a token. A nil
-// limiter allows everything.
+// empty; then it returns how long until the next one. A nil limiter allows
+// everything.
+//
+// The buckets of this process are asked first. Only the bucket of the account
+// has to wait for the database, which may know the address from another process.
 func (l *loginLimiter) reserve(identifier, ip string) (loginReservation, time.Duration, bool) {
 	if l == nil {
 		return loginReservation{}, 0, true
 	}
 	account := normalizeLoginAccount(identifier)
-	wants := func(trusted bool) []loginWant {
-		var ws []loginWant
-		if account != "" {
-			ws = append(ws, loginWant{loginPairKey(account, ip), l.limits.pairBurst, l.limits.pairEvery})
-			if !trusted {
-				ws = append(ws, loginWant{loginAccountKey(account), l.limits.accountBurst, l.limits.accountEvery})
-			}
-		}
-		if ip != "" {
-			ws = append(ws, loginWant{loginAddressKey(ip), l.limits.ipBurst, l.limits.ipEvery})
-		}
-		return ws
+	r := loginReservation{l: l, account: account, ip: ip}
+	var own, all []loginWant
+	if account != "" {
+		own = append(own, loginWant{loginPairKey(account, ip), l.limits.pairBurst, l.limits.pairEvery})
+		all = append(all, loginWant{loginAccountKey(account), l.limits.accountBurst, l.limits.accountEvery})
 	}
-	trusted, retry := l.shared(account, ip, wants)
-	if retry > 0 {
+	if ip != "" {
+		own = append(own, loginWant{loginAddressKey(ip), l.limits.ipBurst, l.limits.ipEvery})
+	}
+	if retry := r.take(own); retry > 0 {
 		return loginReservation{}, retry, false
 	}
+	trusted, retry := l.shared(account, ip, own, all)
+	if retry == 0 && !trusted {
+		retry = r.take(all)
+	}
+	if retry > 0 {
+		r.cancel()
+		return loginReservation{}, retry, false
+	}
+	return r, 0, true
+}
 
+// take takes a token from each bucket of this process, or none if any is empty;
+// then it returns how long until the emptiest one has a token.
+func (r *loginReservation) take(ws []loginWant) (retry time.Duration) {
+	l := r.l
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sweepLocked(now)
-	ws := wants(trusted || l.trustedLocked(account, ip, now))
 	bs := make([]*loginBucket, len(ws))
 	for i, w := range ws {
 		b := l.buckets[w.key]
@@ -193,15 +225,12 @@ func (l *loginLimiter) reserve(identifier, ip string) (loginReservation, time.Du
 		}
 		bs[i] = b
 		if b.tokens < 1 {
-			if d := b.wait(); d > retry {
-				retry = d
-			}
+			retry = max(retry, b.wait(), time.Second)
 		}
 	}
 	if retry > 0 {
-		return loginReservation{}, max(retry, time.Second), false
+		return retry
 	}
-	r := loginReservation{l: l, account: account, ip: ip, buckets: ws}
 	for i, w := range ws {
 		bs[i].tokens--
 		if l.buckets[w.key] == nil {
@@ -209,31 +238,38 @@ func (l *loginLimiter) reserve(identifier, ip string) (loginReservation, time.Du
 			l.buckets[w.key] = bs[i]
 		}
 	}
-	return r, 0, true
+	r.buckets = append(r.buckets, ws...)
+	return 0
 }
 
-// shared asks the database, for all processes, whether the address is known
-// for the account and how long the attempt has to wait. When the database does
-// not answer, the buckets of this process decide.
-func (l *loginLimiter) shared(account, ip string, wants func(trusted bool) []loginWant) (trusted bool, retry time.Duration) {
+// shared says whether the address is known for the account, to this process or
+// to the database, and how long the attempt has to wait for the failures of all
+// processes. When the database does not answer, this process decides.
+func (l *loginLimiter) shared(account, ip string, own, all []loginWant) (trusted bool, retry time.Duration) {
+	l.mu.Lock()
+	trusted = l.trustedLocked(account, ip, l.now())
+	l.mu.Unlock()
 	if l.store == nil {
-		return false, 0
+		return trusted, 0
 	}
-	trustedKey := loginKey(loginTrustedKey(account, ip))
+	trustedKey := loginKey(l.secret, loginTrustedKey(account, ip))
 	keys := []string{trustedKey}
-	for _, w := range wants(false) {
-		keys = append(keys, loginKey(w.key))
+	for _, w := range append(own, all...) {
+		keys = append(keys, loginKey(l.secret, w.key))
 	}
 	left, err := l.store.Remaining(keys)
 	if err != nil {
 		log.Printf("login limits: the failures of the other processes are not known: %v", err)
-		return false, 0
+		return trusted, 0
 	}
-	trusted = account != "" && ip != "" && left[trustedKey] > 0
-	for _, w := range wants(trusted) {
+	trusted = trusted || account != "" && ip != "" && left[trustedKey] > 0
+	if !trusted {
+		own = append(own, all...)
+	}
+	for _, w := range own {
 		// The bucket has a token while at least one refill is not missing.
-		if d := left[loginKey(w.key)] - time.Duration(w.burst-1)*w.every; d > retry {
-			retry = max(d, time.Second)
+		if d := left[loginKey(l.secret, w.key)] - (w.full() - w.every); d > 0 {
+			retry = max(retry, d, time.Second)
 		}
 	}
 	return trusted, retry
@@ -281,7 +317,7 @@ func (r loginReservation) success() {
 		return
 	}
 	if l.store != nil && r.account != "" && r.ip != "" {
-		if err := l.store.Keep(loginKey(loginTrustedKey(r.account, r.ip)), l.limits.trustTTL); err != nil {
+		if err := l.store.Keep(loginKey(l.secret, loginTrustedKey(r.account, r.ip)), l.limits.trustTTL); err != nil {
 			log.Printf("login limits: a known address is not recorded: %v", err)
 		}
 	}
@@ -322,12 +358,13 @@ func (r loginReservation) failure() {
 		return
 	}
 	var keys []string
-	var every []time.Duration
+	var every, full []time.Duration
 	for _, w := range r.buckets {
-		keys = append(keys, loginKey(w.key))
+		keys = append(keys, loginKey(l.secret, w.key))
 		every = append(every, w.every)
+		full = append(full, w.full())
 	}
-	if err := l.store.Extend(keys, every); err != nil {
+	if err := l.store.Extend(keys, every, full); err != nil {
 		log.Printf("login limits: a failure is not recorded: %v", err)
 		return
 	}

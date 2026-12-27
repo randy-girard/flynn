@@ -1,11 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"time"
 
 	. "github.com/flynn/go-check"
 	"github.com/randy-girard/flynn/controller/tenancy"
@@ -121,6 +125,79 @@ func (s *S) TestLoginLimitsRecordOnlyFailures(c *C) {
 	c.Assert(all, HasLen, 4)
 	for _, row := range all {
 		c.Assert(row, Matches, `[0-9a-f]{64} .*`)
+	}
+	// Whoever has the table alone cannot try out emails: a hash needs the key.
+	keys := strings.Join(all, "\n")
+	plain := sha256.Sum256([]byte(loginAccountKey(email)))
+	c.Assert(strings.Contains(keys, hex.EncodeToString(plain[:])), Equals, false)
+	c.Assert(strings.Contains(keys, loginKey([]byte("another key"), loginAccountKey(email))), Equals, false)
+	c.Assert(strings.Contains(keys, loginKey([]byte(authKey), loginAccountKey(email))), Equals, true)
+}
+
+// Attempts that several processes check at the same moment all pass and all
+// fail. The owner then waits for one refill, not for all of them.
+func (s *S) TestLoginFailuresAtOnceAreNoLock(c *C) {
+	const account = "core31f1-e@example.com"
+	lim := defaultLoginLimits()
+	process := func() *loginLimiter {
+		return newSharedLoginLimiter(lim, s.hc)
+	}
+	var attempts []loginReservation
+	for i, l := range []*loginLimiter{process(), process(), process()} {
+		for j := 0; j < lim.accountBurst; j++ {
+			r, _, ok := l.reserve(account, fmt.Sprintf("10.32.%d.%d", i, j+1))
+			c.Assert(ok, Equals, true)
+			attempts = append(attempts, r)
+		}
+	}
+	for _, r := range attempts {
+		r.failure()
+	}
+	_, retry, ok := process().reserve(account, "10.33.0.1")
+	c.Assert(ok, Equals, false)
+	c.Assert(retry <= lim.accountEvery, Equals, true, Commentf("wait %s", retry))
+	s.passLoginTime(c, lim.accountEvery.Seconds())
+	_, retry, ok = process().reserve(account, "10.33.0.1")
+	c.Assert(ok, Equals, true, Commentf("wait %s", retry))
+}
+
+// A login name that Postgres cannot store is no user. It is counted like any
+// other, and not answered as if the database were down.
+func (s *S) TestLoginNamesThatAreNoText(c *C) {
+	for i, email := range []string{"core31f1\x00@example.com", "core31f1\xff@example.com"} {
+		grantIP, formIP := fmt.Sprintf("198.51.101.%d", i), fmt.Sprintf("198.51.102.%d", i)
+		for j := 0; j < defaultLoginLimits().pairBurst; j++ {
+			code, _, _ := passwordGrantStatus(c, s.srv.URL, grantIP, email, "wrong")
+			c.Assert(code, Equals, http.StatusUnauthorized, Commentf("%q", email))
+			c.Assert(s.authorizeLoginStatus(c, formIP, email, "wrong"), Equals, http.StatusUnauthorized, Commentf("%q", email))
+		}
+		code, _, _ := passwordGrantStatus(c, s.srv.URL, grantIP, email, "wrong")
+		c.Assert(code, Equals, http.StatusTooManyRequests, Commentf("%q", email))
+		c.Assert(s.authorizeLoginStatus(c, formIP, email, "wrong"), Equals, http.StatusTooManyRequests, Commentf("%q", email))
+	}
+}
+
+// The time of an answer does not tell whether a user exists, is suspended or
+// has a password.
+func (s *S) TestLoginTimeDoesNotTellWhoExists(c *C) {
+	s.createLoginUser(c, "core31f1-t@example.com", "core31f1-t", "right", false)
+	off := s.createLoginUser(c, "core31f1-off@example.com", "core31f1-off", "right", false)
+	off.Suspended = true
+	c.Assert(s.api.tenancy.UpdateUser(off), IsNil)
+	fastest := func(login string) time.Duration {
+		best := time.Hour
+		for i := 0; i < 5; i++ {
+			start := time.Now()
+			_, err := s.api.authenticatePassword(login, "wrong")
+			c.Assert(err, ErrorMatches, "invalid credentials")
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	known := fastest("core31f1-t@example.com")
+	for _, login := range []string{"core31f1-nobody@example.com", "core31f1-t", "core31f1-off@example.com", "a\x00@example.com"} {
+		took := fastest(login)
+		c.Check(took > known/2, Equals, true, Commentf("%q: %s, a known user: %s", login, took, known))
 	}
 }
 
