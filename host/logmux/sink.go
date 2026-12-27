@@ -164,6 +164,7 @@ func (sm *SinkManager) OpenDB() error {
 
 	// start persistence routine
 	go sm.persistSinks(sm.shutdownCh)
+	go sm.watchOldLogs(sm.shutdownCh)
 	return nil
 }
 
@@ -448,8 +449,8 @@ func (sm *SinkManager) SetAggregatorKey(f func() string) {
 	sm.aggregatorKey = f
 }
 
-// SetAppLister sets how logaggregator sinks list the app ids the controller
-// knows (EDGE-85).
+// SetAppLister sets how logaggregator sinks, and watchOldLogs, list the app ids the
+// controller knows (EDGE-85).
 func (sm *SinkManager) SetAppLister(f func() ([]string, error)) {
 	sm.keyMtx.Lock()
 	defer sm.keyMtx.Unlock()
@@ -553,10 +554,12 @@ func (s *LogAggregatorSink) resendLimits() resendLimits {
 // knownApps returns the app ids the controller has. Lines of any other app
 // id would recreate the ring of a deleted app on the aggregator. An empty
 // list is an error: it would skip every app.
-func (s *LogAggregatorSink) knownApps() (map[string]bool, error) {
-	s.sm.keyMtx.Lock()
-	f := s.sm.appLister
-	s.sm.keyMtx.Unlock()
+func (s *LogAggregatorSink) knownApps() (map[string]bool, error) { return s.sm.knownApps() }
+
+func (sm *SinkManager) knownApps() (map[string]bool, error) {
+	sm.keyMtx.Lock()
+	f := sm.appLister
+	sm.keyMtx.Unlock()
 	if f == nil {
 		return nil, errors.New("no app lister")
 	}

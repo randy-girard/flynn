@@ -1502,7 +1502,9 @@ file for jobs from each app that has been run on the host. All logs from jobs
 tagged with the same app ID will go into a file named
 `/var/log/flynn/$APP_ID.log`. When a log file reaches 100MiB, it is
 rotated and a new file is created. One previous rotated log is kept, for a
-maximum of about 200MB of logs per app per host. That is not a cluster total.
+maximum of about 200MB of logs per app per host, plus logrotate's daily copies.
+That is not a cluster total. The files of a deleted app are removed 7 days after
+its last line.
 Lines dropped because the sink buffer or this file's queue was full are
 counted in that host's `GET /host/status` field `log_drops`.
 

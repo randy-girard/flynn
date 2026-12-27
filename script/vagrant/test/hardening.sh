@@ -77,7 +77,23 @@ configure_flynn_logrotate
   echo "configure_flynn_logrotate did not write ${FLYNN_LOGROTATE_DIR}/flynn" >&2
   exit 1
 }
-grep -q '/var/log/flynn/\*\.log' "${FLYNN_LOGROTATE_DIR}/flynn"
+# flynn-host removes the backups that it makes of an app's log. logrotate made a series
+# of copies of each one, and nothing removed those (EDGE-87).
+matches_logrotate_rule() {
+  local rule
+  while read -r rule _; do
+    # shellcheck disable=SC2053
+    [[ "${rule}" == /* && "$1" == ${rule} ]] && return 0
+  done < "${FLYNN_LOGROTATE_DIR}/flynn"
+  return 1
+}
+app=/var/log/flynn/8b969da2-4d03-4927-8a8c-c3bfae837be9
+for f in /var/log/flynn/flynn-host.log "${app}.log" /var/log/flynn/x/y.log; do
+  matches_logrotate_rule "${f}" || { echo "logrotate must rotate ${f}" >&2; exit 1; }
+done
+for f in "${app}-2026-11-02T00-00-00.000.log" "${app}.log.1"; do
+  if matches_logrotate_rule "${f}"; then echo "logrotate must leave ${f} alone" >&2; exit 1; fi
+done
 grep -q 'copytruncate' "${FLYNN_LOGROTATE_DIR}/flynn"
 grep -q 'daily' "${FLYNN_LOGROTATE_DIR}/flynn"
 [[ -d "${FLYNN_LOG_DIR}" ]] || {

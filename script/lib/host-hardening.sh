@@ -14,8 +14,10 @@ flynn_firewall_cluster_cidrs() {
 flynn_logrotate_config() {
   cat <<'EOF'
 # Flynn host and job logs. copytruncate avoids interrupting writers that keep
-# /var/log/flynn/*.log open (flynn-host, logsink).
-/var/log/flynn/*.log
+# their file open (flynn-host, logsink). The second pattern is <app id>.log:
+# flynn-host itself makes and removes <app id>-<time>.log.
+/var/log/flynn/flynn*.log
+/var/log/flynn/????????-????-????-????-????????????.log
 /var/log/flynn/*/*.log {
     daily
     rotate 14

@@ -671,9 +671,13 @@ so a host restarted in the middle of a resend does not resume it.
 
 Each host also keeps about 200MB of
 log files per app (lumberjack rotates `<app-id>.log` at 100MiB with one
-backup), and the installer's logrotate rule copies and truncates every
-`/var/log/flynn/*.log` daily, keeping 14 compressed copies. The host never
-removes the files of a deleted app. A cluster that needs to keep logs adds a syslog sink
+backup), and the installer's logrotate rule copies and truncates
+`flynn-host.log` and every `<app-id>.log` daily, keeping 14 compressed copies.
+The host removes the files of a deleted app 7 days after its last line (it
+looks every 6 hours, and removes nothing while the controller cannot be asked).
+A host that was installed by an older version still has a rule for
+`/var/log/flynn/*.log`, which also copies lumberjack's backups; the host removes
+those copies after 14 days. A cluster that needs to keep logs adds a syslog sink
 with `flynn-host log-sink:add`. Hosted and self-hosted clusters use that
 same path.
 
