@@ -128,17 +128,11 @@ func runCreate(args *docopt.Args, client controller.Client) error {
 	app := &ct.App{}
 	app.Name = args.String["<name>"]
 	remote := args.String["--remote"]
-	owner := strings.TrimSpace(args.String["--owner"])
-	if owner == "" && clusterConf != nil {
-		owner = strings.TrimSpace(clusterConf.Context)
+	owner, err := newAppOwner(client, args.String["--owner"])
+	if err != nil {
+		return err
 	}
-	if owner != "" {
-		account, err := resolveOwner(client, owner)
-		if err != nil {
-			return err
-		}
-		app.OwnerAccount = account
-	}
+	app.OwnerAccount = owner
 
 	if inGitRepo() && !args.Bool["--yes"] {
 		// Test if remote name exists and prompt user
@@ -168,6 +162,19 @@ func runCreate(args *docopt.Args, client controller.Client) error {
 	log.Printf("Created %s", app.Name)
 	printAppRouteURLs(client, app.ID)
 	return nil
+}
+
+// newAppOwner is the account of a new app: of the --owner flag, else of flynn
+// context, else none, which leaves it to the controller.
+func newAppOwner(client controller.Client, flag string) (string, error) {
+	owner := strings.TrimSpace(flag)
+	if owner == "" && clusterConf != nil {
+		owner = strings.TrimSpace(clusterConf.Context)
+	}
+	if owner == "" {
+		return "", nil
+	}
+	return resolveOwner(client, owner)
 }
 
 func printAppRouteURLs(client controller.Client, appID string) {

@@ -46,8 +46,9 @@ unless `owner_account` names an org where the caller is owner or admin, or
 an account where it is an admin collaborator. Any other owner is `403`, so
 one tenant cannot use another account's quota, app list, app names, or
 datastore-guard "same account" rule. `created_by` is always set from the
-token. The cluster key and `cluster:admin` (bootstrap, plugins, operator
-`flynn import`) may still name any account and creator.
+token. The cluster key and `cluster:admin` (bootstrap, plugins, operators) may
+still name any account and creator. `flynn apps:import` does not send the owner
+or the creator that the archive names; `--owner <handle>` sets the account.
 
 The same rules apply on a hosted cluster and on a large self-hosted
 cluster. Tenancy mode is not the switch. `GET /apps` without `count` is

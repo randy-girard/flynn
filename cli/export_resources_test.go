@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/flynn/go-docopt"
+	cfg "github.com/randy-girard/flynn/cli/config"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/dbruntime"
@@ -392,10 +393,17 @@ type importClient struct {
 	provisions []*ct.ResourceReq
 	resources  []*ct.Resource
 	newRes     *ct.Resource
+
+	owner                  string // of an app that names none
+	sentOwner, sentCreator string
 }
 
 func (c *importClient) CreateApp(app *ct.App) error {
 	app.ID = "new-app-id"
+	c.sentOwner, c.sentCreator = app.OwnerAccount, app.CreatedBy
+	if app.OwnerAccount == "" {
+		app.OwnerAccount = c.owner
+	}
 	c.app = app
 	return nil
 }
@@ -506,6 +514,60 @@ func sourceApp() *ct.App {
 		metaAddonAttachments: `{"GREEN":{"addon":"` + e49PG + `","resource_id":"res-pg","env_key":"FLYNN_POSTGRESQL_GREEN_URL"}}`,
 		"other":              "kept",
 	}}
+}
+
+// An archive names the account and the creator of the source app. A user may
+// not create an app for them, and on another cluster they are nobody, so the
+// import does not send them (CORE-30-F1).
+func TestImportDoesNotSendTheOwnerOfTheSource(t *testing.T) {
+	prev := clusterConf
+	t.Cleanup(func() { clusterConf = prev })
+	src := sourceApp()
+	src.OwnerAccount, src.CreatedBy = "user:source", "source"
+	owned := writeTestArchive(t, jsonEntry(t, "app.json", src))
+	unowned := writeTestArchive(t, jsonEntry(t, "app.json", sourceApp()))
+	for _, tc := range []struct {
+		name, archive, flag, context string
+		given                        string // by the controller, to an app with no owner
+		want                         string
+		warns                        bool
+	}{
+		{"a user", owned, "", "", "user:me", "", false},
+		{"the cluster key", owned, "", "", "", "", true},
+		{"the cluster key, no owner in the archive", unowned, "", "", "", "", false},
+		{"--owner", owned, "org:acme", "user:ctx", "", "org:acme", false},
+		{"the account of flynn context", owned, "", "user:ctx", "", "user:ctx", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clusterConf = &cfg.Cluster{Context: tc.context}
+			log := captureExportLog(t)
+			args := importArgs(tc.archive, false)
+			args.String["--owner"] = tc.flag
+			client := &importClient{owner: tc.given}
+			if err := runImport(args, client); err != nil {
+				t.Fatal(err)
+			}
+			if client.sentOwner != tc.want || client.sentCreator != "" {
+				t.Errorf("sent owner %q, creator %q; want owner %q", client.sentOwner, client.sentCreator, tc.want)
+			}
+			want := ""
+			if tc.warns {
+				want = "WARNING: e49-src belonged to the account user:source, and e49-copy belongs to no account. To give it one, import with --owner or run flynn apps:transfer.\n"
+			}
+			if log.String() != want {
+				t.Errorf("printed %q, want %q", log.String(), want)
+			}
+		})
+	}
+	t.Run("an owner that cannot be found", func(t *testing.T) {
+		clusterConf = &cfg.Cluster{}
+		args := importArgs(owned, false)
+		args.String["--owner"] = "nobody"
+		client := &importClient{}
+		if err := runImport(args, client); err == nil || client.app != nil {
+			t.Errorf("error %v, app %v", err, client.app)
+		}
+	})
 }
 
 func envKeys(env map[string]string) string {

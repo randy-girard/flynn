@@ -1305,6 +1305,12 @@ from the exported app. Layer uploads use the same blobstore-app one-off as expor
 app name and the cluster domain. To import the old routes in addition to the new
 route, add the `--routes` flag.
 
+The new app does not get the account or the creator of the exported app. It
+belongs to the account that `--owner <handle>` names, else to the `flynn context`
+handle, else to the user who imports it. With the cluster key and no `--owner` it
+belongs to no account, and the import prints the account that the exported app
+had. A restore of a tenant's app needs `--owner`.
+
 Each database dump in the export is restored into a new resource provisioned
 for the new app (a plugin Redis dump through the plugin's `redis:restore`,
 retried for up to five minutes while the new instance starts). The new app

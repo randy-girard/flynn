@@ -71,9 +71,14 @@ copied, so the new app never uses the source app's databases.
 --keep-database-env copies it anyway: the new app then shares those
 databases, and plugin dumps in the export are not restored.
 
+The new app does not get the account and the creator of the source app. Like
+an app of apps:create, it belongs to --owner, else to the handle of flynn
+context, else to you; with the cluster key it then belongs to no account.
+
 Options:
 	-f, --file=<file>     name of file to import from (defaults to stdin)
 	-n, --name=<name>     name of app to create (defaults to exported app name)
+	--owner=<owner>       handle that owns the new app (defaults to the current context)
 	-q, --quiet           don't print progress
 	-r, --routes          import routes
 	-j, --jobs=<jobs>     number of pg_restore jobs to use [default: 4]
@@ -364,6 +369,10 @@ func runImport(args *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
+	owner, err := newAppOwner(client, args.String["--owner"])
+	if err != nil {
+		return err
+	}
 	var src io.Reader = os.Stdin
 	if filename := args.String["--file"]; filename != "" {
 		f, err := os.Open(filename)
@@ -565,8 +574,14 @@ func runImport(args *docopt.Args, client controller.Client) error {
 	}
 	// The attachment records name the source app's resources.
 	delete(app.Meta, metaAddonAttachments)
+	// Nor are its account and its creator those of the new app.
+	oldOwner := app.OwnerAccount
+	app.OwnerAccount, app.CreatedBy = owner, ""
 	if err := client.CreateApp(app); err != nil {
 		return fmt.Errorf("error creating app: %s", err)
+	}
+	if oldOwner != "" && app.OwnerAccount == "" {
+		exportLogf("WARNING: %s belonged to the account %s, and %s belongs to no account. To give it one, import with --owner or run flynn apps:transfer.", oldName, oldOwner, app.Name)
 	}
 
 	var bar *pb.ProgressBar
