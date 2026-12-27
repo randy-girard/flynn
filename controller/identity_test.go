@@ -341,6 +341,33 @@ func (s *S) TestDeleteUserAfterDeletingTheirApp(c *C) {
 // An app the user created in another account stays with that account and
 // only loses its creator. A live app with no owner account is the creator's
 // (build tokens fall back to created_by), so it blocks the delete.
+// CORE-81: owner_account is text. An owner in upper case was no user, and the user could be
+// deleted while the app was theirs.
+func (s *S) TestOwnerInUpperCaseIsTheUser(c *C) {
+	u := s.createLoginUser(c, "core81@flynn.test", "core81", "pw-core81", false)
+	upper := "user:" + strings.ToUpper(u.ID)
+	for _, how := range []string{"create", "transfer"} {
+		app := &ct.App{Name: "core81-" + how}
+		if how == "create" {
+			app.OwnerAccount = " " + upper
+		}
+		s.createTestApp(c, app)
+		if how == "transfer" {
+			code, body := s.domainCall(c, authKey, "/apps/"+app.ID+"/transfer", `{"owner_account":"`+upper+`"}`)
+			c.Assert(code, Equals, http.StatusOK, Commentf("body=%s", body))
+		}
+		got, err := s.c.GetApp(app.ID)
+		c.Assert(err, IsNil)
+		c.Assert(got.OwnerAccount, Equals, "user:"+u.ID, Commentf(how))
+		code, body := s.deleteUserStatus(c, u.ID)
+		c.Assert(code, Equals, http.StatusConflict, Commentf("%s: body=%s", how, body))
+		c.Assert(s.hc.db.Exec(`UPDATE apps SET deleted_at = now() WHERE app_id = $1`, app.ID), IsNil)
+	}
+	for in, want := range map[string]string{" " + upper + " ": "user:" + u.ID, "org:Acme": "org:Acme", "user:Not-An-ID": "user:Not-An-ID", "": ""} {
+		c.Assert(canonicalAccount(in), Equals, want)
+	}
+}
+
 func (s *S) TestDeleteUserKeepsAppsTheyCreatedForOthers(c *C) {
 	u := s.createLoginUser(c, "core51-b@flynn.test", "core51-b", "pw-core51-b", false)
 	org := &ct.App{Name: "core51-b-org-app", OwnerAccount: "org:core51-" + random.Hex(4), CreatedBy: u.ID}

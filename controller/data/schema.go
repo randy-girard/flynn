@@ -1843,6 +1843,15 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`DROP INDEX job_cache_active_keyset_idx`,
 		`CREATE INDEX job_cache_active_keyset_idx ON job_cache (created_at DESC, job_id DESC) WHERE state IN ('pending', 'blocked', 'starting', 'up', 'stopping')`,
 	)
+	// An owner that a client wrote with its user id in upper case matched no user
+	// (CORE-81), and the routes of an app were found by reading all routes (CORE-80).
+	migrations.Add(115,
+		`UPDATE apps SET owner_account = lower(owner_account) WHERE owner_account LIKE 'user:%' AND owner_account <> lower(owner_account)`,
+		`UPDATE resources SET owner_account = lower(owner_account) WHERE owner_account LIKE 'user:%' AND owner_account <> lower(owner_account)`,
+		`UPDATE verified_domains SET owner_account = lower(owner_account) WHERE owner_account LIKE 'user:%' AND owner_account <> lower(owner_account)`,
+		`CREATE INDEX http_routes_parent_ref_idx ON http_routes (parent_ref) WHERE deleted_at IS NULL`,
+		`CREATE INDEX tcp_routes_parent_ref_idx ON tcp_routes (parent_ref) WHERE deleted_at IS NULL`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

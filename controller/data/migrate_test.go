@@ -1307,3 +1307,49 @@ func (MigrateSuite) TestMigrateSetsBackupOwner(c *C) {
 		c.Assert(got, Equals, want)
 	}
 }
+
+// TestMigrateOwnersInLowerCase: CORE-81, an owner in upper case matched no user, who could
+// be deleted while the app was theirs. CORE-80: the routes of an app are found by index.
+func (MigrateSuite) TestMigrateOwnersInLowerCase(c *C) {
+	db := setupTestDB(c, "controllertest_owner_case")
+	var before, rest postgres.Migrations
+	for _, m := range *migrations {
+		if m.ID < 115 {
+			before = append(before, m)
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	c.Assert(before.Migrate(db), IsNil)
+	provider, resource, id := random.UUID(), random.UUID(), random.UUID()
+	upper, lower := "user:"+strings.ToUpper(id), "user:"+id
+	apps := map[string][2]string{random.UUID(): {upper, lower}, random.UUID(): {"org:Acme", "org:Acme"}, random.UUID(): {lower, lower}}
+	for app, owner := range apps {
+		c.Assert(db.Exec(`INSERT INTO apps (app_id, name, owner_account) VALUES ($1, $2, $3)`, app, "a"+app[:8], owner[0]), IsNil)
+	}
+	c.Assert(db.Exec(`INSERT INTO providers (provider_id, name, url) VALUES ($1, 'mig', 'http://mig.example')`, provider), IsNil)
+	c.Assert(db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env, owner_account) VALUES ($1, $2, 'a', '{}', $3)`, resource, provider, upper), IsNil)
+	c.Assert(rest.Migrate(db), IsNil)
+	var got string
+	for app, owner := range apps {
+		c.Assert(db.QueryRow(`SELECT owner_account FROM apps WHERE app_id = $1`, app).Scan(&got), IsNil)
+		c.Assert(got, Equals, owner[1])
+	}
+	c.Assert(db.QueryRow(`SELECT owner_account FROM resources WHERE resource_id = $1`, resource).Scan(&got), IsNil)
+	c.Assert(got, Equals, lower)
+	tx, err := db.Begin()
+	c.Assert(err, IsNil)
+	defer tx.Rollback()
+	c.Assert(tx.Exec(`SET LOCAL enable_seqscan = off`), IsNil)
+	for _, table := range []string{"http_routes", "tcp_routes"} {
+		rows, err := tx.Query(`EXPLAIN SELECT id FROM ` + table + ` WHERE parent_ref = 'controller/apps/x' AND deleted_at IS NULL`)
+		c.Assert(err, IsNil)
+		plan := ""
+		for rows.Next() {
+			c.Assert(rows.Scan(&got), IsNil)
+			plan += got + "\n"
+		}
+		c.Assert(rows.Err(), IsNil)
+		c.Assert(strings.Contains(plan, table+"_parent_ref_idx"), Equals, true, Commentf("%s", plan))
+	}
+}

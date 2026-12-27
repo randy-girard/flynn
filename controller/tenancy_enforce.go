@@ -58,7 +58,7 @@ func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) (ownerIs
 	if app.OwnerAccount == "" && tok != nil && !tok.ClusterKey && tok.UserID != "" {
 		app.OwnerAccount = "user:" + tok.UserID
 	}
-	app.OwnerAccount = strings.TrimSpace(app.OwnerAccount)
+	app.OwnerAccount = canonicalAccount(app.OwnerAccount)
 	if app.OwnerAccount == "" {
 		return false, nil
 	}
@@ -254,6 +254,16 @@ func splitUserAccount(account string) (string, bool) {
 		return account[len(prefix):], true
 	}
 	return "", false
+}
+
+// canonicalAccount is account as it is stored and compared: a user id is in lower case, as
+// Postgres returns it. The id of an org is a name that another service gives.
+func canonicalAccount(account string) string {
+	account = strings.TrimSpace(account)
+	if id, ok := splitUserAccount(account); ok && validUserUUID(id) {
+		return "user:" + strings.ToLower(strings.TrimSpace(id))
+	}
+	return account
 }
 
 func validUserUUID(id string) bool {

@@ -630,7 +630,7 @@ func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, 
 		respondWithError(w, err)
 		return
 	}
-	body.OwnerAccount = strings.TrimSpace(body.OwnerAccount)
+	body.OwnerAccount = canonicalAccount(body.OwnerAccount)
 	if body.OwnerAccount == "" {
 		httphelper.ValidationError(w, "owner_account", "is required")
 		return
@@ -696,7 +696,7 @@ func (c *controllerAPI) VerifyDomain(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	body.Hostname = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(body.Hostname)), ".")
-	body.OwnerAccount = strings.TrimSpace(body.OwnerAccount)
+	body.OwnerAccount = canonicalAccount(body.OwnerAccount)
 	if body.Hostname == "" || body.OwnerAccount == "" {
 		httphelper.ValidationError(w, "hostname", "hostname and owner_account are required")
 		return

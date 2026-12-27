@@ -232,7 +232,7 @@ func (c *controllerAPI) provisionApps(ctx context.Context, w http.ResponseWriter
 // replaced by the caller's personal account. Empty falls back to user:<id>.
 // A cluster key with no user stays unowned.
 func defaultResourceOwner(requested, userID string, clusterKey bool) (string, error) {
-	requested = strings.TrimSpace(requested)
+	requested = canonicalAccount(requested)
 	if requested != "" {
 		if !validResourceOwner(requested) {
 			return "", ct.ValidationError{Field: "owner_account", Message: "must be user:<id> or org:<id>"}
