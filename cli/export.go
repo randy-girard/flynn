@@ -149,6 +149,10 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 		if plan, err = planExport(client, mustApp(), release, opts); err != nil {
 			return err
 		}
+		defer plan.close()
+		if opts.SkipDatabases {
+			plan.runExportActions(client, bar)
+		}
 	}
 
 	if err := tw.WriteJSON("app.json", app); err != nil {

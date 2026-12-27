@@ -615,7 +615,9 @@ it has both:
  "env": {"DATABASE_URL": "${app.DATABASE_URL}"}, "stdin_file": "<file>", "scope": "app"}
 ```
 
-- `export` writes everything in the resource to stdout, or fails.
+- `export` writes everything in the resource to stdout, or fails. Its stderr is the
+  reason that the user reads. Flynn does not run it for a follower (the variable
+  `<resource_env>_ROLE` is `follower`).
 - `import` loads that from stdin into a new resource. It waits until the instance
   answers, and it runs once. It must refuse a resource that has data.
 - Use the login of the app, as above, and no route of the plugin's API: then the

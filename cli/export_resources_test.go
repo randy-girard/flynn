@@ -1297,3 +1297,95 @@ func TestImportRestoresPluginPostgresIntoNewResource(t *testing.T) {
 		old.Addons[1].App = ""
 	}
 }
+
+// A copy of a follower would not follow anything.
+func TestExportLeavesOutAFollower(t *testing.T) {
+	withExportApp(t, "demo")
+	withCatalog(t, streamCatalog())
+	calls := withExportRunJob(t, func(c runConfig) error {
+		io.WriteString(c.Stdout, "every database")
+		return nil
+	})
+	const url = "postgres://ro_1:secret@leader.postgresql-fern-33333.discoverd:5432/db"
+	env := pgAppEnv()
+	env["READ_URL"] = url
+	client := dbExportClient{env: env, resources: []*ct.Resource{pluginPGResource(), {ID: "res-ro", ProviderID: "prov-postgres", Env: map[string]string{
+		"FLYNN_POSTGRES": "postgresql-fern-33333", "READ_URL": url, "FLYNN_POSTGRES_ROLE": "follower", "FLYNN_POSTGRES_LEADER": e49PG,
+	}}}}
+	err := runExport(exportDBArgs(filepath.Join(t.TempDir(), "app.tar"), false), client)
+	if err == nil || !strings.Contains(err.Error(), "postgresql-fern-33333 (provider postgres): it is a follower") || strings.Contains(err.Error(), e49PG+" (") || len(*calls) != 0 {
+		t.Errorf("error %v after %d jobs", err, len(*calls))
+	}
+	path := filepath.Join(t.TempDir(), "app.tar")
+	if err := runExport(exportDBArgs(path, true), client); err != nil {
+		t.Fatal(err)
+	}
+	m := readExportManifest(t, tarFiles(t, path))
+	if len(m.Resources) != 2 || m.Resources[0].Skipped || !m.Resources[1].Skipped || strings.Join(m.DatabasesSkipped, ",") != "postgresql-fern-33333" || len(*calls) != 1 {
+		t.Errorf("manifest %+v after %d jobs", m, len(*calls))
+	}
+}
+
+// The plugin finds out in the job that it cannot export a resource, for example
+// because of a table that the login of the app cannot read. --skip-databases is
+// the way to export the app without it.
+func TestExportSkipsWhatAPluginCannotExport(t *testing.T) {
+	withExportApp(t, "demo")
+	withCatalog(t, streamCatalog())
+	calls := withExportRunJob(t, func(c runConfig) error {
+		io.WriteString(c.Stdout, "a part")
+		io.WriteString(c.Stderr, "permission denied for table orders")
+		return RunExitError(1)
+	})
+	client := dbExportClient{env: pgAppEnv(), resources: []*ct.Resource{pluginPGResource()}}
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.tar")
+	err := runExport(exportDBArgs(path, false), client)
+	if err == nil || !strings.Contains(err.Error(), "permission denied for table orders") || !strings.Contains(err.Error(), "--skip-databases") {
+		t.Errorf("error %v", err)
+	}
+	assertNoExportTemp(t, dir)
+
+	log := captureExportLog(t)
+	if err := runExport(exportDBArgs(path, true), client); err != nil {
+		t.Fatal(err)
+	}
+	files := tarFiles(t, path)
+	m := readExportManifest(t, files)
+	if len(m.Resources) != 1 || !m.Resources[0].Skipped || m.Resources[0].Data != "" || strings.Join(m.DatabasesSkipped, ",") != e49PG || !strings.Contains(m.Resources[0].Hint, "permission denied") {
+		t.Errorf("manifest %+v", m)
+	}
+	for name := range files {
+		if strings.HasPrefix(name, "demo/resources/") {
+			t.Errorf("the archive has %s", name)
+		}
+	}
+	if !strings.Contains(log.String(), "WARNING: --skip-databases") || !strings.Contains(log.String(), "permission denied for table orders") || len(*calls) != 2 {
+		t.Errorf("printed %q after %d jobs", log.String(), len(*calls))
+	}
+
+	// What can be exported is, also with the flag.
+	withExportRunJob(t, func(c runConfig) error {
+		io.WriteString(c.Stdout, "every database")
+		return nil
+	})
+	if err := runExport(exportDBArgs(path, true), client); err != nil {
+		t.Fatal(err)
+	}
+	files = tarFiles(t, path)
+	if m := readExportManifest(t, files); len(m.DatabasesSkipped) != 0 || string(files["demo/"+m.Resources[0].Data]) != "every database" {
+		t.Errorf("manifest %+v", m)
+	}
+	if left, err := os.ReadDir(temp); err != nil || len(left) != 0 {
+		t.Errorf("dumps are left in the temporary directory: %v, %v", left, err)
+	}
+
+	// Redis was never left out for a dump that failed.
+	withExportRunJob(t, func(runConfig) error { return RunExitError(1) })
+	redis := dbExportClient{env: redisAppEnv(), resources: []*ct.Resource{pluginRedisResource()}}
+	if err := runExport(exportDBArgs(filepath.Join(t.TempDir(), "app.tar"), true), redis); err == nil {
+		t.Error("a redis dump that fails is left out")
+	}
+}

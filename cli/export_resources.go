@@ -117,6 +117,8 @@ type pluginResourceDump struct {
 	action *plugin.CLIAction
 	name   string
 	entry  string
+	// file is what the action wrote, when it ran before the archive is written.
+	file *os.File
 }
 
 // exportPlan is decided before anything is written, so an export that would
@@ -225,15 +227,53 @@ func planExport(client controller.Client, appName string, release *ct.Release, o
 		return nil, fmt.Errorf("%s", b.String())
 	}
 	for i := range plan.manifest.Resources {
-		r := &plan.manifest.Resources[i]
-		if r.Data != "" {
-			continue
+		if r := &plan.manifest.Resources[i]; r.Data == "" {
+			plan.manifest.skip(r)
 		}
-		r.Skipped = true
-		plan.manifest.DatabasesSkipped = append(plan.manifest.DatabasesSkipped, r.Name)
-		exportLogf("WARNING: --skip-databases: the export does not include the data of %s (provider %s): %s", r.Name, r.Provider, r.Hint)
 	}
 	return plan, nil
+}
+
+// skip leaves out the data of r for the reason in its Hint.
+func (m *exportResourceManifest) skip(r *exportResource) {
+	r.Data, r.Skipped = "", true
+	m.DatabasesSkipped = append(m.DatabasesSkipped, r.Name)
+	exportLogf("WARNING: --skip-databases: the export does not include the data of %s (provider %s): %s", r.Name, r.Provider, r.Hint)
+}
+
+// runExportActions runs the export actions before the archive says which
+// resources it has: with --skip-databases one that fails is left out. Only the
+// plugin can tell, in the job, that the login of the app cannot read a table, or
+// that a new resource could not have a database of that name.
+func (p *exportPlan) runExportActions(client controller.Client, bar backup.ProgressBar) {
+	var dumps []pluginResourceDump
+	for _, d := range p.pluginDumps {
+		if d.action.Name == exportAction {
+			f, err := takePluginDump(client, d, bar)
+			if err != nil {
+				for i := range p.manifest.Resources {
+					if r := &p.manifest.Resources[i]; r.Data == d.entry {
+						r.Hint = err.Error()
+						p.manifest.skip(r)
+					}
+				}
+				continue
+			}
+			d.file = f
+		}
+		dumps = append(dumps, d)
+	}
+	p.pluginDumps = dumps
+}
+
+// close removes the files of runExportActions.
+func (p *exportPlan) close() {
+	for _, d := range p.pluginDumps {
+		if d.file != nil {
+			d.file.Close()
+			os.Remove(d.file.Name())
+		}
+	}
 }
 
 func planExportAddons(client controller.Client, appName string, plan *exportPlan, opts exportOptions) error {
@@ -372,6 +412,9 @@ func pluginDumpFor(cat *plugin.Catalog, catErr error, res *ct.Resource, provider
 		return nil, "no installed plugin CLI publishes a dump for this provider"
 	}
 	if export, _ := streamActions(spec); export != nil {
+		if role := res.Env[spec.ResourceEnv+"_ROLE"]; strings.EqualFold(role, "follower") {
+			return nil, fmt.Sprintf("it is a follower, and a copy of it would not follow anything. Add a follower to the imported app with flynn addons:create %s --follow <the new resource>", provider)
+		}
 		return &pluginResourceDump{spec: spec, action: export, name: name, entry: exportResourceDir + name + exportStreamSuffix}, ""
 	}
 	dump := pluginAction(spec, "dump")
@@ -392,18 +435,24 @@ func pluginJobArgs(name string) *docopt.Args {
 	return &docopt.Args{String: map[string]string{"<name>": name}, Bool: map[string]bool{}}
 }
 
-// writePluginDump runs the plugin's dump job and writes its stdout to entry.
-func writePluginDump(client controller.Client, tw *backup.TarWriter, d pluginResourceDump, bar backup.ProgressBar) error {
+// takePluginDump runs the plugin's dump job and returns its stdout as a file. The
+// caller removes it.
+func takePluginDump(client controller.Client, d pluginResourceDump, bar backup.ProgressBar) (f *os.File, err error) {
 	config, err := pluginJobConfig(client, d.spec, d.action, pluginJobArgs(d.name))
 	if err != nil {
-		return fmt.Errorf("error dumping %s: %s", d.name, err)
+		return nil, fmt.Errorf("error dumping %s: %s", d.name, err)
 	}
-	f, err := ioutil.TempFile("", "flynn-export-resource-")
+	f, err = ioutil.TempFile("", "flynn-export-resource-")
 	if err != nil {
-		return fmt.Errorf("error creating temp file: %s", err)
+		return nil, fmt.Errorf("error creating temp file: %s", err)
 	}
-	defer f.Close()
-	defer os.Remove(f.Name())
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(f.Name())
+			f = nil
+		}
+	}()
 
 	var stderr bytes.Buffer
 	config.ReleaseEnv = d.action.ReleaseEnv
@@ -416,14 +465,35 @@ func writePluginDump(client controller.Client, tw *backup.TarWriter, d pluginRes
 	}
 	config.Stderr = &stderr
 	if err := exportRunJob(client, *config); err != nil {
-		return fmt.Errorf("error dumping %s with the %s action of flynn %s: %s%s", d.name, d.action.Name, d.spec.Command, err, stderrDetail(&stderr))
+		return f, fmt.Errorf("error dumping %s with the %s action of flynn %s: %s%s", d.name, d.action.Name, d.spec.Command, err, stderrDetail(&stderr))
+	}
+	size, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return f, fmt.Errorf("error getting size of the %s dump: %s", d.name, err)
+	}
+	if size == 0 {
+		return f, fmt.Errorf("error dumping %s: the %s action of flynn %s wrote nothing%s", d.name, d.action.Name, d.spec.Command, stderrDetail(&stderr))
+	}
+	return f, nil
+}
+
+// writePluginDump writes the dump of a resource to its entry.
+func writePluginDump(client controller.Client, tw *backup.TarWriter, d pluginResourceDump, bar backup.ProgressBar) error {
+	f := d.file
+	if f == nil {
+		var err error
+		if f, err = takePluginDump(client, d, bar); err != nil {
+			if d.action.Name == exportAction {
+				err = fmt.Errorf("%s\nRerun with --skip-databases to export without what cannot be dumped.", err)
+			}
+			return err
+		}
+		defer f.Close()
+		defer os.Remove(f.Name())
 	}
 	size, err := f.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return fmt.Errorf("error getting size of the %s dump: %s", d.name, err)
-	}
-	if size == 0 {
-		return fmt.Errorf("error dumping %s: the %s action of flynn %s wrote nothing%s", d.name, d.action.Name, d.spec.Command, stderrDetail(&stderr))
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("error seeking the %s dump: %s", d.name, err)

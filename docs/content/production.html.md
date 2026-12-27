@@ -1279,13 +1279,15 @@ dumped into the archive or makes the export fail:
 
 The jobs that export and import an add-on run in the app and use the login that
 the app has for it. When that login cannot read something in the resource, the
-export fails and says what. A follower is exported too, and becomes a resource
-of its own in the new app.
+export fails and says what. A follower of such an add-on is not exported, because
+a copy of it would not follow anything: the export fails and names it. Add a
+follower to the new app after the import.
 
 To export the app anyway, back those databases up with the printed commands
 and rerun with `--skip-databases`. The export then prints a warning for each
 resource it leaves out and lists them under `databases-skipped` in
-`resources.json`.
+`resources.json`. With this flag it also leaves out an add-on whose `export`
+fails, so read the warnings.
 
 A plugin add-on, such as `scheduler` with its jobs, is not a resource and is
 not in an export. An app that has one fails the export with the add-on's
