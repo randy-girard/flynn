@@ -103,6 +103,25 @@ func (r *JobRunKeyRepo) Get(appID, key string) (*JobRunKey, error) {
 	return k, nil
 }
 
+// UnstartedKeys lists the app's keys, other than key, that start with prefix and whose
+// claim is for the same request and not started. The newest is first.
+func (r *JobRunKeyRepo) UnstartedKeys(appID, prefix, key, requestHash string) ([]string, error) {
+	rows, err := r.db.Query("job_run_key_unstarted", appID, requestHash, prefix, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}
+
 // MarkStarted records that the host accepted jobID. False means the claim
 // is no longer this job's (another request took it over).
 func (r *JobRunKeyRepo) MarkStarted(appID, key, jobID string) (bool, error) {

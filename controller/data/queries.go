@@ -238,6 +238,7 @@ var preparedStatements = map[string]string{
 	"job_run_key_prune":                        jobRunKeyPruneQuery,
 	"job_run_key_insert":                       jobRunKeyInsertQuery,
 	"job_run_key_select":                       jobRunKeySelectQuery,
+	"job_run_key_unstarted":                    jobRunKeyUnstartedQuery,
 	"job_run_key_mark_started":                 jobRunKeyMarkStartedQuery,
 	"job_run_key_renew":                        jobRunKeyRenewQuery,
 	"job_run_key_release":                      jobRunKeyReleaseQuery,
@@ -306,6 +307,10 @@ RETURNING job_id`
 	jobRunKeySelectQuery = `
 SELECT request_hash, job, started_at IS NOT NULL, extract(epoch FROM now() - created_at)::float8, (extract(epoch FROM created_at) * 1000000)::bigint
 FROM job_run_keys WHERE app_id = $1 AND run_key = $2`
+	jobRunKeyUnstartedQuery = `
+SELECT run_key FROM job_run_keys
+WHERE app_id = $1 AND request_hash = $2 AND started_at IS NULL AND starts_with(run_key, $3) AND run_key <> $4
+ORDER BY created_at DESC`
 	jobRunKeyMarkStartedQuery = `
 UPDATE job_run_keys SET started_at = COALESCE(started_at, now())
 WHERE app_id = $1 AND run_key = $2 AND job_id = $3

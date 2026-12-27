@@ -312,6 +312,13 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 			httphelper.JSON(w, 200, prior)
 			return
 		}
+		if earlier, err := c.earlierReleaseRun(app, runKey, runKeyHash); err != nil {
+			respondWithError(w, err)
+			return
+		} else if earlier != nil {
+			httphelper.JSON(w, 200, earlier)
+			return
+		}
 	}
 	procType := ct.NewJobProcessType(newJob, attach)
 	artifactIDs := utils.JobArtifactIDs(release, procType, newJob.ArtifactIDs)
@@ -561,10 +568,7 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 			// the host may still accept the job.
 			releaseRunKey()
 		}
-		respondWithError(w, httphelper.JSONError{
-			Code:    httphelper.UnknownErrorCode,
-			Message: fmt.Sprintf("schedule failed: %s", err.Error()),
-		})
+		respondWithError(w, scheduleError(err))
 		return
 	}
 	scheduled = true

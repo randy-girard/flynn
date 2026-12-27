@@ -149,7 +149,9 @@ func (s *S) TestRunJobIdempotencyKeyFreedWhenTheHostRefused(c *C) {
 	// the host's own answer, as its AddJob handler sends it
 	hc.AddJobErr = httphelper.JSONError{Code: httphelper.ValidationErrorCode, Message: "compile job id is not for this host"}
 	_, err := s.c.RunJobDetached(app.ID, req)
-	c.Assert(err, NotNil)
+	// a refusal that no retry changes: the deployer ends the deploy at once (EDGE-129)
+	c.Assert(httphelper.IsValidationError(err), Equals, true, Commentf("%v", err))
+	c.Assert(err, ErrorMatches, ".*schedule failed.*not for this host.*")
 	c.Assert(hostJobCount(hc), Equals, 0)
 
 	hc.AddJobErr = nil
@@ -530,4 +532,69 @@ func (s *S) TestJobRunRequestHash(c *C) {
 	d, err := jobRunRequestHash(ct.NewJob{ReleaseID: "r", Args: []string{"y"}})
 	c.Assert(err, IsNil)
 	c.Assert(d, Not(Equals), a)
+}
+
+// EDGE-129: the run request of a deployment got no answer, and the job list shows
+// nothing. The next deployment of the release has another key. It must not start the
+// command beside the first one.
+func (s *S) TestReleaseRunWaitsForAnEarlierDeployments(c *C) {
+	defer shortRunKeyWaits(2*time.Second, time.Hour)()
+	app, release, hc := s.runKeyFixture(c, "run-key-next-deployment")
+	req := func(deployment string) *ct.NewJob {
+		return &ct.NewJob{ReleaseID: release.ID, Type: "release", Args: []string{"migrate"}, IdempotencyKey: "deployment:" + deployment}
+	}
+	claim := func(deployment, id string) *ct.Job {
+		job := &ct.Job{ID: hc.ID() + "-00000000-0000-0000-0000-00000000" + id, HostID: hc.ID(), ReleaseID: release.ID, Type: "release"}
+		_, claimed, err := s.api.jobRunKeyRepo.Claim(app.ID, "deployment:"+deployment, runKeyHash(c, req(deployment)), job)
+		c.Assert(err, IsNil)
+		c.Assert(claimed, Equals, true)
+		return job
+	}
+
+	// the first request can still reach the host
+	claim("d1", "0001")
+	status, je := s.runOnce(c, app.ID, req("d2"))
+	c.Assert(status, Equals, 503)
+	c.Assert(je.Retry, Equals, true)
+	c.Assert(je.Message, Matches, ".*deployment:d1.*")
+	c.Assert(hostJobCount(hc), Equals, 0)
+
+	// it did not
+	time.Sleep(2100 * time.Millisecond)
+	second, err := s.c.RunJobDetached(app.ID, req("d2"))
+	c.Assert(err, IsNil)
+	c.Assert(hostJobCount(hc), Equals, 1)
+
+	// it did: the host has the job, the controller does not know it yet
+	running := claim("d3", "0003")
+	hc.Jobs[running.ID] = host.ActiveJob{Job: &host.Job{ID: running.ID}, HostID: hc.ID(), Status: host.StatusRunning}
+	for i := 0; i < 2; i++ {
+		job, err := s.c.RunJobDetached(app.ID, req("d4"))
+		c.Assert(err, IsNil)
+		c.Assert(job.ID, Equals, running.ID)
+		c.Assert(job.ID, Not(Equals), second.ID)
+		c.Assert(hostJobCount(hc), Equals, 2)
+	}
+
+	// a command that ran and failed is run again
+	failed := claim("d5", "0005")
+	exit := int32(1)
+	failed.UUID, failed.AppID, failed.State, failed.ExitStatus = failed.ID[len(hc.ID())+1:], app.ID, ct.JobStateDown, &exit
+	c.Assert(s.c.PutJob(failed), IsNil)
+	job, err := s.c.RunJobDetached(app.ID, req("d6"))
+	c.Assert(err, IsNil)
+	c.Assert(job.ID, Not(Equals), failed.ID)
+	c.Assert(hostJobCount(hc), Equals, 3)
+
+	// another release, or a key of the user's, is not held back
+	claim("d7", "0007")
+	other := req("d8")
+	other.Args = []string{"something", "else"}
+	_, err = s.c.RunJobDetached(app.ID, other)
+	c.Assert(err, IsNil)
+	own := req("d9")
+	own.IdempotencyKey = "mine"
+	_, err = s.c.RunJobDetached(app.ID, own)
+	c.Assert(err, IsNil)
+	c.Assert(hostJobCount(hc), Equals, 5)
 }

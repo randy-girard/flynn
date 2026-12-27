@@ -145,6 +145,47 @@ func (c *controllerAPI) resolveJobRun(app *ct.App, key, requestHash string, prio
 	return nil, prior, nil
 }
 
+// earlierReleaseRun looks for the release command of an earlier deployment of the same
+// release whose run request got no answer (EDGE-129). The deployer looks at the job
+// list, but the job may be on its host and not in the list yet. The key of the new
+// deployment then gets that job, so that a repeat finds it too. An error means that the
+// earlier request may still start its job. A command that ran and failed is no answer:
+// the new deployment runs it again.
+func (c *controllerAPI) earlierReleaseRun(app *ct.App, key, requestHash string) (*ct.Job, error) {
+	if !strings.HasPrefix(key, jobRunKeyDeploymentPrefix) {
+		return nil, nil
+	}
+	keys, err := c.jobRunKeyRepo.UnstartedKeys(app.ID, jobRunKeyDeploymentPrefix, key, requestHash)
+	if err != nil {
+		return nil, err
+	}
+	for _, earlier := range keys {
+		job, _, err := c.priorJobRun(app, earlier, requestHash)
+		if err != nil {
+			return nil, err
+		}
+		if job == nil {
+			continue // it never reached its host
+		}
+		known, err := c.jobRepo.Get(job.ID)
+		if err != nil && err != data.ErrNotFound {
+			return nil, err
+		}
+		if err == nil && known.State == ct.JobStateDown && (known.ExitStatus == nil || *known.ExitStatus != 0) {
+			continue
+		}
+		prior, err := c.claimJobRunKey(app, key, requestHash, job)
+		if err != nil || prior != nil {
+			return prior, err
+		}
+		if _, err := c.jobRunKeyRepo.MarkStarted(app.ID, key, job.ID); err != nil {
+			return nil, err
+		}
+		return job, nil
+	}
+	return nil, nil
+}
+
 // claimJobRunKey claims key for answer. A nil job means the claim is the
 // caller's and it should start the job; otherwise the returned job is the
 // earlier request's and nothing must be started.
@@ -200,6 +241,17 @@ func jobNotStarted(err error) bool {
 		return false
 	}
 	return strings.Contains(msg, "unexpected status ")
+}
+
+// scheduleError is the answer for a job that its host did not take. A request that the
+// host calls invalid stays invalid: the client must not send it again.
+func scheduleError(err error) error {
+	e := httphelper.JSONError{Code: httphelper.UnknownErrorCode, Message: fmt.Sprintf("schedule failed: %s", err)}
+	var je httphelper.JSONError
+	if errors.As(err, &je) && je.Code == httphelper.ValidationErrorCode {
+		e.Code, e.Message, e.Detail = je.Code, "schedule failed: "+je.Message, je.Detail
+	}
+	return e
 }
 
 // stopSurplusJob stops the job of a request whose key was taken over while
