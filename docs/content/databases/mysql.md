@@ -419,8 +419,9 @@ You can still create the route yourself, on the instance app (the value of
 flynn -a <instance-app> route:add tcp --service <instance-app> --leader --domain mysql.example.com --tls-mode passthrough
 ```
 
-The host daemon opens that port. Do not open 10000–29999 as a range. External
-clients must use TLS and trust `FLYNN_MYSQL_TRUSTED_CERT`; in-cluster
+The host daemon opens that port. Do not open 10000–29999 as a range. Have external
+clients use TLS and trust `FLYNN_MYSQL_TRUSTED_CERT`. The port does not enforce it: a
+client without TLS is accepted, and its data crosses the network in clear text. In-cluster
 clients keep using the discoverd host in `DATABASE_URL`.
 Remove with `flynn addons:unexpose mysql`. The daemon closes the port. See
 [Production — Firewalling](../production.html.md#firewalling).
