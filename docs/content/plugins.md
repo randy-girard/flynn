@@ -1196,7 +1196,9 @@ The names of the instances that a plugin makes are kept free in the same way:
 - when an instance also serves the name of another one, put that name in an environment
   variable of its release that ends in `_SERVICE_ALIAS`. The controller reads it from the
   current release, and gives the name to no app, service or route of a tenant, also when
-  the other instance is deleted.
+  the other instance is deleted;
+- creating the app of an instance fails with a validation error when a user app has a
+  service or a route with its name. Try again with another number.
 
 `flynn-host production:check` lists such apps (`plugin-service`), also those that
 have the name of a known plugin that is not installed yet. Look at it before you
