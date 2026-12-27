@@ -4,6 +4,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -16,13 +18,22 @@ import (
 	"github.com/randy-girard/flynn/pkg/rpcplus/fdrpc"
 )
 
-// fakeInit answers GetStreams as the init of a container does.
-type fakeInit struct{ stdout, stderr, initLog int }
+// fakeInit answers GetStreams as the init of a container does, with its three sockets.
+type fakeInit struct{ streams atomic.Value }
 
 func (f *fakeInit) GetStreams(_ struct{}, fds *[]fdrpc.FD) error {
-	*fds = []fdrpc.FD{{FD: f.stdout}, {FD: f.stderr}, {FD: f.initLog}}
+	*fds = nil
+	for _, fd := range f.streams.Load().([3]int) {
+		*fds = append(*fds, fdrpc.FD{FD: fd})
+	}
 	return nil
 }
+
+// The rpc server is one per process, also with -count=2.
+var servedInit = sync.OnceValues(func() (*fakeInit, error) {
+	f := &fakeInit{}
+	return f, rpcplus.RegisterName("ContainerInit", f)
+})
 
 // EDGE-61: after an update that failed, flynn-host reads the logs of its containers again. The
 // init of one of them may never answer. The other jobs, and new ones, must not wait for it.
@@ -39,9 +50,11 @@ func TestOpenLogsDoesNotBlockNewJobs(t *testing.T) {
 		t.Cleanup(func() { syscall.Close(fds[0]); syscall.Close(fds[1]) })
 		return fds[0]
 	}
-	if err := rpcplus.RegisterName("ContainerInit", &fakeInit{socket(), socket(), socket()}); err != nil {
+	init, err := servedInit()
+	if err != nil {
 		t.Fatal(err)
 	}
+	init.streams.Store([3]int{socket(), socket(), socket()})
 	dir, err := os.MkdirTemp("", "e61") // a path of t.TempDir is too long for a socket
 	if err != nil {
 		t.Fatal(err)
