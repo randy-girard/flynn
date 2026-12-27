@@ -1353,6 +1353,14 @@ framing).
     `ErrNoInstance` when a tenant took the name of an instance that was
     destroyed: then the instance is gone, and a destroy changes nothing and
     says so. `AppsToDelete` is which apps a destroy may delete.
+  - Destroy of an instance: the controller answers the `DELETE` of an app at once
+    and deletes the app later. It deletes no instance that another app names in its
+    env, and tries again until none does. The apps of the add-on lose their
+    variables only after the plugin has answered its own `DELETE`, so do not wait
+    for the deletion there. Ask `AddOns.Destroy(resources, id).UsedElsewhere` first
+    and answer 409 with its `InUseError`: an app that is not attached, or that has
+    another add-on of the instance, keeps its variables. Then ask for the deletion
+    with `AppToDelete.Request`, and delete the backups only when that gave no error.
   - Instance releases (`Releases`): each API process has its own memory, and
     what another one did to an instance (promote, unfollow, failover) is only in
     the instance's release. `Reader` lists the apps and reads only the releases

@@ -3,9 +3,11 @@ package pluginkit
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/resname"
 )
 
@@ -131,4 +133,28 @@ func (a AppToDelete) Delete(c AppDeleter, isolated func(name string) bool) error
 	}
 	_, err := c.DeleteApp(id)
 	return err
+}
+
+// Request asks for the deletion of the app and returns when the controller has taken
+// that on, or refused it. Delete waits for the end of it, up to a minute, and the caller
+// of a plugin's DELETE gives up after 10 seconds. The controller tries again by itself
+// until no app names the instance. An app that is gone is not an error.
+func (a AppToDelete) Request(c AppDeleter, isolated func(name string) bool) error {
+	app, err := a.Read(c, isolated)
+	if err == nil {
+		if q, ok := c.(interface {
+			Delete(path string, out interface{}) error
+		}); ok {
+			err = q.Delete("/apps/"+url.PathEscape(app.ID), nil)
+		} else {
+			_, err = c.DeleteApp(app.ID)
+		}
+	}
+	if err == nil || errors.Is(err, ct.ErrNotFound) || httphelper.IsObjectNotFoundError(err) {
+		return nil
+	}
+	if errors.Is(err, ErrNoInstance) {
+		return err
+	}
+	return fmt.Errorf("the controller did not take on the deletion of the app %s, so the database may still run: %w", a.Name, err)
 }

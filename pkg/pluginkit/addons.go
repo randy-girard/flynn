@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/datastoreguard"
 	"github.com/randy-girard/flynn/pkg/resname"
 )
 
@@ -111,7 +112,7 @@ func (d Destroy) staying(app *ct.App, refs []string) (stay []*ct.Resource) {
 	return stay
 }
 
-// InUseError is why the resource of an old primary stays: apps need its URLs.
+// InUseError is why a resource stays: apps need its URLs, or name its instance.
 type InUseError struct{ text string }
 
 func (e *InUseError) Error() string { return e.text }
@@ -212,6 +213,61 @@ func (d Destroy) InUse(c ReleaseGetter, all Places) error {
 	}
 	return nil
 }
+
+// UsedElsewhere is an *InUseError while an app names the instance in its env and keeps
+// that after the destroy. The controller takes the deletion of such an instance and
+// refuses it later (datastoreguard), after the answer of the plugin: the database would
+// run on, without its add-on and its backups. So ask before anything is deleted.
+//
+// The apps of the destroyed add-on do not count, because they lose its variables, unless
+// another add-on of the instance stays with them. Nor do an app that is being deleted,
+// and the platform's apps: the plugin knows whether a follower holds the instance back.
+func (d Destroy) UsedElsewhere(c datastoreguard.Controller, instance string) error {
+	apps, err := c.AppList()
+	if err != nil {
+		return fmt.Errorf("look for the apps that use %s: %w", instance, err)
+	}
+	i := slices.IndexFunc(apps, func(app *ct.App) bool { return app != nil && app.Name == instance })
+	if i < 0 {
+		return nil // It is gone.
+	}
+	stay := d.staying(apps[i], []string{instance})
+	if d.row == nil && len(stay) == 1 {
+		stay = nil // The destroy names the instance, and this is its only add-on.
+	}
+	has := func(r *ct.Resource, app *ct.App) bool {
+		return r != nil && (slices.Contains(r.Apps, app.ID) || slices.Contains(r.Apps, app.Name))
+	}
+	left := remainingUsers{Controller: c, list: d.list}
+	for j, app := range apps {
+		if app == nil || j != i && (app.System() || app.Meta[ct.AppMetaDeleting] != "" || app.Meta[ct.AppMetaDeletionError] != "") {
+			continue
+		}
+		named := func(r *ct.Resource) bool { return has(r, app) && d.keys.name(r, []string{instance}) }
+		if j != i && slices.ContainsFunc(d.list, named) && !slices.ContainsFunc(stay, named) {
+			continue
+		}
+		left.apps = append(left.apps, app)
+	}
+	who, err := datastoreguard.ReferencingApp(datastoreguard.NewControllerSource(left), instance)
+	if err != nil {
+		return fmt.Errorf("look for the apps that use %s: %w", instance, err)
+	}
+	if who == "" {
+		return nil
+	}
+	return &InUseError{fmt.Sprintf("The app %s still names %s in its env, and Flynn deletes no database that an app names. Nothing was deleted. Destroy the other add-on that %s has of it, or unset the variables with flynn -a %s env:unset. Then destroy this add-on again.", who, instance, who, who)}
+}
+
+// remainingUsers is the controller with only the apps that keep their variables.
+type remainingUsers struct {
+	datastoreguard.Controller
+	apps []*ct.App
+	list []*ct.Resource
+}
+
+func (c remainingUsers) AppList() ([]*ct.App, error)              { return c.apps, nil }
+func (c remainingUsers) ResourceListAll() ([]*ct.Resource, error) { return c.list, nil }
 
 // leadsTo is whether a value of env is a URL of an instance with one of names.
 func leadsTo(env map[string]string, names ...string) bool {
