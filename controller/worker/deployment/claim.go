@@ -2,6 +2,7 @@ package deployment
 
 import (
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/inconshreveable/log15"
@@ -19,10 +20,15 @@ import (
 var (
 	claimRefreshEvery  = 5 * time.Second
 	claimTakeoverAfter = data.DeploymentClaimTimeout
+	// claimAnswerWithin is how long a refresh waits. A query to a primary that is gone hangs for
+	// 30 s and more.
+	claimAnswerWithin = 3 * time.Second
 )
 
 // errDeploymentClaimed is returned to que, which tries the job again later.
 var errDeploymentClaimed = errors.New("another worker runs this deployment")
+
+var errNoClaimAnswer = errors.New("no answer from the database about the claim of the deployment")
 
 type claim struct {
 	store      deploymentStore
@@ -32,11 +38,29 @@ type claim struct {
 	done       chan struct{}
 	// stop is closed when the worker must stop, or when the claim is lost.
 	stop chan struct{}
+	// lost is closed when another worker has the claim.
+	lost     chan struct{}
+	lostOnce sync.Once
+	// asking has room for the refreshes that can wait for the database at the same time: one can
+	// hang while the next one gets through.
+	asking        chan struct{}
+	every, within time.Duration
 }
 
 // claim returns errDeploymentClaimed when another worker has the deployment.
 func (c *context) claim(log log15.Logger, deploymentID string, stop chan struct{}) (*claim, error) {
-	cl := &claim{c.store, log, deploymentID, random.UUID(), make(chan struct{}), make(chan struct{})}
+	cl := &claim{
+		store:      c.store,
+		log:        log,
+		deployment: deploymentID,
+		worker:     random.UUID(),
+		done:       make(chan struct{}),
+		stop:       make(chan struct{}),
+		lost:       make(chan struct{}),
+		asking:     make(chan struct{}, 2),
+		every:      claimRefreshEvery,
+		within:     claimAnswerWithin,
+	}
 	ok, err := c.store.Claim(deploymentID, cl.worker)
 	if err != nil {
 		return nil, err
@@ -44,40 +68,87 @@ func (c *context) claim(log log15.Logger, deploymentID string, stop chan struct{
 	if !ok {
 		return nil, errDeploymentClaimed
 	}
-	go cl.keep(stop)
+	go cl.refresh()
+	go cl.passStop(stop)
 	return cl, nil
 }
 
-func (c *claim) keep(stop chan struct{}) {
-	refresh := time.NewTicker(claimRefreshEvery)
-	defer refresh.Stop()
+// passStop does not touch the database, so the stop always comes through.
+func (c *claim) passStop(stop chan struct{}) {
+	select {
+	case <-c.done:
+		return
+	case <-stop:
+	case <-c.lost:
+	}
+	close(c.stop)
+}
+
+func (c *claim) refresh() {
+	tick := time.NewTicker(c.every)
+	defer tick.Stop()
 	for {
 		select {
 		case <-c.done:
 			return
-		case <-stop:
-			close(c.stop)
+		case <-c.lost:
 			return
-		case <-refresh.C:
-			if c.lost() {
-				close(c.stop)
-				return
+		case <-tick.C:
+			if err := c.check(); err != nil && err != errDeploymentClaimed {
+				c.log.Error("error refreshing the claim of the deployment", "err", err)
 			}
 		}
 	}
 }
 
-// lost is whether another worker has the claim now.
-func (c *claim) lost() bool {
-	ok, err := c.store.KeepClaim(c.deployment, c.worker)
-	if err != nil {
-		c.log.Error("error refreshing the claim of the deployment", "err", err)
-		return false
+// check refreshes the claim. It returns errDeploymentClaimed when another worker has it, and
+// another error when the database does not say so in time.
+func (c *claim) check() error {
+	select {
+	case c.asking <- struct{}{}:
+	default:
+		return errNoClaimAnswer
 	}
-	if !ok {
-		c.log.Warn("another worker runs this deployment now, stopping")
+	answer := make(chan error, 1)
+	go func() {
+		defer func() { <-c.asking }()
+		ok, err := c.store.KeepClaim(c.deployment, c.worker)
+		if err == nil && !ok {
+			err = errDeploymentClaimed
+			c.lostOnce.Do(func() { // also when nobody waits for the answer any more
+				close(c.lost)
+				select {
+				case <-c.done: // given back
+				default:
+					c.log.Warn("another worker runs this deployment now, stopping")
+				}
+			})
+		}
+		answer <- err
+	}()
+	select {
+	case err := <-answer:
+		return err
+	case <-time.After(c.within):
+		return errNoClaimAnswer
 	}
-	return !ok
+}
+
+// checkForSure is check for a step that must not come after another worker's: it asks until the
+// database answers.
+func (c *claim) checkForSure() error {
+	var claimed bool
+	err := doneAttempts.Run(func() error {
+		err := c.check()
+		if claimed = err == errDeploymentClaimed; claimed {
+			return nil
+		}
+		return err
+	})
+	if claimed {
+		return errDeploymentClaimed
+	}
+	return err
 }
 
 func (c *claim) release() {

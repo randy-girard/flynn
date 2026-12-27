@@ -54,6 +54,13 @@ const rollbackTakeoverAfter = 10 * time.Minute
 func (c *context) HandleDeployment(job *que.Job) (e error) {
 	log := c.logger.New("fn", "HandleDeployment")
 	log.Info("handling deployment", "job_id", job.ID, "error_count", job.ErrorCount)
+	defer func() {
+		// que waits for (ErrorCount+1)^4+3 seconds, over 10 minutes after the fifth error. The
+		// other worker can be gone long before that, so the job is tried again after 19.
+		if e == errDeploymentClaimed || e == errRollbackInProgress {
+			job.ErrorCount = 1
+		}
+	}()
 
 	var args ct.DeployID
 	if err := json.Unmarshal(job.Args, &args); err != nil {
@@ -136,8 +143,9 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 			return
 		}
 		closeEvents()
-		if claim.lost() {
-			e = errDeploymentClaimed
+		if err := claim.checkForSure(); err != nil {
+			log.Error("leaving the deployment as it is", "err", err, "deploy.err", e)
+			e = err
 			return
 		}
 		status, errMsg := "complete", ""
@@ -205,6 +213,10 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 	// Every process has rolled by now: a transient error here must not roll
 	// the finished deploy back (EDGE-65).
 	if err := retryAPICall("set the app release", apiRetryBudget, claim.stop, log, func() error {
+		// A worker that took over has perhaps finished this deployment, and the next one too.
+		if err := claim.check(); err != nil {
+			return err
+		}
 		return c.client.SetAppRelease(deployment.AppID, deployment.NewReleaseID)
 	}); err != nil {
 		log.Error("error setting the app release", "err", err)

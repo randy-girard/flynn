@@ -40,7 +40,7 @@ func permanentAPIError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, worker.ErrStopped) || errors.Is(err, ct.ErrScalingStopped) {
+	if errors.Is(err, worker.ErrStopped) || errors.Is(err, ct.ErrScalingStopped) || errors.Is(err, errDeploymentClaimed) {
 		return true
 	}
 	if errors.Is(err, controller.ErrNotFound) || httpclient.IsUnauthorized(err) {

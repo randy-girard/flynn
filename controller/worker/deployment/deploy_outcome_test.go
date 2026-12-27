@@ -34,6 +34,8 @@ type fakeDeployStore struct {
 	finishCalls int
 	claimedBy   string
 	claimedAt   time.Time
+	// onKeep runs (without the lock) before each refresh of the claim and can return its error.
+	onKeep func() error
 }
 
 func (s *fakeDeployStore) Claim(id, worker string) (bool, error) {
@@ -47,6 +49,14 @@ func (s *fakeDeployStore) Claim(id, worker string) (bool, error) {
 }
 
 func (s *fakeDeployStore) KeepClaim(id, worker string) (bool, error) {
+	s.mu.Lock()
+	f := s.onKeep
+	s.mu.Unlock()
+	if f != nil {
+		if err := f(); err != nil {
+			return false, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.claimedBy != worker {
@@ -70,6 +80,13 @@ func (s *fakeDeployStore) stealClaim(at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.claimedBy, s.claimedAt = "other", at
+}
+
+// claimer is the worker that has the claim. A refresh can still be running when a worker returns.
+func (s *fakeDeployStore) claimer() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.claimedBy
 }
 
 func (s *fakeDeployStore) op(o string) { *s.ops = append(*s.ops, o) }
@@ -173,6 +190,8 @@ type outcomeClient struct {
 	// beforeScale runs (without any lock held) when Perform scales the new release up, and can
 	// return the error of the scale.
 	beforeScale func(opts ct.ScaleOptions) error
+	// onSetRelease runs before the write of the app release and can return its error.
+	onSetRelease func() error
 	// seen is GetDeployment as another reader saw it during the rollback.
 	seen []*ct.Deployment
 }
@@ -221,6 +240,11 @@ func (c *outcomeClient) DeleteFormation(appID, releaseID string) error {
 }
 
 func (c *outcomeClient) SetAppRelease(appID, releaseID string) error {
+	if f := c.onSetRelease; f != nil {
+		if err := f(); err != nil {
+			return err
+		}
+	}
 	*c.ops = append(*c.ops, "set_release:"+releaseID)
 	return c.fakeFormationCluster.SetAppRelease(appID, releaseID)
 }
@@ -441,9 +465,9 @@ func TestFailedEventCarriesTheRollbackError(t *testing.T) {
 
 // shortClaims makes the claim of a deployment go stale fast. The worker refreshes it often.
 func shortClaims(t *testing.T) {
-	every, after := claimRefreshEvery, claimTakeoverAfter
-	claimRefreshEvery, claimTakeoverAfter = 5*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { claimRefreshEvery, claimTakeoverAfter = every, after })
+	every, after, within := claimRefreshEvery, claimTakeoverAfter, claimAnswerWithin
+	claimRefreshEvery, claimTakeoverAfter, claimAnswerWithin = 5*time.Millisecond, 100*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { claimRefreshEvery, claimTakeoverAfter, claimAnswerWithin = every, after, within })
 }
 
 // EDGE-78: the lock of que is lost when the platform Postgres is away for 10 s. A second worker
@@ -469,7 +493,7 @@ func TestSecondClaimDuringPerformDoesNotRunItAgain(t *testing.T) {
 	if store.finishCalls != 1 || indexOf(*ops, "finish:complete") < 0 {
 		t.Errorf("finish calls %d, ops %v", store.finishCalls, *ops)
 	}
-	if store.claimedBy != "" {
+	if store.claimer() != "" {
 		t.Error("the claim was not given back")
 	}
 }
@@ -516,14 +540,21 @@ func TestAWorkerThatLostItsClaimLeavesTheDeployment(t *testing.T) {
 				store.stealClaim(time.Now())
 				return last(opts)
 			}
-			if err := c.HandleDeployment(deployQueJob(t)); err == nil {
+			err := c.HandleDeployment(deployQueJob(t))
+			if err == nil {
 				t.Error("it returned nil, so que drops the job")
+			}
+			if what != "stopped" && err != errDeploymentClaimed {
+				t.Errorf("got %v", err)
 			}
 			if store.finishCalls != 0 || indexOf(*ops, "restore:old") >= 0 || indexOf(*ops, "mark:rolling_back") >= 0 {
 				t.Errorf("ops %v", *ops)
 			}
-			if store.claimedBy != "other" {
-				t.Errorf("the claim belongs to %q", store.claimedBy)
+			if indexOf(*ops, "set_release:new") >= 0 {
+				t.Errorf("it set the app release, which can be a newer one by now: %v", *ops)
+			}
+			if store.claimer() != "other" {
+				t.Errorf("the claim belongs to %q", store.claimer())
 			}
 		})
 	}
@@ -548,8 +579,8 @@ func TestAStoppedWorkerGivesTheClaimBack(t *testing.T) {
 	if err := c.HandleDeployment(deployQueJob(t)); err != nil || indexOf(*ops, "finish:complete") < 0 {
 		t.Errorf("the next worker: %v, ops %v", err, *ops)
 	}
-	if store.claimedBy != "" {
-		t.Errorf("claimed by %q", store.claimedBy)
+	if store.claimer() != "" {
+		t.Errorf("claimed by %q", store.claimer())
 	}
 }
 
