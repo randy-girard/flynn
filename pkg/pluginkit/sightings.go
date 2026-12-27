@@ -470,6 +470,10 @@ func (s *Sightings) primaries(list func() []Primary) []Primary {
 // address that the primary had: discoverd drops it after ten seconds without a
 // heartbeat. A primary that takes the connection there and then does not answer in
 // time (an error with a timeout) runs too: at least its host does.
+//
+// A primary with a job runs as well when it takes connections and no read gets an answer,
+// for example because it is overloaded. It can take writes then, so the last position is not
+// its last one (NEW-150).
 func (s *Sightings) Look(app, endpoint string, jobs []*ct.Job, now time.Time, read Read) {
 	s.look(app, endpoint, NewSighting("", now, jobs), true, read)
 }
@@ -477,11 +481,22 @@ func (s *Sightings) Look(app, endpoint string, jobs []*ct.Job, now time.Time, re
 // look is the Look for seen, which has no position yet. listed is whether the
 // controller gave the jobs.
 func (s *Sightings) look(app, endpoint string, seen Sighting, listed bool, read Read) {
-	now := seen.Answered
+	now, began := seen.Answered, time.Now()
 	var err error
 	if seen.Position, err = read(""); answered(err) {
 		seen.Addr = s.addrOf(endpoint)
-	} else if seen.RunsOn {
+	} else if !seen.RunsOn {
+		seen.Addr = s.addrOf(endpoint)
+		if s.listens(seen.Addr) {
+			// It can have begun to listen since. Not every driver says that it was a timeout.
+			if !timedOut(err) && time.Since(began) < lookTimeout {
+				seen.Position, err = read(seen.Addr)
+			}
+			if !answered(err) {
+				err = fmt.Errorf("%w: %w", ErrNoPosition, err)
+			}
+		}
+	} else {
 		if seen.Addr = s.last(app).Addr; s.listens(seen.Addr) {
 			if seen.Position, err = read(seen.Addr); timedOut(err) {
 				err = fmt.Errorf("%w: %w", ErrNoPosition, err)
