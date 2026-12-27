@@ -168,7 +168,8 @@ through such a caught-up follower. The old primary is fenced with
 fenced primary's offset, and the follower is restarted as a primary and
 checked with a `SET`/`GET`/`DEL` roundtrip before the old primary is stopped
 and the name moves. Any failure before that point lifts the pause, deletes the
-new follower, and leaves the old primary serving. Image refresh deletes the
+new follower (unless it can have the only copy of the data, see below), and leaves
+the old primary serving. Image refresh deletes the
 old primary only after the switch succeeded. So does **Upgrade** on the Followers page
 of the dashboard. The page shows the running upgrade, and why the last one failed. When
 it does not have the reason, the log of the instance does.
@@ -244,6 +245,14 @@ primary what it got since. Flynn does not know which one you need, so you decide
 
 `FLUSHALL` is no such case: it empties the followers too. A new follower is protected
 about a second after its first copy is complete.
+
+While the primary is empty and a follower can have the only data, `flynn redis:upgrade` is
+refused, because it replaces the followers. If the primary loses its volume during an upgrade
+or a maintenance, the plugin keeps the instance that can have the last copy: the copy of the
+upgrade, or the primary from before. The task that failed names it. A copy is in the
+`followers` of `flynn redis:info`. Put it in the place of the primary with
+`flynn redis:promote --force <copy>`, or restore a dump on the primary. The plugin deletes the
+copy when the primary has the data again.
 
 The replica that `system` makes has no resource, and cannot be unfollowed. Its name is in the
 `followers` of `flynn redis:info`. `flynn redis:promote --force` takes that name in the case
