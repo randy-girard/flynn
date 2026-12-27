@@ -266,6 +266,13 @@ type DumpClient interface {
 	RestoreDatabase(ctx context.Context, connURL, database string, r io.Reader) error
 }
 
+// DumpChecker is a DumpClient that can say whether a dump is whole. RunRestore gives it
+// each dump of the backup before it replaces the first database. It reads every object
+// twice then. CheckDump must not keep the dump in memory.
+type DumpChecker interface {
+	CheckDump(ctx context.Context, database string, r io.Reader) error
+}
+
 // Input is one backup or restore, or the refusal to start one.
 type Input struct {
 	Target      Target
@@ -1174,12 +1181,17 @@ func RunRestore(ctx context.Context, in Input, timestamp string) error {
 		return ErrNotListed
 	}
 	databases := slices.Sorted(slices.Values(dump.Databases))
-	for _, db := range databases {
-		key, err := ObjectKey(in.Policy, dump.owner(in.Target), in.Target.ResourceID, timestamp, db)
-		if err != nil {
-			return err
+	keys := make([]string, len(databases))
+	for i, db := range databases {
+		if keys[i], err = ObjectKey(in.Policy, dump.owner(in.Target), in.Target.ResourceID, timestamp, db); err == nil {
+			err = in.checkObject(ctx, keys[i], db)
 		}
-		body, err := in.Blobs.Get(ctx, key)
+		if err != nil {
+			return fmt.Errorf("the backup of %s: %w. Nothing was changed", db, err)
+		}
+	}
+	for i, db := range databases {
+		body, err := in.Blobs.Get(ctx, keys[i])
 		if err != nil {
 			return err
 		}
@@ -1190,4 +1202,26 @@ func RunRestore(ctx context.Context, in Input, timestamp string) error {
 		}
 	}
 	return nil
+}
+
+// checkObject looks at the dump of db before a restore replaces anything: a dump that is
+// missed later leaves some databases old and some new.
+func (in Input) checkObject(ctx context.Context, key, db string) error {
+	size, err := in.Blobs.Head(ctx, key)
+	if err != nil {
+		return err
+	}
+	if size == 0 {
+		return errors.New("the object is empty")
+	}
+	checker, ok := in.Dump.(DumpChecker)
+	if !ok {
+		return nil
+	}
+	body, err := in.Blobs.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	return checker.CheckDump(ctx, db, body)
 }

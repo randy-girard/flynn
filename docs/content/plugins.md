@@ -1511,7 +1511,11 @@ framing).
     timestamp whose object delete fails keeps its catalog row and is retried
     by the next backup. A blobstore that is not object storage records a
     failure and stores nothing.
-  - `RunRestore` restores only a catalogued timestamp. It holds a restore lock
+  - `RunRestore` restores only a catalogued timestamp. Before it replaces the
+    first database, it asks the blobstore for the object of every database, and
+    refuses the restore when one is missing or empty. When your `DumpClient` is
+    also a `DumpChecker`, it gets each dump to read first and can refuse one
+    that is cut. It holds a restore lock
     (`POST /tenant-backups/:id/restore/begin`, `heartbeat`, `end`) that
     excludes backups and other restores of the resource. It goes stale like
     the backup lock. It leaves the record of the last attempt alone, except
