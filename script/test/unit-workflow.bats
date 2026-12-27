@@ -33,8 +33,8 @@ load "helper"
   fi
   grep -q 'deb http://archive.ubuntu.com/ubuntu noble main' "${dir}/keep"
   hosts="$(flynn_ci_ubuntu_mirrors)"
-  echo "${hosts}" | grep -q 'archive.ubuntu.com'
-  if ! echo "${hosts}" | grep -q 'mirrors.edge.kernel.org'; then
+  grep -q 'archive.ubuntu.com' <<<"${hosts}"
+  if ! grep -q 'mirrors.edge.kernel.org' <<<"${hosts}"; then
     echo "apt install must have a mirror other than archive.ubuntu.com" >&2
     return 1
   fi
@@ -81,12 +81,12 @@ workflow_job() {
   wf="${ROOT}/.github/workflows/unit-tests.yml"
   job="$(workflow_job "${wf}" unit)"
   [[ -n "${job}" ]]
-  echo "${job}" | grep -q 'uses: actions/checkout@'
-  if ! echo "${job}" | grep -Eq '^[[:space:]]+persist-credentials:[[:space:]]*false[[:space:]]*$'; then
+  grep -q 'uses: actions/checkout@' <<<"${job}"
+  if ! grep -Eq '^[[:space:]]+persist-credentials:[[:space:]]*false[[:space:]]*$' <<<"${job}"; then
     echo "unit job checkout must set persist-credentials: false" >&2
     return 1
   fi
-  if echo "${job}" | grep -Eq '^    permissions:'; then
+  if grep -Eq '^    permissions:' <<<"${job}"; then
     echo "unit job must not widen permissions" >&2
     return 1
   fi
@@ -95,7 +95,7 @@ workflow_job() {
 @test "unit workflow gives contents: write only to coverage-badge" {
   wf="${ROOT}/.github/workflows/unit-tests.yml"
   badge="$(workflow_job "${wf}" coverage-badge)"
-  echo "${badge}" | grep -Eq '^      contents:[[:space:]]*write'
+  grep -Eq '^      contents:[[:space:]]*write' <<<"${badge}"
   jobs="$(awk '/^jobs:/{j=1;next} j && /^[^[:space:]#]/{j=0} j && /^  [^[:space:]#]/{n=$1; sub(/:$/,"",n); print n}' "${wf}")"
   for j in ${jobs}; do
     [[ "${j}" == "coverage-badge" ]] && continue
@@ -124,7 +124,7 @@ workflow_job() {
     return 1
   fi
   job="$(workflow_job "${ROOT}/.github/workflows/unit-tests.yml" unit)"
-  if ! echo "${job}" | grep -Eq '^[[:space:]]+run:[[:space:]]*util/commit-validator/validate-govet[[:space:]]*$'; then
+  if ! grep -Eq '^[[:space:]]+run:[[:space:]]*util/commit-validator/validate-govet[[:space:]]*$' <<<"${job}"; then
     echo "unit job must run util/commit-validator/validate-govet" >&2
     return 1
   fi
@@ -138,13 +138,13 @@ workflow_job() {
 
 @test "make test-scripts runs the vagrant driver contracts and every script/test-*.sh" {
   recipe="$(awk '/^test-scripts:/{r=1;next} r && /^[^\t]/{r=0} r' "${ROOT}/Makefile")"
-  if ! echo "${recipe}" | grep -Eq 'test-vagrant|script/vagrant/test/\*\.sh'; then
+  if ! grep -Eq 'test-vagrant|script/vagrant/test/\*\.sh' <<<"${recipe}"; then
     if ! grep -Eq '^test-scripts:.*test-vagrant' "${ROOT}/Makefile"; then
       echo "make test-scripts must run make test-vagrant (script/vagrant/test/*.sh)" >&2
       return 1
     fi
   fi
-  if ! echo "${recipe}" | grep -Fq 'script/test-*.sh'; then
+  if ! grep -Fq 'script/test-*.sh' <<<"${recipe}"; then
     echo "make test-scripts must run every script/test-*.sh" >&2
     return 1
   fi
@@ -153,7 +153,7 @@ workflow_job() {
 
 @test "unit workflow, run-unit-tests and the unit container run make test-scripts" {
   job="$(workflow_job "${ROOT}/.github/workflows/unit-tests.yml" unit)"
-  if ! echo "${job}" | grep -Eq '^[[:space:]]+run:[[:space:]]*make test-scripts[[:space:]]*$'; then
+  if ! grep -Eq '^[[:space:]]+run:[[:space:]]*make test-scripts[[:space:]]*$' <<<"${job}"; then
     echo "unit job must run make test-scripts" >&2
     return 1
   fi
@@ -259,7 +259,7 @@ workflow_run_blocks() {
       echo "job ${j}: every checkout must set persist-credentials: false (${checkouts} checkouts, ${nopersist} without credentials)" >&2
       return 1
     fi
-    if echo "${job}" | grep -Eq 'secrets\.GITHUB_TOKEN|github\.token'; then
+    if grep -Eq 'secrets\.GITHUB_TOKEN|github\.token' <<<"${job}"; then
       echo "job ${j} must not reference the workflow token" >&2
       return 1
     fi
@@ -269,8 +269,8 @@ workflow_run_blocks() {
 @test "release workflow runs one release at a time" {
   wf="${ROOT}/.github/workflows/release.yml"
   block="$(awk '/^concurrency:/{c=1;next} c && /^[^[:space:]#]/{c=0} c' "${wf}")"
-  echo "${block}" | grep -Eq '^  group:[[:space:]]*[^[:space:]]'
-  if ! echo "${block}" | grep -Eq '^  cancel-in-progress:[[:space:]]*false'; then
+  grep -Eq '^  group:[[:space:]]*[^[:space:]]' <<<"${block}"
+  if ! grep -Eq '^  cancel-in-progress:[[:space:]]*false' <<<"${block}"; then
     echo "release concurrency must not cancel a running release" >&2
     return 1
   fi

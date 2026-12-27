@@ -117,17 +117,17 @@ if grep -qE '^/smoke-matrix.example.yaml' "${gitignore}"; then
 fi
 
 listed="$(bash "${entry}" --list)"
-echo "${listed}" | grep -q 'matrix:' \
+grep -q 'matrix:' <<<"${listed}" \
   || { echo "--list must print the matrix path" >&2; echo "${listed}" >&2; exit 1; }
-echo "${listed}" | grep -q 'singleton' \
+grep -q 'singleton' <<<"${listed}" \
   || { echo "--list must include singleton" >&2; echo "${listed}" >&2; exit 1; }
-echo "${listed}" | grep -q 'quick' \
+grep -q 'quick' <<<"${listed}" \
   || { echo "--list must include quick" >&2; echo "${listed}" >&2; exit 1; }
-echo "${listed}" | grep -q 'minio' \
+grep -q 'minio' <<<"${listed}" \
   || { echo "--list must include minio" >&2; echo "${listed}" >&2; exit 1; }
-echo "${listed}" | grep -q 'pipeline' \
+grep -q 'pipeline' <<<"${listed}" \
   || { echo "--list must include pipeline" >&2; echo "${listed}" >&2; exit 1; }
-echo "${listed}" | grep -q 'datastores' \
+grep -q 'datastores' <<<"${listed}" \
   || { echo "--list must include datastores" >&2; echo "${listed}" >&2; exit 1; }
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" select)"
@@ -137,144 +137,144 @@ if [[ "${out}" != $'singleton\nha' ]]; then
 fi
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" --item install-only apply-item)"
-echo "${out}" | grep -q 'SMOKE_TOPOLOGIES=1' \
+grep -q 'SMOKE_TOPOLOGIES=1' <<<"${out}" \
   || { echo "install-only must set topologies=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_UPGRADE=1' \
+grep -q 'SKIP_UPGRADE=1' <<<"${out}" \
   || { echo "install-only must set SKIP_UPGRADE=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_BACKUP=1' \
+grep -q 'SKIP_BACKUP=1' <<<"${out}" \
   || { echo "install-only must set SKIP_BACKUP=1" >&2; echo "${out}" >&2; exit 1; }
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" --item quick apply-item)"
-echo "${out}" | grep -q 'SMOKE_TOPOLOGIES=1' \
+grep -q 'SMOKE_TOPOLOGIES=1' <<<"${out}" \
   || { echo "quick must set topologies=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_UPGRADE=1' \
+grep -q 'SKIP_UPGRADE=1' <<<"${out}" \
   || { echo "quick must set SKIP_UPGRADE=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_BACKUP=1' \
+grep -q 'SKIP_BACKUP=1' <<<"${out}" \
   || { echo "quick must set SKIP_BACKUP=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1' \
+grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}" \
   || { echo "quick must set SKIP_PLUGIN_INSTALL=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_BUILDPACK=1' \
+grep -q 'SKIP_BUILDPACK=1' <<<"${out}" \
   || { echo "quick must set SKIP_BUILDPACK=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SMOKE_DATASTORES=none' \
+grep -q 'SMOKE_DATASTORES=none' <<<"${out}" \
   || { echo "quick must set SMOKE_DATASTORES=none (no tenant database on the platform appliance)" >&2; echo "${out}" >&2; exit 1; }
-if echo "${out}" | grep -q 'SMOKE_DATASTORES=postgres'; then
+if grep -q 'SMOKE_DATASTORES=postgres' <<<"${out}"; then
   echo "quick must not addons:create postgres on the platform appliance" >&2
   echo "${out}" >&2
   exit 1
 fi
-echo "${out}" | grep -q "PLUGIN_SMOKE_APPS=''" \
+grep -q "PLUGIN_SMOKE_APPS=''" <<<"${out}" \
   || { echo "quick must clear PLUGIN_SMOKE_APPS" >&2; echo "${out}" >&2; exit 1; }
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" --item minio apply-item)"
-echo "${out}" | grep -q 'SMOKE_TOPOLOGIES=1' \
+grep -q 'SMOKE_TOPOLOGIES=1' <<<"${out}" \
   || { echo "minio must set topologies=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_UPGRADE=1' \
+grep -q 'SKIP_UPGRADE=1' <<<"${out}" \
   || { echo "minio must set SKIP_UPGRADE=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SMOKE_BLOBSTORE_BACKEND=minio' \
+grep -q 'SMOKE_BLOBSTORE_BACKEND=minio' <<<"${out}" \
   || { echo "minio must set SMOKE_BLOBSTORE_BACKEND=minio" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q "SMOKE_DATASTORES='postgres mysql'" \
-  || echo "${out}" | grep -q 'SMOKE_DATASTORES=postgres mysql' \
+grep -q "SMOKE_DATASTORES='postgres mysql'" <<<"${out}" \
+  || grep -q 'SMOKE_DATASTORES=postgres mysql' <<<"${out}" \
   || { echo "minio must set SMOKE_DATASTORES=postgres mysql" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q "PLUGIN_SMOKE_APPS='mysql'" \
-  || echo "${out}" | grep -q 'PLUGIN_SMOKE_APPS=mysql' \
+grep -q "PLUGIN_SMOKE_APPS='mysql'" <<<"${out}" \
+  || grep -q 'PLUGIN_SMOKE_APPS=mysql' <<<"${out}" \
   || { echo "minio must install the mysql plugin" >&2; echo "${out}" >&2; exit 1; }
-if echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1'; then
+if grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}"; then
   echo "minio must install the mysql plugin" >&2
   echo "${out}" >&2
   exit 1
 fi
-if echo "${out}" | grep -q 'SKIP_BACKUP=1'; then
+if grep -q 'SKIP_BACKUP=1' <<<"${out}"; then
   echo "minio must run backup/restore" >&2
   echo "${out}" >&2
   exit 1
 fi
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" --item pipeline apply-item)"
-echo "${out}" | grep -q 'SMOKE_TOPOLOGIES=1' \
+grep -q 'SMOKE_TOPOLOGIES=1' <<<"${out}" \
   || { echo "pipeline must set topologies=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_UPGRADE=1' \
+grep -q 'SKIP_UPGRADE=1' <<<"${out}" \
   || { echo "pipeline must set SKIP_UPGRADE=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_BACKUP=1' \
+grep -q 'SKIP_BACKUP=1' <<<"${out}" \
   || { echo "pipeline must set SKIP_BACKUP=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q "PLUGIN_SMOKE_APPS='pipeline'" \
-  || echo "${out}" | grep -q 'PLUGIN_SMOKE_APPS=pipeline' \
+grep -q "PLUGIN_SMOKE_APPS='pipeline'" <<<"${out}" \
+  || grep -q 'PLUGIN_SMOKE_APPS=pipeline' <<<"${out}" \
   || { echo "pipeline must install the pipeline plugin" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SMOKE_DATASTORES=postgres' \
+grep -q 'SMOKE_DATASTORES=postgres' <<<"${out}" \
   || { echo "pipeline must set SMOKE_DATASTORES=postgres" >&2; echo "${out}" >&2; exit 1; }
-if echo "${out}" | grep -q 'SKIP_CLI=1'; then
+if grep -q 'SKIP_CLI=1' <<<"${out}"; then
   echo "pipeline must run the live CLI step so promote is exercised" >&2
   echo "${out}" >&2
   exit 1
 fi
-if echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1'; then
+if grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}"; then
   echo "pipeline must install the pipeline plugin" >&2
   echo "${out}" >&2
   exit 1
 fi
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" --item datastores apply-item)"
-echo "${out}" | grep -q 'SMOKE_TOPOLOGIES=1,3' \
-  || echo "${out}" | grep -q "SMOKE_TOPOLOGIES='1,3'" \
+grep -q 'SMOKE_TOPOLOGIES=1,3' <<<"${out}" \
+  || grep -q "SMOKE_TOPOLOGIES='1,3'" <<<"${out}" \
   || { echo "datastores must set topologies=1,3" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_UPGRADE=1' \
+grep -q 'SKIP_UPGRADE=1' <<<"${out}" \
   || { echo "datastores must set SKIP_UPGRADE=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_BACKUP=1' \
+grep -q 'SKIP_BACKUP=1' <<<"${out}" \
   || { echo "datastores must set SKIP_BACKUP=1" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_DEPLOY=1' \
+grep -q 'SKIP_DEPLOY=1' <<<"${out}" \
   || { echo "datastores must skip upgrade-smoke/docker deploys (throwaway app instead)" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_VERIFY_BEFORE=1' \
+grep -q 'SKIP_VERIFY_BEFORE=1' <<<"${out}" \
   || { echo "datastores must skip upgrade-smoke verify (no slug app)" >&2; echo "${out}" >&2; exit 1; }
-if echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1'; then
+if grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}"; then
   echo "datastores must install datastore plugins" >&2
   echo "${out}" >&2
   exit 1
 fi
 for engine in postgres redis mysql mongodb kafka clickhouse; do
-  echo "${out}" | grep -q "PLUGIN_SMOKE_APPS=.*${engine}" \
+  grep -q "PLUGIN_SMOKE_APPS=.*${engine}" <<<"${out}" \
     || { echo "datastores must install the ${engine} plugin" >&2; echo "${out}" >&2; exit 1; }
-  echo "${out}" | grep -q "SMOKE_DATASTORES=.*${engine}" \
+  grep -q "SMOKE_DATASTORES=.*${engine}" <<<"${out}" \
     || { echo "datastores must addons:create ${engine}" >&2; echo "${out}" >&2; exit 1; }
 done
-if echo "${out}" | grep -q 'PLUGIN_SMOKE_APPS=.*dashboard'; then
+if grep -q 'PLUGIN_SMOKE_APPS=.*dashboard' <<<"${out}"; then
   echo "datastores must not install non-datastore plugins" >&2
   echo "${out}" >&2
   exit 1
 fi
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" --item quick apply-run)"
-echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1' \
+grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}" \
   || { echo "quick apply-run must skip plugin image builds" >&2; echo "${out}" >&2; exit 1; }
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" --item singleton apply-item)"
-echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1' \
+grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}" \
   || { echo "core singleton must skip plugin install" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SMOKE_DATASTORES=none' \
+grep -q 'SMOKE_DATASTORES=none' <<<"${out}" \
   || { echo "core singleton must set SMOKE_DATASTORES=none" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'UPGRADE_PASSES=2' \
+grep -q 'UPGRADE_PASSES=2' <<<"${out}" \
   || { echo "core singleton must run two update passes" >&2; echo "${out}" >&2; exit 1; }
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" apply-run)"
-echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1' \
+grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}" \
   || { echo "enabled core items must skip plugin image builds" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q "PLUGIN_SMOKE_APPS=''" \
+grep -q "PLUGIN_SMOKE_APPS=''" <<<"${out}" \
   || { echo "enabled core items must not build plugin images" >&2; echo "${out}" >&2; exit 1; }
-if echo "${out}" | grep -qE "PLUGIN_SMOKE_APPS=.*(postgres|redis|mysql|dashboard)"; then
+if grep -qE "PLUGIN_SMOKE_APPS=.*(postgres|redis|mysql|dashboard)" <<<"${out}"; then
   echo "core apply-run must not include plugin names" >&2
   echo "${out}" >&2
   exit 1
 fi
 
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${example}" --item datastores apply-run)"
-echo "${out}" | grep -q 'PLUGIN_SMOKE_APPS=.*postgres' \
+grep -q 'PLUGIN_SMOKE_APPS=.*postgres' <<<"${out}" \
   || { echo "datastores apply-run must build datastore plugin images" >&2; echo "${out}" >&2; exit 1; }
-if echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1'; then
+if grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}"; then
   echo "datastores apply-run must not skip plugin image builds" >&2
   echo "${out}" >&2
   exit 1
 fi
 
 out="$(SMOKE_MATRIX_EXPLICIT='{"SKIP_UPGRADE":"0"}' python3 "${py}" --root "${ROOT}" --matrix "${example}" --item install-only apply-item)"
-if echo "${out}" | grep -q 'SKIP_UPGRADE='; then
+if grep -q 'SKIP_UPGRADE=' <<<"${out}"; then
   echo "explicit SKIP_UPGRADE must win over the matrix file, got:" >&2
   echo "${out}" >&2
   exit 1
@@ -301,12 +301,12 @@ items:
     skip_cli: true
 EOF
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${tmp}" apply-run)"
-echo "${out}" | grep -q 'SKIP_BUILD=1' \
+grep -q 'SKIP_BUILD=1' <<<"${out}" \
   || { echo "defaults.skip_build must export SKIP_BUILD=1" >&2; echo "${out}" >&2; exit 1; }
 out="$(python3 "${py}" --root "${ROOT}" --matrix "${tmp}" --item only apply-item)"
-echo "${out}" | grep -q 'SMOKE_TOPOLOGIES=3' \
+grep -q 'SMOKE_TOPOLOGIES=3' <<<"${out}" \
   || { echo "item topologies must export SMOKE_TOPOLOGIES=3" >&2; echo "${out}" >&2; exit 1; }
-echo "${out}" | grep -q 'SKIP_CLI=1' \
+grep -q 'SKIP_CLI=1' <<<"${out}" \
   || { echo "item skip_cli must export SKIP_CLI=1" >&2; echo "${out}" >&2; exit 1; }
 inv="$(python3 "${py}" --root "${ROOT}" --matrix "${tmp}" max-inventory)"
 if [[ "${inv}" != "3" ]]; then
@@ -321,19 +321,19 @@ need "${entry}" '--datastore postgres' \
   "vagrant-smoke must document a single-engine run"
 
 out="$(SMOKE_MATRIX_EXPLICIT='{"SMOKE_DATASTORES":"postgres"}' python3 "${py}" --root "${ROOT}" --matrix "${example}" --item singleton apply-item)"
-echo "${out}" | grep -q 'PLUGIN_SMOKE_APPS=postgres' \
+grep -q 'PLUGIN_SMOKE_APPS=postgres' <<<"${out}" \
   || { echo "one datastore must build only that plugin" >&2; echo "${out}" >&2; exit 1; }
-if echo "${out}" | grep -q 'SKIP_PLUGIN_INSTALL=1'; then
+if grep -q 'SKIP_PLUGIN_INSTALL=1' <<<"${out}"; then
   echo "--datastore postgres on singleton must install that plugin" >&2
   echo "${out}" >&2
   exit 1
 fi
-if echo "${out}" | grep -q 'PLUGIN_SMOKE_APPS=.*redis'; then
+if grep -q 'PLUGIN_SMOKE_APPS=.*redis' <<<"${out}"; then
   echo "postgres-only smoke must not build redis" >&2
   echo "${out}" >&2
   exit 1
 fi
-echo "${out}" | grep -q 'SMOKE_DATASTORES=' && {
+grep -q 'SMOKE_DATASTORES=' <<<"${out}" && {
   echo "explicit SMOKE_DATASTORES must not be rewritten by the matrix" >&2
   echo "${out}" >&2
   exit 1

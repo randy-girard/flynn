@@ -21,7 +21,7 @@ if [[ "${count}" -lt "${MIN_HOSTS}" ]]; then
   echo "expected at least ${MIN_HOSTS} cluster hosts, flynn-host list has ${count}" >&2
   exit 1
 fi
-if printf '%s\n' "${list}" | grep -Fq "${BUILDER_IP}"; then
+if grep -Fq "${BUILDER_IP}" <<<"${list}"; then
   echo "builder ${BUILDER_IP} must not be a live cluster member" >&2
   exit 1
 fi

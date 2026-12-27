@@ -1742,7 +1742,7 @@ verify_nic_promisc() {
     if [[ -z "${line}" ]]; then
       line="$(VBoxManage showvminfo "${id}" 2>/dev/null | grep -E '^NIC 2:' || true)"
     fi
-    if ! echo "${line}" | grep -qiE 'allow-all|Allow All'; then
+    if ! grep -qiE 'allow-all|Allow All' <<<"${line}"; then
       echo "${node} NIC2 not promiscuous allow-all: ${line:-unknown}" >&2
       echo "hint: Vagrantfile sets --nicpromisc2 allow-all; recreate VMs or run:" >&2
       echo "  VBoxManage controlvm ${id} nicpromisc2 allow-all" >&2
@@ -1870,19 +1870,19 @@ app_has_identity_env() {
 tenant_postgres_ping() {
   local out
   out="$(flynn_ds pg:psql -- -tAc "SELECT 1" 2>/dev/null || true)"
-  echo "${out}" | grep -q 1
+  grep -q 1 <<<"${out}"
 }
 
 tenant_mysql_ping() {
   local out
   out="$(flynn_ds mysql console -- -N -e "SELECT 1" 2>/dev/null || true)"
-  echo "${out}" | grep -q 1
+  grep -q 1 <<<"${out}"
 }
 
 tenant_mongodb_ping() {
   local out
   out="$(flynn_ds mongodb mongo -- --quiet --eval 'db.runCommand({ping:1}).ok' 2>/dev/null || true)"
-  echo "${out}" | grep -q 1
+  grep -q 1 <<<"${out}"
 }
 
 restored_mysql_probe() {
@@ -1890,14 +1890,14 @@ restored_mysql_probe() {
   out="$(flynn1 -a "${APP_NAME}" mysql console -- -N -e "SELECT data FROM smoke_probe WHERE data='pre-upgrade'" 2>/dev/null || true)"
   count="$(numeric_count "$(flynn1 -a "${APP_NAME}" mysql console -- -N -e "SELECT COUNT(*) FROM smoke_rows" 2>/dev/null || true)")"
   payload="$(numeric_count "$(flynn1 -a "${APP_NAME}" mysql console -- -N -e "SELECT COUNT(*) FROM smoke_payload" 2>/dev/null || true)")"
-  echo "${out}" | grep -q 'pre-upgrade' && [[ -n "${count}" && "${count}" -ge "${rows}" && -n "${payload}" && "${payload}" -ge "${rows}" ]]
+  grep -q 'pre-upgrade' <<<"${out}" && [[ -n "${count}" && "${count}" -ge "${rows}" && -n "${payload}" && "${payload}" -ge "${rows}" ]]
 }
 
 restored_mongodb_probe() {
   local out count rows="${SMOKE_SEED_ROWS}"
   out="$(flynn1 -a "${APP_NAME}" mongodb mongo -- --quiet --eval 'db.smoke_probe.findOne({data:"pre-upgrade"}).data' 2>/dev/null || true)"
   count="$(numeric_count "$(flynn1 -a "${APP_NAME}" mongodb mongo -- --quiet --eval 'db.smoke_rows.count()' 2>/dev/null || true)")"
-  echo "${out}" | grep -q 'pre-upgrade' && [[ -n "${count}" && "${count}" -ge "${rows}" ]]
+  grep -q 'pre-upgrade' <<<"${out}" && [[ -n "${count}" && "${count}" -ge "${rows}" ]]
 }
 
 # ClickHouse seed uses local MergeTree plus HTTP replica fan-out. After a node
@@ -2088,12 +2088,12 @@ throwaway_resource_listed() {
   local app=$1 provider=$2
   local listed
   listed="$(flynn1 -a "${app}" addons 2>/dev/null || true)"
-  echo "${listed}" | grep -qiE "(^|[[:space:]])${provider}([[:space:]]|$)" && return 0
+  grep -qiE "(^|[[:space:]])${provider}([[:space:]]|$)" <<<"${listed}" && return 0
   if [[ "${provider}" == "mysql" ]]; then
-    echo "${listed}" | grep -qiE '(^|[[:space:]])mariadb([[:space:]]|$)' && return 0
+    grep -qiE '(^|[[:space:]])mariadb([[:space:]]|$)' <<<"${listed}" && return 0
   fi
   if [[ "${provider}" == "mariadb" ]]; then
-    echo "${listed}" | grep -qiE '(^|[[:space:]])mysql([[:space:]]|$)' && return 0
+    grep -qiE '(^|[[:space:]])mysql([[:space:]]|$)' <<<"${listed}" && return 0
   fi
   return 1
 }
@@ -2457,7 +2457,7 @@ exercise_datastore_followers() {
 redis_follower_ping() {
   local out
   out="$(flynn_ds redis redis-cli PING 2>/dev/null || true)"
-  echo "${out}" | grep -q PONG
+  grep -q PONG <<<"${out}"
 }
 
 redis_follower_seeded() {
@@ -4278,7 +4278,7 @@ verify_blobstore_minio_backend() {
   ensure_flynn_cli_on_node1
   node_ssh node1 "sudo FLYNN_SKIP_UPDATE_CHECK=1 flynn-host firewall:expose ${SMOKE_MINIO_PORT}" </dev/null || true
   out="$(node_ssh node1 "sudo -H FLYNN_SKIP_UPDATE_CHECK=1 flynn-host blobstore:status" </dev/null)" || rc=$?
-  if [[ "${rc}" -ne 0 ]] || ! echo "${out}" | grep -q 'Default backend: minio'; then
+  if [[ "${rc}" -ne 0 ]] || ! grep -q 'Default backend: minio' <<<"${out}"; then
     echo "blobstore DEFAULT_BACKEND is not minio (${label})" >&2
     echo "${out}" >&2
     return 1
@@ -4513,7 +4513,7 @@ probe_otel_export() {
   local out
   ensure_otel_smoke_sink || return 1
   out="$(node_ssh node1 'sudo FLYNN_SKIP_UPDATE_CHECK=1 flynn-host otel' </dev/null || true)"
-  if ! printf '%s' "${out}" | grep -qE '14318'; then
+  if ! grep -qE '14318' <<<"${out}"; then
     info "flynn-host otel:add ${OTEL_SMOKE_ENDPOINT}"
     if ! node_ssh node1 "sudo FLYNN_SKIP_UPDATE_CHECK=1 flynn-host otel:add $(printf '%q' "${OTEL_SMOKE_ENDPOINT}")" </dev/null; then
       echo "flynn-host otel:add ${OTEL_SMOKE_ENDPOINT} failed" >&2
@@ -4578,7 +4578,7 @@ probe_scheduler_interval_job() {
     if [[ "${rc}" -eq 0 && -n "${id}" ]]; then
       break
     fi
-    if echo "${out}" | grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host'; then
+    if grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host' <<<"${out}"; then
       echo "cli ${label} cli-scheduler-add: retry ${attempt}/6 (${snippet})"
       sleep 2
       continue
@@ -4628,7 +4628,7 @@ pipeline_add_member() {
   if [[ "${rc}" -eq 0 ]]; then
     return 0
   fi
-  if echo "${out}" | grep -qiE 'already|exists|unique|duplicate'; then
+  if grep -qiE 'already|exists|unique|duplicate' <<<"${out}"; then
     return 0
   fi
   echo "${out}"
@@ -4694,12 +4694,12 @@ probe_pipeline_promote() {
   rc=0
   out="$(flynn1 -a "${src}" pipeline:promote 2>&1)" || rc=$?
   snippet="$(printf '%s' "${out}" | tr '\n' ' ' | cut -c1-120)"
-  if [[ "${rc}" -ne 0 ]] || echo "${out}" | grep -qiE 'failed|401|unexpected status|missing user credentials'; then
+  if [[ "${rc}" -ne 0 ]] || grep -qiE 'failed|401|unexpected status|missing user credentials' <<<"${out}"; then
     record_check "${label}" "cli-pipeline-promote" "FAIL" "rc=${rc} ${snippet}"
     echo "cli ${label} cli-pipeline-promote: FAIL rc=${rc} ${out}" >&2
     return 1
   fi
-  if ! echo "${out}" | grep -qiE 'complete|nothing to promote'; then
+  if ! grep -qiE 'complete|nothing to promote' <<<"${out}"; then
     record_check "${label}" "cli-pipeline-promote" "FAIL" "${snippet}"
     echo "cli ${label} cli-pipeline-promote: FAIL ${out}" >&2
     return 1
@@ -5422,7 +5422,7 @@ EOF
 probe_buildpack_http() {
   local body
   body="$(curl -fsS --max-time 30 -H "Host: ${BUILDPACK_APP_NAME}.${CLUSTER_DOMAIN}" "http://${NODE1_IP}/")" || return 1
-  echo "${body}" | grep -q 'custom-buildpack ok'
+  grep -q 'custom-buildpack ok' <<<"${body}"
 }
 
 assert_buildpack_http() {
@@ -5433,7 +5433,7 @@ assert_buildpack_http() {
     echo "buildpack HTTP check (${label}) failed: curl error" >&2
     return 1
   }
-  if ! echo "${body}" | grep -q 'custom-buildpack ok'; then
+  if ! grep -q 'custom-buildpack ok' <<<"${body}"; then
     record_check "${label}" "buildpack-http" "FAIL" "body=${body}"
     echo "buildpack HTTP check (${label}) failed: body=${body}" >&2
     return 1
@@ -5475,7 +5475,7 @@ wait_and_assert_buildpack_app() {
 probe_docker_http() {
   local body
   body="$(curl -fsS --max-time 30 -H "Host: ${DOCKER_APP_NAME}.${CLUSTER_DOMAIN}" "http://${NODE1_IP}/")" || return 1
-  echo "${body}" | grep -q 'docker-smoke ok'
+  grep -q 'docker-smoke ok' <<<"${body}"
 }
 
 assert_docker_http() {
@@ -5489,7 +5489,7 @@ assert_docker_http() {
       sleep 5
       continue
     }
-    if echo "${body}" | grep -q 'docker-smoke ok'; then
+    if grep -q 'docker-smoke ok' <<<"${body}"; then
       record_check "${label}" "docker-http" "PASS" "GET / => docker-smoke ok"
       echo "docker-http ${label}: ok"
       return 0
@@ -5528,7 +5528,7 @@ assert_docker_ps() {
 probe_docker_push_http() {
   local body
   body="$(curl -fsS --max-time 30 -H "Host: ${DOCKER_PUSH_APP_NAME}.${CLUSTER_DOMAIN}" "http://${NODE1_IP}/")" || return 1
-  echo "${body}" | grep -q "${DOCKER_PUSH_BODY}"
+  grep -q "${DOCKER_PUSH_BODY}" <<<"${body}"
 }
 
 assert_docker_push_http() {
@@ -5540,7 +5540,7 @@ assert_docker_push_http() {
       sleep 5
       continue
     }
-    if echo "${body}" | grep -q "${DOCKER_PUSH_BODY}"; then
+    if grep -q "${DOCKER_PUSH_BODY}" <<<"${body}"; then
       record_check "${label}" "docker-push-http" "PASS" "GET / => ${DOCKER_PUSH_BODY}"
       echo "docker-push-http ${label}: ok"
       return 0
@@ -5585,7 +5585,7 @@ wait_and_assert_docker_apps() {
 probe_app_http() {
   local body
   body="$(curl -fsS --max-time 30 -H "Host: ${APP_NAME}.${CLUSTER_DOMAIN}" "http://${NODE1_IP}/")" || return 1
-  echo "${body}" | grep -qi 'ok'
+  grep -qi 'ok' <<<"${body}"
 }
 
 probe_app_status() {
@@ -5668,7 +5668,7 @@ assert_app_http() {
     echo "HTTP check (${label}) failed: curl error" >&2
     return 1
   }
-  if ! echo "${body}" | grep -qi 'ok'; then
+  if ! grep -qi 'ok' <<<"${body}"; then
     record_check "${label}" "http" "FAIL" "body=${body}"
     echo "HTTP check (${label}) failed: body=${body}" >&2
     return 1
@@ -5809,7 +5809,7 @@ assert_databases() {
   out="$(smoke_cli_retry flynn1 -a "${APP_NAME}" pg:psql -- -tAc "SELECT data FROM smoke_probe WHERE data='pre-upgrade'")"
   count="$(numeric_count "$(smoke_cli_retry flynn1 -a "${APP_NAME}" pg:psql -- -tAc "SELECT COUNT(*) FROM smoke_rows")")"
   payload="$(numeric_count "$(smoke_cli_retry flynn1 -a "${APP_NAME}" pg:psql -- -tAc "SELECT COUNT(*) FROM smoke_payload")")"
-  if echo "${out}" | grep -q 'pre-upgrade' && [[ -n "${count}" && "${count}" -ge "${rows}" && -n "${payload}" && "${payload}" -ge "${rows}" ]]; then
+  if grep -q 'pre-upgrade' <<<"${out}" && [[ -n "${count}" && "${count}" -ge "${rows}" && -n "${payload}" && "${payload}" -ge "${rows}" ]]; then
     record_check "${label}" "postgres" "PASS" "probe=pre-upgrade rows=${count} payload=${payload}"
   else
     record_check "${label}" "postgres" "FAIL" "probe=${out} rows=${count:-?} payload=${payload:-?} want>=${rows}"
@@ -5823,7 +5823,7 @@ assert_databases() {
   out="$(smoke_cli_retry flynn1 -a "${APP_NAME}" mysql console -- -N -e "SELECT data FROM smoke_probe WHERE data='pre-upgrade'")"
   count="$(numeric_count "$(smoke_cli_retry flynn1 -a "${APP_NAME}" mysql console -- -N -e "SELECT COUNT(*) FROM smoke_rows")")"
   payload="$(numeric_count "$(smoke_cli_retry flynn1 -a "${APP_NAME}" mysql console -- -N -e "SELECT COUNT(*) FROM smoke_payload")")"
-  if echo "${out}" | grep -q 'pre-upgrade' && [[ -n "${count}" && "${count}" -ge "${rows}" && -n "${payload}" && "${payload}" -ge "${rows}" ]]; then
+  if grep -q 'pre-upgrade' <<<"${out}" && [[ -n "${count}" && "${count}" -ge "${rows}" && -n "${payload}" && "${payload}" -ge "${rows}" ]]; then
     record_check "${label}" "mysql" "PASS" "probe=pre-upgrade rows=${count} payload=${payload}"
   else
     record_check "${label}" "mysql" "FAIL" "probe=${out} rows=${count:-?} payload=${payload:-?} want>=${rows}"
@@ -5836,7 +5836,7 @@ assert_databases() {
   echo "db-check ${label}: mongodb"
   out="$(smoke_cli_retry flynn1 -a "${APP_NAME}" mongodb mongo -- --quiet --eval 'db.smoke_probe.findOne({data:"pre-upgrade"}).data')"
   count="$(numeric_count "$(smoke_cli_retry flynn1 -a "${APP_NAME}" mongodb mongo -- --quiet --eval 'db.smoke_rows.count()')")"
-  if echo "${out}" | grep -q 'pre-upgrade' && [[ -n "${count}" && "${count}" -ge "${rows}" ]]; then
+  if grep -q 'pre-upgrade' <<<"${out}" && [[ -n "${count}" && "${count}" -ge "${rows}" ]]; then
     record_check "${label}" "mongodb" "PASS" "probe=pre-upgrade docs=${count}"
   else
     record_check "${label}" "mongodb" "FAIL" "probe=${out} docs=${count:-?} want>=${rows}"
@@ -5851,7 +5851,7 @@ assert_databases() {
   local aof
   aof="$(smoke_cli_retry flynn1 -a "${APP_NAME}" redis redis-cli INFO persistence)"
   count="$(numeric_count "$(smoke_cli_retry flynn1 -a "${APP_NAME}" redis redis-cli DBSIZE)")"
-  if echo "${out}" | grep -q 'pre-upgrade' && echo "${aof}" | grep -q 'aof_enabled:1' && [[ -n "${count}" && "${count}" -ge $((rows + 1)) ]]; then
+  if grep -q 'pre-upgrade' <<<"${out}" && grep -q 'aof_enabled:1' <<<"${aof}" && [[ -n "${count}" && "${count}" -ge $((rows + 1)) ]]; then
     record_check "${label}" "redis" "PASS" "probe=pre-upgrade dbsize=${count} aof=1"
   else
     record_check "${label}" "redis" "FAIL" "probe=${out} dbsize=${count:-?} aof=$(echo "${aof}" | grep -E 'aof_enabled' || echo missing)"
@@ -5889,7 +5889,7 @@ assert_databases() {
   if [[ "${label}" == "post-upgrade-2" ]]; then
     if datastore_wanted postgres; then
     out="$(flynn1 -a "${APP_NAME}" pg:psql -- -tAc "SELECT data FROM smoke_probe WHERE data='post-upgrade-1'")"
-    if echo "${out}" | grep -q 'post-upgrade-1'; then
+    if grep -q 'post-upgrade-1' <<<"${out}"; then
       record_check "${label}" "pg-marker" "PASS" "post-upgrade-1 still present"
     else
       record_check "${label}" "pg-marker" "FAIL" "lost post-upgrade-1: ${out}"
@@ -5899,7 +5899,7 @@ assert_databases() {
     fi
     if datastore_wanted redis; then
     out="$(flynn1 -a "${APP_NAME}" redis redis-cli GET smoke_probe_post-upgrade-1)"
-    if echo "${out}" | grep -q 1; then
+    if grep -q 1 <<<"${out}"; then
       record_check "${label}" "redis-marker" "PASS" "smoke_probe_post-upgrade-1=1"
     else
       record_check "${label}" "redis-marker" "FAIL" "lost key: ${out}"
@@ -6042,7 +6042,7 @@ smoke_cli_retry() {
       printf '%s' "${out}"
       return 0
     fi
-    if echo "${out}" | grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host'; then
+    if grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host' <<<"${out}"; then
       echo "db-check retry ${attempt}/6 (${snippet})" >&2
       sleep 2
       continue
@@ -6069,7 +6069,7 @@ cli_pg_query() {
       printf '%s' "${out}"
       return 0
     fi
-    if echo "${out}" | grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host'; then
+    if grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host' <<<"${out}"; then
       echo "cli ${label} ${name}: retry ${attempt}/6 (${snippet})" >&2
       sleep 2
       continue
@@ -6093,13 +6093,13 @@ cli_probe() {
     out="$("$@" 2>&1)" || rc=$?
     snippet="$(printf '%s' "${out}" | tr '\n' ' ' | cut -c1-80)"
     if [[ "${rc}" -eq 0 ]]; then
-      if [[ -z "${pattern}" ]] || printf '%s' "${out}" | grep -qE -- "${pattern}"; then
+      if [[ -z "${pattern}" ]] || grep -qE -- "${pattern}" <<<"${out}"; then
         record_check "${label}" "${name}" "PASS" "${snippet}"
         echo "cli ${label} ${name}: PASS"
         return 0
       fi
     fi
-    if echo "${out}" | grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host'; then
+    if grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host' <<<"${out}"; then
       echo "cli ${label} ${name}: retry ${attempt}/6 (${snippet})"
       sleep 2
       continue
@@ -6126,12 +6126,12 @@ cli_run_job() {
     rc=0
     out="$(node_ssh node1 "sudo -H FLYNN_SKIP_UPDATE_CHECK=1 timeout 90 flynn -a $(printf '%q' "${app}") run --${cmd_q}" </dev/null 2>&1)" || rc=$?
     snippet="$(echo "${out}" | tr '\n' ' ' | cut -c1-80)"
-    if [[ "${rc}" -eq 0 ]] && echo "${out}" | grep -qE "${needle}"; then
+    if [[ "${rc}" -eq 0 ]] && grep -qE "${needle}" <<<"${out}"; then
       record_check "${label}" "${name}" "PASS" "${snippet}"
       echo "cli ${label} ${name}: PASS"
       return 0
     fi
-    if echo "${out}" | grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host'; then
+    if grep -qiE 'unknown_error|connection refused|connection reset|i/o timeout|no such host' <<<"${out}"; then
       echo "cli ${label} ${name}: retry ${attempt}/6 (${snippet})"
       sleep 2
       continue
@@ -6174,7 +6174,7 @@ test "\$uid" -ge 1000000
 echo userns-user-ok
 EOF
       )" || rc=$?
-      if [[ "${rc}" -eq 0 ]] && echo "${out}" | grep -q userns-user-ok; then
+      if [[ "${rc}" -eq 0 ]] && grep -q userns-user-ok <<<"${out}"; then
         user_ok=1
         break
       fi
@@ -6202,7 +6202,7 @@ test "\$s" = 4294967295
 echo userns-sys-ok
 EOF
       )" || rc=$?
-      if [[ "${rc}" -eq 0 ]] && echo "${out}" | grep -q userns-sys-ok; then
+      if [[ "${rc}" -eq 0 ]] && grep -q userns-sys-ok <<<"${out}"; then
         sys_ok=1
         break
       fi
@@ -6238,7 +6238,7 @@ cli_run_must_fail() {
     rc=0
     out="$(node_ssh node1 "sudo -H FLYNN_SKIP_UPDATE_CHECK=1 timeout 20 flynn -a $(printf '%q' "${app}") run --${cmd_q}" </dev/null)" || rc=$?
     if [[ "${rc}" -ne 0 ]]; then
-      if echo "${out}" | grep -qiE 'No app release|stat /runner/init|unknown app'; then
+      if grep -qiE 'No app release|stat /runner/init|unknown app' <<<"${out}"; then
         record_check "${label}" "${name}" "FAIL" "run failed to start $(echo "${out}" | tr '\n' ' ' | cut -c1-80)"
         echo "cli ${label} ${name}: FAIL job did not start: ${out}" >&2
         return 1
@@ -6293,7 +6293,7 @@ step_cli_functions() {
     local provider
     if [[ ${#DATASTORE_PROVIDERS[@]} -gt 0 ]]; then
     for provider in "${DATASTORE_PROVIDERS[@]}"; do
-      if ! printf '%s' "${out}" | grep -qi "${provider}"; then
+      if ! grep -qi "${provider}" <<<"${out}"; then
         missing+=("${provider}")
       fi
     done
@@ -6313,7 +6313,7 @@ step_cli_functions() {
   fi
   rc=0
   out="$(flynn1 provider 2>&1)" || rc=$?
-  if [[ "${rc}" -ne 0 ]] && printf '%s' "${out}" | grep -q 'not a flynn command'; then
+  if [[ "${rc}" -ne 0 ]] && grep -q 'not a flynn command' <<<"${out}"; then
     record_check "${label}" "cli-provider" "PASS" "plugins register providers"
     echo "cli ${label} cli-provider: PASS"
   else
@@ -6423,7 +6423,7 @@ step_cli_functions() {
   if datastore_wanted postgres; then
   rc=0
   out="$(cli_pg_query "${label}" "cli-pg-extensions" "${APP_NAME}" "SELECT name FROM pg_available_extensions WHERE name IN ('postgis','pgrouting','timescaledb') ORDER BY 1")" || rc=$?
-  if [[ "${rc}" -eq 0 ]] && echo "${out}" | grep -q postgis && echo "${out}" | grep -q pgrouting && echo "${out}" | grep -q timescaledb; then
+  if [[ "${rc}" -eq 0 ]] && grep -q postgis <<<"${out}" && grep -q pgrouting <<<"${out}" && grep -q timescaledb <<<"${out}"; then
     record_check "${label}" "cli-pg-extensions" "PASS" "$(echo "${out}" | tr '\n' ' ')"
     echo "cli ${label} pg-extensions: PASS"
   else
@@ -6545,7 +6545,7 @@ step_cli_functions() {
   for attempt in $(seq 1 12); do
     rc=0
     out="$(node_ssh node1 "sudo -H FLYNN_SKIP_UPDATE_CHECK=1 timeout 90 flynn -a blobstore run -- wget -qO- http://blobstore.discoverd/.well-known/status" </dev/null)" || rc=$?
-    if [[ "${rc}" -eq 0 ]] && echo "${out}" | grep -q healthy; then
+    if [[ "${rc}" -eq 0 ]] && grep -q healthy <<<"${out}"; then
       blob_ok=1
       break
     fi
@@ -7103,7 +7103,7 @@ step_verify_discovery_join() {
   fi
   listed="$(node_ssh node1 'sudo flynn-host list')" || return 1
   for ip in "${NODE_IPS[@]}"; do
-    if ! printf '%s\n' "${listed}" | grep -q "${ip}"; then
+    if ! grep -q "${ip}" <<<"${listed}"; then
       echo "flynn-host list missing ${ip}:"$'\n'"${listed}" >&2
       return 1
     fi

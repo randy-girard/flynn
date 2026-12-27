@@ -57,14 +57,14 @@ ports="$(flynn_firewall_public_tcp_ports)"
 }
 
 plan="$(flynn_firewall_plan)"
-echo "${plan}" | grep -qx 'default deny incoming'
-echo "${plan}" | grep -qx 'allow 22/tcp'
-echo "${plan}" | grep -qx 'allow 80/tcp'
-echo "${plan}" | grep -qx 'allow 443/tcp'
-echo "${plan}" | grep -qx 'allow from 10.0.0.0/8'
-echo "${plan}" | grep -qx 'allow from 172.16.0.0/12'
-echo "${plan}" | grep -qx 'allow from 192.168.0.0/16'
-echo "${plan}" | grep -qx 'allow from 100.64.0.0/10'
+grep -qx 'default deny incoming' <<<"${plan}"
+grep -qx 'allow 22/tcp' <<<"${plan}"
+grep -qx 'allow 80/tcp' <<<"${plan}"
+grep -qx 'allow 443/tcp' <<<"${plan}"
+grep -qx 'allow from 10.0.0.0/8' <<<"${plan}"
+grep -qx 'allow from 172.16.0.0/12' <<<"${plan}"
+grep -qx 'allow from 192.168.0.0/16' <<<"${plan}"
+grep -qx 'allow from 100.64.0.0/10' <<<"${plan}"
 if echo "${plan}" | grep -E 'allow [0-9]+/tcp' | grep -vE 'allow (22|80|443)/tcp'; then
   echo "firewall plan must not allow public TCP ports other than 22/80/443" >&2
   exit 1
@@ -87,8 +87,8 @@ grep -q 'daily' "${FLYNN_LOGROTATE_DIR}/flynn"
 
 export FLYNN_FIREWALL_DRY_RUN=1
 dry="$(configure_flynn_firewall)"
-echo "${dry}" | grep -qx 'allow 22/tcp'
-echo "${dry}" | grep -qx 'allow 443/tcp'
+grep -qx 'allow 22/tcp' <<<"${dry}"
+grep -qx 'allow 443/tcp' <<<"${dry}"
 
 need "${ROOT}/host/cli/firewall.go" 'firewall:peer:add' \
   "flynn-host must add peer IPs to the host firewall"

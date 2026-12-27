@@ -270,7 +270,7 @@ reload_preflight() {
     RELOAD_STRICT=0
     return 0
   fi
-  if ! printf '%s\n' "${running}" | grep -Fxq "${node}"; then
+  if ! grep -Fxq "${node}" <<<"${running}"; then
     echo "not rebooting any cluster node: ${node} is not running but other cluster nodes are" >&2
     echo "start it first (script/vagrant.sh up) or set FLYNN_VAGRANT_RELOAD_SKIP_PREFLIGHT=1" >&2
     exit 1

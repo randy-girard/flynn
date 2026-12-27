@@ -77,11 +77,11 @@ if ! grep -q 'flynn_omit_coverage_badge_notes' "${notes_lib}"; then
   exit 1
 fi
 filtered="$(printf '%s\n' '- ci: add dispatch_plugins (abc123)' '- ci: update coverage badge [skip ci] (def456)' | flynn_omit_coverage_badge_notes)"
-if ! printf '%s\n' "${filtered}" | grep -q 'dispatch_plugins'; then
+if ! grep -q 'dispatch_plugins' <<<"${filtered}"; then
   echo "coverage-badge filter must keep other ci commits" >&2
   exit 1
 fi
-if printf '%s\n' "${filtered}" | grep -qi 'ci: update coverage badge'; then
+if grep -qi 'ci: update coverage badge' <<<"${filtered}"; then
   echo "coverage-badge filter must drop update coverage badge commits" >&2
   exit 1
 fi
@@ -126,12 +126,12 @@ source "${notes_lib}"
     echo "range should be previous..this tag, got ${range}" >&2
     exit 1
   fi
-  if printf '%s' "${notes}" | grep -q topic-only; then
+  if grep -q topic-only <<<"${notes}"; then
     echo "notes for v20260102.0 must not include topic-branch commits" >&2
     printf '%s\n' "${notes}" >&2
     exit 1
   fi
-  if ! printf '%s' "${notes}" | grep -q 'feat: two'; then
+  if ! grep -q 'feat: two' <<<"${notes}"; then
     echo "notes for v20260102.0 must include commits since the previous tag" >&2
     printf '%s\n' "${notes}" >&2
     exit 1
