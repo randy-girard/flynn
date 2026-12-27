@@ -26,6 +26,8 @@ List add-ons on this app.
 
 NAME is the instance (postgresql-concave-48291) or the plugin add-on (scheduler).
 TYPE is what addons:create takes. ATTACHMENT is the --as name used by addons:detach.
+After a failover two add-ons can name the same instance. They are listed with their
+ID then, which every command takes in place of the name.
 `)
 	register("addons:list", runAddonsList, `
 usage: flynn addons:list
@@ -186,9 +188,7 @@ func runAddonsList(args *docopt.Args, client controller.Client) error {
 	if rel, err := client.GetAppRelease(mustApp()); err == nil && rel != nil {
 		releaseEnv = rel.Env
 	}
-	w := tabWriter()
-	defer w.Flush()
-	listRec(w, "NAME", "TYPE", "ATTACHMENT")
+	var rows []addonRow
 	for _, res := range resources {
 		if res == nil {
 			continue
@@ -208,7 +208,7 @@ func runAddonsList(args *docopt.Args, client controller.Client) error {
 			}
 		}
 		names := attachmentNamesFor(attachments, res, releaseEnv, prefix, conventional, clientNames(spec)...)
-		listRec(w, resourceDisplayName(res), typ, strings.Join(names, ", "))
+		rows = append(rows, addonRow{name: resourceDisplayName(res), typ: typ, attachment: strings.Join(names, ", "), id: res.ID})
 	}
 	plugins, err := client.ListPluginAddons(mustApp())
 	if err != nil && !errors.Is(err, controller.ErrNotFound) {
@@ -218,9 +218,39 @@ func runAddonsList(args *docopt.Args, client controller.Client) error {
 		if addon == nil {
 			continue
 		}
-		listRec(w, addon.Name, addon.Type, "")
+		rows = append(rows, addonRow{name: addon.Name, typ: addon.Type})
+	}
+	w := tabWriter()
+	defer w.Flush()
+	for _, r := range addonTable(rows) {
+		listRec(w, r...)
 	}
 	return nil
+}
+
+type addonRow struct{ name, typ, attachment, id string }
+
+// addonTable adds the ID of the add-ons that share a name, as two do after a
+// failover. A command takes the ID in place of the name.
+func addonTable(rows []addonRow) [][]interface{} {
+	count := map[string]int{}
+	shared := false
+	for _, r := range rows {
+		count[r.name]++
+		shared = shared || count[r.name] > 1
+	}
+	out := [][]interface{}{{"NAME", "TYPE", "ATTACHMENT"}}
+	if shared {
+		out[0] = append(out[0], "ID")
+	}
+	for _, r := range rows {
+		row := []interface{}{r.name, r.typ, r.attachment}
+		if count[r.name] > 1 {
+			row = append(row, r.id)
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 func runAddonsTypes(args *docopt.Args, client controller.Client) error {
