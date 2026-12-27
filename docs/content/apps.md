@@ -164,20 +164,31 @@ flynn env:set BUILDPACK_URL=https://github.com/ryandotsmith/null-buildpack
 ### Excluding files with `.slugignore`
 
 A `.slugignore` file in the repository root lists files to delete before the
-buildpack runs, so they stay out of the slug. Each line is one shell glob,
-relative to the app root:
+buildpack runs, so they stay out of the slug. Each line is one pattern as in a
+`.gitignore`:
 
 ```text
 # comments and blank lines are ignored
 *.md
 docs/
-/spec/fixtures
+/README.txt
+spec/fixtures
+**/snapshots/*.png
 ```
 
-A leading `/` still means the app root, not the filesystem root. A line is a
-single pattern: spaces, quotes, `$()` and leading dashes are matched as
-literal characters. `*` does not match dotfiles and `**` is not special. A
-pattern with a `..` component is skipped with a message in the build output.
+- A pattern without a slash is a name, and matches in every directory (`*.md`).
+- With a slash in front or in the middle it is a path from the app root
+  (`/README.txt`, `spec/fixtures`), not from the filesystem root. `**` stands for any
+  number of directories.
+- With a slash at the end it matches only directories (`docs/`).
+- `*` also matches dotfiles. A `!` to take a file out again is not supported.
+
+In versions before January 2027 a pattern without a slash matched only in the app root. Put a `/` in
+front of it to get that back.
+
+A line is a single pattern: spaces, quotes, `$()` and leading dashes are matched as
+literal characters. A pattern with a `..` component is skipped with a message in the
+build output.
 Patterns are applied by the unprivileged build user and only inside the app
 directory: a match reached through a symlink to somewhere else is left alone
 (a matched symlink is removed itself), and a `.slugignore` that is a symlink is

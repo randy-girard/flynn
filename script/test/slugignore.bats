@@ -44,6 +44,44 @@ slugignore() {
   [[ -f "${build_dir}/lib/code.rb" && -f "${build_dir}/keep.txt" && -f "${build_dir}/.slugignore" ]]
 }
 
+# EDGE-57: as in a .gitignore, and on Heroku. A pattern without a slash is a name.
+@test "gitignore-style patterns match at any depth" {
+  mkdir -p "${build_dir}"/{docs/deep,lib/docs,lib/.cache/docs,test/fixtures,a/b/fixtures,vendor/lib,"my dir/x"}
+  local f
+  for f in root.md notes.md lib/notes.md lib/root.md lib/.hidden.md docs/deep/a lib/docs/a lib/.cache/docs/a \
+    lib/.cache/keep a/docs test/fixtures/a a/b/fixtures/a a/keep vendor/lib/x lib/code.rb "my dir/x/a b.log" a/b/only.txt b.txt; do
+    echo a > "${build_dir}/${f}"
+  done
+  slugignore 'notes.md' '.hid*.md' '/root.md' '**/fixtures' 'docs/' '/vendor/lib' 'a b.log' 'a/**/only.txt'
+  run slugignore_prune "${build_dir}"
+  assert_success
+  # a name goes everywhere, also a hidden one
+  [[ ! -e "${build_dir}/notes.md" && ! -e "${build_dir}/lib/notes.md" && ! -e "${build_dir}/lib/.hidden.md" ]]
+  [[ ! -e "${build_dir}/my dir/x/a b.log" ]]
+  # with a slash in front only the one at the root
+  [[ ! -e "${build_dir}/root.md" && -f "${build_dir}/lib/root.md" ]]
+  # with a slash in it, it is a path from the root
+  [[ ! -e "${build_dir}/vendor/lib" && -f "${build_dir}/lib/code.rb" ]]
+  [[ ! -e "${build_dir}/a/b/only.txt" ]]
+  [[ ! -e "${build_dir}/test/fixtures" && ! -e "${build_dir}/a/b/fixtures" ]]
+  # with a slash at the end only directories
+  [[ ! -e "${build_dir}/docs" && ! -e "${build_dir}/lib/docs" && ! -e "${build_dir}/lib/.cache/docs" ]]
+  [[ -f "${build_dir}/a/docs" ]]
+  [[ -f "${build_dir}/lib/.cache/keep" && -f "${build_dir}/a/keep" && -f "${build_dir}/b.txt" && -f "${build_dir}/keep.txt" ]]
+}
+
+@test "a name is not looked for behind a symlink" {
+  mkdir -p "${build_dir}/sub"
+  ln -s "${outside}" "${build_dir}/link"
+  ln -s "${outside}" "${build_dir}/sub/link"
+  ln -s "${build_dir}/sub" "${build_dir}/sub/loop"
+  slugignore 'x' '**/x' 'sub/**/x' '**/sibling' 'sub/link/**'
+  run slugignore_prune "${build_dir}"
+  assert_success
+  [[ -f "${outside}/x" && -f "${work}/build/sibling" ]]
+  [[ -L "${build_dir}/link" && -d "${build_dir}/sub" ]]
+}
+
 @test "parent-directory patterns leave files outside the build directory alone" {
   slugignore '../outside' '../outside/x' '../../build' '../sibling' './../sibling' \
     'docs/../../sibling' '..' '../*' '*/../../sibling' '.*' '.*/sibling' '.' './' '*/..'

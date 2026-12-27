@@ -3,8 +3,10 @@
 #
 # .slugignore is tenant input, so build.sh runs this as the unprivileged build
 # user (run_unprivileged), and the matching itself never leaves BUILD_DIR:
-#   - each line is one glob, relative to BUILD_DIR (leading slashes dropped);
-#     spaces, quotes, `$()` and leading dashes are literal characters
+#   - each line is one glob as in a .gitignore (EDGE-57), without `!`: with a slash
+#     in front or in the middle it is a path from BUILD_DIR, without one it is a name
+#     in any directory; `**` is any number of directories, and a slash at the end
+#     matches no files; spaces, quotes, `$()` and leading dashes are literal characters
 #   - patterns with a `..` component are skipped and reported
 #   - a match is removed only if its parent directory resolves (symlinks
 #     followed) to BUILD_DIR or below; a matched symlink is removed itself,
@@ -60,8 +62,8 @@ slugignore_prune() {
   restore_nullglob="$(shopt -p nullglob)" || true
   restore_dotglob="$(shopt -p dotglob)" || true
   restore_globstar="$(shopt -p globstar)" || true
-  shopt -s nullglob
-  shopt -u dotglob globstar
+  # `**` does not follow symlinks (bash 4.3)
+  shopt -s nullglob dotglob globstar
 
   local lines=() line glob match deleted=0
   local IFS=$'\n'
@@ -71,6 +73,10 @@ slugignore_prune() {
     if [[ -z "${glob}" || "${glob:0:1}" == "#" ]]; then
       continue
     fi
+    local anywhere=1
+    if [[ "${glob%"${glob##*[!/]}"}" == */* ]]; then
+      anywhere=
+    fi
     # remove leading slash(es): patterns are relative to the build directory
     glob="${glob#"${glob%%[!/]*}"}"
     if [[ -z "${glob}" ]]; then
@@ -79,6 +85,9 @@ slugignore_prune() {
     if [[ "/${glob}/" == */../* ]]; then
       slugignore_say "Skipping .slugignore pattern '${glob}': it leaves the build directory."
       continue
+    fi
+    if [[ -n "${anywhere}" ]]; then
+      glob="**/${glob}"
     fi
     # IFS is a newline (never in a line), so this expands the glob without
     # splitting it on spaces; the build directory part is quoted.
