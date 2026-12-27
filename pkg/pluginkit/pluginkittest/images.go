@@ -41,7 +41,7 @@ func NewImages(process, resourceEnv, engineVersion, current, older, unversioned,
 		env := map[string]string{resourceEnv: i.app, "ENGINE_VERSION": engineVersion,
 			// What pluginkit.Backfill looks for.
 			appliancehttp.ApplianceKeyEnv: "key", dbruntime.EnvMemoryLimit: i.memory}
-		c.apps = append(c.apps, &ct.App{ID: i.app, Name: i.app, ReleaseID: "rel-" + i.app})
+		c.apps = append(c.apps, &ct.App{ID: i.app, Name: i.app, ReleaseID: "rel-" + i.app, Meta: map[string]string{"flynn-system-app": "true"}})
 		c.rels[i.app] = &ct.Release{ID: "rel-" + i.app, AppID: i.app, ArtifactIDs: []string{i.image}, Env: env, Processes: map[string]ct.ProcessType{process: {}}}
 		c.arts[i.image] = &ct.Artifact{ID: i.image}
 		if i.version != "" {
