@@ -301,9 +301,7 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 	}
 	taken, err := lockServices(tx, app, movedServices...)
 	if err == nil && taken != "" {
-		err = ct.ValidationError{Field: "name", Message: fmt.Sprintf(
-			"cannot change from %q to %q: a route of the app moves to the new name too, and the service %q belongs to another app. Delete the route or change its service first",
-			prev.Name, app.Name, taken)}
+		err = movedRouteError(prev.Name, app.Name, taken)
 	}
 	if err != nil {
 		tx.Rollback()
@@ -349,8 +347,10 @@ type PluginRelease struct {
 
 // PluginReleases lists the live plugin apps that have a current release. The
 // app has only its id and name, the release only its id and processes.
-func (r *AppRepo) PluginReleases() ([]PluginRelease, error) {
-	rows, err := r.db.Query(`
+func (r *AppRepo) PluginReleases() ([]PluginRelease, error) { return pluginReleases(r.db) }
+
+func pluginReleases(db rowsQuerier) ([]PluginRelease, error) {
+	rows, err := db.Query(`
 SELECT a.app_id, a.name, r.release_id, r.processes FROM apps a
 JOIN releases r ON r.release_id = a.release_id
 WHERE a.deleted_at IS NULL AND a.meta->>'flynn-plugin' = 'true'
@@ -371,11 +371,7 @@ ORDER BY a.name`)
 }
 
 func (r *AppRepo) listApps(query string, args ...interface{}) ([]*ct.App, error) {
-	return listApps(r.db, query, args...)
-}
-
-func listApps(db rowsQueryer, query string, args ...interface{}) ([]*ct.App, error) {
-	rows, err := db.Query(query, args...)
+	rows, err := r.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

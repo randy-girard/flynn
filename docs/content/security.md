@@ -1108,8 +1108,10 @@ one after the other in the whole cluster, so what one release can ask for has li
 services, 63 characters after `$APP-` in a service name, and 16 MiB in all. They are for
 new releases. One that exists can still be scaled, deployed and rolled back to. System
 apps have only the limit of 16 MiB. A service of an installed
-plugin (`pipeline`, `scheduler`) is refused too, except to a cluster admin. The
-controller checks this
+plugin (`pipeline`, `scheduler`) is refused too, except to a cluster admin. So is the
+name that a database serves for another one after a failover or a promote, which its
+clients still use when the old instance is deleted: a tenant cannot give it to an app, a
+service or a route. The controller checks this
 on `POST /releases`, gRPC `CreateRelease`, and `PUT /apps/:id/release`, for
 every caller including the cluster key. flynn-host enforces the same prefix
 rule when it accepts a user job and again before it registers the job's

@@ -6,6 +6,7 @@ import (
 
 	"github.com/randy-girard/flynn/controller/authz"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"golang.org/x/net/context"
 )
@@ -52,6 +53,31 @@ func (c *controllerAPI) pluginServiceError(ctx context.Context, what string, nam
 		}
 	}
 	return nil
+}
+
+// appNameError refuses a name for an app of a tenant when something else answers
+// on it: a plugin (pluginServiceError), or a database instance, which has the
+// name that it took over in a failover (NEW-174) and every "<app>-*" name.
+func (c *controllerAPI) appNameError(ctx context.Context, name string) error {
+	if routeServiceCallerIsAdmin(authz.TokenFromContext(ctx)) {
+		return nil
+	}
+	name = strings.TrimSpace(name)
+	if err := c.pluginServiceError(ctx, "app name", name); err != nil {
+		return err
+	}
+	owner, err := c.lookupServiceOwnerApp(name)
+	if err != nil || owner == nil || owner.Name == name || !databaseInstance(owner) {
+		return err
+	}
+	// The message does not name the instance: it can be another account's.
+	return ct.ValidationError{Field: "name", Message: "belongs to a database: use another name"}
+}
+
+// databaseInstance tells whether a plugin made app for one resource. The
+// databases that all apps share have reserved names (mongodb).
+func databaseInstance(app *ct.App) bool {
+	return app.Datastore() && !app.Plugin() && !utils.ReservedAppName(app.Name)
 }
 
 // pluginServiceTaken returns the user app that may also serve service, which

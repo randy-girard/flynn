@@ -2,6 +2,7 @@ package data
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -86,12 +87,12 @@ func lockServices(tx *postgres.DBTx, app *ct.App, services ...string) (taken str
 	if err := tx.QueryRow("SELECT pg_advisory_xact_lock_shared($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
 		return "", err
 	}
-	apps, err := appsNamed(tx, names)
+	owners, err := ownersNamed(tx, names)
 	if err != nil {
 		return "", err
 	}
 	for _, service := range services {
-		if owner := ownerOf(apps, service); owner != nil && owner.ID != app.ID {
+		if owner := owners.of(service); owner != nil && owner.ID != app.ID {
 			return service, nil
 		}
 	}
@@ -99,15 +100,16 @@ func lockServices(tx *postgres.DBTx, app *ct.App, services ...string) (taken str
 }
 
 // ServiceOwners maps the services to the apps that own them: of the apps that may,
-// the one with the longest name. A service without an owner is not in the map.
+// the one with the longest name, or the one that serves that name (see serviceOwners).
+// A service without an owner is not in the map.
 func (r *AppRepo) ServiceOwners(services ...string) (map[string]*ct.App, error) {
-	apps, err := appsNamed(r.db, ownerNames(services))
+	owners, err := ownersNamed(r.db, ownerNames(services))
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]*ct.App{}
 	for _, service := range services {
-		if owner := ownerOf(apps, service); owner != nil {
+		if owner := owners.of(service); owner != nil {
 			out[service] = owner
 		}
 	}
@@ -129,22 +131,55 @@ func ownerNames(services []string) []string {
 	return names
 }
 
-// appsNamed reads the apps with these names in one query.
-func appsNamed(db rowsQueryer, names []string) (map[string]*ct.App, error) {
-	apps, err := listApps(db, "app_list_by_refs", []string{}, names)
+// serviceOwners are the apps that have one of the names, and those of the system that
+// serve one for another app. After a failover that keeps the service name, the new primary
+// of a database answers on the name of the old one, and its current release says so in a
+// *_SERVICE_ALIAS variable. When the old app is deleted, no app has the name any more, but
+// the clients of the database still use it (NEW-174).
+type serviceOwners struct{ named, serving map[string]*ct.App }
+
+// ownersNamed reads them in one query.
+func ownersNamed(db rowsQuerier, names []string) (serviceOwners, error) {
+	owners := serviceOwners{map[string]*ct.App{}, map[string]*ct.App{}}
+	rows, err := db.Query("app_list_service_owners", names)
 	if err != nil {
-		return nil, err
+		return owners, err
 	}
-	out := make(map[string]*ct.App, len(apps))
-	for _, app := range apps {
-		out[app.Name] = app
+	defer rows.Close()
+	for rows.Next() {
+		var serves *string
+		app, err := scanApp(withColumn{rows, &serves})
+		if err != nil {
+			return owners, err
+		}
+		if serves != nil {
+			owners.serving[*serves] = app
+		} else {
+			owners.named[app.Name] = app
+		}
 	}
-	return out, nil
+	return owners, rows.Err()
 }
 
-func ownerOf(apps map[string]*ct.App, service string) *ct.App {
+// withColumn is a row with one more column at the end.
+type withColumn struct {
+	postgres.Scanner
+	last interface{}
+}
+
+func (c withColumn) Scan(dest ...interface{}) error {
+	return c.Scanner.Scan(append(slices.Clip(dest), c.last)...)
+}
+
+// of is the app that owns service, or nil. An app of a tenant that got a name that a
+// database serves does not own the service with this name.
+func (o serviceOwners) of(service string) *ct.App {
 	for _, name := range ct.ServiceOwnerNames(service) {
-		if app := apps[name]; app != nil {
+		app := o.named[name]
+		if by := o.serving[name]; by != nil && (app == nil || name == service && !app.System()) {
+			return by
+		}
+		if app != nil {
 			return app
 		}
 	}

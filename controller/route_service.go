@@ -9,6 +9,7 @@ import (
 	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/netpolicy"
 	"golang.org/x/net/context"
 )
 
@@ -89,7 +90,9 @@ func (c *controllerAPI) currentAppRelease(app *ct.App) (*ct.Release, error) {
 }
 
 // lookupServiceOwnerApp returns the app that most specifically owns service
-// (longest matching app name), or nil if none exists.
+// (longest matching app name), or nil if none exists. A name that a database
+// serves for a deleted app is owned by that database, also when a user app got
+// the name later.
 func (c *controllerAPI) lookupServiceOwnerApp(service string) (*ct.App, error) {
 	owners, err := c.appRepo.ServiceOwners(service)
 	return owners[service], err
@@ -120,6 +123,10 @@ func (c *controllerAPI) routeServiceOwnershipError(ctx context.Context, app *ct.
 		return errRouteServiceNotOwned
 	}
 	if owner == nil && platformAppOwnsService(service) && !authz.IsPlatformAppName(app.Name) {
+		return errRouteServiceSystem
+	}
+	// No release of a user app may declare one of these (releaseServiceError).
+	if !app.System() && netpolicy.SystemServiceName(service) {
 		return errRouteServiceSystem
 	}
 	return nil

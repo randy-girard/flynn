@@ -13,6 +13,7 @@ var preparedStatements = map[string]string{
 	"ping":                                     pingQuery,
 	"app_list":                                 appListQuery,
 	"app_list_by_refs":                         appListByRefsQuery,
+	"app_list_service_owners":                  appListServiceOwnersQuery,
 	"app_list_by_owner":                        appListByOwnerQuery,
 	"app_list_plugins":                         appListPluginsQuery,
 	"app_list_page":                            appListPageQuery,
@@ -334,6 +335,17 @@ FROM apps WHERE deleted_at IS NULL ORDER BY created_at DESC`
 	appListByRefsQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
 FROM apps WHERE deleted_at IS NULL AND (app_id = ANY($1::text[]::uuid[]) OR name = ANY($2::text[]))`
+	// The apps with these names, and those of the system that serve one of them for
+	// another app: serves is that name then.
+	appListServiceOwnersQuery = `
+SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by, NULL AS serves
+FROM apps WHERE deleted_at IS NULL AND name = ANY($1::text[])
+UNION ALL
+SELECT a.app_id, a.name, a.meta, a.strategy, a.release_id, a.deploy_timeout, a.created_at, a.updated_at, a.owner_account, a.created_by, btrim(e.value)
+FROM apps a JOIN releases r ON r.release_id = a.release_id,
+jsonb_each_text(CASE jsonb_typeof(r.env) WHEN 'object' THEN r.env ELSE '{}' END) e
+WHERE a.deleted_at IS NULL AND a.meta->>'flynn-system-app' = 'true'
+AND right(e.key, 14) = '_SERVICE_ALIAS' AND btrim(e.value) = ANY($1::text[])`
 	appListByOwnerQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
 FROM apps WHERE deleted_at IS NULL AND owner_account = $1 ORDER BY created_at DESC`

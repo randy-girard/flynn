@@ -30,7 +30,7 @@ func (c *controllerAPI) prepareNewApp(ctx context.Context, app *ct.App) (ownerIs
 	operator := tok == nil || tok.ClusterKey || tok.HasClusterAdmin()
 	if !operator {
 		app.CreatedBy = tok.UserID
-		if err := c.pluginServiceError(ctx, "app name", app.Name); err != nil {
+		if err := c.appNameError(ctx, app.Name); err != nil {
 			return false, err
 		}
 	}

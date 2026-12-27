@@ -1189,6 +1189,15 @@ prevents that:
   release, or create a route, that uses the service. While such an app exists the
   plugin's account commands and CLI jobs get a `409`, and nothing is sent.
 
+The names of the instances that a plugin makes are kept free in the same way:
+
+- mark the app of an instance as `flynn-system-app` and `flynn-datastore`. No tenant can
+  then use its name or `<name>-*` for an app;
+- when an instance also serves the name of another one, put that name in an environment
+  variable of its release that ends in `_SERVICE_ALIAS`. The controller reads it from the
+  current release, and gives the name to no app, service or route of a tenant, also when
+  the other instance is deleted.
+
 `flynn-host production:check` lists such apps (`plugin-service`), also those that
 have the name of a known plugin that is not installed yet. Look at it before you
 install a plugin. An app that was deployed cannot be renamed: its owner deploys it

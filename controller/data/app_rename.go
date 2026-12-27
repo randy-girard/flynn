@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/netpolicy"
 	"github.com/randy-girard/flynn/pkg/postgres"
 )
 
@@ -42,18 +43,19 @@ func renamedServices(tx *postgres.DBTx, appID, oldName, newName string, services
 	if len(named) == 0 {
 		return out, nil
 	}
-	apps, err := appsNamed(tx, ownerNames(named))
+	names := slices.DeleteFunc(ownerNames(named), func(name string) bool { return len(name) <= len(oldName) })
+	owners, err := ownersNamed(tx, names)
 	if err != nil {
 		return nil, err
 	}
 	// The app itself can have the new name already.
-	for name, app := range apps {
+	for name, app := range owners.named {
 		if app.ID == appID {
-			delete(apps, name)
+			delete(owners.named, name)
 		}
 	}
 	for _, service := range named {
-		if owner := ownerOf(apps, service); owner == nil || len(owner.Name) <= len(oldName) {
+		if owners.of(service) == nil {
 			out[service] = newName + service[len(oldName):]
 		}
 	}
@@ -126,8 +128,17 @@ func checkRename(tx *postgres.DBTx, app *ct.App, newName string) error {
 	}
 }
 
+// movedRouteError refuses a rename that would lead a route of the app to service.
+func movedRouteError(oldName, newName, service string) error {
+	return ct.ValidationError{Field: "name", Message: fmt.Sprintf(
+		"cannot change from %q to %q: a route of the app moves to the new name too, and the service %q belongs to another app. Delete the route or change its service first",
+		oldName, newName, service)}
+}
+
 // moveRenamedRoutes points the app's live routes at the services' new names and
-// returns these. The caller must lock them (lockServices).
+// returns these. The caller must lock them (lockServices). It refuses the services that
+// the controller gives to no route of a tenant, whether an app owns them or not: those of
+// the platform and of the plugins.
 func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, newName string) ([]string, error) {
 	if app.System() {
 		return nil, nil
@@ -155,8 +166,19 @@ func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, new
 		}
 	}
 	renamed, err := renamedServices(tx, app.ID, oldName, newName, services)
+	if err != nil || len(renamed) == 0 {
+		return nil, err
+	}
+	plugins, err := pluginReleases(tx)
 	if err != nil {
 		return nil, err
+	}
+	for _, next := range renamed {
+		if netpolicy.SystemServiceName(next) || slices.ContainsFunc(plugins, func(p PluginRelease) bool {
+			return slices.Contains(p.Release.ServiceNames(), next)
+		}) {
+			return nil, movedRouteError(oldName, newName, next)
+		}
 	}
 	for _, m := range moves {
 		next, owned := renamed[m.service]
