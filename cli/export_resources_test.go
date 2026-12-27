@@ -1587,6 +1587,26 @@ func TestImportWithoutABuiltinDatabase(t *testing.T) {
 	}
 }
 
+// The env of a database that did not load had taken the place of what was there.
+func TestImportWithoutABuiltinDatabaseKeepsTheOtherEnv(t *testing.T) {
+	const url = "postgres://u:p@source/d"
+	archive := writeTestArchive(t,
+		jsonEntry(t, "app.json", sourceApp()),
+		jsonEntry(t, "release.json", &ct.Release{ID: "rel-1", Env: map[string]string{"DATABASE_URL": url}}),
+		tarEntry{"mysql.dump", []byte("a dump")},
+	)
+	args := importArgs(archive, true)
+	args.Bool["--skip-databases"] = true
+	client := builtinImportClient{&importClient{newRes: &ct.Resource{ID: "new-res", Env: map[string]string{"DATABASE_URL": "mysql://new", "FLYNN_MYSQL": "mariadb", "MYSQL_HOST": "h", "MYSQL_USER": "u", "MYSQL_PWD": "p", "MYSQL_DATABASE": "d"}}}}
+	captureExportLog(t)
+	if err := runImport(args, client); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.release.Env) != 1 || client.release.Env["DATABASE_URL"] != url {
+		t.Errorf("env %v", client.release.Env)
+	}
+}
+
 // What this cluster can never load is known before anything is made.
 func TestImportChecksThePluginsFirst(t *testing.T) {
 	archive, newClient := pgArchive(t)

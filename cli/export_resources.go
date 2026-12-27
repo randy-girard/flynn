@@ -726,13 +726,6 @@ func (f importFailure) leaveOut(name, provider string, res *ct.Resource, err err
 	return nil
 }
 
-// dropEnv removes the env that a deleted resource added to the release.
-func (f importFailure) dropEnv(env map[string]string, res *ct.Resource) {
-	for k := range res.Env {
-		delete(env, k)
-	}
-}
-
 // restorePluginResource provisions a new resource from the same provider on
 // the imported app and restores the archived dump into it. It returns the
 // resource, also with an error if one was made, and the attachment env for the

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/ioutil"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -671,6 +672,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		if err != nil {
 			return fmt.Errorf("error provisioning postgres resource: %s", err)
 		}
+		before := maps.Clone(release.Env)
 		if release.Env == nil {
 			release.Env = make(map[string]string, len(res.Env))
 		}
@@ -691,7 +693,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			if err := onFailure.leaveOut("the postgres database", "postgres", res, fmt.Errorf("error restoring postgres database: %s", err)); err != nil {
 				return err
 			}
-			onFailure.dropEnv(release.Env, res)
+			release.Env = before
 		} else {
 			numResources++
 		}
@@ -705,6 +707,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		if err != nil {
 			return fmt.Errorf("error provisioning mysql resource: %s", err)
 		}
+		before := maps.Clone(release.Env)
 		if release.Env == nil {
 			release.Env = make(map[string]string, len(res.Env))
 		}
@@ -725,7 +728,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			if err := onFailure.leaveOut("the mysql database", "mysql", res, fmt.Errorf("error restoring mysql database: %s", err)); err != nil {
 				return err
 			}
-			onFailure.dropEnv(release.Env, res)
+			release.Env = before
 		} else {
 			numResources++
 		}
