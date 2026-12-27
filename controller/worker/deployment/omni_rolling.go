@@ -168,6 +168,9 @@ func (d *DeployJob) setFormationHostIDs(form *ct.Formation, typ string, ids []st
 func (d *DeployJob) scaleOmniOneDownOneUp(typ string, log log15.Logger) error {
 	log = log.New("fn", "scaleOmniOneDownOneUp", "job.type", typ)
 	log.Info("rolling omni process one host at a time")
+	if d.Processes[typ] == 0 {
+		return d.scaleOmniToZero(typ, log)
+	}
 
 	oldHosts, err := d.omniHostIDsRetry(typ, d.OldReleaseID, log)
 	if err != nil {
@@ -272,6 +275,27 @@ func (d *DeployJob) scaleOmniOneDownOneUp(typ string, log log15.Logger) error {
 	}
 
 	return d.finishOmniRoll(typ, log)
+}
+
+// scaleOmniToZero is the roll of a type that the app has at 0: there is no job to wait for.
+func (d *DeployJob) scaleOmniToZero(typ string, log log15.Logger) error {
+	_, exists := d.newRelease.Processes[typ]
+	_, pinned := d.newFormation.Tags[typ][ct.FormationHostIDsTag]
+	if exists && (d.newFormation.Processes[typ] != 0 || pinned) {
+		d.setFormationHostIDs(d.newFormation, typ, nil, true, 0)
+		if err := d.scaleNewReleaseWait(false); err != nil {
+			log.Error("error scaling new omni formation to zero", "err", err)
+			return err
+		}
+	}
+	if d.oldFormation.Processes[typ] != 0 {
+		d.setFormationHostIDs(d.oldFormation, typ, nil, true, 0)
+		if err := d.scaleOldRelease(false); err != nil {
+			log.Error("error scaling old omni formation to zero", "err", err)
+			return err
+		}
+	}
+	return nil
 }
 
 // scaleNewOmni pins (or, with clear, unpins) the new formation and waits

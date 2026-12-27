@@ -312,7 +312,7 @@ processes have moved only makes the new release current.
 
 A deployment moves the counts and tags that the app has when it starts, not
 those of when it was made or queued. The worker writes them to the deployment
-before it stops or starts anything. A rollback and a later run take them from
+before it stops or starts anything, and sets its `counted`. A rollback and a later run take them from
 there, also when an earlier run has moved some processes. A rollback leaves out
 a process type that the old release does not have. The databases (`sirenia`)
 and `discoverd-meta` keep the counts of when the deployment was made.

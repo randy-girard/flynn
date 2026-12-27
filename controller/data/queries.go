@@ -649,20 +649,19 @@ UPDATE deployments SET finished_at = now()
 WHERE deployment_id = $1 AND finished_at IS NULL
 RETURNING app_id, new_release_id`
 	deploymentClaimQuery = `
-UPDATE deployments d SET claimed_by = $2, claimed_at = now()
-FROM (SELECT deployment_id, claimed_by, claimed_at FROM deployments WHERE deployment_id = $1 FOR UPDATE) before
-WHERE d.deployment_id = before.deployment_id AND d.finished_at IS NULL
-  AND (before.claimed_by IS NULL OR before.claimed_by = $2 OR before.claimed_at < now() - $3::float8 * interval '1 second')
-RETURNING before.claimed_at IS NOT NULL AND before.claimed_by IS DISTINCT FROM $2`
+UPDATE deployments SET claimed_by = $2, claimed_at = now()
+WHERE deployment_id = $1 AND finished_at IS NULL
+  AND (claimed_by IS NULL OR claimed_by = $2 OR claimed_at < now() - $3::float8 * interval '1 second')
+RETURNING counted, COALESCE(started_at, created_at)`
 	deploymentSetCountsQuery = `
-UPDATE deployments SET processes = $3, tags = $4
+UPDATE deployments SET processes = $3, tags = $4, counted = true
 WHERE deployment_id = $1 AND claimed_by = $2 AND finished_at IS NULL
 RETURNING deployment_id::text`
 	deploymentKeepClaimQuery = `
 UPDATE deployments SET claimed_at = now() WHERE deployment_id = $1 AND claimed_by = $2
 RETURNING deployment_id::text`
 	deploymentReleaseClaimQuery = `
-UPDATE deployments SET claimed_by = NULL WHERE deployment_id = $1 AND claimed_by = $2`
+UPDATE deployments SET claimed_by = NULL, claimed_at = NULL WHERE deployment_id = $1 AND claimed_by = $2`
 	deploymentRollbackStartedQuery = `
 SELECT created_at, COALESCE(data->>'progress', '') FROM events
 WHERE object_type = 'deployment' AND object_id = $1 AND data->>'rolling_back' = 'true'
@@ -683,7 +682,7 @@ LIMIT 1`
 	deploymentQueJobQuery = `
 SELECT locked_until, EXISTS (
   SELECT 1 FROM deployments
-  WHERE deployment_id = $1::text::uuid AND claimed_by IS NOT NULL AND claimed_at >= now() - $2::float8 * interval '1 second')
+  WHERE deployment_id = $1::text::uuid AND claimed_at >= now() - $2::float8 * interval '1 second')
 FROM que_jobs
 WHERE job_class = 'deployment' AND args->>'ID' = $1::text
 LIMIT 1`

@@ -25,16 +25,21 @@ func TestClaimDeployment(t *testing.T) {
 	}
 	exec(`INSERT INTO releases (release_id, app_id) VALUES ($1, $2)`, release, app.ID)
 	exec(`INSERT INTO deployments (deployment_id, app_id, new_release_id, type, strategy, deploy_timeout, created_at, started_at)
-		VALUES ($1, $2, $3, 'code', 'all-at-once', 120, now() - interval '1 hour', now() - interval '1 hour')`, id, app.ID, release)
-	first := true
+		VALUES ($1, $2, $3, 'code', 'all-at-once', 120, now() - interval '1 hour', now() - interval '30 minutes')`, id, app.ID, release)
+	counted := false
 	claim := func(worker string, want bool) {
 		t.Helper()
-		got, again, err := ClaimDeployment(db, id, worker, DeploymentClaimTimeout)
-		if err != nil || got != want {
+		got, err := ClaimDeployment(db, id, worker, DeploymentClaimTimeout)
+		if err != nil || (got != nil) != want {
 			t.Errorf("claim of %s: %v %v", worker, got, err)
 		}
-		if got && again == first {
-			t.Errorf("claim of %s: another worker had it before: %v", worker, again)
+		if got != nil && got.Counted != counted {
+			t.Errorf("claim of %s: the counts are written: %v", worker, got.Counted)
+		}
+		if got != nil {
+			if age := time.Since(got.StartedAt); age < 29*time.Minute || age > 31*time.Minute {
+				t.Errorf("claim of %s: it started at %v", worker, got.StartedAt)
+			}
 		}
 	}
 	counts := func(worker string, want bool) {
@@ -64,9 +69,14 @@ func TestClaimDeployment(t *testing.T) {
 	keep("one", false)
 	claim("one", true)
 	claim("one", true) // a retry, when the first answer was lost
-	counts("one", true)
+	if err := ReleaseDeploymentClaim(db, id, "one"); err != nil {
+		t.Fatal(err)
+	}
+	claim("one", true) // it has written nothing
 	counts("two", false)
-	first = false
+	counts("one", true)
+	counted = true
+	claim("one", true)
 	claim("two", false)
 	age(DeploymentClaimTimeout - 5*time.Second)
 	claim("two", false)
@@ -92,7 +102,7 @@ func TestClaimDeployment(t *testing.T) {
 	if err := ReleaseDeploymentClaim(db, id, "two"); err != nil {
 		t.Fatal(err)
 	}
-	claim("three", true) // not the first one, although nobody has it
+	claim("three", true)
 	if err := ReleaseDeploymentClaim(db, id, "three"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,4 +110,7 @@ func TestClaimDeployment(t *testing.T) {
 		t.Error("a deployment that nobody runs was not finished")
 	}
 	claim("three", false) // it is finished
+
+	exec(`UPDATE deployments SET claimed_by = 'three' WHERE deployment_id = $1`, id)
+	counts("three", false) // also for the worker that has the claim
 }

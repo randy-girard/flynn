@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"sort"
 	"sync"
@@ -207,15 +206,14 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 		log.Error("error getting new formation", "release_id", deployment.NewReleaseID, "err", err)
 		return err
 	}
-	// A controller from before the claims leaves no trace of its run in the deployment.
-	again := claim.again || job.ErrorCount > 0 || startedSince(deployment, newFormation)
-	if movesCounts(deployment.Strategy) {
-		if err := c.takeCounts(log, deployment, oldFormation, !again, claim.worker); err != nil {
-			log.Error("error writing the counts of the deployment", "err", err)
-			return err
-		}
+	// The worker of a controller that does not write the counts can have been here too.
+	again := claim.Counted || startedSince(claim.StartedAt, newFormation) || stoppedOne(claim.StartedAt, deployment, oldFormation)
+	if err := c.takeCounts(log, deployment, oldFormation, claim.Counted, !again, claim.worker); err != nil {
+		log.Error("error writing the counts of the deployment", "err", err)
+		return err
 	}
 	f = formationToRestore(deployment, oldFormation, again)
+	rolled := again && movesCounts(deployment.Strategy) && !someProcess(oldFormation) && c.isCurrent(log, deployment)
 
 	j := &DeployJob{
 		Deployment:   deployment,
@@ -226,7 +224,10 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 	}
 
 	log.Info("performing deployment")
-	if err := j.Perform(); err != nil {
+	if rolled {
+		// Since then the user can have scaled the new release, also to less than it had.
+		log.Info("an earlier run made the new release current, nothing is left to move")
+	} else if err := j.Perform(); err != nil {
 		log.Error("error performing deployment", "err", err)
 		return err
 	}
@@ -288,10 +289,55 @@ func movesCounts(strategy string) bool {
 	return strategy != "sirenia" && strategy != "discoverd-meta"
 }
 
-// startedSince says whether the new release got its processes after the deployment was made. Older
+// startedSince says whether the new release got its processes after the deployment started. Older
 // ones are those of a failed deployment that could not be removed.
-func startedSince(d *ct.Deployment, new *ct.Formation) bool {
-	return someProcess(new) && (d.CreatedAt == nil || new.UpdatedAt == nil || !new.UpdatedAt.Before(*d.CreatedAt))
+func startedSince(start time.Time, new *ct.Formation) bool {
+	return someProcess(new) && changedSince(start, new)
+}
+
+func changedSince(start time.Time, f *ct.Formation) bool {
+	return f.UpdatedAt == nil || !f.UpdatedAt.Before(start)
+}
+
+// stoppedOne says whether old is what the first step of a one-down-one-up leaves: one process less
+// of the first type, or an omni type that is pinned to the other hosts. Only a scale by the user
+// between the start and the first run looks the same.
+func stoppedOne(start time.Time, d *ct.Deployment, old *ct.Formation) bool {
+	if !movesCounts(d.Strategy) || !changedSince(start, old) {
+		return false
+	}
+	for _, tags := range old.Tags {
+		if _, pinned := tags[ct.FormationHostIDsTag]; pinned {
+			return true
+		}
+	}
+	types := make([]string, 0, len(old.Processes))
+	for typ := range old.Processes {
+		if d.Processes[typ] > 0 && !ct.IsReleaseProcessType(typ) {
+			types = append(types, typ)
+		}
+	}
+	sort.Strings(types)
+	for i, typ := range types {
+		want := d.Processes[typ]
+		if i == 0 {
+			want--
+		}
+		if old.Processes[typ] != want {
+			return false
+		}
+	}
+	return len(types) > 0 && d.Strategy == "one-down-one-up"
+}
+
+// isCurrent says whether the app has the new release already.
+func (c *context) isCurrent(log log15.Logger, d *ct.Deployment) bool {
+	release, err := c.client.GetAppRelease(d.AppID)
+	if err != nil {
+		log.Warn("error getting the release of the app, moving the processes again", "err", err)
+		return false
+	}
+	return release.ID == d.NewReleaseID
 }
 
 func someProcess(f *ct.Formation) bool {
@@ -310,8 +356,11 @@ func someProcess(f *ct.Formation) bool {
 // anything moves, so a later run and a rollback know them too. In a later run only a higher count is
 // the user's for sure. The deployment keeps its count of a type that the old release does not have:
 // the deployment before it took that type away.
-func (c *context) takeCounts(log log15.Logger, d *ct.Deployment, old *ct.Formation, first bool, worker string) error {
+func (c *context) takeCounts(log log15.Logger, d *ct.Deployment, old *ct.Formation, counted, first bool, worker string) error {
 	started := *d
+	if !movesCounts(d.Strategy) {
+		first, old = false, &ct.Formation{} // only write down that a run began
+	}
 	if first {
 		started.Tags = copyFormation(old).Tags // an omni roll changes those of old
 	}
@@ -324,10 +373,11 @@ func (c *context) takeCounts(log log15.Logger, d *ct.Deployment, old *ct.Formati
 			started.Processes[typ] = n
 		}
 	}
-	if processesEqual(started.Processes, d.Processes) && (len(started.Tags) == 0 && len(d.Tags) == 0 || reflect.DeepEqual(started.Tags, d.Tags)) {
+	if !processesEqual(started.Processes, d.Processes) {
+		log.Info("the app has changed since the deployment was made", "from", d.Processes, "to", started.Processes)
+	} else if counted {
 		return nil
 	}
-	log.Info("the app has changed since the deployment was made", "from", d.Processes, "to", started.Processes)
 	ok, err := c.store.SetCounts(&started, worker)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errNoClaimAnswer, err) // nothing has moved: que tries again

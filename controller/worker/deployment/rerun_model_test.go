@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -81,6 +82,25 @@ func (m *modelCluster) GetApp(id string) (*ct.App, error) { return &ct.App{ID: i
 
 func (m *modelCluster) ScheduleAppGarbageCollection(string) error { return nil }
 
+// firstMoved says whether now is original with one process less of the first type.
+func firstMoved(now, original map[string]int) bool {
+	types := make([]string, 0, len(now))
+	for typ := range now {
+		types = append(types, typ)
+	}
+	sort.Strings(types)
+	missing := 1
+	for _, typ := range types {
+		if now[typ] != original[typ]-missing && original[typ] > 0 || original[typ] == 0 && now[typ] != 0 {
+			return false
+		}
+		if original[typ] > 0 {
+			missing = 0
+		}
+	}
+	return missing == 0
+}
+
 // modelDeployment runs one deployment to its end, perhaps with a worker that goes away, and says
 // what is wrong afterwards. The scenario is what happened.
 func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wrong string) {
@@ -103,20 +123,52 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 		dep.Processes["gone"] = 1
 	}
 	say("%s of %d %v", strategy, batch, dep.Processes)
-	if r.Intn(2) == 0 {
+	made := time.Now().Add(-time.Hour)
+	started, scaled := made.Add(time.Duration(r.Intn(2))*time.Minute), made.Add(-time.Minute)
+	dep.CreatedAt = &made
+	// The worker of a controller from before the claims writes nothing about its run.
+	older := r.Intn(6) == 0
+	if !older && r.Intn(2) == 0 {
 		typ := []string{"agent", "clock", "web", "worker"}[r.Intn(4)]
 		if want[typ] = r.Intn(6); typ == "agent" {
 			want[typ] = r.Intn(2)
 		}
-		say("scale %s=%d", typ, want[typ])
+		scaled = made.Add(time.Duration(1+r.Intn(3)) * 30 * time.Second)
+		after := !scaled.Before(started)
+		if strategy == "one-down-one-up" && after && firstMoved(want, dep.Processes) {
+			want[typ]++ // that is what an older worker leaves, see TestTheCountThatAnOlderWorkerLeft
+		}
+		say("scale %s=%d (after the start %v)", typ, want[typ], after)
 	}
-	f.formations["old"] = copyFormation(&ct.Formation{AppID: "app", ReleaseID: "old", Processes: want, Tags: dep.Tags})
+	f.formations["old"] = copyFormation(&ct.Formation{AppID: "app", ReleaseID: "old", Processes: want, Tags: dep.Tags, UpdatedAt: &scaled})
 
-	store := &fakeDeployStore{ops: &[]string{}}
+	store := &fakeDeployStore{ops: &[]string{}, startedAt: started}
 	m := &modelCluster{fakeFormationCluster: f, store: store, dep: dep}
 	c := &context{client: m, logger: log15.New(), store: store}
 	c.logger.SetHandler(log15.DiscardHandler())
 	first = true
+	if older {
+		first = false
+		m.what, m.at, m.written, m.died = "die", 1+r.Intn(12), r.Intn(4) > 0, make(chan struct{})
+		done := make(chan error, 1)
+		go func(d ct.Deployment) {
+			own := copyFormation(&ct.Formation{Processes: d.Processes, Tags: d.Tags})
+			d.Processes, d.Tags = own.Processes, own.Tags
+			_, err := performDeploy(m, &d)
+			done <- err
+		}(*dep)
+		select {
+		case err := <-done:
+			if err != nil {
+				return strings.Join(said, ", "), first, "the older worker: " + err.Error()
+			}
+		case <-m.died:
+		}
+		say("an older worker is gone at %d (written %v)", m.step, m.written)
+		m2 := *m
+		m = &m2
+		c = &context{client: m, logger: c.logger, store: store}
+	}
 	for run := 0; run < 4; run++ {
 		m.step, m.at, m.what, m.written, m.died = 0, 0, "", r.Intn(2) == 0, make(chan struct{})
 		if n := r.Intn(4); n > 0 {
@@ -160,6 +212,13 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 				f.formations["old"].Processes[typ] = n
 			}
 		}
+		// The release is the current one already, and only the outcome was not written.
+		if !store.rollingBack && f.appRelease == "new" && r.Intn(2) == 0 {
+			typ, n := []string{"clock", "web"}[r.Intn(2)], r.Intn(7)
+			want[typ] = n
+			say("scale %s=%d on the new release (%v)", typ, n, nonZero(f.formations["new"]))
+			f.formations["new"].Processes[typ] = n
+		}
 	}
 	scenario = strings.Join(said, ", ")
 	var problems []string
@@ -188,7 +247,9 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 			wantNew[typ] = n
 		}
 	}
-	if status := store.lastEvent().Status; status == "complete" {
+	if last := store.lastEvent(); last.Status == "failed" && !strings.Contains(last.Error, errModel.Error()) && !strings.Contains(last.Error, "stopped") {
+		problems = append(problems, "it failed: "+last.Error)
+	} else if last.Status == "complete" {
 		expect("complete, new", new, wantNew)
 		expect("complete, old", old, counts{})
 		expect("complete, app release", f.appRelease, "new")

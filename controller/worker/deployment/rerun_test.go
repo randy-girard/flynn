@@ -116,7 +116,8 @@ func TestRollbackOfADeploymentThatRunsAgain(t *testing.T) {
 		{"done", "all-at-once", counts{"web": 0, "worker": 0}, counts{"web": 2}, original},
 		{"done", "one-by-one", counts{"web": 0, "worker": 0}, counts{"web": 2}, original},
 		{"half done", "one-by-one", counts{"web": 1, "worker": 1}, counts{"web": 1}, original},
-		{"the old one stopped, no new one", "one-down-one-up", counts{"web": 2, "worker": 0}, nil, original},
+		{"only types that are gone were stopped", "one-by-one", counts{"web": 2, "worker": 0}, nil, original},
+		{"the old one stopped, no new one", "one-down-one-up", counts{"web": 1, "worker": 1}, nil, original},
 		{"scaled up since", "one-by-one", counts{"web": 5, "worker": 0}, counts{"web": 2}, counts{"web": 5, "worker": 1}},
 		{"first run, scaled down before", "all-at-once", counts{"web": 1, "worker": 0}, nil, counts{"web": 1}},
 		{"first run, scaled down before", "one-by-one", counts{"web": 1, "worker": 1}, nil, counts{"web": 1, "worker": 1}},
@@ -127,10 +128,11 @@ func TestRollbackOfADeploymentThatRunsAgain(t *testing.T) {
 			return ct.ValidationError{Message: "refused"}
 		}
 		if !strings.HasPrefix(tc.name, "first run") {
-			store.claimedAt = time.Now().Add(-time.Minute)
+			store.counts = &ct.Formation{Processes: original}
 		}
 		if tc.new != nil { // the pin of an omni roll
 			client.dep.Tags = map[string]map[string]string{"web": {"disk": "ssd"}}
+			store.counts.Tags = client.dep.Tags
 			client.formations["old"].Tags = map[string]map[string]string{"web": {ct.FormationHostIDsTag: "h2"}}
 		}
 		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
@@ -181,7 +183,7 @@ func TestRollbackWithoutATypeThatTheOldReleaseDoesNotHave(t *testing.T) {
 		m := &modelCluster{fakeFormationCluster: client.fakeFormationCluster, store: store, dep: &client.dep, what: "fail", at: 1, written: true}
 		c.client = m
 		if tc.new != nil {
-			store.claimedAt = time.Now().Add(-time.Minute)
+			store.counts = &ct.Formation{Processes: client.dep.Processes}
 			m.putErr = map[string]error{}
 		}
 		if tc.new != nil && nonZero(m.formations["old"])["web"] == 0 {
@@ -221,7 +223,6 @@ func TestDeploymentTakesTheCountsOfItsStart(t *testing.T) {
 		// The worker goes away near the end, with 5 new processes up and an old one left.
 		c, client, store, ops := rerunFixture(strategy, counts{"web": 1}, counts{"web": 5}, nil)
 		store.counts = &ct.Formation{Processes: map[string]int{"web": 5}} // what the first run wrote
-		store.claimedAt = time.Now().Add(-time.Minute)
 		client.formations["old"].Processes, client.formations["new"] = counts{"web": 1}, &ct.Formation{AppID: "app", ReleaseID: "new", Processes: counts{"web": 5}}
 		if strategy == "all-at-once" {
 			client.formations["old"].Processes = counts{"web": 5}
@@ -240,8 +241,23 @@ func TestDeploymentTakesTheCountsOfItsStart(t *testing.T) {
 			t.Errorf("%s: %v, ops %v", strategy, err, *ops)
 		}
 		store.countsErr = nil
-		if err := c.HandleDeployment(deployQueJob(t)); err != nil || store.counts == nil || store.counts.Processes["web"] != 5 {
+		job := deployQueJob(t)
+		job.ErrorCount = 1
+		if err := c.HandleDeployment(job); err != nil || store.counts == nil || store.counts.Processes["web"] != 5 {
 			t.Errorf("%s: %v, counts %v", strategy, err, store.counts)
+		}
+
+		// A try that moved nothing is no earlier run: the type that the user stopped stays at 0.
+		c, client, store, _ = rerunFixture(strategy, counts{"web": 2, "worker": 1}, counts{"web": 2, "worker": 0}, nil)
+		store.countsErr = errors.New("connection refused")
+		c.HandleDeployment(deployQueJob(t))
+		store.countsErr = nil
+		client.onSetRelease = func() error { return ct.ValidationError{Message: "refused"} }
+		if err := c.HandleDeployment(job); err != nil {
+			t.Errorf("%s: %v", strategy, err)
+		}
+		if got := nonZero(client.formations["old"]); !reflect.DeepEqual(got, counts{"web": 2}) {
+			t.Errorf("%s: after the rollback the old release runs %v", strategy, got)
 		}
 	}
 }
@@ -257,8 +273,8 @@ func TestProcessesFromBeforeTheDeployment(t *testing.T) {
 		{made.Add(-time.Minute), counts{"web": 1}},             // the count of the user
 		{made.Add(time.Second), counts{"web": 2, "worker": 1}}, // an older controller moved them
 	} {
-		c, client, _, _ := rerunFixture("one-by-one", counts{"web": 2, "worker": 1}, counts{"web": 1, "worker": 0}, counts{"web": 1})
-		client.dep.CreatedAt, client.formations["new"].UpdatedAt = &made, &tc.changed
+		c, client, store, _ := rerunFixture("one-by-one", counts{"web": 2, "worker": 1}, counts{"web": 1, "worker": 0}, counts{"web": 1})
+		store.startedAt, client.formations["new"].UpdatedAt = made, &tc.changed
 		client.onSetRelease = func() error { return ct.ValidationError{Message: "refused"} }
 		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
 			t.Error(err)
@@ -268,24 +284,12 @@ func TestProcessesFromBeforeTheDeployment(t *testing.T) {
 		}
 	}
 
-	// An older controller stopped the last worker and was told to stop. Only que knows of that run.
-	c, client, _, _ := rerunFixture("one-down-one-up", counts{"web": 2, "worker": 1}, counts{"web": 2, "worker": 0}, nil)
-	client.onSetRelease = func() error { return ct.ValidationError{Message: "refused"} }
-	job := deployQueJob(t)
-	job.ErrorCount = 1
-	if err := c.HandleDeployment(job); err != nil {
-		t.Error(err)
-	}
-	if got := nonZero(client.formations["old"]); !reflect.DeepEqual(got, counts{"web": 2, "worker": 1}) {
-		t.Errorf("after the rollback the old release runs %v", got)
-	}
-
 	// The user scaled the app to 0. The new release has a formation nevertheless: the next
 	// deployment reads it.
 	for _, left := range []counts{nil, {"web": 1}} {
-		c, client, _, ops := rerunFixture("one-by-one", counts{"web": 2}, counts{"web": 0}, left)
+		c, client, store, ops := rerunFixture("one-by-one", counts{"web": 2}, counts{"web": 0}, left)
 		if before := made.Add(-time.Minute); left != nil {
-			client.dep.CreatedAt, client.formations["new"].UpdatedAt = &made, &before
+			store.startedAt, client.formations["new"].UpdatedAt = made, &before
 		}
 		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
 			t.Error(err)
@@ -300,6 +304,128 @@ func TestProcessesFromBeforeTheDeployment(t *testing.T) {
 	store.onCounts = func() { store.claimedBy = "other" }
 	if err := c.HandleDeployment(deployQueJob(t)); err != errDeploymentClaimed || len(*ops) != 0 {
 		t.Errorf("got %v, ops %v", err, *ops)
+	}
+}
+
+// The worker of an older controller stops the first process of a one-down-one-up and is gone before
+// the new one starts. It leaves no claim, no counts and no new process. A user who scaled the app
+// before the deployment started, or to anything else, is not taken for it.
+func TestTheCountThatAnOlderWorkerLeft(t *testing.T) {
+	shortTransientBudgets(t)
+	start := time.Now()
+	before, after := start.Add(-time.Second), start.Add(time.Second)
+	pin := map[string]map[string]string{"web": {ct.FormationHostIDsTag: "h2"}}
+	for _, tc := range []struct {
+		name          string
+		strategy      string
+		original, old counts
+		tags          map[string]map[string]string
+		changed       time.Time
+		want          counts
+	}{
+		{"it stopped the only one", "one-down-one-up", counts{"web": 1}, counts{"web": 0}, nil, after, counts{"web": 1}},
+		{"it stopped the first of two types", "one-down-one-up", counts{"clock": 2, "web": 3}, counts{"clock": 1, "web": 3}, nil, after, counts{"clock": 2, "web": 3}},
+		{"it pinned an omni type", "one-by-one", counts{"web": 1}, counts{"web": 1}, pin, after, counts{"web": 1}},
+		{"scaled before the start", "one-down-one-up", counts{"web": 2}, counts{"web": 1}, nil, before, counts{"web": 1}},
+		{"scaled the second type", "one-down-one-up", counts{"clock": 2, "web": 3}, counts{"clock": 2, "web": 2}, nil, after, counts{"clock": 2, "web": 2}},
+		{"scaled by two", "one-down-one-up", counts{"web": 3}, counts{"web": 1}, nil, after, counts{"web": 1}},
+		{"another strategy", "one-by-one", counts{"web": 2}, counts{"web": 1}, nil, after, counts{"web": 1}},
+	} {
+		for _, fails := range []bool{false, true} {
+			c, client, store, ops := rerunFixture(tc.strategy, tc.original, counts{}, nil)
+			client.formations["old"] = copyFormation(&ct.Formation{AppID: "app", ReleaseID: "old", Processes: tc.old, Tags: tc.tags, UpdatedAt: &tc.changed})
+			store.startedAt = start
+			release := "new"
+			if fails {
+				release = "old"
+				client.onSetRelease = func() error { return ct.ValidationError{Message: "refused"} }
+			}
+			if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			form := client.formations[release]
+			if got := nonZero(form); !reflect.DeepEqual(got, tc.want) || form.Tags["web"][ct.FormationHostIDsTag] != "" {
+				t.Errorf("%s, fails %v: the app runs %v %v, want %v (ops %v)", tc.name, fails, got, form.Tags, tc.want, *ops)
+			}
+		}
+	}
+}
+
+// Only the outcome was not written: the new release is current. The user has scaled it since.
+func TestDeploymentThatIsCurrentRunsAgain(t *testing.T) {
+	for _, strategy := range []string{"all-at-once", "one-by-one", "one-down-one-up", "in-batches"} {
+		c, client, store, ops := rerunFixture(strategy, counts{"web": 0, "clock": 2}, counts{"web": 0, "clock": 0}, counts{"web": 3, "clock": 0})
+		store.counts = &ct.Formation{Processes: client.dep.Processes}
+		client.appRelease = "new"
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Errorf("%s: %v", strategy, err)
+		}
+		if got := nonZero(client.formations["new"]); !reflect.DeepEqual(got, counts{"web": 3}) || indexOf(*ops, "finish:complete") < 0 {
+			t.Errorf("%s: the new release runs %v (ops %v)", strategy, got, *ops)
+		}
+	}
+
+	// It is current because someone set it, and not all processes have moved yet.
+	for _, moved := range []int{0, 1} {
+		c, client, store, ops := rerunFixture("one-by-one", counts{"web": 2}, counts{"web": 2 - moved}, counts{"web": moved})
+		store.counts = &ct.Formation{Processes: client.dep.Processes}
+		client.appRelease = "new"
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Error(err)
+		}
+		if got := nonZero(client.formations["new"]); !reflect.DeepEqual(got, counts{"web": 2}) {
+			t.Errorf("%d moved: the new release runs %v (ops %v)", moved, got, *ops)
+		}
+	}
+}
+
+// The databases and discoverd are rolled by their own rules, with the counts of the deployment.
+func TestStrategiesThatDoNotTakeTheCounts(t *testing.T) {
+	for _, strategy := range []string{"sirenia", "discoverd-meta", "one-by-one"} {
+		store := &fakeDeployStore{ops: &[]string{}, claimedBy: "w"}
+		c := &context{logger: log15.New(), store: store}
+		tags := map[string]map[string]string{"web": {"disk": "ssd"}}
+		d := &ct.Deployment{Strategy: strategy, Processes: counts{"web": 3, "worker": 1}, Tags: tags}
+		if err := c.takeCounts(c.logger, d, &ct.Formation{Processes: counts{"web": 5, "worker": 0}}, false, true, "w"); err != nil {
+			t.Fatal(err)
+		}
+		want, wantTags := map[string]int{"web": 3, "worker": 1}, 1
+		if strategy == "one-by-one" {
+			want, wantTags = map[string]int{"web": 5, "worker": 0}, 0
+		}
+		if store.counts == nil { // that a run began is written for all of them
+			t.Fatalf("%s: nothing is written", strategy)
+		}
+		if !reflect.DeepEqual(d.Processes, want) || !reflect.DeepEqual(store.counts.Processes, want) || len(d.Tags) != wantTags || len(store.counts.Tags) != wantTags {
+			t.Errorf("%s: the deployment has %v %v, written is %+v", strategy, d.Processes, d.Tags, store.counts)
+		}
+	}
+}
+
+// There is no job to wait for when the app has an omni type at 0.
+func TestRollWithAnOmniTypeAtZero(t *testing.T) {
+	shortTransientBudgets(t)
+	for _, strategy := range []string{"one-by-one", "one-down-one-up", "in-batches", "all-at-once"} {
+		c, client, store, ops := rerunFixture(strategy, counts{"clock": 0, "web": 2}, counts{"clock": 0, "web": 2}, nil)
+		for _, id := range []string{"old", "new"} {
+			client.releases[id].Processes["clock"] = ct.ProcessType{Omni: true}
+		}
+		// The new release has no worker, and a pin was left. The tags of the user stay.
+		client.releases["old"].Processes["worker"] = ct.ProcessType{Omni: true}
+		client.formations["old"].Processes["worker"] = 0
+		client.formations["old"].Tags = map[string]map[string]string{"worker": {ct.FormationHostIDsTag: "h2"}, "clock": {"disk": "ssd"}}
+		store.startedAt = time.Now()
+		client.formations["old"].UpdatedAt = new(time.Time)
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Errorf("%s: %v", strategy, err)
+		}
+		if got := nonZero(client.formations["new"]); !reflect.DeepEqual(got, counts{"web": 2}) || indexOf(*ops, "finish:complete") < 0 {
+			t.Errorf("%s: the new release runs %v (ops %v)", strategy, got, *ops)
+		}
+		form := client.formations["new"]
+		if _, ok := form.Processes["worker"]; ok || form.Tags["clock"]["disk"] != "ssd" {
+			t.Errorf("%s: the new release has %+v", strategy, form)
+		}
 	}
 }
 

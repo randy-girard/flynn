@@ -1883,6 +1883,11 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(119,
 		`ALTER TABLE deployments ADD COLUMN claimed_by text, ADD COLUMN claimed_at timestamptz`,
 	)
+	// Whether processes and tags are those of the app at the start of the deployment: see
+	// SetDeploymentCounts.
+	migrations.Add(120,
+		`ALTER TABLE deployments ADD COLUMN counted boolean NOT NULL DEFAULT false`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

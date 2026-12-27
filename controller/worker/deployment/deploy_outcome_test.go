@@ -11,6 +11,7 @@ import (
 
 	"github.com/flynn/que-go"
 	"github.com/inconshreveable/log15"
+	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/worker/types"
 )
@@ -34,6 +35,7 @@ type fakeDeployStore struct {
 	finishCalls int
 	claimedBy   string
 	claimedAt   time.Time
+	startedAt   time.Time     // of the deployment
 	counts      *ct.Formation // SetCounts
 	countsErr   error
 	onCounts    func() // with the lock
@@ -41,15 +43,14 @@ type fakeDeployStore struct {
 	onKeep func() error
 }
 
-func (s *fakeDeployStore) Claim(id, worker string) (ok, again bool, err error) {
+func (s *fakeDeployStore) Claim(id, worker string) (*data.ClaimedDeployment, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.finishedAt != nil || s.claimedBy != "" && s.claimedBy != worker && time.Since(s.claimedAt) < claimTakeoverAfter {
-		return false, false, nil
+		return nil, nil
 	}
-	again = !s.claimedAt.IsZero()
 	s.claimedBy, s.claimedAt = worker, time.Now()
-	return true, again, nil
+	return &data.ClaimedDeployment{Counted: s.counts != nil, StartedAt: s.startedAt}, nil
 }
 
 func (s *fakeDeployStore) SetCounts(d *ct.Deployment, worker string) (bool, error) {
@@ -177,7 +178,8 @@ func (s *fakeDeployStore) view(d ct.Deployment) *ct.Deployment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.counts != nil {
-		d.Processes, d.Tags = s.counts.Processes, s.counts.Tags
+		own := copyFormation(s.counts)
+		d.Processes, d.Tags = own.Processes, own.Tags
 	}
 	d.Status = "pending"
 	if n := len(s.events); n > 0 {
