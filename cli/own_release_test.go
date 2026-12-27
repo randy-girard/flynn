@@ -47,7 +47,7 @@ func (c *userClient) ScaleAppRelease(_, release string, _ ct.ScaleOptions) error
 	return nil
 }
 
-// NEW-253: these ended with a 403 for everybody but a cluster admin.
+// NEW-254: these ended with a 403 for everybody but a cluster admin.
 func TestAUserReadsTheReleasesOfTheApp(t *testing.T) {
 	withApp(t, "shop")
 	file := filepath.Join(t.TempDir(), "release.json")

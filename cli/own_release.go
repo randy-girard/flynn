@@ -9,7 +9,7 @@ import (
 )
 
 // appRelease is the release id of app. Only a cluster admin may read a release by its ID
-// alone: a user of the app gets it from the releases of the app (NEW-253).
+// alone: a user of the app gets it from the releases of the app (NEW-254).
 func appRelease(client controller.Client, app, id string) (*ct.Release, error) {
 	release, err := client.GetRelease(id)
 	if app == "" || !httphelper.IsForbidden(err) {
