@@ -920,7 +920,9 @@ cluster key, when it has `ACCESS_TOKEN_PRIVATE_KEY`. The token grants
 `events:read` on one app. It is not `cluster:admin`, it does not set the
 cluster-key flag, and it does not expand to `app:env:read`, so release,
 `app_release`, `resource`, and `resource_deletion` events for that app arrive
-with release, per-process, and resource env stripped. `GET /events` and
+with release, per-process, and resource env stripped. An `app_deletion` event
+says how many routes, releases and resources were deleted, and their ids, without
+their env and keys. `GET /events` and
 `GET /events/:id` without a granted `app_id` are denied. A token whose
 user id is an account must match the app owner, and ends with that user: it is
 refused, and its open streams end, when the user is deleted, disabled or

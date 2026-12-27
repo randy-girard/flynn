@@ -10,6 +10,7 @@ import (
 
 	"github.com/randy-girard/flynn/controller/authz"
 	ct "github.com/randy-girard/flynn/controller/types"
+	router "github.com/randy-girard/flynn/router/types"
 	"golang.org/x/net/context"
 )
 
@@ -274,6 +275,7 @@ func presentEvent(ctx context.Context, app *ct.App, e *ct.Event) *ct.Event {
 	}
 	if !mayExportRouteKey(ctx) {
 		e = omitEventRouteKey(e)
+		e = countDeleted(e)
 	}
 	if e == nil || !eventCarriesEnv(e.ObjectType) {
 		return e
@@ -302,6 +304,62 @@ func presentEvents(ctx context.Context, app *ct.App, list []*ct.Event) []*ct.Eve
 		out = append(out, presentEvent(ctx, app, e))
 	}
 	return out
+}
+
+// countDeleted returns a copy of a deletion event that says how many things were
+// deleted, but not more of them than their ids. The stored event of an app has its
+// releases and resources with their env and its routes with their keys. That of
+// a release names other apps and files of the blobstore.
+func countDeleted(e *ct.Event) *ct.Event {
+	var out interface{}
+	switch {
+	case e == nil:
+		return nil
+	case e.ObjectType == ct.EventTypeAppDeletion:
+		var in ct.AppDeletionEvent
+		if json.Unmarshal(e.Data, &in) != nil {
+			in = ct.AppDeletionEvent{}
+		}
+		if in.AppDeletion != nil {
+			a := &ct.AppDeletion{AppID: in.AppDeletion.AppID}
+			for _, r := range in.AppDeletion.DeletedRoutes {
+				a.DeletedRoutes = append(a.DeletedRoutes, &router.Route{Type: r.Type, ID: r.ID})
+			}
+			for _, r := range in.AppDeletion.DeletedResources {
+				a.DeletedResources = append(a.DeletedResources, &ct.Resource{ID: r.ID, ProviderID: r.ProviderID})
+			}
+			for _, r := range in.AppDeletion.DeletedReleases {
+				a.DeletedReleases = append(a.DeletedReleases, &ct.Release{ID: r.ID})
+			}
+			for _, v := range in.AppDeletion.DecommissionedVolumes {
+				a.DecommissionedVolumes = append(a.DecommissionedVolumes, &ct.Volume{ID: v.ID})
+			}
+			for _, v := range in.AppDeletion.KeptVolumes {
+				a.KeptVolumes = append(a.KeptVolumes, &ct.Volume{ID: v.ID})
+			}
+			in.AppDeletion = a
+		}
+		out = in
+	case e.ObjectType == ct.EventTypeReleaseDeletion:
+		var in ct.ReleaseDeletionEvent
+		if json.Unmarshal(e.Data, &in) != nil {
+			in = ct.ReleaseDeletionEvent{}
+		}
+		if in.ReleaseDeletion != nil {
+			in.ReleaseDeletion = &ct.ReleaseDeletion{
+				AppID:         in.ReleaseDeletion.AppID,
+				ReleaseID:     in.ReleaseDeletion.ReleaseID,
+				RemainingApps: make([]string, len(in.ReleaseDeletion.RemainingApps)),
+				DeletedFiles:  make([]string, len(in.ReleaseDeletion.DeletedFiles)),
+			}
+		}
+		out = in
+	default:
+		return e
+	}
+	cp := *e
+	cp.Data, _ = json.Marshal(out)
+	return &cp
 }
 
 // eventCarriesEnv reports whether events of this type embed a release or
