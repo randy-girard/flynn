@@ -368,12 +368,15 @@ not start with a digit; `mysql:backups:create` names the ones it skips. A
 restore drops and recreates every table in the backup. A table made after the
 backup stays.
 
-While `mysql:backups:restore` or a restore from the dashboard runs,
-`mysql:promote` of a follower of that instance is refused, because the new
-primary would have only a part of the backup. Run it again when the restore has
-finished. `mysql:restore` of a local file is not noticed: do not promote while one
-runs. When the primary fails during a restore, a failover goes ahead and the
+While `mysql:restore`, `mysql:backups:restore` or a restore from the dashboard
+runs, `mysql:promote` of a follower of that instance is refused, because the new
+primary would have only a part of the dump. Run it again when the restore has
+finished. When the primary fails during a restore, a failover goes ahead and the
 restore fails. Run the restore again then.
+
+A `mysql:restore` that runs for more than 30 minutes goes on when Flynn or the
+MySQL plugin is updated meanwhile, but Flynn does not refuse a promote any more
+then. The command says so: do not promote until it has finished.
 
 A follower is refused; back up its primary. After an auto-failover the backups
 continue from the promoted replica under the same resource. Destroying the
