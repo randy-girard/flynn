@@ -23,14 +23,19 @@ need_vagrant() {
 
 # machine_state is running, poweroff, saved, not_created, or unknown.
 # Each env has its own VAGRANT_DOTFILE_PATH, so smoke and the laptop loop
-# never count each other's machines.
+# never count each other's machines. One `vagrant status` can fail right after
+# `vagrant up` (VirtualBox busy, the machine lock), so an unknown state is asked
+# again: VAGRANT_STATUS_TRIES times in all (default 4), 3 s apart.
 machine_state() {
   local m="$1"
-  local line
-  line="$(vagrant status --machine-readable "${m}" 2>/dev/null | awk -F, -v m="${m}" '$2==m && $3=="state" && !seen {print $4; seen=1}')"
-  if [[ -z "${line}" ]]; then
-    echo "unknown"
-    return
-  fi
-  echo "${line}"
+  local line try tries="${VAGRANT_STATUS_TRIES:-4}"
+  for ((try = 1; try <= tries; try++)); do
+    [[ "${try}" -eq 1 ]] || sleep 3
+    line="$(vagrant status --machine-readable "${m}" 2>/dev/null | awk -F, -v m="${m}" '$2==m && $3=="state" && !seen {print $4; seen=1}')" || true
+    if [[ -n "${line}" && "${line}" != unknown ]]; then
+      echo "${line}"
+      return
+    fi
+  done
+  echo "unknown"
 }

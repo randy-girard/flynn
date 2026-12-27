@@ -48,7 +48,7 @@ need "${smoke}" 'assert_no_orphan_replicas' \
   "smoke must fail when a finished datastore replica is left as a system app"
 need "${smoke}" '--follow' \
   "replica engines must be provisioned with addons:create --follow"
-need "${ROOT}/cli/addons.go" 'listRec(w, "NAME", "TYPE", "ATTACHMENT")' \
+need "${ROOT}/cli/addons.go" '{"NAME", "TYPE", "ATTACHMENT"}' \
   "flynn addons must print NAME, type, and attachment"
 need "${smoke}" 'tolower($2)==tolower(p)' \
   "resource teardown must match PROVIDER (column 2) now that NAME is first"

@@ -306,6 +306,7 @@ reload_preflight() {
 # reload could take down the only good copy, and fails instead.
 reload_cluster_rolling() {
   flynn_vagrant_collect_existing "$@"
+  flynn_vagrant_require_known
   if [[ ${#FLYNN_VAGRANT_TARGETS[@]} -eq 0 ]]; then
     echo "no VMs to reload." >&2
     echo "Create this env with: ${FLYNN_VAGRANT_EMPTY_HINT}" >&2
@@ -408,26 +409,17 @@ run_as_root() {
   vagrant ssh "${DEV_MACHINE}" -c "sudo -n bash -lc $(printf '%q' "$1")"
 }
 
-# run_as_root_on runs a root command on a VM. One `vagrant status` can fail
-# right after `vagrant up` (VirtualBox busy, the machine lock), so an unknown
-# state is asked again VAGRANT_STATUS_TRIES times (default 4, 3 s apart)
-# before the node counts as not running; a clear state such as poweroff
-# fails at once.
+# run_as_root_on runs a root command on a VM that is running.
 run_as_root_on() {
   local vm="$1"
   local cmd="$2"
   need_vagrant
-  local state try tries="${VAGRANT_STATUS_TRIES:-4}"
+  local state
   state="$(machine_state "${vm}")"
-  for ((try = 2; try <= tries; try++)); do
-    [[ "${state}" == "unknown" ]] || break
-    sleep 3
-    state="$(machine_state "${vm}")"
-  done
   if [[ "${state}" != "running" ]]; then
     echo "${vm} is not running (${state})" >&2
     if [[ "${state}" == "unknown" ]]; then
-      echo "vagrant status ${vm} (after ${tries} tries): $(vagrant status --machine-readable "${vm}" 2>&1 | grep -v '^[[:space:]]*$' | tail -3 | paste -sd ';' - | cut -c1-300 || true)" >&2
+      echo "vagrant status ${vm} (asked ${VAGRANT_STATUS_TRIES:-4} times): $(vagrant status --machine-readable "${vm}" 2>&1 | grep -v '^[[:space:]]*$' | tail -3 | paste -sd ';' - | cut -c1-300 || true)" >&2
     fi
     exit 1
   fi

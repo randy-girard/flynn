@@ -88,9 +88,11 @@ flynn_vagrant_define_named_nodes() {
 }
 
 # flynn_vagrant_collect_existing lists VMs that exist in this env (skips
-# not_created and unknown). Optional args limit the list.
+# not_created and unknown, and keeps the unknown ones in FLYNN_VAGRANT_UNKNOWN).
+# Optional args limit the list.
 flynn_vagrant_collect_existing() {
   FLYNN_VAGRANT_TARGETS=()
+  FLYNN_VAGRANT_UNKNOWN=()
   need_vagrant
   flynn_vagrant_define_named_nodes "$@"
   local names=()
@@ -107,6 +109,7 @@ flynn_vagrant_collect_existing() {
     case "${state}" in
       not_created|unknown)
         echo "skipping ${name} (${state})" >&2
+        [[ "${state}" != unknown ]] || FLYNN_VAGRANT_UNKNOWN+=("${name}")
         ;;
       *)
         FLYNN_VAGRANT_TARGETS+=("${name}")
@@ -195,8 +198,18 @@ flynn_vagrant_up_existing() {
   done
 }
 
+# flynn_vagrant_require_known stops a reload that would leave out a node which may
+# be running: it would end as if all were restarted.
+flynn_vagrant_require_known() {
+  if [[ ${#FLYNN_VAGRANT_UNKNOWN[@]} -gt 0 ]]; then
+    echo "vagrant does not tell the state of ${FLYNN_VAGRANT_UNKNOWN[*]}; nothing was reloaded. Try again." >&2
+    exit 1
+  fi
+}
+
 flynn_vagrant_reload() {
   flynn_vagrant_collect_existing "$@"
+  flynn_vagrant_require_known
   if [[ ${#FLYNN_VAGRANT_TARGETS[@]} -eq 0 ]]; then
     echo "no VMs to reload." >&2
     echo "Create this env with: ${FLYNN_VAGRANT_EMPTY_HINT}" >&2

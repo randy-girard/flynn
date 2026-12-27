@@ -43,6 +43,7 @@ SRC=/src
 FLYNN_VAGRANT_TARGETS=()
 sleep() { :; }
 flynn_vagrant_collect_existing() { FLYNN_VAGRANT_TARGETS=(${STUB_TARGETS:-dev-builder dev-node1 dev-node2 dev-node3}); }
+flynn_vagrant_require_known() { [[ -z "${STUB_UNKNOWN:-}" ]] || exit 1; }
 flynn_vagrant_cluster_domain() { echo test.local; }
 flynn_vagrant_cluster_ip() { echo 192.0.2.1; }
 flynn_vagrant_reload_one() { echo "reload $1" >> "${log}"; }
@@ -109,6 +110,13 @@ grep -Fq 'probe sirenia=1 full=1' "${log}" \
   || fail "the preflight must check postgres peers and formation counts"
 [[ "$(grep -c '^probe ' "${log}")" -eq 2 ]] \
   || fail "the preflight must retry RELOAD_PREFLIGHT_TRIES times"
+
+# A node whose state vagrant does not tell may be running, and would be left out.
+STUB_UNKNOWN=1 run unknown reload_cluster_rolling
+[[ "$(st)" -ne 0 ]] || fail "reload must not leave out a node with an unknown state"
+if grep -q '^reload ' "${log}"; then
+  fail "reload must not start when the state of a node is unknown"
+fi
 
 # NEW-40: one passing probe is not stable. A sync that is about to find its
 # WAL recycled and reseed answers healthy once, so the gate needs
