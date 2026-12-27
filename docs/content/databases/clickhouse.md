@@ -220,6 +220,7 @@ would refuse, and for detached tables. If it finds one, it names it and
 nothing is changed. If a restore fails later, it goes on with the other
 tables, and its error names every table that is missing or does not have all
 its rows.
+A node that is down does not stop a restore. It catches up when it is back.
 
 A dump may take as long as it needs; it fails only when the server sends
 nothing for 5 minutes. A dump that ClickHouse stops part way (a memory limit,
