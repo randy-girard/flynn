@@ -597,7 +597,9 @@ set. `remove_env` names the keys of an earlier version that have to go:
 "remove_env": ["DB_PWD", "DB_HOST", "SIRENIA_PROCESS"]
 ```
 
-A key that the manifest also sets is an error. When the new manifest has no sirenia
+A key that the manifest also sets is an error, and so is one that the installer sets
+(`CONTROLLER_KEY` and the other keys of the cluster, `DATABASE_URL`, `PG*`, the service
+token). When the new manifest has no sirenia
 process (no `app.strategy: sirenia` and no `SIRENIA_PROCESS`), a successful update also
 changes the app's strategy from `sirenia` to the one of the manifest, or `all-at-once`.
 The controller deploys no `sirenia` app without a database process, so `env:set` would
@@ -606,7 +608,8 @@ fail.
 The update keeps both the keys and the strategy while a process that the new manifest
 does not have is in use: a formation asks for it, a job runs it, or it has a volume that
 is not decommissioned. It also keeps them when the controller cannot tell. The output
-says which one it was, and the next `plugin:update` looks again. To give up the data of
+says which one it was, and the next `plugin:update` looks again. The update still stops a
+removed process that runs, because the new release does not have it; its volumes stay. To give up the data of
 the removed process, use `flynn -a <plugin app> volume:decommission <id>`, and then run
 `plugin:update` again.
 

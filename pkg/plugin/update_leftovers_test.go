@@ -26,7 +26,17 @@ type sharedFake struct {
 	jobs       []*ct.Job
 	volumes    []*ct.Volume
 	fail       map[string]error // by call
+	failReads  int              // the first reads of the release that fail
 	strategies []string         // the writes
+	databases  int              // the ones provisioned
+}
+
+func (f *sharedFake) AppResourceList(string) ([]*ct.Resource, error) { return nil, nil }
+func (f *sharedFake) ProviderList() ([]*ct.Provider, error)          { return nil, nil }
+
+func (f *sharedFake) ProvisionResource(*ct.ResourceReq) (*ct.Resource, error) {
+	f.databases++
+	return &ct.Resource{ID: "new", Env: map[string]string{"DATABASE_URL": "postgres://new-and-empty"}}, nil
 }
 
 func (f *sharedFake) GetApp(string) (*ct.App, error) {
@@ -68,8 +78,9 @@ func (f *sharedFake) UpdateApp(app *ct.App) error {
 }
 
 func (f *sharedFake) GetAppRelease(string) (*ct.Release, error) {
-	if err := f.fail["release"]; err != nil {
-		return nil, err
+	if f.failReads > 0 {
+		f.failReads--
+		return &ct.Release{}, errors.New("connection reset")
 	}
 	if rel := f.current(); rel != nil {
 		return rel, nil
@@ -364,26 +375,85 @@ func TestUpdateRepeatsStrategy(t *testing.T) {
 	r.wantClean()
 }
 
-// An update that cannot read the release would generate another password and lose the env.
+// An update that cannot read the release would generate another password, lose the env,
+// and give the plugin an empty database in place of the one that DATABASE_URL names.
 func TestUpdateNeedsPreviousRelease(t *testing.T) {
-	r, after := newSharedRig(t)
-	r.fail["release"] = errors.New("refused")
-	if err := r.try(after, true); err == nil || !strings.Contains(err.Error(), "refused") {
-		t.Fatalf("got %v", err)
+	const url = "postgres://with-data"
+	for reads := range 3 {
+		r, after := newSharedRig(t)
+		r.current().Env["DATABASE_URL"] = url
+		after.Resources = []string{"postgres"}
+		r.app.Meta[MetaPluginRef] = "v1"
+		r.failReads = reads
+		err := r.try(after, true)
+		if failed := err != nil && strings.Contains(err.Error(), "connection reset"); failed != (reads > 0) {
+			t.Errorf("%d failed reads: got %v", reads, err)
+		}
+		if r.databases != 0 || r.current().Env["DATABASE_URL"] != url {
+			t.Errorf("%d failed reads: %d new databases, DATABASE_URL %s", reads, r.databases, r.current().Env["DATABASE_URL"])
+		}
+		if reads > 0 && (len(r.releases) != 1 || r.app.Strategy != "sirenia" || r.app.Meta[MetaPluginRef] != "v1") {
+			t.Errorf("%d failed reads: %d releases, strategy %s, ref %s", reads, len(r.releases), r.app.Strategy, r.app.Meta[MetaPluginRef])
+		}
 	}
-	if len(r.releases) != 1 || r.app.Strategy != "sirenia" {
-		t.Fatalf("%d releases, strategy %s", len(r.releases), r.app.Strategy)
+	// The read in deployRelease can fail on its own.
+	r, after := newSharedRig(t)
+	r.failReads = 1
+	if _, err := r.in.deployRelease(r.app, after, &ct.Artifact{ID: "art-1"}, map[string]string{}); err == nil || len(r.releases) != 1 {
+		t.Errorf("got %v, %d releases", err, len(r.releases))
+	}
+}
+
+// An app whose first install ended before its release has none.
+func TestUpdateWithoutPreviousRelease(t *testing.T) {
+	r, after := newSharedRig(t)
+	r.app.ReleaseID, after.Resources = "", []string{"postgres"}
+	r.deploy(after, true)
+	if r.databases != 1 || r.current().Env["DATABASE_URL"] == "" {
+		t.Fatalf("%d databases, env %v", r.databases, slices.Sorted(maps.Keys(r.current().Env)))
+	}
+}
+
+// The new release does not have the process, so the update stops it.
+func TestUpdateSaysThatItStopsSharedServer(t *testing.T) {
+	const stops, gives = "the update stops it", "flynn -a demo-plugin volume:decommission"
+	for name, tc := range map[string]struct {
+		change       func(*sharedFake)
+		stops, gives bool
+	}{
+		"it runs":    {func(f *sharedFake) { f.formations[f.app.ReleaseID]["db"] = 1 }, true, true},
+		"a job runs": {func(f *sharedFake) { f.jobs = []*ct.Job{{ID: "job-1", Type: "db", State: ct.JobStateUp}} }, true, true},
+		"it has data": {func(f *sharedFake) {
+			f.volumes = []*ct.Volume{{ID: "vol-1", JobType: "db", State: ct.VolumeStateCreated}}
+		}, false, true},
+		"unread": {func(f *sharedFake) { f.fail["jobs"] = errors.New("refused") }, false, false},
+		"unused": {func(*sharedFake) {}, false, false},
+	} {
+		r, after := newSharedRig(t)
+		tc.change(r.sharedFake)
+		r.deploy(after, true)
+		if log := r.log.String(); strings.Contains(log, stops) != tc.stops || strings.Contains(log, gives) != tc.gives {
+			t.Errorf("%s: %s", name, log)
+		}
+		if n := r.formations["rel-1"]["db"]; n != 0 {
+			t.Errorf("%s: %d processes still run", name, n)
+		}
 	}
 }
 
 func TestManifestRemoveEnv(t *testing.T) {
 	for key, ok := range map[string]bool{
-		"OLD": true, "": false, " ": false, "TLS": false, "KEY": false, "IMG": false, "GEN": false, "ASK": false,
+		"OLD": true, "": false, " ": false, " OLD": false, "OLD ": false, "OLD\n": false, "OLD=1": false,
+		// What the installer sets, or takes from the cluster.
+		"CONTROLLER_KEY": false, "DISCOVERD_AUTH_KEY": false, "ACCESS_TOKEN_SIGNING_KEY": false, "DATABASE_URL": false, "PGPASSWORD": false,
+		"DASHBOARD_SSO_JWKS_URL": false, EnvGitHubToken: false, EnvGitHubTokenAlt: false, "TOKEN": false, "HASH": false,
+		"TLS": false, "KEY": false, "IMG": false, "GEN": false, "ASK": false,
 	} {
 		m := &Manifest{
 			Name: "demo", Kind: KindApp, App: AppSpec{Processes: map[string]ct.ProcessType{"web": {}}},
 			Env: map[string]string{"TLS": "true"}, InjectEnv: []string{"KEY"}, ImageEnv: map[string]string{"IMG": ImageSelf},
 			GenerateEnv: []string{"GEN"}, Setup: []SetupPrompt{{Env: "ASK", Prompt: "?"}}, RemoveEnv: []string{key},
+			ServiceToken: &ServiceToken{Env: "TOKEN", AuthHashEnv: "HASH"},
 		}
 		if err := m.Validate(); (err == nil) != ok {
 			t.Errorf("remove_env %q: %v", key, err)

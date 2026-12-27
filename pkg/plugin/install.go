@@ -351,7 +351,13 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 				in.logf("restore plugin meta on %s failed: %v", app.Name, rerr)
 			}
 		}()
-		if prev, err := in.Client.GetAppRelease(app.ID); err == nil && prev != nil {
+		// provisionResources keeps the database that DATABASE_URL names. Without the
+		// release the plugin would get a new and empty one.
+		prev, err := in.currentRelease(app)
+		if err != nil {
+			return err
+		}
+		if prev != nil {
 			PreservePreviousEnv(cluster, prev.Env)
 		}
 	case err == controller.ErrNotFound:
@@ -1044,17 +1050,27 @@ func runsJobs(f *ct.Formation) bool {
 	return false
 }
 
-func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact, cluster map[string]string) (*pluginDeploy, error) {
-	env := ReleaseEnv(m, image.ID, cluster)
-	prev, err := in.Client.GetAppRelease(app.ID)
-	if err != nil && !errors.Is(err, controller.ErrNotFound) {
-		// Without it the new release would have another password, and no env of the old one.
+// currentRelease is nil when app has none. An update must not go on after an error: the
+// new release would have other passwords, and no env of the old one.
+func (in *Installer) currentRelease(app *ct.App) (*ct.Release, error) {
+	rel, err := in.Client.GetAppRelease(app.ID)
+	if errors.Is(err, controller.ErrNotFound) {
+		return nil, nil // The client returns an empty release with it.
+	}
+	if err != nil {
 		return nil, fmt.Errorf("read the current release of %s: %w", app.Name, err)
 	}
-	leaveSirenia := false
+	return rel, nil
+}
+
+func (in *Installer) deployRelease(app *ct.App, m *Manifest, image *ct.Artifact, cluster map[string]string) (*pluginDeploy, error) {
+	env := ReleaseEnv(m, image.ID, cluster)
+	prev, err := in.currentRelease(app)
 	if err != nil {
-		prev = nil // the client returns an empty release with ErrNotFound
-	} else if prev != nil {
+		return nil, err
+	}
+	leaveSirenia := false
+	if prev != nil {
 		PreserveGeneratedEnv(m, env, prev.Env)
 		PreservePreviousEnv(env, prev.Env)
 		leaveSirenia = in.removeLeftovers(app, m, prev, env)

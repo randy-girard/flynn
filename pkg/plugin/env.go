@@ -15,6 +15,9 @@ type appReleaseGetter interface {
 	GetAppRelease(appID string) (*ct.Release, error)
 }
 
+// databaseEnvKeys name the database of a plugin's own.
+var databaseEnvKeys = []string{"DATABASE_URL", "PGHOST", "PGUSER", "PGPASSWORD", "PGDATABASE"}
+
 // ReleaseEnv builds the system-app release environment from the manifest and
 // the cluster. image_env values equal to "self" become artifactID.
 func ReleaseEnv(m *Manifest, artifactID string, cluster map[string]string) map[string]string {
@@ -60,7 +63,7 @@ func ReleaseEnv(m *Manifest, artifactID string, cluster map[string]string) map[s
 			}
 		}
 	}
-	for _, k := range []string{"DATABASE_URL", "PGHOST", "PGUSER", "PGPASSWORD", "PGDATABASE"} {
+	for _, k := range databaseEnvKeys {
 		if env[k] == "" && cluster[k] != "" {
 			env[k] = cluster[k]
 		}

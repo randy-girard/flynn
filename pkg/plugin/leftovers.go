@@ -2,28 +2,36 @@ package plugin
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
 	ct "github.com/randy-girard/flynn/controller/types"
 )
 
 const strategySirenia = "sirenia"
 
-// validateRemoveEnv refuses to remove what the manifest sets.
+// validateRemoveEnv refuses to remove what the manifest or the installer sets.
 func (m *Manifest) validateRemoveEnv() error {
 	set := slices.Concat(m.InjectEnv, m.GenerateEnv, slices.Collect(maps.Keys(m.Env)), slices.Collect(maps.Keys(m.ImageEnv)))
 	for _, p := range m.Setup {
 		set = append(set, p.Env)
 	}
+	installer := slices.Concat(clusterAuthEnvKeys, databaseEnvKeys, []string{"DASHBOARD_SSO_JWKS_URL", EnvGitHubToken, EnvGitHubTokenAlt})
+	if t := m.ServiceToken; t != nil {
+		installer = append(installer, strings.TrimSpace(t.Env), strings.TrimSpace(t.AuthHashEnv))
+	}
 	for i, key := range m.RemoveEnv {
-		if strings.TrimSpace(key) == "" {
-			return fmt.Errorf("%s: remove_env[%d] is empty", ManifestName, i)
-		}
-		if slices.Contains(set, key) {
+		switch {
+		case key == "" || strings.Contains(key, "=") || strings.ContainsFunc(key, unicode.IsSpace):
+			return fmt.Errorf("%s: remove_env[%d]: %q is not the name of a variable", ManifestName, i, key)
+		case slices.Contains(set, key):
 			return fmt.Errorf("%s: remove_env[%d]: the manifest also sets %s", ManifestName, i, key)
+		case slices.Contains(installer, key):
+			return fmt.Errorf("%s: remove_env[%d]: the installer sets %s", ManifestName, i, key)
 		}
 	}
 	return nil
@@ -53,6 +61,9 @@ func (in *Installer) removeLeftovers(app *ct.App, m *Manifest, prev *ct.Release,
 	}
 	if err := in.removedProcessesUnused(app, m, prev); err != nil {
 		in.logf("%s keeps %s: %v. The next update looks again", app.Name, strings.Join(what, " and "), err)
+		if used := (*processUsedError)(nil); errors.As(err, &used) {
+			in.logf("if nobody needs the data of %s: flynn -a %s volume:decommission <id> for each of its volumes (flynn -a %s volume lists them), then update again", used.process, app.Name, app.Name)
+		}
 		return false
 	}
 	for _, key := range keys {
@@ -61,6 +72,11 @@ func (in *Installer) removeLeftovers(app *ct.App, m *Manifest, prev *ct.Release,
 	in.logf("removing %s from %s", strings.Join(what, " and "), app.Name)
 	return leaveSirenia
 }
+
+// processUsedError is a process that the new manifest does not have and that is in use.
+type processUsedError struct{ process, how string }
+
+func (e *processUsedError) Error() string { return e.how }
 
 // removedProcessesUnused is an error when a process type that m does not have is asked
 // for, runs or has data. After an update that kept it, only SIRENIA_PROCESS and the old
@@ -86,7 +102,7 @@ func (in *Installer) removedProcessesUnused(app *ct.App, m *Manifest, prev *ct.R
 	for _, f := range formations {
 		for typ, n := range f.Processes {
 			if removed[typ] && n > 0 {
-				return fmt.Errorf("release %s runs the process %s, which this version does not have", f.ReleaseID, typ)
+				return &processUsedError{typ, fmt.Sprintf("release %s runs the process %s. This version does not have it, so the update stops it", f.ReleaseID, typ)}
 			}
 		}
 	}
@@ -97,7 +113,7 @@ func (in *Installer) removedProcessesUnused(app *ct.App, m *Manifest, prev *ct.R
 	for _, j := range jobs {
 		ended := j.State == ct.JobStateDown || j.State == ct.JobStateCrashed || j.State == ct.JobStateFailed
 		if removed[j.Type] && !ended {
-			return fmt.Errorf("job %s is %s for the process %s, which this version does not have", cmp.Or(j.ID, j.UUID), j.State, j.Type)
+			return &processUsedError{j.Type, fmt.Sprintf("job %s of the process %s is %s. This version does not have it, so the update stops it", cmp.Or(j.ID, j.UUID), j.Type, j.State)}
 		}
 	}
 	volumes, err := in.Client.AppVolumeList(app.ID)
@@ -106,7 +122,7 @@ func (in *Installer) removedProcessesUnused(app *ct.App, m *Manifest, prev *ct.R
 	}
 	for _, v := range volumes {
 		if removed[v.JobType] && v.State != ct.VolumeStateDestroyed && v.DecommissionedAt == nil {
-			return fmt.Errorf("volume %s has data of the process %s, which this version does not have", v.ID, v.JobType)
+			return &processUsedError{v.JobType, fmt.Sprintf("volume %s has data of the process %s, which this version does not have", v.ID, v.JobType)}
 		}
 	}
 	return nil
