@@ -114,6 +114,41 @@ func (PostgresSuite) TestStandbyReseedsWhenRemasterNeverStreams(c *C) {
 	c.Assert(err, IsNil, Commentf("stalled standby was not reseeded from its new primary"))
 }
 
+// CORE-25-F1-F3-F3: an upstream that answers on its sirenia port but not on the Postgres
+// port gives no copy. The standby restarted after each try, for as long as that lasted.
+func (PostgresSuite) TestStandbyWaitsLongerAfterEachFailedReseed(c *C) {
+	primary := NewTestProcess(c, 36)
+	standby := NewTestProcess(c, 37)
+	closed := NewTestProcess(c, 38) // never started: nothing listens on its port
+	standby.stallTimeout = time.Second
+	standby.stallCheckInterval = 100 * time.Millisecond
+	var upstreamUp atomic.Bool
+	standby.upstreamStatus = func(string) (*client.Status, error) {
+		if !upstreamUp.Load() {
+			return nil, errors.New("connection refused")
+		}
+		return onlinePrimaryStatus(), nil
+	}
+
+	c.Assert(primary.Reconfigure(pgConfig(state.RolePrimary, nil, standby)), IsNil)
+	c.Assert(primary.Start(), IsNil)
+	defer primary.Stop()
+	c.Assert(standby.Reconfigure(pgConfig(state.RoleSync, primary, nil)), IsNil)
+	c.Assert(standby.Start(), IsNil)
+	defer standby.Stop()
+	waitReplSync(c, primary, 37)
+
+	c.Assert(standby.Reconfigure(pgConfig(state.RoleSync, closed, nil)), IsNil)
+	upstreamUp.Store(true)
+	before := standby.startGen.Load()
+	time.Sleep(20 * time.Second)
+	n := standby.startGen.Load() - before
+	c.Logf("%d restarts in 20s", n)
+	c.Assert(n >= 1, Equals, true, Commentf("it never tried"))
+	c.Assert(n <= 4, Equals, true, Commentf("%d restarts in 20s", n)) // after 1, 2, 4 and 8 seconds
+	c.Assert(standby.Running(), Equals, true)
+}
+
 // TestStandbyProgressWatchKeepsHealthyStandby: an idle primary sends no WAL,
 // so the standby's replay LSN does not move. A live walreceiver is progress
 // and the watchdog must never replace that data directory.
@@ -234,6 +269,17 @@ func TestStandbyProgressTracker(t *testing.T) {
 		if got != tc.stuck {
 			t.Errorf("%s: stuck=%v, want %v", tc.name, got, tc.stuck)
 		}
+	}
+}
+
+func TestStandbyStallBudget(t *testing.T) {
+	for failed, want := range map[int]time.Duration{0: 45 * time.Second, 1: 90 * time.Second, 3: 6 * time.Minute, 5: 15 * time.Minute, 400: 15 * time.Minute} {
+		if got := stallBudget(45*time.Second, failed); got != want {
+			t.Errorf("after %d failed copies: %s, want %s", failed, got, want)
+		}
+	}
+	if got := stallBudget(time.Hour, 2); got != time.Hour {
+		t.Errorf("a longer budget is made shorter: %s", got)
 	}
 }
 

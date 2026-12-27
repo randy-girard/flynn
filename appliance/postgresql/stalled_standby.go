@@ -92,6 +92,19 @@ func sameStandbyTarget(a, b *state.Config) bool {
 	return a.Upstream.Equal(b.Upstream)
 }
 
+// maxStallBudget is the longest wait before the next copy after failed ones.
+const maxStallBudget = 15 * time.Minute
+
+// stallBudget is how long a standby may make no progress before it is reseeded. It
+// doubles after each failed copy: the standby restarts for a copy, and an upstream that
+// answers on its sirenia port but not on the Postgres port gives none (CORE-25-F1-F3-F3).
+func stallBudget(base time.Duration, failed int) time.Duration {
+	for ; failed > 0 && base < maxStallBudget; failed-- {
+		base = min(2*base, maxStallBudget)
+	}
+	return base
+}
+
 func (p *Process) standbyStalled() bool { return p.stalledVal.Load() }
 
 // startStandbyProgressWatch starts the watchdog once per process. It idles
@@ -123,6 +136,8 @@ func (p *Process) watchStandbyProgress() {
 		tracker *standbyProgressTracker
 		cfg     *state.Config
 		gen     uint64
+		failed  int           // copies from upstream that failed in a row
+		from    *state.Config // where they were tried
 	)
 	for {
 		time.Sleep(p.stallCheckInterval)
@@ -134,9 +149,15 @@ func (p *Process) watchStandbyProgress() {
 			continue
 		}
 		if tracker == nil || !sameStandbyTarget(cur, cfg) || p.startGen.Load() != gen {
-			tracker, cfg, gen = newStandbyProgressTracker(p.stallTimeout), cur, p.startGen.Load()
+			if !sameStandbyTarget(cur, from) {
+				failed, from = 0, cur
+			}
+			tracker, cfg, gen = newStandbyProgressTracker(stallBudget(p.stallTimeout, failed)), cur, p.startGen.Load()
 		}
 		receiver, lsn := p.replicationSample()
+		if receiver == "streaming" {
+			failed = 0
+		}
 		ok, reason := upstreamOnline(p.upstreamStatus(cfg.Upstream.Addr))
 		stuck := tracker.observe(time.Now(), receiver, lsn, ok)
 		p.stalledVal.Store(stuck)
@@ -146,7 +167,11 @@ func (p *Process) watchStandbyProgress() {
 			}
 			continue
 		}
-		p.reseedStalledStandby(cfg, gen, receiver, lsn)
+		if p.reseedStalledStandby(cfg, gen, receiver, lsn, failed) {
+			failed = 0
+		} else {
+			failed++
+		}
 		tracker = nil
 	}
 }
@@ -155,28 +180,30 @@ func (p *Process) watchStandbyProgress() {
 // found stuck. It runs under p.mtx and gives up if sirenia reconfigured the
 // peer or postgres restarted since the samples were taken. The primary is
 // never touched; pullBasebackup keeps the old data until the copy succeeds, if the
-// volume has room for both.
-func (p *Process) reseedStalledStandby(cfg *state.Config, gen uint64, receiver, lsn string) {
+// volume has room for both. It reports false after a copy that failed; failed is how many
+// did before it.
+func (p *Process) reseedStalledStandby(cfg *state.Config, gen uint64, receiver, lsn string, failed int) bool {
 	p.mtx.Lock()
 	defer p.mtx.Unlock()
 	log := p.log.New("fn", "reseedStalledStandby", "upstream", cfg.Upstream.Addr, "role", cfg.Role)
 	if !sameStandbyTarget(p.config(), cfg) || p.startGen.Load() != gen || p.stopped() || !p.running() {
 		log.Info("not reseeding stalled standby: reconfigured or restarted since it was sampled")
 		p.stalledVal.Store(false)
-		return
+		return true
 	}
 	if receiver == "" {
 		receiver = "none"
 	}
 	log.Warn("standby made no replication progress while its upstream was online, re-seeding from upstream",
-		"wal_receiver", receiver, "replay_lsn", lsn, "budget", p.stallTimeout)
+		"wal_receiver", receiver, "replay_lsn", lsn, "budget", stallBudget(p.stallTimeout, failed))
 	if err := p.reseedStandbyFromUpstream(log, cfg.Upstream); err != nil {
-		log.Error("reseed of stalled standby failed", "err", err)
+		log.Error("reseed of stalled standby failed", "err", err, "failed", failed+1, "next_budget", stallBudget(p.stallTimeout, failed+1))
 		p.retryCopy()
-		return
+		return false
 	}
 	p.setNeedsReseed(false)
 	p.setWALRecycled(false)
 	p.stalledVal.Store(false)
 	log.Info("stalled standby re-seeded from upstream")
+	return true
 }
