@@ -3094,6 +3094,11 @@ func (s *Scheduler) handleFormation(ef *ct.ExpandedFormation) (formation *Format
 		}
 		formation.UpdatedAt = ef.UpdatedAt
 		formation.PendingScaleRequest = ef.PendingScaleRequest
+		// An add-on that is attached or detached changes these and nothing else. nil is
+		// from a controller that does not know them.
+		if ef.DiscoverdAllow != nil {
+			formation.DiscoverdAllow, formation.DiscoverdEngines = ef.DiscoverdAllow, ef.DiscoverdEngines
+		}
 
 		diff := Processes(ef.Processes).Diff(formation.OriginalProcesses)
 		if diff.IsEmpty() && utils.FormationTagsEqual(formation.Tags, ef.Tags) {

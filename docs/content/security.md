@@ -685,9 +685,12 @@ name form that Flynn could check. The controller stamps such a name only as
 Discoverd answers it only if the leader's address is that of an engine in
 `flynn-net-data` other than the platform Postgres. The name of a platform service
 in a provision response is dropped; `postgres` is kept only for the platform's own
-provider and for a provider with the name `postgres`. Formation jobs pick up a newly attached or
-detached resource on the next deploy (attaching one sets env, which
-deploys); one-off jobs read the current list. Jobs started by a controller from
+provider and for a provider with the name `postgres`. A formation job keeps the list that it
+got at its start. `flynn addons:attach` and `addons:detach` change the env and so deploy new
+jobs. After an attach or a detach over the API alone, a job that starts later, also one
+that restarts after a crash, gets the new list within about a minute. The jobs that run
+keep the old one: deploy or restart them after a detach. One-off jobs read the current
+list. Jobs started by a controller from
 before this rule (still running after an update) keep the list read from
 their env until they are next deployed.
 
