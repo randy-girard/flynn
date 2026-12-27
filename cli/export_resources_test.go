@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -418,6 +419,7 @@ type importClient struct {
 	provisions []*ct.ResourceReq
 	resources  []*ct.Resource
 	newRes     *ct.Resource
+	queue      []*ct.Resource // the resources of the next provisions
 
 	owner                  string // of an app that names none
 	sentOwner, sentCreator string
@@ -458,6 +460,9 @@ func (c *importClient) SetAppRelease(string, string) error { return nil }
 
 func (c *importClient) ProvisionResource(req *ct.ResourceReq) (*ct.Resource, error) {
 	c.provisions = append(c.provisions, req)
+	if len(c.queue) > 0 {
+		c.newRes, c.queue = c.queue[0], c.queue[1:]
+	}
 	c.resources = append(c.resources, c.newRes)
 	return c.newRes, nil
 }
@@ -992,5 +997,166 @@ func TestImportRestoresAnEngineFromAManifest(t *testing.T) {
 	env := client.release.Env
 	if env["FROBDB_URL"] != newURL || env["FLYNN_FROBDB_BLUE_URL"] != newURL || env["PORT"] != "8080" {
 		t.Errorf("env %v", env)
+	}
+}
+
+// namesApp has two Redis resources: one attached as ANALYTICS and as SESSIONS,
+// and one with a color and REDIS_URL.
+func namesApp() dbExportClient {
+	const cacheURL = "redis://:secret@leader.redis-canyon-22222.discoverd:6379"
+	return dbExportClient{
+		env: map[string]string{
+			"ANALYTICS_URL": e49RedisURL, "SESSIONS_URL": e49RedisURL, "FLYNN_REDIS_ROLE": "primary",
+			"FLYNN_REDIS_MAGENTA_URL": cacheURL, "REDIS_URL": cacheURL, "PORT": "8080",
+		},
+		resources: []*ct.Resource{
+			{ID: "res-1", ProviderID: "prov-redis", Env: map[string]string{"FLYNN_REDIS": e49Redis, "ANALYTICS_URL": e49RedisURL, "FLYNN_REDIS_ROLE": "primary"}},
+			{ID: "res-2", ProviderID: "prov-redis", Env: map[string]string{"FLYNN_REDIS": "redis-canyon-22222", "FLYNN_REDIS_MAGENTA_URL": cacheURL}},
+		},
+	}
+}
+
+// EDGE-82: an app reads its databases by the names of their attachments, so
+// the copy gets the same names, and REDIS_URL stays with the resource that had
+// it. The first restored resource took it before.
+func TestImportKeepsAttachmentNames(t *testing.T) {
+	withExportApp(t, "demo")
+	withCatalog(t, e49Catalog())
+	withExportRunJob(t, func(c runConfig) error {
+		if c.Stdout != nil {
+			io.WriteString(c.Stdout, "dump")
+		}
+		return nil
+	})
+	path := filepath.Join(t.TempDir(), "app.tar")
+	if err := runExport(exportDBArgs(path, false), namesApp()); err != nil {
+		t.Fatal(err)
+	}
+	m := readExportManifest(t, tarFiles(t, path))
+	if len(m.Resources) != 2 {
+		t.Fatalf("resources = %+v", m.Resources)
+	}
+	for i, want := range []string{"ANALYTICS_URL,SESSIONS_URL ", "FLYNN_REDIS_MAGENTA_URL REDIS_URL"} {
+		if got := fmt.Sprint(strings.Join(m.Resources[i].Attachments, ","), " ", m.Resources[i].ConventionalURL); got != want {
+			t.Errorf("resource %d: attachments %q, want %q", i, got, want)
+		}
+	}
+
+	const url1, url2 = "redis://:n1@leader.redis-one-1.discoverd:6379", "redis://:n2@leader.redis-two-2.discoverd:6379"
+	for _, tc := range []struct {
+		name    string
+		archive func(m *exportResourceManifest)
+		want    map[string]string
+		as      []string
+	}{
+		{"names", func(*exportResourceManifest) {}, map[string]string{
+			"ANALYTICS_URL": url1, "SESSIONS_URL": url1, "FLYNN_REDIS_MAGENTA_URL": url2, "REDIS_URL": url2, "PORT": "8080",
+		}, []string{"ANALYTICS", "FLYNN_REDIS_MAGENTA"}},
+		// an archive of an older CLI
+		{"no names", func(m *exportResourceManifest) {
+			for i := range m.Resources {
+				m.Resources[i].Attachments, m.Resources[i].ConventionalURL = nil, ""
+			}
+		}, map[string]string{
+			"FLYNN_REDIS_BLUE_URL": url1, "REDIS_URL": url1, "FLYNN_REDIS_GREEN_URL": url2, "PORT": "8080",
+		}, []string{"", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := m
+			m.Resources = append([]exportResource{}, m.Resources...)
+			tc.archive(&m)
+			var entries []tarEntry
+			for _, r := range m.Resources {
+				entries = append(entries, tarEntry{r.Data, []byte("dump")})
+			}
+			client := &importClient{queue: []*ct.Resource{
+				{ID: "new-1", ProviderID: "prov-redis", Env: map[string]string{"FLYNN_REDIS": "redis-one-1", "FLYNN_REDIS_BLUE_URL": url1, "REDIS_URL": url1}},
+				{ID: "new-2", ProviderID: "prov-redis", Env: map[string]string{"FLYNN_REDIS": "redis-two-2", "FLYNN_REDIS_GREEN_URL": url2, "REDIS_URL": url2}},
+			}}
+			archive := writeTestArchive(t, append(entries,
+				jsonEntry(t, "app.json", sourceApp()),
+				jsonEntry(t, "release.json", &ct.Release{ID: "rel-1", Env: namesApp().env}),
+				jsonEntry(t, "resources.json", m),
+			)...)
+			if err := runImport(importArgs(archive, false), client); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(client.release.Env, tc.want) {
+				t.Errorf("env = %v\nwant  %v", client.release.Env, tc.want)
+			}
+			for i, want := range tc.as {
+				var config struct{ As string }
+				if err := json.Unmarshal(*client.provisions[i].Config, &config); err != nil || config.As != want {
+					t.Errorf("provision %d with as %q (%v), want %q", i, config.As, err, want)
+				}
+			}
+			var stored map[string]addonAttachment
+			if err := json.Unmarshal([]byte(client.app.Meta[metaAddonAttachments]), &stored); err != nil {
+				t.Fatal(err)
+			}
+			var recorded []string
+			for _, rec := range stored {
+				recorded = append(recorded, rec.EnvKey+"="+rec.Addon)
+			}
+			sort.Strings(recorded)
+			want := []string{"ANALYTICS_URL=redis-one-1", "FLYNN_REDIS_MAGENTA_URL=redis-two-2", "SESSIONS_URL=redis-one-1"}
+			if tc.as[0] == "" {
+				want = []string{"FLYNN_REDIS_BLUE_URL=redis-one-1", "FLYNN_REDIS_GREEN_URL=redis-two-2"}
+			}
+			if !reflect.DeepEqual(recorded, want) {
+				t.Errorf("recorded attachments = %v, want %v", recorded, want)
+			}
+		})
+	}
+}
+
+// What another resource of the archive had is not free for one without a name,
+// also when its data was left out: the app would read the wrong database.
+func TestRestoredAttachmentWithoutAName(t *testing.T) {
+	const url = "redis://:n1@leader.redis-one-1.discoverd:6379"
+	resource := map[string]string{"FLYNN_REDIS": "redis-one-1", "FLYNN_REDIS_BLUE_URL": url, "REDIS_URL": url}
+	for _, tc := range []struct {
+		name  string
+		r     exportResource
+		other exportResource
+		blue  bool
+		alias bool
+	}{
+		{"an older archive", exportResource{}, exportResource{Name: "b"}, true, true},
+		{"the other one had REDIS_URL", exportResource{}, exportResource{Name: "b", ConventionalURL: "REDIS_URL", Skipped: true}, true, false},
+		{"the other one had the color", exportResource{}, exportResource{Name: "b", Attachments: []string{"FLYNN_REDIS_BLUE_URL"}}, false, true},
+		{"it had only REDIS_URL", exportResource{Name: "a", ConventionalURL: "REDIS_URL"}, exportResource{Name: "b", Attachments: []string{"B_URL"}}, true, true},
+	} {
+		envs := restoredAttachments(nil, map[string]string{"PORT": "1"}, resource, tc.r, []exportResource{tc.r, tc.other})
+		if len(envs) != 1 {
+			t.Fatalf("%s: %v", tc.name, envs)
+		}
+		want := 1
+		if tc.alias {
+			want++
+		}
+		if env := envs[0]; (env["FLYNN_REDIS_BLUE_URL"] == url) != tc.blue || (env["REDIS_URL"] == url) != tc.alias || len(env) != want {
+			t.Errorf("%s: %v", tc.name, env)
+		}
+	}
+	taken := restoredAttachments(nil, map[string]string{"REDIS_URL": "redis://own"}, resource, exportResource{}, nil)[0]
+	if taken["REDIS_URL"] != "" {
+		t.Errorf("REDIS_URL of the release is replaced: %v", taken)
+	}
+}
+
+// After a promote two resources can have one instance and one URL. Only one of
+// them can keep the name.
+func TestExportGivesANameToOneResource(t *testing.T) {
+	named := map[string]bool{}
+	release := map[string]string{"ANALYTICS_URL": e49RedisURL, "REDIS_URL": e49RedisURL}
+	var a, b exportResource
+	for _, r := range []*exportResource{&a, &b} {
+		if err := r.setNames(release, map[string]string{"FLYNN_REDIS": e49Redis, "REDIS_URL": e49RedisURL}, named); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(a.Attachments, ",") != "ANALYTICS_URL" || a.ConventionalURL != "REDIS_URL" || len(b.Attachments) != 0 || b.ConventionalURL != "" {
+		t.Errorf("names %+v and %+v", a, b)
 	}
 }

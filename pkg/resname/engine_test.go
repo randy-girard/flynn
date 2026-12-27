@@ -501,3 +501,34 @@ func TestNeedsEngines(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachmentNames(t *testing.T) {
+	const url, primary = "postgres://u:p@leader.postgresql-a-1.discoverd/db", "postgres://u:p@leader.postgresql-b-2.discoverd/db"
+	const own = "rabbit://u:p@leader.rabbitmq-a-1.discoverd"
+	es := NewEngines(Engine{Prefix: "FLYNN_RABBITMQ_", Instance: []string{"FLYNN_RABBITMQ"}, URL: "RABBITMQ_URL", Client: []string{"FLYNN_RABBITMQ_ADMIN_URL"}})
+	for _, tc := range []struct {
+		name              string
+		release, resource map[string]string
+		want              string
+		conventional      string
+	}{
+		{"names, a color and the conventional URL",
+			map[string]string{"DATABASE_URL": url, "SHOP_URL": url, "FLYNN_POSTGRESQL_AMBER_URL": url, "PGHOST": "h", "EMPTY_URL": "", "OTHER_URL": primary},
+			map[string]string{"FLYNN_POSTGRES": "postgresql-a-1", "DATABASE_URL": url, "PGHOST": "h", "EMPTY_URL": ""},
+			"FLYNN_POSTGRESQL_AMBER_URL SHOP_URL", "DATABASE_URL"},
+		{"a follower: the URL of its primary is no name",
+			map[string]string{"READ_URL": url, "FLYNN_POSTGRES_PRIMARY_URL": primary, "FLYNN_POSTGRES_ROLE": "replica"},
+			map[string]string{"FLYNN_POSTGRES": "postgresql-a-1", "DATABASE_URL": url, "FLYNN_POSTGRES_PRIMARY_URL": primary, "FLYNN_POSTGRES_ROLE": "replica"},
+			"READ_URL", ""},
+		{"an engine of a plugin",
+			map[string]string{"RABBITMQ_URL": own, "FLYNN_RABBITMQ_AMBER_URL": own, "FLYNN_RABBITMQ_ADMIN_URL": "https://a"},
+			map[string]string{"FLYNN_RABBITMQ": "rabbitmq-a-1", "RABBITMQ_URL": own, "FLYNN_RABBITMQ_ADMIN_URL": "https://a"},
+			"FLYNN_RABBITMQ_AMBER_URL", "RABBITMQ_URL"},
+		{"not attached", map[string]string{"DATABASE_URL": primary}, map[string]string{"FLYNN_POSTGRES": "postgresql-a-1", "DATABASE_URL": url}, "", ""},
+	} {
+		names, conventional := es.AttachmentNames(tc.release, tc.resource)
+		if got := strings.Join(names, " "); got != tc.want || conventional != tc.conventional {
+			t.Errorf("%s: %q and %q, want %q and %q", tc.name, got, conventional, tc.want, tc.conventional)
+		}
+	}
+}

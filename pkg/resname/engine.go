@@ -249,6 +249,23 @@ func (es Engines) UnsetAttachmentDetaching(release, resource map[string]string, 
 	return es.unsetAttachment(release, resource, remaining, true)
 }
 
+// AttachmentNames are the *_URL names under which release has resource, in
+// order, and the conventional one (DATABASE_URL, REDIS_URL) if it is one more.
+func (es Engines) AttachmentNames(release, resource map[string]string) (names []string, conventional string) {
+	_, alias := es.Identity(resource)
+	for key := range es.UnsetAttachment(release, resource) {
+		switch {
+		case strings.TrimSpace(release[key]) == "" || !strings.HasSuffix(key, "_URL") || es.sharedKey(key):
+		case key == alias:
+			conventional = key
+		default:
+			names = append(names, key)
+		}
+	}
+	slices.Sort(names)
+	return names, conventional
+}
+
 // attachmentKey is whether key has the color of one attachment.
 func (es Engines) attachmentKey(key string) bool {
 	return isAttachmentEnvKey(key) || slices.ContainsFunc(es, func(e Engine) bool { return e.attachmentURL(key) })

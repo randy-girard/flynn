@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/ioutil"
 	"log"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/backup"
 	"github.com/randy-girard/flynn/pkg/plugin"
+	"github.com/randy-girard/flynn/pkg/resname"
 )
 
 // An app export must never leave out a database without saying so. Every
@@ -61,6 +63,13 @@ type exportResource struct {
 	// EnvKeys are the release env keys that belong to this resource's
 	// attachment. Import drops them.
 	EnvKeys []string `json:"env_keys,omitempty"`
+	// Attachments are the names among EnvKeys under which the app reads the
+	// resource (ANALYTICS_URL, FLYNN_POSTGRESQL_AMBER_URL), and
+	// ConventionalURL is DATABASE_URL or REDIS_URL if it had that one too.
+	// The import gives them to the new resource (EDGE-82). An older archive
+	// has neither.
+	Attachments     []string `json:"attachments,omitempty"`
+	ConventionalURL string   `json:"conventional_url,omitempty"`
 	// Data is the archive entry holding the resource's data, relative to
 	// the app directory (postgres.dump, mysql.dump, resources/<name>.dump).
 	Data    string `json:"data,omitempty"`
@@ -142,6 +151,7 @@ func planExport(client controller.Client, appName string, release *ct.Release, o
 		catErr    error
 		catLoaded bool
 		providers = map[string]string{}
+		named     = map[string]bool{}
 		missing   []exportResource
 	)
 	for _, res := range resources {
@@ -166,6 +176,9 @@ func planExport(client controller.Client, appName string, release *ct.Release, o
 			Provider: provider,
 			ID:       res.ID,
 			EnvKeys:  envKeys,
+		}
+		if err := entry.setNames(release.Env, res.Env, named); err != nil {
+			return nil, fmt.Errorf("error reading the plugin catalog to export %s: %s", entry.Name, err)
 		}
 		switch {
 		case plan.legacyPG != nil && sameIdentity(res.Env, release.Env, "FLYNN_POSTGRES"):
@@ -286,6 +299,27 @@ func attachmentEnvKeys(releaseEnv, resourceEnv map[string]string) ([]string, err
 	}
 	sort.Strings(keys)
 	return keys, nil
+}
+
+// setNames records the names of the resource in the release. named are those
+// of the resources before it: after a promote two of them can have one URL.
+func (r *exportResource) setNames(releaseEnv, resourceEnv map[string]string, named map[string]bool) error {
+	engines, err := enginesOf(resourceEnv)
+	if err != nil {
+		return err
+	}
+	names, conventional := engines.AttachmentNames(releaseEnv, resourceEnv)
+	for _, name := range names {
+		if !named[name] {
+			named[name] = true
+			r.Attachments = append(r.Attachments, name)
+		}
+	}
+	if conventional != "" && !named[conventional] {
+		named[conventional] = true
+		r.ConventionalURL = conventional
+	}
+	return nil
 }
 
 func pluginCLIForResource(cat *plugin.Catalog, res *ct.Resource) *plugin.CLI {
@@ -453,10 +487,34 @@ func importDropDatabaseEnv(env map[string]string, manifest *exportResourceManife
 	return dropped
 }
 
+// restoredAttachments are the env of the attachments that give the new app the
+// copy of r, one for each name that the source app had for it. all are the
+// resources of the archive.
+func restoredAttachments(engines resname.Engines, releaseEnv, resourceEnv map[string]string, r exportResource, all []exportResource) []map[string]string {
+	var envs []map[string]string
+	for _, name := range r.Attachments {
+		envs = append(envs, engines.MergeAttachment(releaseEnv, resourceEnv, strings.TrimSuffix(name, "_URL"), r.ConventionalURL != ""))
+	}
+	if len(envs) > 0 {
+		return envs
+	}
+	// The attachment gets a color, and the conventional URL if that is free.
+	// What another resource had is not, also when its data was left out.
+	taken := map[string]string{}
+	for _, other := range all {
+		for _, name := range append(other.Attachments, other.ConventionalURL) {
+			taken[name] = other.Name
+		}
+	}
+	delete(taken, r.ConventionalURL)
+	maps.Copy(taken, releaseEnv)
+	return append(envs, engines.MergeAttachment(taken, resourceEnv, "", true))
+}
+
 // restorePluginResource provisions a new resource from the same provider on
 // the imported app and restores the archived dump into it. It returns the
 // attachment env for the new release.
-func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map[string]string, r exportResource, dump *os.File) (map[string]string, error) {
+func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map[string]string, r exportResource, all []exportResource, dump *os.File) (map[string]string, error) {
 	cat, err := clusterPluginCatalog()
 	if err != nil {
 		return nil, fmt.Errorf("error reading the plugin catalog to restore %s: %s", r.Name, err)
@@ -469,7 +527,11 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 	if err != nil {
 		return nil, fmt.Errorf("error restoring %s: %w", r.Name, err)
 	}
-	raw, err := addon.ProvisionConfig(plugin.CreateInput{}, rtCat)
+	var in plugin.CreateInput
+	if len(r.Attachments) > 0 {
+		in.As = strings.TrimSuffix(r.Attachments[0], "_URL")
+	}
+	raw, err := addon.ProvisionConfig(in, rtCat)
 	if err != nil {
 		return nil, fmt.Errorf("error building the %s config to restore %s: %s", addon.Type, r.Name, err)
 	}
@@ -479,14 +541,16 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 		return nil, fmt.Errorf("error provisioning a %s resource to restore %s: %s", addon.Type, r.Name, err)
 	}
 	newName := resourceDisplayName(res)
-	merged := cat.Engines().MergeAttachment(releaseEnv, res.Env, "", true)
-	attach := make(map[string]*string, len(merged))
-	for k, v := range merged {
-		s := v
-		attach[k] = &s
-	}
-	if err := recordAddonAttachment(client, addon, res, attach); err != nil {
-		return nil, fmt.Errorf("error recording the %s attachment: %s", newName, err)
+	merged := map[string]string{}
+	for _, env := range restoredAttachments(cat.Engines(), releaseEnv, res.Env, r, all) {
+		attach := make(map[string]*string, len(env))
+		for k, v := range env {
+			merged[k] = v
+			attach[k] = &v
+		}
+		if err := recordAddonAttachment(client, addon, res, attach); err != nil {
+			return nil, fmt.Errorf("error recording the %s attachment: %s", newName, err)
+		}
 	}
 
 	spec := pluginCLIForResource(cat, res)

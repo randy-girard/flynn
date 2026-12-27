@@ -1318,8 +1318,17 @@ retried for up to five minutes while the new instance starts). The new app
 never gets the source app's database connection env: `DATABASE_URL`,
 `REDIS_URL`, `FLYNN_POSTGRES*`, the `FLYNN_<ENGINE>_<COLOR>_URL` attachment
 variables and the other keys `resources.json` lists for each resource are
-dropped with a warning, and the new resources add their own. An archive made
-before `resources.json` existed is handled the same way by dropping every
+dropped with a warning, and the new resources add their own.
+
+A new resource gets the names that the app had for the old one: `ANALYTICS_URL`
+and `FLYNN_POSTGRESQL_AMBER_URL` lead to the copy, and `DATABASE_URL` or
+`REDIS_URL` leads to the copy of the resource that had it. `resources.json`
+records them as `attachments` and `conventional_url`. An archive of an older CLI
+does not have them. Its resources get new color names, and the first one restored
+gets `DATABASE_URL` or `REDIS_URL`: check them with `flynn addons` after the
+import.
+
+For an archive made before `resources.json` existed, the import drops every
 database connection variable (database URL schemes, `PG*`, `MYSQL_*`,
 `FLYNN_POSTGRES*` and the other add-on keys). A resource that was left out with
 `--skip-databases` has no copy in the new app; create one with

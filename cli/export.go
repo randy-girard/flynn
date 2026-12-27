@@ -716,7 +716,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 				if release.Env == nil {
 					release.Env = map[string]string{}
 				}
-				env, err := restorePluginResource(client, app, release.Env, r, dump)
+				env, err := restorePluginResource(client, app, release.Env, r, manifest.Resources, dump)
 				if err != nil {
 					return err
 				}
