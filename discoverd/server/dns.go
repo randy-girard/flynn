@@ -1,12 +1,16 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	reuseport "github.com/kavu/go_reuseport"
@@ -72,6 +76,22 @@ type DNSServer struct {
 	store   atomic.Value // *DNSStore
 	clients atomic.Pointer[[]ClientPolicy]
 	servers []*dns.Server
+	// local is the last registration of each job address of this host: ip -> localClient.
+	local sync.Map
+}
+
+// localClient is a client as a netpolicy service listed it.
+type localClient struct {
+	service string
+	inst    *discoverd.Instance
+}
+
+// user is the registration that restricts the client, or nil for a system client.
+func (c localClient) user() *discoverd.Instance {
+	if c.service == netpolicy.ServiceUser {
+		return c.inst
+	}
+	return nil
 }
 
 func (srv *DNSServer) GetStore() DNSStore {
@@ -590,14 +610,25 @@ var failClosedInstance = &discoverd.Instance{Meta: map[string]string{netpolicy.M
 // job's registration reaches the leader before the job starts, but this
 // discoverd can apply it a few milliseconds later than the job's first
 // query, and a failed registration is only retried every 15 s.
+//
+// When the local flynn-host is stopped, its jobs run on and their registrations
+// end. A client then stays what it was (NEW-256): no process can start a job that
+// gets the address. A flynn-host that hangs or answers with an error may have
+// started one, so that fails closed.
 func (d dnsAPI) userNetInstance(addr net.Addr) *discoverd.Instance {
 	ip := remoteIP(addr)
 	if ip == nil {
 		return nil
 	}
-	service, inst := d.netInstance(ip)
-	if service == netpolicy.ServiceUser {
-		return inst
+	client := localClient{}
+	client.service, client.inst = d.netInstance(ip)
+	if client.service != "" && slices.ContainsFunc(d.ClientPolicies(), func(p ClientPolicy) bool {
+		return p.LocalSubnet != nil && p.LocalSubnet.Contains(ip)
+	}) {
+		d.local.Store(ip.String(), client)
+	}
+	if client.service == netpolicy.ServiceUser {
+		return client.inst
 	}
 	inOverlay, jobs := false, LocalJobs(nil)
 	for _, p := range d.ClientPolicies() {
@@ -617,12 +648,20 @@ func (d dnsAPI) userNetInstance(addr net.Addr) *discoverd.Instance {
 	if !inOverlay {
 		return nil
 	}
-	if service != "" {
+	if client.service != "" {
 		// flynn-net-sys, flynn-net-data or flynn-net-build.
 		return nil
 	}
 	if jobs != nil {
 		inst, err := jobs.OverlayInstance(ip)
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			if last, ok := d.local.Load(ip.String()); ok {
+				return last.(localClient).user()
+			}
+		}
+		if err == nil && inst == nil {
+			d.local.Delete(ip.String())
+		}
 		if err != nil {
 			log.Printf("discoverd: dns: cannot look up overlay ip %s on the local host: %s", ip, err)
 		} else if inst != nil {

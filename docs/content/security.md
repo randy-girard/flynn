@@ -719,7 +719,8 @@ after the job's first query, and a failed registration is retried only every
 15 seconds; the host lookup covers both. The host's own bridge address, which
 host-network jobs query from, and any address outside the overlay are system
 clients. If flynn-host does not answer within a second, the query fails
-closed.
+closed. While flynn-host is stopped (its port refuses connections), nothing can start a job
+on the host, and each job that has asked before gets the same answers as before.
 
 The controller refuses to delete an app while another app still points at
 it (a consumer's `REDIS_URL`, a follower's `FLYNN_REDIS_LEADER`). Release env

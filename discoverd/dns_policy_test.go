@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -148,6 +149,11 @@ func TestHostLocalJobsOverlayInstance(t *testing.T) {
 	}
 	if d := time.Since(start); d > 400*time.Millisecond {
 		t.Fatalf("lookup took %s, want the 100ms timeout", d)
+	}
+	// The DNS server tells a flynn-host that is stopped from one that hangs (NEW-256).
+	srv.Close()
+	if _, err := jobs.OverlayInstance(net.ParseIP("100.100.34.5")); !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("a stopped host: %v", err)
 	}
 }
 
