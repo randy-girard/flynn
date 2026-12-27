@@ -1227,6 +1227,10 @@ framing).
     limits only the wait for the headers, and `http.DefaultClient` nothing: a
     failover watch that waits for such an answer does nothing for any primary.
     Event streams and provisions are not limited.
+  - Instances in the list of apps (`IsInstance`): a tenant can name an app like
+    an instance (`redis-evil-33333`), and give it any env and most metadata.
+    Only the platform can set `flynn-system-app`, so ask for that too, before
+    you read the env or a record of such an app, or write anything to it.
   - Instance releases (`Releases`): each API process has its own memory, and
     what another one did to an instance (promote, unfollow, failover) is only in
     the instance's release. `Reader` lists the apps and reads only the releases
