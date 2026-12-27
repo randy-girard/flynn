@@ -1247,6 +1247,48 @@ func TestExportNeedsBothActions(t *testing.T) {
 	}
 }
 
+// After a promote two resources of the app are on one instance (NEW-65). It is
+// exported once, and the import makes one resource that has the names of both.
+func TestExportCopiesAnInstanceOnce(t *testing.T) {
+	withExportApp(t, "demo")
+	withCatalog(t, streamCatalog())
+	fails := false
+	calls := withExportRunJob(t, func(c runConfig) error {
+		io.WriteString(c.Stdout, "every database")
+		if fails {
+			return RunExitError(1)
+		}
+		return nil
+	})
+	env := pgAppEnv()
+	env["ANALYTICS_URL"] = e49PGURL
+	second := pluginPGResource()
+	second.ID, second.Env = "res-pg2", map[string]string{"FLYNN_POSTGRES": e49PG, "ANALYTICS_URL": e49PGURL, "FLYNN_POSTGRES_ROLE": "primary"}
+	client := dbExportClient{env: env, resources: []*ct.Resource{pluginPGResource(), second}}
+	path := filepath.Join(t.TempDir(), "app.tar")
+	if err := runExport(exportDBArgs(path, false), client); err != nil {
+		t.Fatal(err)
+	}
+	m := readExportManifest(t, tarFiles(t, path))
+	if len(*calls) != 1 || len(m.Resources) != 1 {
+		t.Fatalf("%d jobs, resources %+v", len(*calls), m.Resources)
+	}
+	r := m.Resources[0]
+	if got := strings.Join(r.EnvKeys, ","); got != "ANALYTICS_URL,DATABASE_URL,FLYNN_POSTGRESQL_GREEN_URL,FLYNN_POSTGRES_ROLE" {
+		t.Errorf("env_keys %s", got)
+	}
+	if got := slices.Sorted(slices.Values(r.Attachments)); strings.Join(got, ",") != "ANALYTICS_URL,FLYNN_POSTGRESQL_GREEN_URL" || r.ConventionalURL != "DATABASE_URL" {
+		t.Errorf("names %v, %s", got, r.ConventionalURL)
+	}
+	fails = true
+	if err := runExport(exportDBArgs(path, true), client); err != nil {
+		t.Fatal(err)
+	}
+	if m := readExportManifest(t, tarFiles(t, path)); strings.Join(m.DatabasesSkipped, ",") != e49PG || len(m.Resources) != 1 {
+		t.Errorf("manifest %+v", m)
+	}
+}
+
 func TestImportRestoresPluginPostgresIntoNewResource(t *testing.T) {
 	prevApp := flagApp
 	t.Cleanup(func() { flagApp = prevApp })

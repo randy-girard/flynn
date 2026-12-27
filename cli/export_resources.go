@@ -10,6 +10,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -205,6 +206,9 @@ func planExport(client controller.Client, appName string, release *ct.Release, o
 			dump, hint := pluginDumpFor(cat, catErr, res, provider, appName, entry.Name)
 			if dump != nil {
 				entry.Data = dump.entry
+				if plan.manifest.merge(entry) {
+					continue
+				}
 				plan.pluginDumps = append(plan.pluginDumps, *dump)
 			} else {
 				entry.Hint = hint
@@ -232,6 +236,31 @@ func planExport(client controller.Client, appName string, release *ct.Release, o
 		}
 	}
 	return plan, nil
+}
+
+// merge adds r to the resource with the same data, if there is one: after a promote
+// two resources of an app are on one instance (NEW-65). The import then makes one
+// resource with the names of both.
+func (m *exportResourceManifest) merge(r exportResource) bool {
+	for i := range m.Resources {
+		have := &m.Resources[i]
+		if have.Data != r.Data {
+			continue
+		}
+		for _, k := range r.EnvKeys {
+			if !slices.Contains(have.EnvKeys, k) {
+				have.EnvKeys = append(have.EnvKeys, k)
+			}
+		}
+		sort.Strings(have.EnvKeys)
+		// Each name is in one of them (setNames).
+		have.Attachments = append(have.Attachments, r.Attachments...)
+		if have.ConventionalURL == "" {
+			have.ConventionalURL = r.ConventionalURL
+		}
+		return true
+	}
+	return false
 }
 
 // skip leaves out the data of r for the reason in its Hint.
