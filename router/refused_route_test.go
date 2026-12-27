@@ -4,6 +4,8 @@ import (
 	"net/http/httptest"
 
 	. "github.com/flynn/go-check"
+	discoverd "github.com/randy-girard/flynn/discoverd/client"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	router "github.com/randy-girard/flynn/router/types"
 )
 
@@ -32,6 +34,8 @@ func (s *S) TestARefusedRouteAnswers503(c *C) {
 	c.Assert(res.StatusCode, Equals, 503)
 	assertGet(c, "http://"+l.Addrs[0], b.Domain, "b")
 
-	_, err = l.discoverd.(discoverdClient).AddServiceAndRegister(refused, srv.Listener.Addr().String())
-	c.Assert(err, NotNil)
+	// Not with AddService, which tries again for a minute.
+	client := l.discoverd.(*discoverdWrapper).discoverdClient.(*discoverd.Client)
+	err = client.Put("/services/"+refused, &discoverd.ServiceConfig{LeaderType: discoverd.LeaderTypeOldest}, nil)
+	c.Assert(httphelper.IsValidationError(err), Equals, true, Commentf("%v", err))
 }
