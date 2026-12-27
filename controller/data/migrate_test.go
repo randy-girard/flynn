@@ -1339,19 +1339,9 @@ func (MigrateSuite) TestMigrateOwnersInLowerCase(c *C) {
 	}
 	c.Assert(db.QueryRow(`SELECT owner_account FROM resources WHERE resource_id = $1`, resource).Scan(&got), IsNil)
 	c.Assert(got, Equals, lower)
-	tx, err := db.Begin()
-	c.Assert(err, IsNil)
-	defer tx.Rollback()
-	c.Assert(tx.Exec(`SET LOCAL enable_seqscan = off`), IsNil)
+	// See also TestTheChecksOfARouteUseAnIndex.
 	for _, table := range []string{"http_routes", "tcp_routes"} {
-		rows, err := tx.Query(`EXPLAIN SELECT id FROM ` + table + ` WHERE parent_ref = 'controller/apps/x' AND deleted_at IS NULL`)
-		c.Assert(err, IsNil)
-		plan := ""
-		for rows.Next() {
-			c.Assert(rows.Scan(&got), IsNil)
-			plan += got + "\n"
-		}
-		c.Assert(rows.Err(), IsNil)
-		c.Assert(strings.Contains(plan, table+"_parent_ref_idx"), Equals, true, Commentf("%s", plan))
+		c.Assert(db.QueryRow(`SELECT indexdef FROM pg_indexes WHERE indexname = $1`, table+"_parent_ref_idx").Scan(&got), IsNil)
+		c.Assert(strings.Contains(got, "(parent_ref) WHERE (deleted_at IS NULL)"), Equals, true, Commentf("%s", got))
 	}
 }
