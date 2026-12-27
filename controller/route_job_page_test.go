@@ -109,6 +109,15 @@ func (s *S) TestRouteListPage(c *C) {
 	s.setRouteCreatedAt(c, ownOld, oldAt)
 	s.setRouteCreatedAt(c, tieHigh, tieAt)
 	s.setRouteCreatedAt(c, tieLow, tieAt)
+	// Newer than every other route, so that a page with one starts with it.
+	for _, route := range []*router.Route{
+		(&router.HTTPRoute{Domain: "c5-deleted.example.com", Service: "web"}).ToRoute(),
+		(&router.TCPRoute{Service: "c5-deleted"}).ToRoute(),
+	} {
+		s.createTestRoute(c, ownNewApp.ID, route)
+		s.setRouteCreatedAt(c, route, newAt.Add(time.Hour))
+		c.Assert(s.c.DeleteRoute(ownNewApp.ID, route.FormattedID()), IsNil)
+	}
 
 	status, unpaged := s.getRoutes(c, authKey, true, "")
 	c.Assert(status, Equals, http.StatusOK)
