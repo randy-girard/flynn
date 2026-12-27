@@ -79,6 +79,31 @@ func (s *S) TestDeletionEventsGiveNoSecrets(c *C) {
 	c.Assert(strings.Contains(body, "other-app"), Equals, true)
 }
 
+// An add-on that is detached from one app lives on with its env, for the other apps.
+func (s *S) TestDetachEventGivesNoEnv(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "new249d-" + random.String(8)})
+	other := s.createTestApp(c, &ct.App{Name: "new249o-" + random.String(8)})
+	resource, provider := s.provisionTestResource(c, "new249-"+random.String(8), []string{app.ID, other.ID})
+	c.Assert(len(resource.Env) > 0, Equals, true)
+	_, err := s.c.DeleteResourceApp(provider.ID, resource.ID, app.ID)
+	c.Assert(err, IsNil)
+
+	read := func(token string) (env map[string]string) {
+		code, body := s.scopedStatus(c, http.MethodGet, token, "/events?object_types=resource_app_deletion&app_id="+app.ID, "")
+		c.Assert(code, Equals, http.StatusOK, Commentf(body))
+		var events []*ct.Event
+		c.Assert(json.Unmarshal([]byte(body), &events), IsNil)
+		c.Assert(events, HasLen, 1)
+		var r ct.Resource
+		c.Assert(json.Unmarshal(events[0].Data, &r), IsNil)
+		c.Assert(r.ID, Equals, resource.ID)
+		return r.Env
+	}
+	watcher := s.signLogin(c, "events:"+app.ID, []string{"events:read"}, &api.AppGrant{AppId: app.ID, Permissions: []string{"events:read"}})
+	c.Assert(read(watcher), HasLen, 0)
+	c.Assert(read(s.signLogin(c, "admin-sso", []string{"cluster:admin"})), DeepEquals, resource.Env)
+}
+
 func jsonNumber(id int64) string {
 	b, _ := json.Marshal(id)
 	return string(b)

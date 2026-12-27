@@ -921,7 +921,8 @@ The dashboard reads controller events with scope `events:read`, not the
 cluster key, when it has `ACCESS_TOKEN_PRIVATE_KEY`. The token grants
 `events:read` on one app. It is not `cluster:admin`, it does not set the
 cluster-key flag, and it does not expand to `app:env:read`, so release,
-`app_release`, `resource`, and `resource_deletion` events for that app arrive
+`app_release`, `resource`, `resource_deletion`, and `resource_app_deletion` (an
+add-on that is detached from the app) events for that app arrive
 with release, per-process, and resource env stripped. An `app_deletion` event
 says how many routes, releases and resources were deleted, and their ids, without
 their env and keys. `GET /events` and
@@ -1263,8 +1264,8 @@ a release. `GET /apps/:id/release` and release lists stay available to any
 grant on the app, but `env` and per-process `env` are omitted unless the
 caller has `app:env:read` (View, Deploy, Manage, and Admin include it;
 `app:logs:read` and `app:scale:read` alone do not). The same omission
-applies to expanded formations and release, `app_release`, `resource`, and
-`resource_deletion` events. The cluster key and
+applies to expanded formations and release, `app_release`, `resource`,
+`resource_deletion`, and `resource_app_deletion` events. The cluster key and
 cluster-admin tokens still receive env. `GET /apps/:id/log` stays
 available with `app:logs:read`, as do `GET /apps/:id/jobs/:id/output` and
 `GET /apps/:id/releases/:id/output`. `PUT /apps/:id/releases/:id/output`

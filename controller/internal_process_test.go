@@ -441,6 +441,7 @@ func TestPresentEventRedactsAppReleaseAndResourceEnv(t *testing.T) {
 		mk(ct.EventTypeAppRelease, &ct.AppRelease{PrevRelease: rel(), Release: rel()}),
 		mk(ct.EventTypeResource, &ct.Resource{ID: "res", Env: map[string]string{"DB": secret}, Apps: []string{"app-1"}}),
 		mk(ct.EventTypeResourceDeletion, &ct.Resource{ID: "res", Env: map[string]string{"DB": secret}, Apps: []string{"app-1"}}),
+		mk(ct.EventTypeResourceAppDeletion, &ct.Resource{ID: "res", Env: map[string]string{"DB": secret}, Apps: []string{"app-1"}}),
 	}
 	app := &ct.App{ID: "app-1"}
 	ctxWith := func(tok *authorizer.Token) context.Context {

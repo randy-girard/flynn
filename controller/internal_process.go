@@ -366,15 +366,15 @@ func countDeleted(e *ct.Event) *ct.Event {
 // resource whose env needs app:env:read to see.
 func eventCarriesEnv(t ct.EventType) bool {
 	switch t {
-	case ct.EventTypeRelease, ct.EventTypeAppRelease, ct.EventTypeResource, ct.EventTypeResourceDeletion:
+	case ct.EventTypeRelease, ct.EventTypeAppRelease, ct.EventTypeResource, ct.EventTypeResourceDeletion, ct.EventTypeResourceAppDeletion:
 		return true
 	}
 	return false
 }
 
 // redactEventReleaseEnv returns a copy of e with release env (release and
-// app_release events) or resource env (resource and resource_deletion events)
-// removed. The stored event is not modified. If the payload cannot be
+// app_release events) or resource env (resource, resource_deletion and
+// resource_app_deletion events) removed. The stored event is not modified. If the payload cannot be
 // rewritten the data is dropped rather than leaked.
 func redactEventReleaseEnv(e *ct.Event) *ct.Event {
 	if e == nil || !eventCarriesEnv(e.ObjectType) {
