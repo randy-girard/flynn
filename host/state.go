@@ -56,8 +56,8 @@ type State struct {
 	dbCond        *sync.Cond
 	// dbDraining is set while a host update waits for dbUsers to reach zero
 	// (DrainDB). New jobs and job stops are refused meanwhile; see
-	// AcquireForRequest. Jobs being resurrected at boot hold no reference
-	// and are not waited for (they are not started by a request).
+	// AcquireForRequest. A job of the last boot waits for the update between
+	// two attempts to start it (acquireToResurrect).
 	dbDraining bool
 
 	backend Backend
@@ -215,16 +215,18 @@ func (s *State) Restore(backend Backend, buffers host.LogBuffers) (func(), error
 							newJob.Config.Env["FLYNN_JOB_ID"] = newJob.ID
 						}
 					}
+					s.acquireToResurrect()
 					log.Printf("resurrecting %s as %s (attempt %d/%d)", job.ID, newJob.ID, attempt, resurrectAttempts)
-					if err := s.AddJob(newJob); err != nil {
-						lastErr = err
-						log.Printf("error resurrecting %s as %s: %s", job.ID, newJob.ID, err)
-					} else if err := backend.Run(newJob, nil, nil); err != nil {
-						lastErr = err
-						log.Printf("error running resurrected %s as %s: %s", job.ID, newJob.ID, err)
-					} else {
+					err := s.AddJob(newJob)
+					if err == nil {
+						err = backend.Run(newJob, nil, nil)
+					}
+					s.Release()
+					if err == nil {
 						return
 					}
+					lastErr = err
+					log.Printf("error resurrecting %s as %s: %s", job.ID, newJob.ID, err)
 					if attempt < resurrectAttempts {
 						time.Sleep(resurrectRetryWait)
 					}
@@ -240,6 +242,15 @@ func (s *State) Restore(backend Backend, buffers host.LogBuffers) (func(), error
 
 const resurrectAttempts = 8
 const resurrectRetryWait = 500 * time.Millisecond
+
+// acquireToResurrect takes the state DB for one attempt to start a job of the last boot.
+// During a host update it waits: an update that goes ahead ends this process, and the
+// next one starts the job. One that fails lets this process have the DB again (CORE-70).
+func (s *State) acquireToResurrect() {
+	for s.AcquireForRequest() != nil {
+		time.Sleep(resurrectRetryWait)
+	}
+}
 
 // OpenDB opens and initialises the persistence DB, if not already open.
 func (s *State) OpenDB() error {
@@ -425,6 +436,10 @@ func (s *State) Release() {
 }
 
 func (s *State) PersistBackendGlobalState(data []byte) error {
+	if err := s.Acquire(); err != nil {
+		return err
+	}
+	defer s.Release()
 	return s.stateDB.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket([]byte("backend-global")).Put([]byte("backend"), data)
 	})
@@ -572,6 +587,10 @@ func (s *State) GetJob(id string) *host.ActiveJob {
 	job := s.jobs[id]
 	if job == nil {
 		// check if job has been GC'ed
+		if s.Acquire() != nil {
+			return nil
+		}
+		defer s.Release()
 		s.stateDB.View(func(tx *bolt.Tx) error {
 			jobData := tx.Bucket([]byte("gc-jobs")).Get([]byte(id))
 			if len(jobData) == 0 {
@@ -979,9 +998,10 @@ func (s *State) RemoveWebhook(id string) error {
 // ListWebhooks returns all configured webhooks.
 func (s *State) ListWebhooks() []*host.WebhookConfig {
 	var webhooks []*host.WebhookConfig
-	if s.stateDB == nil {
+	if s.Acquire() != nil {
 		return webhooks
 	}
+	defer s.Release()
 	s.stateDB.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("webhooks"))
 		if b == nil {
