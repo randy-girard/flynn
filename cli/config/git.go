@@ -215,11 +215,13 @@ func isMachO(magic [4]byte) bool {
 }
 
 func RemoveGlobalGitConfig(gitURL string) {
-	for _, k := range []string{
-		fmt.Sprintf("http.%s", gitURL),
-		fmt.Sprintf("credential.%s", gitURL),
+	for section, key := range map[string]string{
+		fmt.Sprintf("http.%s", gitURL):       "sslCAInfo",
+		fmt.Sprintf("credential.%s", gitURL): "helper",
 	} {
-		gitConfig("--remove-section", k)
+		if gitConfig("--remove-section", section) != nil {
+			gitConfig("--unset-all", section+"."+key) // git finds no section with a [ in its name
+		}
 	}
 }
 

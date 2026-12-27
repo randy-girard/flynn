@@ -27,7 +27,8 @@ func Database() *net.Dialer {
 
 // DropLostClient sets the parameters of a connection to Postgres so that the server ends it
 // about 25 seconds after the host of the client was lost. Its locks go then. Without this
-// they stay for two hours, or for 15 minutes when the server was sending an answer:
+// they stay for two hours, or for 15 minutes when the server was sending an answer. The server
+// also ends a client that is alive and reads nothing of an answer for 25 seconds:
 //
 //	dialer.DropLostClient(cfg.ConnConfig.RuntimeParams)
 func DropLostClient(params map[string]string) {

@@ -263,6 +263,13 @@ func TestGitHelpersOfAClusterWithAnIPv6Address(t *testing.T) {
 		if b, _ := os.ReadFile(global); strings.Contains(string(b), "[flynn-") {
 			t.Errorf("%s left a section:\n%s", what, b)
 		}
+		if err := gitConfig("http."+url+".sslCAInfo", "/ca.pem"); err != nil {
+			t.Fatal(err)
+		}
+		RemoveGlobalGitConfig(url)
+		if b, _ := os.ReadFile(global); strings.Contains(string(b), "git-credentials") || strings.Contains(string(b), "ca.pem") {
+			t.Errorf("%s, then cluster:remove left\n%s", what, b)
+		}
 	}
 }
 
