@@ -463,6 +463,9 @@ type controllerAPI struct {
 	// accessRecheck is how often, in nanoseconds, the caller of an open stream
 	// is checked again. Zero is defaultAccessRecheck; tests set less.
 	accessRecheck atomic.Int64
+	// oneOffStopWait is how long, in nanoseconds, a suspension waits for the
+	// one-offs to stop. Zero is defaultOneOffStopWait; tests set less.
+	oneOffStopWait atomic.Int64
 	// lookupTXT resolves domain verification records. Nil uses the system
 	// resolver. Tests replace it so they do not need live DNS.
 	lookupTXT func(ctx context.Context, name string) ([]string, error)

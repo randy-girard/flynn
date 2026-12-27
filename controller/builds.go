@@ -38,6 +38,10 @@ func (c *controllerAPI) CreateBuild(ctx context.Context, w http.ResponseWriter, 
 		return
 	}
 	app := c.getApp(ctx)
+	if err := c.rejectAppIfSuspended(app); err != nil {
+		respondWithError(w, err)
+		return
+	}
 	release, err := c.releaseRepo.Get(body.ReleaseID)
 	if err != nil {
 		respondWithError(w, err)
@@ -118,6 +122,12 @@ func (c *controllerAPI) MintBuildToken(ctx context.Context, w http.ResponseWrite
 	}
 	if !compileAboutToStart(job) {
 		respondWithError(w, ct.ValidationError{Field: "job", Message: "is not a compile that is about to start"})
+		return
+	}
+	// The build may have been queued before the suspension. Without a token the
+	// scheduler does not start it and marks it down.
+	if err := c.rejectAppIfSuspended(app); err != nil {
+		respondWithError(w, err)
 		return
 	}
 	spec, err := c.jobRepo.GetBuildSpec(job.UUID)

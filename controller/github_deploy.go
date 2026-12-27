@@ -12,6 +12,10 @@ func (c *controllerAPI) deployGitHub(app *ct.App, branch, sha string, fromWebhoo
 	if app == nil {
 		return nil, fmt.Errorf("missing app")
 	}
+	// The deploy runs in a job of the taffy app, which no account owns.
+	if err := c.rejectAppIfSuspended(app); err != nil {
+		return nil, err
+	}
 	conn, err := c.githubStore.GetConnection(app.ID)
 	if err != nil {
 		return nil, err

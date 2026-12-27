@@ -1,8 +1,13 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	. "github.com/flynn/go-check"
 	tu "github.com/randy-girard/flynn/controller/testutils"
@@ -71,34 +76,230 @@ func (s *S) TestSuspendReportsAOneOffThatDoesNotStop(c *C) {
 	c.Assert(gone.IsStopped(stuck), Equals, true)
 }
 
-// suspendingHost suspends the account in the moment in which a job starts.
-type suspendingHost struct {
+// startingHost calls onStart in the moment in which it has started a job.
+type startingHost struct {
 	*tu.FakeHostClient
-	suspend func()
-	started string
+	onStart func()
+	stopErr error
+	started []string
 }
 
-func (h *suspendingHost) AddJob(job *host.Job) error {
+func (h *startingHost) AddJob(job *host.Job) error {
 	err := h.FakeHostClient.AddJob(job)
-	h.started = job.ID
-	h.suspend()
+	h.started = append(h.started, job.ID)
+	if h.onStart != nil {
+		h.onStart()
+	}
 	return err
+}
+
+func (h *startingHost) StopJob(id string) error {
+	if h.stopErr != nil {
+		return h.stopErr
+	}
+	return h.FakeHostClient.StopJob(id)
+}
+
+// oneOffStarts are the ways to start a one-off of app.
+func (s *S) oneOffStarts(app *ct.App, release *ct.Release) map[string]func() error {
+	job := func() *ct.NewJob { return &ct.NewJob{ReleaseID: release.ID, Args: []string{"sleep", "9999"}} }
+	return map[string]func() error{
+		"POST jobs": func() error {
+			_, err := s.c.RunJobDetached(app.ID, job())
+			return err
+		},
+		"startDetachedJob": func() error {
+			_, err := s.api.startDetachedJob(app, job())
+			return err
+		},
+	}
+}
+
+func (s *S) oneOffFixture(c *C, account string) (*ct.App, *ct.Release) {
+	app := s.createTestApp(c, &ct.App{Name: "core45-" + random.String(8), OwnerAccount: account})
+	artifact := s.createTestArtifact(c, &ct.Artifact{})
+	return app, s.createTestRelease(c, app.ID, &ct.Release{ArtifactIDs: []string{artifact.ID}})
 }
 
 // Such a job is not in the list of the account yet when the others are stopped.
 func (s *S) TestAOneOffThatStartsDuringASuspension(c *C) {
-	account := "user:" + random.UUID()
-	app := s.createTestApp(c, &ct.App{Name: "core45-" + random.String(8), OwnerAccount: account})
-	artifact := s.createTestArtifact(c, &ct.Artifact{})
-	release := s.createTestRelease(c, app.ID, &ct.Release{ArtifactIDs: []string{artifact.ID}})
-	hc := &suspendingHost{FakeHostClient: tu.NewFakeHostClient(fakeHostID(), false), suspend: func() {
-		code, body := s.keyStatus(c, http.MethodPost, "/accounts/"+account+"/suspend", `{}`)
-		c.Assert(code, Equals, http.StatusOK, Commentf("body=%s", body))
-	}}
+	for _, stopErr := range []error{nil, errors.New("the host is busy")} {
+		account := "user:" + random.UUID()
+		app, release := s.oneOffFixture(c, account)
+		for how, start := range s.oneOffStarts(app, release) {
+			c.Assert(s.api.tenancy.SetAccountSuspended(account, false), IsNil)
+			hc := &startingHost{FakeHostClient: tu.NewFakeHostClient(fakeHostID(), false), stopErr: stopErr, onStart: func() {
+				code, body := s.keyStatus(c, http.MethodPost, "/accounts/"+account+"/suspend", `{}`)
+				c.Assert(code, Equals, http.StatusOK, Commentf("body=%s", body))
+			}}
+			s.cc.SetHosts(map[string]utils.HostClient{hc.ID(): hc})
+			err := start()
+			c.Assert(err, NotNil, Commentf(how))
+			c.Assert(hc.started, HasLen, 1)
+			if stopErr == nil {
+				c.Assert(err, ErrorMatches, ".*account is suspended.*", Commentf(how))
+				c.Assert(hc.IsStopped(hc.started[0]), Equals, true, Commentf(how))
+			} else {
+				// It runs on, and somebody must learn that.
+				c.Assert(err, ErrorMatches, ".*account is suspended.*"+hc.started[0]+".*did not stop.*busy.*", Commentf(how))
+			}
+		}
+	}
+}
+
+// An account that is suspended already starts nothing.
+func (s *S) TestNoOneOffForASuspendedAccount(c *C) {
+	account := "org:" + random.UUID()
+	app, release := s.oneOffFixture(c, account)
+	c.Assert(s.api.tenancy.SetAccountSuspended(account, true), IsNil)
+	hc := &startingHost{FakeHostClient: tu.NewFakeHostClient(fakeHostID(), false)}
 	s.cc.SetHosts(map[string]utils.HostClient{hc.ID(): hc})
-	_, err := s.c.RunJobDetached(app.ID, &ct.NewJob{ReleaseID: release.ID, Args: []string{"sleep", "9999"}})
-	c.Assert(err, NotNil)
-	c.Assert(strings.Contains(err.Error(), "suspended"), Equals, true, Commentf("%v", err))
-	c.Assert(hc.started, Not(Equals), "")
-	c.Assert(hc.IsStopped(hc.started), Equals, true)
+	for how, start := range s.oneOffStarts(app, release) {
+		c.Assert(start(), ErrorMatches, ".*account is suspended.*", Commentf(how))
+		c.Assert(hc.started, HasLen, 0, Commentf(how))
+	}
+}
+
+// Only a suspension stops a job: a database that does not answer says nothing
+// about the account.
+func (s *S) TestAOneOffRunsOnWhenTheAccountCannotBeChecked(c *C) {
+	app, release := s.oneOffFixture(c, "org:"+random.UUID())
+	rename := func(from, to string) {
+		c.Assert(s.hc.db.Exec("ALTER TABLE "+from+" RENAME TO "+to), IsNil)
+	}
+	for how, start := range s.oneOffStarts(app, release) {
+		var once sync.Once
+		hc := &startingHost{FakeHostClient: tu.NewFakeHostClient(fakeHostID(), false), onStart: func() {
+			once.Do(func() { rename("account_state", "account_state_away") })
+		}}
+		s.cc.SetHosts(map[string]utils.HostClient{hc.ID(): hc})
+		err := start()
+		rename("account_state_away", "account_state")
+		c.Assert(err, IsNil, Commentf(how))
+		c.Assert(hc.started, HasLen, 1, Commentf(how))
+		c.Assert(hc.IsStopped(hc.started[0]), Equals, false, Commentf(how))
+	}
+}
+
+func (s *S) TestNoBuildForASuspendedAccount(c *C) {
+	account := "org:" + random.UUID()
+	app, release := s.suspendFixture(c, account)
+	req := &ct.BuildRequest{Type: "slugbuilder", ReleaseID: release.ID, Artifact: s.createTestArtifact(c, &ct.Artifact{})}
+	queued, err := s.c.CreateBuild(app.ID, req)
+	c.Assert(err, IsNil)
+	c.Assert(s.api.tenancy.SetAccountSuspended(account, true), IsNil)
+
+	_, err = s.c.CreateBuild(app.ID, req)
+	c.Assert(err, ErrorMatches, ".*account is suspended.*")
+	// The scheduler asks for the token of a build just before it starts it, and
+	// drops the build when it gets none.
+	_, err = s.c.MintBuildToken(app.ID, queued.ID)
+	c.Assert(err, ErrorMatches, ".*account is suspended.*")
+
+	c.Assert(s.api.tenancy.SetAccountSuspended(account, false), IsNil)
+	_, err = s.c.MintBuildToken(app.ID, queued.ID)
+	c.Assert(err, IsNil)
+}
+
+func (s *S) TestNoGitHubDeployForASuspendedAccount(c *C) {
+	store, taffy := newMemGitHubStore(), &hookTaffy{}
+	c.Assert(store.PutConnection(&ct.GitHubRepoConnection{AppID: "app-1", InstallationID: 7, Owner: "acme", Repo: "app", Branch: "main"}), IsNil)
+	api := &controllerAPI{githubStore: store, githubAPI: &fakeGitHubAPI{sha: "abc"}, taffy: taffy, tenancy: s.api.tenancy}
+	app := &ct.App{ID: "app-1", Name: "app-1", OwnerAccount: "org:" + random.UUID()}
+	c.Assert(api.tenancy.SetAccountSuspended(app.OwnerAccount, true), IsNil)
+	_, err := api.deployGitHub(app, "main", "abc", false)
+	c.Assert(err, ErrorMatches, ".*account is suspended.*")
+	c.Assert(taffy.done, HasLen, 0)
+	c.Assert(api.tenancy.SetAccountSuspended(app.OwnerAccount, false), IsNil)
+	_, err = api.deployGitHub(app, "main", "abc", false)
+	c.Assert(err, IsNil)
+	c.Assert(taffy.done, HasLen, 1)
+}
+
+// stubbornHost lets no job end before free is closed.
+type stubbornHost struct {
+	*tu.FakeHostClient
+	free           chan struct{}
+	running, stops atomic.Int32
+}
+
+func (h *stubbornHost) StopJobAndWait(id string) error {
+	h.stops.Add(1)
+	h.running.Add(1)
+	defer h.running.Add(-1)
+	<-h.free
+	return h.FakeHostClient.StopJobAndWait(id)
+}
+
+// The jobs of all apps stop at the same time, but not more than a few. Billing
+// waits only 8 seconds for the answer: it is told that jobs still run, and a
+// repeat does not stop them a second time.
+func (s *S) TestSuspendDoesNotWaitForStubbornJobs(c *C) {
+	s.api.oneOffStopWait.Store(int64(300 * time.Millisecond))
+	defer s.api.oneOffStopWait.Store(0)
+	account := "org:" + random.UUID()
+	hc := &stubbornHost{FakeHostClient: tu.NewFakeHostClient(fakeHostID(), false), free: make(chan struct{})}
+	s.cc.SetHosts(map[string]utils.HostClient{hc.ID(): hc})
+	var jobs []string
+	for i := 0; i < 4; i++ {
+		app, release := s.suspendFixture(c, account)
+		for j := 0; j < maxOneOffStops/4+1; j++ {
+			jobs = append(jobs, s.runningJob(c, app, release, hc.FakeHostClient, "runner", oneOff))
+		}
+	}
+	freed := false
+	defer func() {
+		if !freed {
+			close(hc.free)
+		}
+	}()
+	suspend := func() (int, string) {
+		type answer struct {
+			code int
+			body string
+		}
+		ch := make(chan answer, 1)
+		go func() {
+			code, body := s.keyStatus(c, http.MethodPost, "/accounts/"+account+"/suspend", `{}`)
+			ch <- answer{code, body}
+		}()
+		select {
+		case a := <-ch:
+			return a.code, a.body
+		case <-time.After(3 * time.Second):
+			c.Fatal("no answer while a job does not stop")
+		}
+		return 0, ""
+	}
+	for i := 0; i < 2; i++ {
+		code, body := suspend()
+		c.Assert(code, Equals, http.StatusServiceUnavailable, Commentf("body=%s", body))
+		c.Assert(strings.Contains(body, fmt.Sprintf("%d jobs", len(jobs))), Equals, true, Commentf("body=%s", body))
+		c.Assert(strings.Contains(body, jobs[0]), Equals, true, Commentf("body=%s", body))
+		c.Assert(hc.running.Load(), Equals, int32(maxOneOffStops), Commentf("call %d", i+1))
+		c.Assert(hc.stops.Load(), Equals, int32(maxOneOffStops), Commentf("call %d", i+1))
+	}
+	close(hc.free)
+	freed = true
+	code, body := suspend()
+	c.Assert(code, Equals, http.StatusOK, Commentf("body=%s", body))
+	for _, id := range jobs {
+		c.Assert(hc.IsStopped(id), Equals, true)
+	}
+}
+
+// A platform app can have an owner too. Nobody suspends the platform.
+func (s *S) TestSuspendLeavesTheJobsOfSystemApps(c *C) {
+	account := "org:" + random.UUID()
+	app := s.createTestApp(c, &ct.App{Name: "core45-" + random.String(8), OwnerAccount: account, Meta: map[string]string{"flynn-system-app": "true"}})
+	release := s.createTestRelease(c, app.ID, &ct.Release{ArtifactIDs: []string{s.createTestArtifact(c, &ct.Artifact{}).ID}})
+	hc := tu.NewFakeHostClient(fakeHostID(), false)
+	s.cc.SetHosts(map[string]utils.HostClient{hc.ID(): hc})
+	job := s.runningJob(c, app, release, hc, "runner", oneOff)
+	code, body := s.keyStatus(c, http.MethodPost, "/accounts/"+account+"/suspend", `{}`)
+	c.Assert(code, Equals, http.StatusOK, Commentf("body=%s", body))
+	c.Assert(hc.IsStopped(job), Equals, false)
+	for how, start := range s.oneOffStarts(app, release) {
+		c.Assert(start(), IsNil, Commentf(how))
+	}
 }

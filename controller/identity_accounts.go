@@ -128,12 +128,11 @@ func (c *controllerAPI) scaleAccountToZero(account string) error {
 		}
 	}
 	// Last, because a job may need its whole stop timeout.
-	for _, app := range apps {
-		if !app.System() {
-			errs = append(errs, c.stopOneOffs(app))
-		}
+	err = c.stopOneOffs(apps)
+	if len(errs) == 0 {
+		return err
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, err)...)
 }
 
 func (c *controllerAPI) GetQuota(ctx context.Context, w http.ResponseWriter, _ *http.Request) {

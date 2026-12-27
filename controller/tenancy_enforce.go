@@ -210,6 +210,18 @@ func appVisible(tok *authorizer.Token, app *ct.App) bool {
 	return authz.HasAppPermission(authz.GrantFor(tok, app.ID), "")
 }
 
+// errAccountSuspended is the answer to new work for a suspended account.
+var errAccountSuspended = ct.ValidationError{Message: "account is suspended"}
+
+// rejectAppIfSuspended is rejectIfSuspended for the owner of app. The platform
+// itself is never suspended.
+func (c *controllerAPI) rejectAppIfSuspended(app *ct.App) error {
+	if app == nil || app.System() {
+		return nil
+	}
+	return c.rejectIfSuspended(app.OwnerAccount)
+}
+
 func (c *controllerAPI) rejectIfSuspended(account string) error {
 	if c == nil || c.tenancy == nil || account == "" {
 		return nil
@@ -219,7 +231,7 @@ func (c *controllerAPI) rejectIfSuspended(account string) error {
 		return err
 	}
 	if suspended {
-		return ct.ValidationError{Message: "account is suspended"}
+		return errAccountSuspended
 	}
 	if id, ok := splitUserAccount(account); ok {
 		u, err := c.tenancy.GetUser(id)
@@ -230,7 +242,7 @@ func (c *controllerAPI) rejectIfSuspended(account string) error {
 			return err
 		}
 		if u.Suspended || u.Disabled {
-			return ct.ValidationError{Message: "account is suspended"}
+			return errAccountSuspended
 		}
 	}
 	return nil

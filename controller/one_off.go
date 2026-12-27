@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,8 +100,8 @@ func (c *controllerAPI) oneOffUsage(account string) (int, int64, error) {
 	return c.oneOffUsageLocked(account, time.Now())
 }
 
-// admitOneOff checks a one-off of an owned app against the account's
-// max_processes and max_memory_mb, counting formations and running
+// admitOneOff refuses a one-off of an owned app whose account is suspended, and
+// checks it against the account's max_processes and max_memory_mb, counting formations and running
 // one-offs, then reserves it under jobUUID and stamps job meta with the
 // admitted MiB. The returned cancel drops the reservation when AddJob
 // fails. Apps without an owner are not checked or stamped.
@@ -107,6 +109,9 @@ func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) 
 	noop := func() {}
 	if !scaleQuotaApplies(c, app) {
 		return noop, nil
+	}
+	if err := c.rejectAppIfSuspended(app); err != nil {
+		return noop, err
 	}
 	meta := job.Metadata
 	extra, err := oneOffMemoryMB(job, c.buildJobMemoryAvailable())
@@ -166,57 +171,144 @@ func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) 
 	}, nil
 }
 
-// stopIfSuspended stops the one-off jobID, which client has just taken, when the account
-// was suspended meanwhile. stopOneOffs cannot see it yet: the scheduler writes its row.
+// stopIfSuspended stops the one-off jobID, which client has just taken, when the
+// account was suspended after admitOneOff. stopOneOffs cannot see the job yet:
+// the scheduler writes its row. When the account cannot be checked, the job
+// runs on: admitOneOff has just found the account in good standing.
 func (c *controllerAPI) stopIfSuspended(app *ct.App, client utils.HostClient, jobID string) error {
-	if app == nil || app.System() {
-		return nil
-	}
-	err := c.rejectIfSuspended(app.OwnerAccount)
+	err := c.rejectAppIfSuspended(app)
 	if err == nil {
 		return nil
 	}
+	if err != errAccountSuspended {
+		logger.Error("could not check whether the account of a new job was suspended meanwhile", "app", app.ID, "job.id", jobID, "err", err)
+		return nil
+	}
 	if stopErr := stopSurplusJob(client, jobID); stopErr != nil {
-		return fmt.Errorf("%w; stopping job %s failed: %w", err, jobID, stopErr)
+		logger.Error("error stopping a job of a suspended account", "app", app.ID, "job.id", jobID, "err", stopErr)
+		return httphelper.JSONError{
+			Code:    httphelper.UnknownErrorCode,
+			Message: fmt.Sprintf("%s, but job %s did not stop: %s", errAccountSuspended.Message, jobID, stopErr),
+		}
 	}
 	return err
 }
 
-// stopOneOffs stops the jobs of app that no formation holds: one-offs and builds. It
-// tries them all and returns the failures joined.
-func (c *controllerAPI) stopOneOffs(app *ct.App) error {
-	jobs, err := c.jobRepo.ListActiveForApp(app.ID)
-	if err != nil {
-		return fmt.Errorf("list jobs of app %s: %w", app.Name, err)
-	}
+const (
+	// maxOneOffStops is how many jobs one suspension stops at the same time.
+	maxOneOffStops = 10
+	// defaultOneOffStopWait is less than the 8 seconds after which billing
+	// gives up on the answer. A job can need its whole stop timeout, which is
+	// longer.
+	defaultOneOffStopWait = 5 * time.Second
+)
+
+// oneOffStop is a stop that runs, or waits for its turn.
+type oneOffStop struct {
+	jobID, app string
+	done       chan struct{}
+	err        error // once done is closed
+}
+
+// oneOffStops are the stops of this process that have not ended, by job id, so
+// that a repeated suspension waits for them and does not stop the jobs again.
+var oneOffStops = struct {
+	sync.Mutex
+	byJob map[string]*oneOffStop
+}{byJob: make(map[string]*oneOffStop)}
+
+// stopOneOffs stops the jobs of apps that no formation holds: one-offs and
+// builds. It tries them all and returns the failures joined. It does not wait
+// longer than oneOffStopWait: then the stops go on, and the error names the
+// jobs that still run. A repeat finds out what became of them.
+func (c *controllerAPI) stopOneOffs(apps []*ct.App) error {
 	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		errs []error
-		// A job can need its whole stop timeout.
-		slots = make(chan struct{}, 10)
+		errs  []error
+		stops []*oneOffStop
+		slots = make(chan struct{}, maxOneOffStops)
 	)
-	for _, job := range jobs {
-		if job.Meta[ct.JobMetaOneOffMemoryMB] == "" && !ct.IsBuilderProcessType(job.Type) {
+	for _, app := range apps {
+		if app.System() {
 			continue
 		}
-		wg.Add(1)
-		slots <- struct{}{}
-		go func(job *ct.Job) {
-			defer func() { <-slots; wg.Done() }()
-			stop := c.stopPlacedJob
-			if job.HostID == "" {
-				stop = c.jobRepo.MarkUnplacedBuildDown
+		jobs, err := c.jobRepo.ListActiveForApp(app.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list jobs of app %s: %w", app.Name, err))
+			continue
+		}
+		for _, job := range jobs {
+			if job.Meta[ct.JobMetaOneOffMemoryMB] != "" || ct.IsBuilderProcessType(job.Type) {
+				stops = append(stops, c.startOneOffStop(app, job, slots))
 			}
-			if err := stop(job); err != nil {
-				mu.Lock()
-				defer mu.Unlock()
-				errs = append(errs, fmt.Errorf("stop job %s of app %s: %w", job.ID, app.Name, err))
-			}
-		}(job)
+		}
 	}
-	wg.Wait()
+	wait := time.Duration(c.oneOffStopWait.Load())
+	if wait <= 0 {
+		wait = defaultOneOffStopWait
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	var late []string
+	for _, stop := range stops {
+		select {
+		case <-stop.done:
+		case <-ctx.Done():
+		}
+		select {
+		case <-stop.done:
+			if stop.err != nil {
+				errs = append(errs, stop.err)
+			}
+		default:
+			late = append(late, fmt.Sprintf("%s of app %s", stop.jobID, stop.app))
+		}
+	}
+	if len(late) > 0 {
+		errs = append(errs, httphelper.JSONError{
+			Code:    httphelper.ServiceUnavailableErrorCode,
+			Message: fmt.Sprintf("the account is suspended, but %d jobs have not stopped yet: %s. Suspend it again to see whether they have", len(late), strings.Join(late, ", ")),
+			Retry:   true,
+		})
+	}
+	if len(errs) == 1 {
+		return errs[0] // joined, the caller would not see the message
+	}
 	return errors.Join(errs...)
+}
+
+// startOneOffStop stops job in the background when it gets one of slots. A stop
+// of the job that has not ended is returned instead.
+func (c *controllerAPI) startOneOffStop(app *ct.App, job *ct.Job, slots chan struct{}) *oneOffStop {
+	id := job.UUID
+	oneOffStops.Lock()
+	defer oneOffStops.Unlock()
+	if stop := oneOffStops.byJob[id]; stop != nil {
+		return stop
+	}
+	stop := &oneOffStop{jobID: job.ID, app: app.Name, done: make(chan struct{})}
+	if stop.jobID == "" {
+		stop.jobID = id
+	}
+	oneOffStops.byJob[id] = stop
+	go func() {
+		slots <- struct{}{}
+		var err error
+		if job.HostID == "" {
+			err = c.jobRepo.MarkUnplacedBuildDown(job)
+		} else {
+			err = c.stopPlacedJob(job)
+		}
+		<-slots
+		if err != nil {
+			stop.err = fmt.Errorf("stop job %s of app %s: %w", stop.jobID, app.Name, err)
+			logger.Error("error stopping a job of a suspended account", "app", app.ID, "job.id", stop.jobID, "err", err)
+		}
+		oneOffStops.Lock()
+		delete(oneOffStops.byJob, id)
+		oneOffStops.Unlock()
+		close(stop.done)
+	}()
+	return stop
 }
 
 // pickOneOffHost chooses a random host for a one-off among those that may
