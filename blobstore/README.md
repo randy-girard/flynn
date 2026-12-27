@@ -117,6 +117,12 @@ room and throughput is not capped. A client whose reads do not reopen its
 receive window (less than about 1/16 of its receive buffer within the timeout)
 looks stalled and is cut off too. `0` or `off` turns it off.
 
+Each instance has 5 database connections. A request waits up to 30 seconds for a
+free one and then fails. `/.well-known/status` answers unhealthy when the
+database does not answer within 1.5 seconds. When no connection was free for 10
+minutes while the database itself is up, the instance logs that, deregisters and
+exits, and the scheduler starts a new one.
+
 A DELETE marks the objects deleted, then removes them from their backend. If a
 backend delete fails, or a backend named by a row is no longer configured, the
 DELETE returns `500` and logs every error, and those objects stay listed for
