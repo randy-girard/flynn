@@ -82,14 +82,15 @@ func (s *S) TestATenantCannotDeclareTheNameOfAnotherTenantsApp(c *C) {
 	c.Assert(a.CreateRelease(shop.ID, serviceRelease(shop, tag+"-adm")), IsNil)
 }
 
+func (s *S) transferApp(app *ct.App, owner string) error {
+	return s.c.(*v1controller.Client).Post("/apps/"+app.ID+"/transfer", &ct.TransferRequest{OwnerAccount: owner}, nil)
+}
+
 // Two apps of one account can share a name. A transfer of one of them would give the
 // requests for it to another account.
 func (s *S) TestATransferSharesNoServiceName(c *C) {
 	a, ownerA, _ := s.tenantAndAdmin(c)
 	_, ownerB, _ := s.tenantAndAdmin(c)
-	transfer := func(app *ct.App, owner string) error {
-		return s.c.(*v1controller.Client).Post("/apps/"+app.ID+"/transfer", &ct.TransferRequest{OwnerAccount: owner}, nil)
-	}
 	owner := func(app *ct.App) string {
 		got, err := s.c.GetApp(app.ID)
 		c.Assert(err, IsNil)
@@ -112,20 +113,20 @@ func (s *S) TestATransferSharesNoServiceName(c *C) {
 		c.Assert(a.CreateApp(second), IsNil)
 		if tc.shared {
 			for _, app := range []*ct.App{shop, second} {
-				c.Assert(transfer(app, ownerB), ErrorMatches, ".*uses the same service name.*", comment)
+				c.Assert(s.transferApp(app, ownerB), ErrorMatches, ".*uses the same service name.*", comment)
 				c.Assert(owner(app), Equals, ownerA, comment)
 			}
 			// The second of the two may follow the first.
 			c.Assert(s.hc.db.Exec("UPDATE apps SET owner_account = $2 WHERE app_id = $1", second.ID, ownerB), IsNil)
-			c.Assert(transfer(shop, ownerB), IsNil, comment)
+			c.Assert(s.transferApp(shop, ownerB), IsNil, comment)
 			c.Assert(s.hc.db.Exec("UPDATE apps SET owner_account = $2 WHERE app_id = $1", second.ID, ownerA), IsNil)
-			c.Assert(transfer(second, ownerB), IsNil, comment)
+			c.Assert(s.transferApp(second, ownerB), IsNil, comment)
 			c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", second.ID), IsNil)
-			c.Assert(transfer(shop, ownerA), IsNil, comment)
+			c.Assert(s.transferApp(shop, ownerA), IsNil, comment)
 			continue
 		}
-		c.Assert(transfer(shop, ownerB), IsNil, comment)
-		c.Assert(transfer(second, ownerB), IsNil, comment)
+		c.Assert(s.transferApp(shop, ownerB), IsNil, comment)
+		c.Assert(s.transferApp(second, ownerB), IsNil, comment)
 		c.Assert(owner(shop), Equals, ownerB, comment)
 	}
 	// Apps of nobody are like those of another account.

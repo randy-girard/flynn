@@ -25,7 +25,7 @@ func TestTwoRouteEventsAtTheSameTime(t *testing.T) {
 	}
 	defer tx.Rollback()
 	for i := 0; i < 2; i++ {
-		if err := routes.createEvent(tx, route, ct.EventTypeRoute); err != nil {
+		if err := createRouteEvent(tx, route, ct.EventTypeRoute); err != nil {
 			t.Fatalf("event %d: %v", i+1, err)
 		}
 	}

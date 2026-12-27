@@ -1113,6 +1113,16 @@ point a route at a discoverd service this app owns (`$APP-web` /
 system services (`controller`, `blobstore`, `postgres-api`, dashboard, www,
 discovery) requires the cluster controller key.
 
+A route can lead to a service that nobody has yet. When an app of another account gets
+the name (create, rename or transfer), the route would show that app. Flynn refuses the
+route instead: its service becomes `refused.<start of the route id>.<old service>`, and the
+router answers `503`. Nothing can register such a name. The app that has the route can
+delete it, or lead it to a service of its own with `flynn route:update`. Routes of apps of
+the same account and of system apps stay. A route whose app is gone, or that names none,
+is refused too. This also hits a route that a cluster admin made before the app existed:
+make it again when the app is there. Routes that led to another account's app before this
+rule stay.
+
 A release for a user app may only declare discoverd service names the app
 owns: the app name itself or `$APP-*`, in a port's `service.name` and in the
 process type's `service`. Platform names are refused even when the app name

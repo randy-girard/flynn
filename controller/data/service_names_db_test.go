@@ -107,6 +107,14 @@ func TestServiceNamesLockIsTheLastOne(t *testing.T) {
 				return apps.Add(&ct.App{Name: app.Name + "-48291"})
 			}
 		}},
+		{"new app with the name of a route", func(app *ct.App) (string, []interface{}, func() error) {
+			if err := routes.Add(domainRoute(app, app.Name+"-48291")); err != nil {
+				t.Fatal(err)
+			}
+			return "SELECT 1 FROM http_routes WHERE service = $1 FOR UPDATE", []interface{}{app.Name + "-48291"}, func() error {
+				return apps.Add(&ct.App{Name: app.Name + "-48291", OwnerAccount: "org:n242"})
+			}
+		}},
 		{"transferred app", func(app *ct.App) (string, []interface{}, func() error) {
 			return lockApp, []interface{}{app.ID}, func() error { return NewTenancyRepo(db).TransferApp(app.ID, "org:n246") }
 		}},
@@ -564,5 +572,74 @@ func TestMigrateServiceNames(t *testing.T) {
 	}
 	if got := storedServices(t, db, deleted); len(got) != 0 {
 		t.Errorf("a deleted release has the services %q", got)
+	}
+}
+
+// A route can be made while the new app waits for the lock, and somebody can be changing it
+// when the app has the lock (NEW-242). Each would wait for the other, if the app kept the lock.
+func TestANewAppWaitsForARouteWithoutTheLock(t *testing.T) {
+	const name = "controllertest_refuse_wait"
+	db := smallPoolDB(t, name)
+	routes := NewRouteRepo(db)
+	apps := NewAppRepo(db, "", routes)
+	cfg, err := pgtestutils.ConnConfigForDatabase(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conns [2]*pgx.Conn
+	for i := range conns {
+		if conns[i], err = pgx.Connect(cfg); err != nil {
+			t.Fatal(err)
+		}
+		defer conns[i].Close()
+	}
+	gate, change := conns[0], conns[1]
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting := func(n int) {
+		t.Helper()
+		for start, got := time.Now(), 0; got != n; time.Sleep(10 * time.Millisecond) {
+			must(gate.QueryRow("SELECT count(DISTINCT pid)::int FROM pg_locks WHERE NOT granted").Scan(&got))
+			if time.Since(start) > 10*time.Second {
+				t.Fatalf("%d wait, not %d", got, n)
+			}
+		}
+	}
+	app := &ct.App{Name: "n242w-" + random.String(8)}
+	must(apps.Add(app))
+
+	_, err = gate.Exec("SELECT pg_advisory_lock_shared($1)", serviceNamesLock)
+	must(err)
+	added := make(chan error, 1)
+	go func() { added <- apps.Add(&ct.App{Name: app.Name + "-admin", OwnerAccount: "org:n242"}) }()
+	waiting(1)
+	route := domainRoute(app, app.Name+"-admin-web")
+	must(routes.Add(route))
+	tx, err := change.Begin()
+	must(err)
+	defer tx.Rollback()
+	_, err = tx.Exec("SELECT 1 FROM http_routes WHERE id = $1 FOR UPDATE", route.ID)
+	must(err)
+	changed := make(chan error, 1)
+	go func() {
+		_, err := tx.Exec("SELECT pg_advisory_xact_lock_shared($1)", serviceNamesLock)
+		if err == nil {
+			err = tx.Commit()
+		}
+		changed <- err
+	}()
+	waiting(2)
+	_, err = gate.Exec("SELECT pg_advisory_unlock_shared($1)", serviceNamesLock)
+	must(err)
+	must(<-changed)
+	must(<-added)
+	got, err := routes.Get("http", route.ID)
+	must(err)
+	if want := "refused." + route.ID[:8] + "." + app.Name + "-admin-web"; got.Service != want {
+		t.Fatalf("got %q, want %q", got.Service, want)
 	}
 }

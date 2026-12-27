@@ -528,6 +528,12 @@ func (s *S) TestAppAndTenantsServiceAtTheSameTime(c *C) {
 		"two new apps": {func(tenant *ct.App, service string) error {
 			return s.c.CreateApp(&ct.App{Name: strings.TrimSuffix(service, "-web")})
 		}, ".*in use as a service name.*", "", true},
+		"http route and an app of a tenant": {func(tenant *ct.App, service string) error {
+			return s.scopedClient(c, tenant).CreateRoute(tenant.ID, httpRoute(service))
+		}, "", notOwned, true},
+		"tcp route and an app of a tenant": {func(tenant *ct.App, service string) error {
+			return s.scopedClient(c, tenant).CreateRoute(tenant.ID, tcpRoute(service))
+		}, "", notOwned, true},
 		"http route": {func(tenant *ct.App, service string) error {
 			return s.scopedClient(c, tenant).CreateRoute(tenant.ID, httpRoute(service))
 		}, isRoute, notOwned, false},
@@ -597,6 +603,13 @@ func (s *S) TestAppAndTenantsServiceAtTheSameTime(c *C) {
 				c.Assert(err, IsNil, comment)
 			} else {
 				c.Assert(err, ErrorMatches, want, comment)
+			}
+			if req.tenants { // NEW-242
+				routes, err := s.c.AppRouteList(tenant.ID)
+				c.Assert(err, IsNil)
+				for _, r := range routes {
+					c.Assert(strings.HasPrefix(r.Service, "refused."), Equals, true, comment)
+				}
 			}
 		}
 	}

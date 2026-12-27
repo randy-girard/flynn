@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/postgres"
 )
 
@@ -13,8 +14,7 @@ import (
 // frobdb-harbor-48291, and a plugin may create an app with this name for an
 // engine. Whoever asks for the service would then get the wrong one, and a
 // route to it would lead to the engine. A release or a route takes the lock shared
-// and looks at the apps, a new app takes it alone and looks at the releases, and one
-// of the system also at the routes. So the second one of two always sees the first,
+// and looks at the apps, a new app takes it alone and looks at the releases and routes. So the second one of two always sees the first,
 // also when both run at the same time.
 //
 // A transaction writes everything first and takes the lock as the last thing
@@ -242,7 +242,7 @@ func lockTenantName(tx *postgres.DBTx, app *ct.App) error {
 	if app.System() {
 		return nil
 	}
-	if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
+	if err := lockNameRefusingRoutes(tx, app); err != nil {
 		return err
 	}
 	used, err := tenantNameInUse(tx, app)
@@ -267,7 +267,7 @@ func lockTransferredName(tx *postgres.DBTx, app *ct.App) error {
 	if app.System() {
 		return nil
 	}
-	if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
+	if err := lockNameRefusingRoutes(tx, app); err != nil {
 		return err
 	}
 	used, err := tenantNameInUse(tx, app)
@@ -278,6 +278,78 @@ func lockTransferredName(tx *postgres.DBTx, app *ct.App) error {
 		err = ct.ValidationError{Field: "owner_account", Message: fmt.Sprintf("cannot take over %q: an app that does not come with it uses the same service name. Releases that are not current count too: delete those with the name, or one of the two apps", app.Name)}
 	}
 	return err
+}
+
+// lockNameRefusingRoutes takes the lock alone when no route of another account leads to app,
+// which has a new name or a new account. A route can wait for a service that nobody has yet.
+// From now on it would show this app, and the owner of the app cannot know (NEW-242). So it
+// leads to refusedService.
+//
+// Whoever changes a route has it and then waits for the lock. So the routes come first,
+// and one that was committed meanwhile is found under the lock, which is given back then.
+func lockNameRefusingRoutes(tx *postgres.DBTx, app *ct.App) error {
+	owners, err := ownersNamed(tx, []string{app.Name})
+	if err != nil {
+		return err
+	}
+	// The service with the name itself can be that of a database: see serviceOwners.of.
+	args := []interface{}{app.Name, app.OwnerAccount, owners.serving[app.Name] != nil}
+	for i := 0; i < 20; i++ {
+		if err := refuseRoutes(tx, args); err != nil {
+			return err
+		}
+		if err := tx.Exec("SAVEPOINT service_names"); err != nil {
+			return err
+		}
+		if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
+			return err
+		}
+		var more bool
+		if err := tx.QueryRow("routes_of_others_to_name", args...).Scan(&more); err != nil || !more {
+			return err
+		}
+		if err := tx.Exec("ROLLBACK TO SAVEPOINT service_names"); err != nil {
+			return err
+		}
+	}
+	return httphelper.JSONError{Code: httphelper.ConflictErrorCode, Message: "routes to this name are being made at the moment, try again", Retry: true}
+}
+
+func refuseRoutes(tx *postgres.DBTx, args []interface{}) error {
+	for _, typ := range []string{"http", "tcp"} {
+		rows, err := tx.Query(typ+"_routes_of_others_to_name", args...)
+		if err != nil {
+			return err
+		}
+		var routes []appRoute
+		for rows.Next() {
+			r := appRoute{typ: typ}
+			if err := rows.Scan(&r.id, &r.service, &r.appID); err != nil {
+				rows.Close()
+				return err
+			}
+			routes = append(routes, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, r := range routes {
+			if err := setRouteService(tx, r, refusedService(r)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// refusedService is the service of a refused route. discoverd takes no name with a dot, so
+// nothing can ever answer there. It is another one for each route, because the routes to
+// one service must agree on drain_backends. A column with a mark would not do: an older
+// controller or router would not know it.
+func refusedService(r appRoute) string {
+	service := []rune("refused." + r.id[:8] + "." + r.service)
+	return string(service[:min(len(service), 255)]) // the column has no room for more
 }
 
 // NameRule refuses the name of an app of a tenant because of owner, the app that has,

@@ -145,8 +145,7 @@ func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, new
 	if app.System() {
 		return nil, nil
 	}
-	type move struct{ typ, id, service string }
-	var moves []move
+	var moves []appRoute
 	var services []string
 	for _, typ := range []string{"http", "tcp"} {
 		rows, err := tx.Query(fmt.Sprintf(`SELECT id, service FROM %s_routes WHERE parent_ref = $1 AND deleted_at IS NULL`, typ), ct.RouteParentRefPrefix+app.ID)
@@ -154,7 +153,7 @@ func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, new
 			return nil, err
 		}
 		for rows.Next() {
-			m := move{typ: typ}
+			m := appRoute{typ: typ, appID: app.ID}
 			if err := rows.Scan(&m.id, &m.service); err != nil {
 				rows.Close()
 				return nil, err
@@ -196,20 +195,28 @@ func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, new
 		if !owned {
 			continue
 		}
-		if err := tx.Exec(fmt.Sprintf(`UPDATE %s_routes SET service = $2, updated_at = now() WHERE id = $1`, m.typ), m.id, next); err != nil {
-			return nil, err
-		}
-		var scan = scanHTTPRoute
-		if m.typ == "tcp" {
-			scan = scanTCPRoute
-		}
-		route, err := scan(tx.QueryRow(m.typ+"_route_select", m.id))
-		if err != nil {
-			return nil, err
-		}
-		if err := r.routes.createEvent(tx, route, ct.EventTypeRoute); err != nil {
+		if err := setRouteService(tx, m, next); err != nil {
 			return nil, err
 		}
 	}
 	return slices.Sorted(maps.Values(renamed)), nil
+}
+
+// appRoute is a route and its app, which is "" when there is no such app.
+type appRoute struct{ typ, id, service, appID string }
+
+// setRouteService leads a route to another service, and tells the routers.
+func setRouteService(tx *postgres.DBTx, r appRoute, service string) error {
+	if err := tx.Exec(fmt.Sprintf(`UPDATE %s_routes SET service = $2, updated_at = now() WHERE id = $1`, r.typ), r.id, service); err != nil {
+		return err
+	}
+	scan := scanHTTPRoute
+	if r.typ == "tcp" {
+		scan = scanTCPRoute
+	}
+	route, err := scan(tx.QueryRow(r.typ+"_route_select", r.id))
+	if err != nil {
+		return err
+	}
+	return createEventOfRoute(tx, route, r.appID, ct.EventTypeRoute)
 }

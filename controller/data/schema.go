@@ -1853,6 +1853,13 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`CREATE INDEX http_routes_parent_ref_idx ON http_routes (parent_ref) WHERE deleted_at IS NULL`,
 		`CREATE INDEX tcp_routes_parent_ref_idx ON tcp_routes (parent_ref) WHERE deleted_at IS NULL`,
 	)
+
+	// A new app looks for the routes that lead to its name while all others wait
+	// (NEW-242): see lockNameRefusingRoutes.
+	migrations.Add(116,
+		`CREATE INDEX http_routes_service_idx ON http_routes ((left(service, 100) || '-') COLLATE "C") WHERE deleted_at IS NULL`,
+		`CREATE INDEX tcp_routes_service_idx ON tcp_routes ((left(service, 100) || '-') COLLATE "C") WHERE deleted_at IS NULL`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

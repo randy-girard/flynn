@@ -27,6 +27,9 @@ var preparedStatements = map[string]string{
 	"app_update_name":                          appUpdateNameQuery,
 	"app_hold":                                 appHoldQuery,
 	"apps_declare_service":                     appsDeclareServiceQuery,
+	"http_routes_of_others_to_name":            httpRoutesOfOthersToNameQuery,
+	"tcp_routes_of_others_to_name":             tcpRoutesOfOthersToNameQuery,
+	"routes_of_others_to_name":                 routesOfOthersToNameQuery,
 	"other_accounts_use_name":                  otherAccountsUseNameQuery,
 	"app_uses_names_of_other_accounts":         appUsesNamesOfOtherAccountsQuery,
 	"app_update_meta":                          appUpdateMetaQuery,
@@ -1242,7 +1245,21 @@ SELECT EXISTS (
     AND NOT EXISTS (
       SELECT 1 FROM apps o WHERE o.deleted_at IS NULL AND length(o.name) > length($1)
         AND left(r.service || '-', length(o.name) + 1) = o.name || '-'))`
-	httpRouteListQuery = `
+	// The routes of other accounts, or of nobody, to a service that an app of the account $2
+	// has by its name $1. $3 is true when "$1" itself is the service of a database.
+	routesOfOthersToName = `_routes r LEFT JOIN apps p ON r.parent_ref = 'controller/apps/' || p.app_id
+  WHERE r.deleted_at IS NULL
+    AND (left(r.service, 100) || '-') COLLATE "C" >= $1::text || '-' AND (left(r.service, 100) || '-') COLLATE "C" < $1::text || '.'
+    AND NOT ($3::boolean AND r.service = $1::text)
+    AND p.meta->>'flynn-system-app' IS DISTINCT FROM 'true'
+    AND (p.app_id IS NULL OR lower(COALESCE(p.owner_account, '')) <> lower($2::text))
+    AND NOT EXISTS (
+      SELECT 1 FROM apps o WHERE o.deleted_at IS NULL AND left(o.name, length($1::text) + 1) = $1::text || '-'
+        AND left(r.service || '-', length(o.name) + 1) = o.name || '-')`
+	httpRoutesOfOthersToNameQuery = `SELECT r.id, r.service, COALESCE(p.app_id::text, '') FROM http` + routesOfOthersToName + ` ORDER BY r.id FOR UPDATE OF r`
+	tcpRoutesOfOthersToNameQuery  = `SELECT r.id, r.service, COALESCE(p.app_id::text, '') FROM tcp` + routesOfOthersToName + ` ORDER BY r.id FOR UPDATE OF r`
+	routesOfOthersToNameQuery     = `SELECT EXISTS (SELECT 1 FROM http` + routesOfOthersToName + `) OR EXISTS (SELECT 1 FROM tcp` + routesOfOthersToName + `)`
+	httpRouteListQuery            = `
 SELECT r.id, r.parent_ref, r.service, r.port, r.leader, r.drain_backends, r.domain, r.sticky, r.path, r.disable_keep_alives, r.max_concurrent_requests, r.managed_certificate_domain, r.created_at, r.updated_at, c.id, c.cert, c.key, c.created_at, c.updated_at FROM http_routes as r
 LEFT OUTER JOIN route_certificates AS rc on r.id = rc.http_route_id
 LEFT OUTER JOIN certificates AS c ON c.id = rc.certificate_id

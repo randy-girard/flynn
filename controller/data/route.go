@@ -72,7 +72,7 @@ func (r *RouteRepo) AddOwned(route *router.Route, app *ct.App) error {
 		return err
 	}
 
-	if err := r.createEvent(tx, route, ct.EventTypeRoute); err != nil {
+	if err := createRouteEvent(tx, route, ct.EventTypeRoute); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -842,7 +842,7 @@ func (r *RouteRepo) UpdateOwned(route *router.Route, app *ct.App) error {
 		return err
 	}
 
-	if err := r.createEvent(tx, route, ct.EventTypeRoute); err != nil {
+	if err := createRouteEvent(tx, route, ct.EventTypeRoute); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -1067,7 +1067,7 @@ func (r *RouteRepo) syncHTTPConcurrency(tx *postgres.DBTx, parent string, limit 
 	}
 	// Events use the same connection. Write them after the list is closed.
 	for _, route := range changed {
-		if err := r.createEvent(tx, route, ct.EventTypeRoute); err != nil {
+		if err := createRouteEvent(tx, route, ct.EventTypeRoute); err != nil {
 			return err
 		}
 	}
@@ -1108,18 +1108,23 @@ func (r *RouteRepo) Delete(route *router.Route) error {
 		tx.Rollback()
 		return err
 	}
-	if err := r.createEvent(tx, route, ct.EventTypeRouteDeletion); err != nil {
+	if err := createRouteEvent(tx, route, ct.EventTypeRouteDeletion); err != nil {
 		tx.Rollback()
 		return err
 	}
 	return tx.Commit()
 }
 
-func (r *RouteRepo) createEvent(tx *postgres.DBTx, route *router.Route, typ ct.EventType) error {
+func createRouteEvent(tx *postgres.DBTx, route *router.Route, typ ct.EventType) error {
 	var appID string
 	if strings.HasPrefix(route.ParentRef, ct.RouteParentRefPrefix) {
 		appID = strings.TrimPrefix(route.ParentRef, ct.RouteParentRefPrefix)
 	}
+	return createEventOfRoute(tx, route, appID, typ)
+}
+
+// createEventOfRoute is for a route that can name an app that never was.
+func createEventOfRoute(tx *postgres.DBTx, route *router.Route, appID string, typ ct.EventType) error {
 	return CreateEvent(tx.Exec, &ct.Event{
 		AppID:      appID,
 		ObjectID:   route.ID,
