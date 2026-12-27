@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/plugin"
@@ -49,8 +51,10 @@ type Images struct {
 	c               imageReader
 	current         string
 	engine, process string
-	fill            *Backfill
-	versions        map[string]*int
+
+	mu       sync.Mutex // of what follows
+	fill     *Backfill
+	versions map[string]*int
 }
 
 type imageReader interface {
@@ -75,16 +79,9 @@ func (i *Images) Of(app string) *ImageStatus {
 		return nil
 	}
 	id := strings.TrimSpace(rel.ArtifactIDs[0])
-	version, read := i.versions[id]
-	if !read {
-		art, err := i.c.GetArtifact(id)
-		if err != nil {
-			return nil
-		}
-		if v, ok := plugin.ArtifactImageVersion(art); ok {
-			version = &v
-		}
-		i.versions[id] = version
+	version, err := i.version(id)
+	if err != nil {
+		return nil
 	}
 	fill := i.backfill()
 	needs := id != i.current || len(fill.Missing(rel)) > 0
@@ -97,6 +94,23 @@ func (i *Images) Of(app string) *ImageStatus {
 		}
 	}
 	return &ImageStatus{PluginImageVersion: version, NeedsMaintenance: needs}
+}
+
+func (i *Images) version(id string) (*int, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	version, read := i.versions[id]
+	if !read {
+		art, err := i.c.GetArtifact(id)
+		if err != nil {
+			return nil, err
+		}
+		if v, ok := plugin.ArtifactImageVersion(art); ok {
+			version = &v
+		}
+		i.versions[id] = version
+	}
+	return version, nil
 }
 
 // HTML is the card with the status of apps for the add-on page of the plugin
@@ -119,16 +133,63 @@ func (i *Images) HTML(command string, apps ...string) string {
 	return `<div class="card">` + rows + `</div>`
 }
 
+// cardTime is how long Card asks. The dashboard waits two seconds for a card, and shows
+// nothing of one that takes longer.
+var cardTime = time.Second
+
+// cardReads is how many instances Card reads at a time.
+const cardReads = 8
+
 // Card is for the details of the plugin's card (/dashboard/card). When some of apps, the
 // instances of the app that is looked at, need maintenance, "needs_maintenance" has their
 // names with commas in between and "maintenance" has the command, such as pg:maintenance.
+// An instance that cannot be read, or not in time, is left out.
 func (i *Images) Card(command string, apps ...string) map[string]string {
-	var need []string
+	var names []string
 	for _, app := range apps {
-		if !slices.Contains(need, app) {
-			if st := i.Of(app); st != nil && st.NeedsMaintenance {
-				need = append(need, app)
+		if !slices.Contains(names, app) {
+			names = append(names, app)
+		}
+	}
+	type reading struct {
+		at    int
+		needs bool
+	}
+	todo, done, stop := make(chan int, len(names)), make(chan reading, len(names)), make(chan struct{})
+	defer close(stop)
+	for at := range names {
+		todo <- at
+	}
+	close(todo)
+	for range min(cardReads, len(names)) {
+		go func() {
+			for at := range todo {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				st := i.Of(names[at])
+				done <- reading{at, st != nil && st.NeedsMaintenance}
 			}
+		}()
+	}
+	needs := make([]bool, len(names))
+	timer := time.NewTimer(cardTime)
+	defer timer.Stop()
+wait:
+	for range names {
+		select {
+		case r := <-done:
+			needs[r.at] = r.needs
+		case <-timer.C:
+			break wait
+		}
+	}
+	var need []string
+	for at, app := range names {
+		if needs[at] {
+			need = append(need, app)
 		}
 	}
 	if len(need) == 0 {
@@ -138,6 +199,8 @@ func (i *Images) Card(command string, apps ...string) map[string]string {
 }
 
 func (i *Images) backfill() Backfill {
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	if i.fill == nil {
 		fill, _ := NewBackfill(i.c, i.engine, i.process) // Unknown has the error.
 		i.fill = &fill

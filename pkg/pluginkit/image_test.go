@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -177,5 +179,85 @@ func TestImageStatusCard(t *testing.T) {
 		if got := fmt.Sprint(images.Card("redis", strings.Split(tt.apps, " ")...)); got != tt.want {
 			t.Errorf("%q: %s, want %s", tt.apps, got, tt.want)
 		}
+	}
+}
+
+// gateCtl has the image "older" for every app. Each reading of a release waits for gate.
+type gateCtl struct {
+	*imageCtl
+	gate func(app string)
+}
+
+func (c gateCtl) GetAppRelease(app string) (*ct.Release, error) {
+	c.gate(app)
+	return c.imageCtl.GetAppRelease("older")
+}
+
+// The dashboard waits two seconds for a card. It asked for one instance after the other,
+// so an app with many of them had no card.
+func TestImageStatusCardReadsInstancesTogether(t *testing.T) {
+	var mu sync.Mutex
+	in, most := 0, 0
+	together := make(chan struct{})
+	enough := sync.OnceFunc(func() { close(together) })
+	c := gateCtl{newImageCtl(), func(string) {
+		mu.Lock()
+		in++
+		if most = max(most, in); in == cardReads {
+			enough()
+		}
+		mu.Unlock()
+		select {
+		case <-together:
+		case <-time.After(10 * time.Second):
+		}
+		time.Sleep(5 * time.Millisecond) // for one too many
+		mu.Lock()
+		in--
+		mu.Unlock()
+	}}
+	var apps []string
+	for i := range 25 {
+		apps = append(apps, fmt.Sprint("redis-", i))
+	}
+	defer func(d time.Duration) { cardTime = d }(cardTime)
+	cardTime = time.Minute
+	got := NewImages(c, "now", dbruntime.EngineRedis, "redis").Card("redis", apps...)
+	if want := strings.Join(apps, ","); got["needs_maintenance"] != want {
+		t.Errorf("%v, want %s", got, want)
+	}
+	if most != cardReads || c.reads != 1 {
+		t.Errorf("%d instances at a time, want %d; the image was read %d times", most, cardReads, c.reads)
+	}
+}
+
+func TestImageStatusCardDoesNotWait(t *testing.T) {
+	defer func(d time.Duration) { cardTime = d }(cardTime)
+	cardTime = 200 * time.Millisecond
+	block := make(chan struct{})
+	var read sync.Map
+	c := gateCtl{newImageCtl(), func(app string) {
+		read.Store(app, true)
+		if strings.HasPrefix(app, "slow") {
+			<-block
+		}
+	}}
+	images := NewImages(c, "now", dbruntime.EngineRedis, "redis")
+	apps := []string{"redis-1"}
+	for i := range cardReads {
+		apps = append(apps, fmt.Sprint("slow-", i))
+	}
+	got := images.Card("redis", append(apps, "last")...)
+	if want := "map[maintenance:redis:maintenance needs_maintenance:redis-1]"; fmt.Sprint(got) != want {
+		t.Errorf("%v, want %s", got, want)
+	}
+	close(block)
+	images.Card("redis", apps...) // The readings that waited are at their end after this.
+	time.Sleep(50 * time.Millisecond)
+	if _, ok := read.Load("last"); ok {
+		t.Error("the card is out, and more instances are read")
+	}
+	if got := images.Card("redis", "slow-1"); got["needs_maintenance"] != "slow-1" {
+		t.Errorf("the next card: %v", got)
 	}
 }
