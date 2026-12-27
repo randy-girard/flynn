@@ -42,27 +42,34 @@ func TestUsedElsewhere(t *testing.T) {
 	res := func(id string, apps ...string) *ct.Resource {
 		return &ct.Resource{ID: id, ExternalID: "/clusters/ext-" + id, Env: names, Apps: apps}
 	}
+	moved := func(id string, apps ...string) *ct.Resource {
+		r := res(id, apps...)
+		r.Env = map[string]string{"FLYNN_DB": "db-pond-22222"}
+		return r
+	}
 	for name, c := range map[string]struct {
 		id   string
 		list []*ct.Resource
 		prep func(*users)
 		says string // "" when the instance can go
 	}{
-		"only its app":                          {id: "/clusters/ext-r1", list: []*ct.Resource{res("r1", "shop")}},
-		"an app that is not attached":           {id: "/clusters/ext-r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("copycat", "", nil, copied) }, says: "copycat-app"},
-		"the same in the first branch":          {id: "r1", list: []*ct.Resource{res("r1")}, prep: func(c *users) { c.add("copycat", "", nil, names) }, says: "copycat-app"},
-		"an app of a tenant that names it":      {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("evil", "user:x", nil, copied) }},
-		"a follower or another platform app":    {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("follower", "", system, names) }},
-		"an app that is being deleted":          {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("going", "", map[string]string{ct.AppMetaDeleting: "now"}, names) }},
-		"its deletion failed once":              {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("going", "", map[string]string{ct.AppMetaDeletionError: "x"}, names) }},
-		"an app of another add-on":              {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "blog")}, prep: func(c *users) { c.add("blog", "user:x", nil, names) }, says: "blog-app"},
-		"its app has another add-on of it":      {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "shop")}, says: "shop-app"},
-		"the other add-on is destroyed already": {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "shop")}, prep: func(c *users) { c.apps[0].Meta = map[string]string{"flynn-system-app": "true", MetaDestroyed: "r2"} }},
-		"by the name of the instance":           {id: db, list: []*ct.Resource{res("r1", "shop"), nil}},
-		"by the name, with two add-ons":         {id: db, list: []*ct.Resource{res("r1", "shop"), res("r2", "blog")}, says: "shop-app"},
-		"the add-on is gone already":            {id: "r9", prep: func(c *users) { c.env["shop"] = nil }},
-		"the instance is gone already":          {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.apps[0].Name = "db-other"; c.add("copycat", "", nil, names) }},
-		"the apps cannot be listed":             {id: "r1", prep: func(c *users) { c.err = errors.New("no database") }, says: "no database"},
+		"only its app":                           {id: "/clusters/ext-r1", list: []*ct.Resource{res("r1", "shop")}},
+		"an app that is not attached":            {id: "/clusters/ext-r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("copycat", "", nil, copied) }, says: "copycat-app"},
+		"the same in the first branch":           {id: "r1", list: []*ct.Resource{res("r1")}, prep: func(c *users) { c.add("copycat", "", nil, names) }, says: "copycat-app"},
+		"an app of a tenant that names it":       {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("evil", "user:x", nil, copied) }},
+		"a follower or another platform app":     {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("follower", "", system, names) }},
+		"an app that is being deleted":           {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("going", "", map[string]string{ct.AppMetaDeleting: "now"}, names) }},
+		"its deletion failed once":               {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.add("going", "", map[string]string{ct.AppMetaDeletionError: "x"}, names) }},
+		"an app of another add-on":               {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "blog")}, prep: func(c *users) { c.add("blog", "user:x", nil, names) }, says: "blog-app"},
+		"its app has another add-on of it":       {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "shop")}, says: "shop-app"},
+		"the other add-on is destroyed already":  {id: "r1", list: []*ct.Resource{res("r1", "shop"), res("r2", "shop")}, prep: func(c *users) { c.apps[0].Meta = map[string]string{"flynn-system-app": "true", MetaDestroyed: "r2"} }},
+		"by the name of the instance":            {id: db, list: []*ct.Resource{res("r1", "shop"), nil}},
+		"by the name, with two add-ons":          {id: db, list: []*ct.Resource{res("r1", "shop"), res("r2", "blog")}, says: "shop-app"},
+		"a failover moved its add-on":            {id: "r1", list: []*ct.Resource{moved("r1", "shop")}, prep: func(c *users) { c.apps[1].OwnerAccount = "" }},
+		"and an add-on of it stays with its app": {id: "r1", list: []*ct.Resource{moved("r1", "shop"), res("r2", "shop")}, prep: func(c *users) { c.apps[1].OwnerAccount = "" }, says: "shop-app"},
+		"the add-on is gone already":             {id: "r9", prep: func(c *users) { c.env["shop"] = nil }},
+		"the instance is gone already":           {id: "r1", list: []*ct.Resource{res("r1", "shop")}, prep: func(c *users) { c.apps[0].Name = "db-other"; c.add("copycat", "", nil, names) }},
+		"the apps cannot be listed":              {id: "r1", prep: func(c *users) { c.err = errors.New("no database") }, says: "no database"},
 	} {
 		ctl := &users{env: map[string]map[string]string{}}
 		ctl.add("db", "", system, names)

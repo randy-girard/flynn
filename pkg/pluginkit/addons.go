@@ -243,7 +243,8 @@ func (d Destroy) UsedElsewhere(c datastoreguard.Controller, instance string) err
 		if app == nil || j != i && (app.System() || app.Meta[ct.AppMetaDeleting] != "" || app.Meta[ct.AppMetaDeletionError] != "") {
 			continue
 		}
-		named := func(r *ct.Resource) bool { return has(r, app) && d.keys.name(r, []string{instance}) }
+		// After a failover the destroyed one can name another instance than this one.
+		named := func(r *ct.Resource) bool { return has(r, app) && (r == d.row || d.keys.name(r, []string{instance})) }
 		if j != i && slices.ContainsFunc(d.list, named) && !slices.ContainsFunc(stay, named) {
 			continue
 		}
