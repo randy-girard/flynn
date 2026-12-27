@@ -1872,6 +1872,12 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		)`,
 		`CREATE INDEX one_off_holds_account_idx ON one_off_holds (account)`,
 	)
+	// The checks of a changed route: check_http_route_concurrency and
+	// check_http_route_drain_backends read all routes without these.
+	migrations.Add(117,
+		`CREATE INDEX http_routes_parent_ref_idx ON http_routes (parent_ref) WHERE deleted_at IS NULL`,
+		`CREATE INDEX http_routes_exact_service_idx ON http_routes (service) WHERE deleted_at IS NULL`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

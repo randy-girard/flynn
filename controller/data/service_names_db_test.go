@@ -643,3 +643,163 @@ func TestANewAppWaitsForARouteWithoutTheLock(t *testing.T) {
 		t.Fatalf("got %q, want %q", got.Service, want)
 	}
 }
+
+// NEW-242: a deferred check of a route runs at the commit, once for each changed route, and
+// reads all routes. Under the lock of the names it stopped every new app, route and release of
+// the cluster for seconds.
+func TestDeferredChecksRunBeforeTheNamesAreLocked(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_names_deferred")
+	routes := NewRouteRepo(db)
+	apps := NewAppRepo(db, "", routes)
+	for _, stmt := range []string{
+		fmt.Sprintf(`CREATE FUNCTION names_are_free() RETURNS trigger AS $$
+BEGIN
+	IF EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = %d AND pid = pg_backend_pid()) THEN
+		RAISE EXCEPTION 'a check runs under the lock of the names';
+	END IF;
+	RETURN NULL;
+END;
+$$ LANGUAGE plpgsql`, serviceNamesLock),
+		`CREATE CONSTRAINT TRIGGER names_are_free AFTER INSERT OR UPDATE ON http_routes
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE PROCEDURE names_are_free()`,
+	} {
+		if err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for what, do := range map[string]func(app *ct.App, name string) error{
+		"new app": func(_ *ct.App, name string) error {
+			return apps.Add(&ct.App{Name: name + "-new", OwnerAccount: "org:other"})
+		},
+		"renamed app": func(app *ct.App, name string) error {
+			_, err := apps.Update(app.ID, map[string]interface{}{"name": name + "-b"})
+			return err
+		},
+		"transferred app": func(app *ct.App, name string) error {
+			theirs := &ct.App{Name: name + "-t", OwnerAccount: "org:other"}
+			if err := apps.Add(theirs); err != nil {
+				return err
+			}
+			if err := routes.Add(domainRoute(theirs, app.Name)); err != nil {
+				return err
+			}
+			return NewTenancyRepo(db).TransferApp(app.ID, "org:third")
+		},
+		"renamed app that becomes one of the system": func(app *ct.App, name string) error {
+			_, err := apps.Update(app.ID, map[string]interface{}{"name": name + "-sys", "meta": map[string]interface{}{"flynn-system-app": "true"}})
+			return err
+		},
+		"new route": func(app *ct.App, _ string) error { return routes.AddOwned(domainRoute(app, app.Name+"-db"), app) },
+	} {
+		name := "n242d-" + random.String(8)
+		app := &ct.App{Name: name + "-a", OwnerAccount: "org:one"}
+		if err := apps.Add(app); err != nil {
+			t.Fatal(err)
+		}
+		for _, service := range []string{name + "-new-web", app.Name + "-web"} {
+			if err := routes.Add(domainRoute(app, service)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := do(app, name); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
+// The check of the limit says the same when it runs before the lock of the names.
+func TestTwoRoutesWithDifferentLimitsAtOnce(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_names_limits")
+	routes := NewRouteRepo(db)
+	apps := NewAppRepo(db, "", routes)
+	app := &ct.App{Name: "n242l-" + random.String(8), OwnerAccount: "org:one"}
+	if err := apps.Add(app); err != nil {
+		t.Fatal(err)
+	}
+	limited := func(limit int) *router.Route {
+		r := domainRoute(app, app.Name+"-web")
+		r.MaxConcurrentRequests = limit
+		return r
+	}
+	r := limited(10)
+	// The route waits for its domain, and another one of the app comes meanwhile.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	const insert = `INSERT INTO http_routes (parent_ref, service, domain, path, max_concurrent_requests) VALUES ($1, $2, $3, '/', $4)`
+	if err := tx.Exec(insert, "other", app.Name+"-web", r.Domain, 10); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- routes.AddOwned(r, app) }()
+	for start, waiting := time.Now(), 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+		if err := db.QueryRow("SELECT count(*)::int FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("it does not wait")
+		}
+	}
+	if err := db.Exec(insert, r.ParentRef, r.Service, "other-"+r.Domain, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != ErrHTTPConcurrencyMismatch {
+		t.Errorf("got %v", err)
+	}
+}
+
+// planOf is the plan of a query that must use indexes where it can.
+func planOf(t *testing.T, db *postgres.DB, query string) string {
+	t.Helper()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("SET LOCAL enable_seqscan = off"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query("EXPLAIN " + query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(plan, "\n")
+}
+
+// The triggers run these for each changed route, up to thousands of times for one new app.
+func TestTheChecksOfARouteUseAnIndex(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_names_index")
+	for _, stmt := range []string{
+		`INSERT INTO http_routes (parent_ref, service, domain, path) SELECT 'p' || i, 's' || i, i || '.example.com', '/' FROM generate_series(1, 1000) i`,
+		`ANALYZE http_routes`,
+	} {
+		if err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for index, where := range map[string]string{
+		"http_routes_parent_ref_idx":    "parent_ref = 'x' AND deleted_at IS NULL AND max_concurrent_requests <> 1",
+		"http_routes_exact_service_idx": "service = 'x' AND deleted_at IS NULL AND drain_backends <> true",
+	} {
+		if plan := planOf(t, db, "SELECT 1 FROM http_routes WHERE "+where); !strings.Contains(plan, index) {
+			t.Errorf("no %s in:\n%s", index, plan)
+		}
+	}
+}

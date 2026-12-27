@@ -111,7 +111,7 @@ func lockRouteService(tx *postgres.DBTx, route *router.Route, app *ct.App) error
 	if err == nil && taken != "" {
 		err = ErrRouteServiceTaken
 	}
-	return err
+	return routeCommitErr(err) // the checks of the commit ran before the lock
 }
 
 func (r *RouteRepo) addHTTP(tx *postgres.DBTx, route *router.Route) error {

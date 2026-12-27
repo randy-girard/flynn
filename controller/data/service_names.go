@@ -28,6 +28,12 @@ import (
 // leads there is what a cluster admin made.
 const serviceNamesLock int64 = 83420190
 
+// checkBeforeNames runs the deferred checks of tx now and not at the commit, where tx has
+// the lock: http_route_concurrency_check reads the routes once for each changed route.
+func checkBeforeNames(tx *postgres.DBTx) error {
+	return tx.Exec("SET CONSTRAINTS ALL IMMEDIATE")
+}
+
 // Limits of a new release of an app that is not of the system. The part of a
 // service name after the app is at most as long as a DNS label. The whole name can
 // be longer, because the name of an app can.
@@ -88,6 +94,9 @@ func lockServices(tx *postgres.DBTx, app *ct.App, services ...string) (taken str
 		return "", nil
 	}
 	names := ownerNames(services)
+	if err := checkBeforeNames(tx); err != nil {
+		return "", err
+	}
 	if err := tx.QueryRow("SELECT pg_advisory_xact_lock_shared($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
 		return "", err
 	}
@@ -198,6 +207,9 @@ func lockSystemName(tx *postgres.DBTx, app *ct.App, renamed bool) error {
 	if !app.System() {
 		return nil
 	}
+	if err := checkBeforeNames(tx); err != nil {
+		return err
+	}
 	if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
 		return err
 	}
@@ -296,6 +308,9 @@ func lockNameRefusingRoutes(tx *postgres.DBTx, app *ct.App) error {
 	args := []interface{}{app.Name, app.OwnerAccount, owners.serving[app.Name] != nil}
 	for i := 0; i < 20; i++ {
 		if err := refuseRoutes(tx, args); err != nil {
+			return err
+		}
+		if err := checkBeforeNames(tx); err != nil {
 			return err
 		}
 		if err := tx.Exec("SAVEPOINT service_names"); err != nil {
