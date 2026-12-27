@@ -3,13 +3,16 @@ package config
 import (
 	"fmt"
 	"io"
+	"math/rand"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kardianos/osext"
 )
@@ -26,14 +29,26 @@ func CACertFile(name string) (*os.File, error) {
 	return os.Create(path)
 }
 
+// gitLockWait is how long to try again while another process writes the
+// global git config. git gives up at once.
+var gitLockWait = 3 * time.Second
+
 func gitConfig(args ...string) error {
 	args = append([]string{"config", "--global"}, args...)
-	cmd := exec.Command("git", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("error %q running %q: %q", err, strings.Join(cmd.Args, " "), out)
+	for start := time.Now(); ; time.Sleep(time.Duration(10+rand.Intn(40)) * time.Millisecond) {
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "LC_ALL=C") // for the texts below
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		// --rename-section does not say why it did not get the lock.
+		locked := strings.Contains(string(out), "File exists") ||
+			args[2] == "--rename-section" && strings.Contains(string(out), "could not lock config file")
+		if !locked || time.Since(start) >= gitLockWait {
+			return fmt.Errorf("error %q running %q: %q", err, strings.Join(cmd.Args, " "), out)
+		}
 	}
-	return nil
 }
 
 func WriteGlobalGitConfig(gitURL, caFile string) error {
@@ -51,11 +66,37 @@ func WriteGlobalGitConfig(gitURL, caFile string) error {
 	// An empty helper makes git forget the helpers of the system, and those the
 	// user has for every host. macOS would ask its keychain first, which keeps
 	// the login token of the last push and answers with it after it expired.
-	key := fmt.Sprintf("credential.%s.helper", gitURL)
-	if err := gitConfig("--replace-all", key, ""); err != nil {
+	want := []string{"", self + " git-credentials"}
+	if have := gitHelpers(gitURL); len(have) >= 2 && slices.Equal(have[len(have)-2:], want) {
+		return nil
+	}
+	return addGitHelpers(gitURL, want)
+}
+
+func gitHelpers(gitURL string) []string {
+	out, err := exec.Command("git", "config", "--global", "--get-all", fmt.Sprintf("credential.%s.helper", gitURL)).Output()
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+}
+
+// addGitHelpers adds helpers to those of gitURL. git config writes one value at
+// a time, and with only the empty one git has no helper at all. So they go into
+// a section that git does not know, which then gets its name in one write.
+func addGitHelpers(gitURL string, helpers []string) error {
+	section := fmt.Sprintf("flynn-%s.%s", strconv.FormatInt(time.Now().UnixNano(), 36), gitURL)
+	for _, h := range helpers {
+		if err := gitConfig("--add", section+".helper", h); err != nil {
+			gitConfig("--remove-section", section)
+			return err
+		}
+	}
+	if err := gitConfig("--rename-section", section, "credential."+gitURL); err != nil {
+		gitConfig("--remove-section", section)
 		return err
 	}
-	return gitConfig("--add", key, self+" git-credentials")
+	return nil
 }
 
 // RepairGitConfig adds what an older CLI left out of the settings that it
@@ -65,22 +106,26 @@ func RepairGitConfig(gitURL string) {
 	if gitURL == "" {
 		return
 	}
-	key := fmt.Sprintf("credential.%s.helper", gitURL)
-	out, err := exec.Command("git", "config", "--global", "--get-all", key).Output()
-	if err != nil {
+	helpers := gitHelpers(gitURL)
+	if len(helpers) == 1 && helpers[0] == "" && hasFlynnCA(gitURL) {
+		// An earlier repair wrote only the empty helper (EDGE-104).
+		if self, err := gitCredentialHelperPath(); err == nil {
+			addGitHelpers(gitURL, []string{"", self + " git-credentials"})
+		}
 		return
 	}
-	helpers := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 	flynn := func(h string) bool { return strings.HasSuffix(h, " git-credentials") }
 	if slices.Contains(helpers, "") || !slices.ContainsFunc(helpers, flynn) {
 		return
 	}
-	if err := gitConfig("--replace-all", key, ""); err != nil {
-		return
-	}
-	for _, h := range helpers {
-		gitConfig("--add", key, h)
-	}
+	addGitHelpers(gitURL, append([]string{""}, helpers...))
+}
+
+// hasFlynnCA reports whether cluster:add wrote the settings for gitURL. It names
+// the CA of the cluster there, unless it was called with --no-ca.
+func hasFlynnCA(gitURL string) bool {
+	out, err := exec.Command("git", "config", "--global", "--get", fmt.Sprintf("http.%s.sslCAInfo", gitURL)).Output()
+	return err == nil && filepath.Dir(strings.TrimSpace(string(out))) == filepath.Dir(CACertPath(""))
 }
 
 // gitCredentialHelperPath is a Flynn CLI git can exec on this machine.

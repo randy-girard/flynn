@@ -73,7 +73,8 @@ func TestSetGitRemoteRepairsTheGitConfig(t *testing.T) {
 			t.Fatalf("remote %q", got)
 		}
 	}
-	if got := git("config", "--global", "--get-all", key); got != "\n/opt/flynn git-credentials\n" {
+	// git forgets what is before the empty one.
+	if got := git("config", "--global", "--get-all", key); got != "/opt/flynn git-credentials\n\n/opt/flynn git-credentials\n" {
 		t.Fatalf("helpers %q", got)
 	}
 }

@@ -1,13 +1,16 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestNativeCLIRejectsWrongOSMagic(t *testing.T) {
@@ -122,41 +125,170 @@ func TestGitAsksOnlyTheFlynnHelperForTheCluster(t *testing.T) {
 	}
 }
 
+// gitGlobal gives the test a global git file of its own. It returns what file has for key.
+func gitGlobal(t *testing.T) (global string, get func(key string) []string) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	global = filepath.Join(dir, "global")
+	for k, v := range map[string]string{
+		"HOME": dir, "XDG_CONFIG_HOME": dir, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": global, "FLYNNRC": filepath.Join(dir, "flynnrc"),
+	} {
+		t.Setenv(k, v)
+	}
+	return global, func(key string) []string {
+		out, _ := exec.Command("git", "config", "--file", global, "--get-all", key).Output()
+		if len(out) == 0 {
+			return nil
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	}
+}
+
 // The settings of an older CLI have only the Flynn helper, so git still asks
 // the keychain first (NEW-86, seen live 2026-12-26).
 func TestRepairGitConfig(t *testing.T) {
-	const url = "https://git.flynn.example"
+	const url, flynn = "https://git.flynn.example", "/opt/flynn git-credentials"
 	key := "credential." + url + ".helper"
-	for name, tc := range map[string]struct{ have, want []string }{
-		"an older CLI":         {[]string{"/opt/flynn git-credentials"}, []string{"", "/opt/flynn git-credentials"}},
-		"another helper too":   {[]string{"mine", "/opt/flynn git-credentials"}, []string{"", "mine", "/opt/flynn git-credentials"}},
-		"this CLI":             {[]string{"", "/opt/flynn git-credentials"}, []string{"", "/opt/flynn git-credentials"}},
-		"cluster:add --no-git": {nil, nil},
-		"the user's own":       {[]string{"store"}, []string{"store"}},
+	self, err := gitCredentialHelperPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		have, want []string
+		ca         string
+	}{
+		"an older CLI":         {have: []string{flynn}, want: []string{flynn, "", flynn}},
+		"another helper too":   {have: []string{"mine", flynn}, want: []string{"mine", flynn, "", "mine", flynn}},
+		"this CLI":             {have: []string{"", flynn}, want: []string{"", flynn}},
+		"cluster:add --no-git": {},
+		"the user's own":       {have: []string{"store"}, want: []string{"store"}},
+		// A repair that did not get the lock for its second write left this (EDGE-104).
+		"only half repaired":          {have: []string{""}, ca: "flynn", want: []string{"", "", self + " git-credentials"}},
+		"the user's own empty helper": {have: []string{""}, want: []string{""}},
+		"and with a CA of the user":   {have: []string{""}, ca: "/etc/ssl/own.pem", want: []string{""}},
+		"the user turned Flynn's off": {have: []string{flynn, ""}, ca: "flynn", want: []string{flynn, ""}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			t.Chdir(dir)
-			t.Setenv("HOME", dir)
-			t.Setenv("XDG_CONFIG_HOME", dir)
-			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "global"))
+			_, get := gitGlobal(t)
 			for _, h := range tc.have {
 				if err := gitConfig("--add", key, h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.ca == "flynn" {
+				tc.ca = CACertPath("test")
+			}
+			if tc.ca != "" {
+				if err := gitConfig("http."+url+".sslCAInfo", tc.ca); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for range 2 {
 				RepairGitConfig(url)
 			}
-			out, _ := exec.Command("git", "config", "--global", "--get-all", key).Output()
-			var got []string
-			if len(out) > 0 {
-				got = strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-			}
-			if !slices.Equal(got, tc.want) {
+			if got := get(key); !slices.Equal(got, tc.want) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
 	}
 	RepairGitConfig("")
+}
+
+// asksOnlyFlynn reports whether git forgets the helpers of the system before it asks Flynn's.
+func asksOnlyFlynn(helpers []string) bool {
+	for i := len(helpers) - 1; i > 0; i-- {
+		if helpers[i-1] == "" {
+			return strings.HasSuffix(helpers[len(helpers)-1], " git-credentials")
+		}
+	}
+	return false
+}
+
+// EDGE-104: git config fails at once while another process writes the file. Two pushes to
+// two clusters at the same moment left clusters without any helper.
+func TestGitConfigWaitsForTheLock(t *testing.T) {
+	global, get := gitGlobal(t)
+	key := func(n int) string { return fmt.Sprintf("credential.https://git%d.flynn.example.helper", n) }
+	const clusters = 12
+	for n := range clusters {
+		if err := gitConfig("--add", key(n), "/opt/flynn git-credentials"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(global+".lock", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(300*time.Millisecond, func() { os.Remove(global + ".lock") })
+	var wg sync.WaitGroup
+	for n := range clusters {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			url := fmt.Sprintf("https://git%d.flynn.example", n)
+			if n%3 != 0 {
+				RepairGitConfig(url)
+			} else if err := WriteGlobalGitConfig(url, ""); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	for n := range clusters {
+		if got := get(key(n)); !asksOnlyFlynn(got) {
+			t.Errorf("cluster %d: %q", n, got)
+		}
+	}
+}
+
+// Wherever the writes end, git has the helpers from before or the right ones.
+func TestGitConfigIsNotHalfWritten(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(d time.Duration) { gitLockWait = d }(gitLockWait)
+	gitLockWait = 0
+	const url, flynn = "https://git.flynn.example", "/opt/flynn git-credentials"
+	path := os.Getenv("PATH")
+	for _, tc := range []struct {
+		what  string
+		write func()
+		have  []string
+	}{
+		{"repair", func() { RepairGitConfig(url) }, []string{"mine", flynn}},
+		{"cluster:add", func() { WriteGlobalGitConfig(url, "") }, nil},
+		{"cluster:add --force", func() { WriteGlobalGitConfig(url, "") }, []string{flynn}},
+	} {
+		for writes := 0; ; writes++ {
+			global, get := gitGlobal(t)
+			conf := fmt.Sprintf("[credential %q]\n", url)
+			for _, h := range tc.have {
+				conf += "\thelper = " + h + "\n"
+			}
+			if err := os.WriteFile(global, []byte(conf), 0600); err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			script := fmt.Sprintf(`#!/bin/sh
+case "$*" in *--get*) exec %q "$@" ;; esac
+echo >> %[2]q
+[ $(wc -l < %[2]q) -le %d ] || { echo "error: could not lock config file: File exists" >&2; exit 255; }
+exec %[1]q "$@"
+`, git, filepath.Join(bin, "count"), writes)
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+":"+path)
+			tc.write()
+			t.Setenv("PATH", path)
+			got := get("credential." + url + ".helper")
+			if asksOnlyFlynn(got) && writes > 0 {
+				break
+			}
+			if !slices.Equal(got, tc.have) || writes > 9 {
+				t.Errorf("%s, cut off after %d writes: %q", tc.what, writes, got)
+				break
+			}
+		}
+	}
 }
