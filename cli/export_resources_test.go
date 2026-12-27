@@ -1652,10 +1652,12 @@ func TestImportPrintsNoControlCharacterOfAnArchive(t *testing.T) {
 			jsonEntry(t, exportAddonsEntry, exportAddonManifest{AddonsSkipped: []string{"addon" + evil}}),
 			jsonEntry(t, "resources.json", exportResourceManifest{Resources: []exportResource{r, skipped}}),
 			tarEntry{"resources/pg.export", []byte("every database")},
+			tarEntry{"resources/odd" + evil + ".export", []byte("every database")},
 		)
 	}
 	here := exportResource{Name: "pg" + evil, Provider: "postgres", Data: "resources/pg.export", EnvKeys: []string{"KEY" + evil}}
-	other, lost := here, here
+	other, lost, odd := here, here, here
+	odd.Data = "resources/odd" + evil + ".export"
 	other.Provider += evil
 	lost.Data += evil
 	for _, tc := range []struct {
@@ -1666,6 +1668,7 @@ func TestImportPrintsNoControlCharacterOfAnArchive(t *testing.T) {
 		want string // in the output, with or without an error
 	}{
 		{"restored", here, nil, "", "Restoring pgx?[2J?WARNING: forged into"},
+		{"restored from an odd path", odd, nil, "", "Restoring pgx?[2J?WARNING: forged into"},
 		{"not loaded", here, RunExitError(1), "", "error restoring pgx?"},
 		{"not loaded, left out", here, RunExitError(1), "--skip-databases", "error restoring pgx?"},
 		{"no plugin", other, nil, "", "provisions postgresx?"},
@@ -1681,9 +1684,20 @@ func TestImportPrintsNoControlCharacterOfAnArchive(t *testing.T) {
 		log := captureExportLog(t)
 		err := runImport(args, client)
 		got := fmt.Sprintf("%s\n%v", log, err)
-		if (err != nil) != (tc.flag == "" && tc.name != "restored") || !strings.Contains(got, tc.want) || strings.Contains(got, "\x1b") || strings.Contains(got, "\nWARNING: forged") {
+		if (err != nil) != (tc.flag == "" && !strings.HasPrefix(tc.name, "restored")) || !strings.Contains(got, tc.want) || strings.Contains(got, "\x1b") || strings.Contains(got, "\nWARNING: forged") {
 			t.Errorf("%s: printed %q", tc.name, got)
 		}
+	}
+
+	manifest, err := json.Marshal(ct.ImageManifest{Rootfs: []*ct.ImageRootfs{{Layers: []*ct.ImageLayer{{ID: "layer" + evil}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := writeTestArchive(t, jsonEntry(t, "app.json", sourceApp()), jsonEntry(t, "release.json", &ct.Release{ID: "rel-1"}),
+		jsonEntry(t, "artifacts.json", []*ct.Artifact{{Type: ct.ArtifactTypeFlynn, Meta: map[string]string{"blobstore": "true"}, RawManifest: manifest}}))
+	err = runImport(importArgs(path, false), builtinImportClient{&importClient{}})
+	if err == nil || !strings.HasSuffix(err.Error(), "missing layer in export: layerx?[2J?WARNING: forged") {
+		t.Errorf("no layer: %q", err)
 	}
 }
 

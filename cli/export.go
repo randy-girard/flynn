@@ -752,7 +752,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 					continue
 				}
 				if keepDatabaseEnv {
-					exportLogf("WARNING: --keep-database-env: not restoring %s; %s uses the source app's %s.", r.Data, app.Name, r.Name)
+					exportLogf("WARNING: --keep-database-env: not restoring %s; %s uses the source app's %s.", printableName(r.Data), app.Name, r.Name)
 					continue
 				}
 				if release.Env == nil {
@@ -916,7 +916,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		upload := func(id, url string) error {
 			layer, ok := layers[id]
 			if !ok {
-				return fmt.Errorf("missing layer in export: %s", id)
+				return fmt.Errorf("missing layer in export: %s", printableName(id))
 			}
 			var stderr strings.Builder
 			stdin := io.Reader(layer)

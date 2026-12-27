@@ -569,11 +569,11 @@ func printableName(s string) string {
 }
 
 // makePrintable changes the names in m that an import prints. No name that an export
-// writes changes.
+// writes changes. Data stays: it is the path in the archive.
 func (m *exportResourceManifest) makePrintable() {
 	for i := range m.Resources {
 		r := &m.Resources[i]
-		r.Name, r.Provider, r.Data = printableName(r.Name), printableName(r.Provider), printableName(r.Data)
+		r.Name, r.Provider = printableName(r.Name), printableName(r.Provider)
 	}
 }
 
@@ -716,7 +716,7 @@ func checkRestores(resources []exportResource, dumps map[string]*os.File) map[st
 		}
 		err := cannotRestore(cat, catErr, r)
 		if dumps[r.Data] == nil {
-			err = fmt.Errorf("export lists %s for %s, but the archive does not contain it", r.Data, r.Name)
+			err = fmt.Errorf("export lists %s for %s, but the archive does not contain it", printableName(r.Data), r.Name)
 		}
 		if err != nil {
 			if failed == nil {
