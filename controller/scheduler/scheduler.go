@@ -2507,7 +2507,13 @@ func (s *Scheduler) HandleRouterStreamEvent(e *RouterEvent) {
 		if cur.routes != nil {
 			cur.routes[e.Route.ID] = struct{}{}
 		}
-		s.routes.set(e.RouterID, e.Route.ID, e.Route.Service)
+		if e.Route.DrainBackends {
+			s.routes.set(e.RouterID, e.Route.ID, e.Route.Service)
+		} else {
+			// The router does not follow the backends of such a route, so no job may
+			// wait for it.
+			s.routes.remove(e.RouterID, e.Route.ID)
+		}
 		if cur.routes == nil { // else it can be one of thousands
 			log.Info("route added", "router.count", s.routes.count(e.Route.Service))
 		}

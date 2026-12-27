@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/inconshreveable/log15"
+	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/router/types"
 )
@@ -38,7 +39,7 @@ func routerAPI(t *testing.T, streams ...string) (addr string, tries func() int) 
 			case strings.HasPrefix(f[0], "backend"):
 				ev.Backend = &router.Backend{JobID: f[1], Service: f[2]}
 			case f[1] != "":
-				ev.Route = &router.Route{ID: f[1], Service: f[2]}
+				ev.Route = &router.Route{ID: f[1], Service: f[2], DrainBackends: true}
 			}
 			data, _ := json.Marshal(ev)
 			fmt.Fprintf(w, "data: %s\n\n", data)
@@ -94,7 +95,7 @@ func TestRouterStreamReconnectReplacesRouterRoutes(t *testing.T) {
 	drained := s.routerBackends["j2"].Drained
 	// another router leads to api too
 	s.routers["router2"] = &Router{stop: make(chan struct{})}
-	s.HandleRouterStreamEvent(&RouterEvent{RouterID: "router2", Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r2", Service: "api"}})
+	s.HandleRouterStreamEvent(&RouterEvent{RouterID: "router2", Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r2", Service: "api", DrainBackends: true}})
 	handleUntil(t, s, func() bool { return tries() == 2 && s.routes.count("new") == 1 && len(s.routersCurrent) == 0 })
 	if got := fmt.Sprint(s.routes.routes); got != "map[router1:map[r1:web r5:new] router2:map[r2:api]]" {
 		t.Errorf("routes %s", got)
@@ -133,8 +134,8 @@ func TestNoJobWaitsForARouterThatIsGone(t *testing.T) {
 	}
 	for _, id := range []string{"old", "new"} {
 		s.routers[id] = &Router{stop: make(chan struct{})}
-		set(id, &RouterEvent{Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r1", Service: "web"}})
-		set(id, &RouterEvent{Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r2", Service: "web"}})
+		set(id, &RouterEvent{Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r1", Service: "web", DrainBackends: true}})
+		set(id, &RouterEvent{Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r2", Service: "web", DrainBackends: true}})
 	}
 	set("new", &RouterEvent{Type: router.EventTypeRouteRemove, Route: &router.Route{ID: "r2", Service: "web"}})
 	if n := s.routes.count("web"); n != 2 {
@@ -153,6 +154,34 @@ func TestNoJobWaitsForARouterThatIsGone(t *testing.T) {
 	set("old", &RouterEvent{Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r1", Service: "web"}})
 	if n := s.routes.count("web"); n != 1 {
 		t.Errorf("%d routers", n)
+	}
+}
+
+// A router does not follow the backends of a route without drain_backends, so it never says
+// that one is up. The controller and auth of the platform have such routes.
+func TestNoJobWaitsForARouteWithoutDrain(t *testing.T) {
+	s, _ := routerScheduler()
+	s.routers["router1"] = &Router{stop: make(chan struct{})}
+	job := &Job{ID: "5e1ab1e5-0000-4000-8000-000000000001", Type: "web"}
+	job.JobID = "host-" + job.ID
+	job.Formation = &Formation{ExpandedFormation: &ct.ExpandedFormation{Release: &ct.Release{Processes: map[string]ct.ProcessType{"web": {Service: "web"}}}}}
+	s.jobs[job.ID] = job
+	for _, tc := range []struct {
+		drain bool
+		want  JobState
+	}{{false, JobStateRunning}, {true, JobStateStarting}, {false, JobStateRunning}} {
+		job.State = JobStateStarting
+		s.HandleRouterStreamEvent(&RouterEvent{RouterID: "router1", Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r1", Service: "web", DrainBackends: tc.drain}})
+		s.HandleServiceEvent(&discoverd.Event{Kind: discoverd.EventKindUp, Service: "web", Instance: &discoverd.Instance{Meta: map[string]string{"FLYNN_JOB_ID": job.JobID}}})
+		if job.State != tc.want {
+			t.Errorf("drain_backends %v: the job is %s, want %s", tc.drain, job.State, tc.want)
+		}
+	}
+	for _, service := range []string{"web", "api"} {
+		s.HandleRouterStreamEvent(&RouterEvent{RouterID: "router1", Type: router.EventTypeRouteSet, Route: &router.Route{ID: "r1", Service: service, DrainBackends: true}})
+	}
+	if s.routes.count("web") != 0 || s.routes.count("api") != 1 {
+		t.Errorf("after the route moved from web to api: %v", s.routes.routers)
 	}
 }
 

@@ -4,10 +4,14 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/randy-girard/flynn/discoverd/cache"
+	discoverd "github.com/randy-girard/flynn/discoverd/client"
+	"github.com/randy-girard/flynn/pkg/stream"
 	routerc "github.com/randy-girard/flynn/router/client"
 	"github.com/randy-girard/flynn/router/types"
 )
@@ -23,7 +27,7 @@ func eventRouter(t *testing.T) (*HTTPListener, *TCPListener, routerc.Client) {
 }
 
 func routeEvent(typ router.EventType, id, service string) *router.Event {
-	return &router.Event{Event: typ, ID: id, Route: &router.Route{ID: id, Service: service, LegacyTLSKey: "secret"}}
+	return &router.Event{Event: typ, ID: id, Route: &router.Route{ID: id, Service: service, LegacyTLSKey: "secret", DrainBackends: id != "tcp/1"}}
 }
 
 func backendEvent(typ router.EventType, id, service string) *router.Event {
@@ -33,7 +37,11 @@ func backendEvent(typ router.EventType, id, service string) *router.Event {
 func describe(e *router.StreamEvent) string {
 	switch {
 	case e.Route != nil:
-		return fmt.Sprintf("%s %s of %s%s", e.Event, e.Route.ID, e.Route.Service, e.Route.LegacyTLSKey)
+		drain := ""
+		if !e.Route.DrainBackends {
+			drain = " without drain"
+		}
+		return fmt.Sprintf("%s %s of %s%s%s", e.Event, e.Route.ID, e.Route.Service, e.Route.LegacyTLSKey, drain)
 	case e.Backend != nil:
 		return fmt.Sprintf("%s %s of %s", e.Event, e.Backend.JobID, e.Backend.Service)
 	}
@@ -56,6 +64,8 @@ func TestTheEventStreamBeginsWithWhatThereIs(t *testing.T) {
 		backendEvent(router.EventTypeBackendUp, "job4", "web"),
 		backendEvent(router.EventTypeBackendDown, "job4", "web"), // has requests in flight
 		routeEvent(router.EventTypeRouteSet, "http/4", "moved"),
+		backendEvent(router.EventTypeBackendDown, "job2", "gone"),
+		backendEvent(router.EventTypeBackendDrained, "job2", "gone"),
 		routeEvent(router.EventTypeRouteRemove, "http/3", "gone"),
 		routeEvent(router.EventTypeRouteRemove, "http/2", "web"), // http/1 still leads to web and its backend
 		routeEvent(router.EventTypeRouteSet, "http/4", "api"),
@@ -80,7 +90,7 @@ func TestTheEventStreamBeginsWithWhatThereIs(t *testing.T) {
 			t.Fatalf("no marker after %v", got)
 		}
 	}
-	want := map[string]int{"set http/1 of web": 1, "backend-up job1 of web": 1, "backend-up job4 of web": 1, "set http/4 of api": 1, "set tcp/1 of db": 1, "current": 1}
+	want := map[string]int{"set http/1 of web": 1, "backend-up job1 of web": 1, "backend-up job4 of web": 1, "set http/4 of api": 1, "set tcp/1 of db without drain": 1, "current": 1}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("got  %v\nwant %v", got, want)
 	}
@@ -136,6 +146,67 @@ func TestADrainOfABackendThatIsBackIsNotSent(t *testing.T) {
 	if s := strings.Join(got, " "); s != "backend-up backend-down backend-up backend-down backend-drained" {
 		t.Error(s)
 	}
+}
+
+// The scheduler waits 10 s before it stops a job that a router does not say is drained. A
+// service that its last route left said nothing.
+func TestTheLastRouteOfAServiceDrainsItsBackends(t *testing.T) {
+	m := NewWatchManager()
+	ch := make(chan *router.Event, 9)
+	m.Watch(ch, false)
+	defer m.Unwatch(ch)
+	next := func() string {
+		select {
+		case e := <-ch:
+			return describe(&router.StreamEvent{Event: e.Event, Route: e.Route, Backend: e.Backend})
+		case <-time.After(200 * time.Millisecond):
+			return "nothing"
+		}
+	}
+	sc, err := cache.New(noInstances{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newService("web", sc, m, true)
+	up := func(kind discoverd.EventKind, id string) {
+		s.handleBackendEvent(&discoverd.Event{Kind: kind, Instance: &discoverd.Instance{Addr: id + ":80", Meta: map[string]string{"FLYNN_JOB_ID": id}}})
+	}
+	up(discoverd.EventKindUp, "busy")
+	up(discoverd.EventKindUp, "idle")
+	up(discoverd.EventKindUp, "gone")
+	up(discoverd.EventKindDown, "gone")
+	for _, want := range []string{"backend-up busy of web", "backend-up idle of web", "backend-up gone of web", "backend-down gone of web", "backend-drained gone of web"} {
+		if got := next(); got != want {
+			t.Fatalf("%s, want %s", got, want)
+		}
+	}
+	s.TrackRequestStart("busy:80")
+	s.Close()
+	got := []string{next(), next(), next()}
+	sort.Strings(got)
+	if want := "[backend-down busy of web backend-down idle of web backend-drained idle of web]"; fmt.Sprint(got) != want {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if e := next(); e != "nothing" {
+		t.Errorf("%s with a request in flight", e)
+	}
+	s.TrackRequestDone("busy:80")
+	if e := next(); e != "backend-drained busy of web" {
+		t.Errorf("%s after the last request", e)
+	}
+	up(discoverd.EventKindUp, "late") // it was on its way
+	if e := next(); e != "nothing" {
+		t.Errorf("%s of a closed service", e)
+	}
+}
+
+// noInstances is a service of discoverd without instances.
+type noInstances struct{ discoverd.Service }
+
+func (noInstances) Watch(ch chan *discoverd.Event) (stream.Stream, error) {
+	s := stream.New()
+	go func() { ch <- &discoverd.Event{Kind: discoverd.EventKindCurrent} }()
+	return s, nil
 }
 
 func TestAClosedEventStreamLeavesNoGoroutine(t *testing.T) {

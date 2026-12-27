@@ -593,8 +593,10 @@ type service struct {
 	refs   int
 	wm     *WatchManager
 	stream stream.Stream
+	cond   *sync.Cond // its lock is for the next three
 	reqs   map[string]int64
-	cond   *sync.Cond
+	up     map[string]*router.Backend // by job ID
+	gone   bool                       // no route leads here any more
 	// closed is set once the last route released the service. Guarded by
 	// the owning listener's mtx.
 	closed bool
@@ -644,6 +646,7 @@ func newService(name string, sc *cache.ServiceCache, wm *WatchManager, trackBack
 		events := make(chan *discoverd.Event)
 		s.stream = sc.Watch(events, true)
 		s.reqs = make(map[string]int64)
+		s.up = make(map[string]*router.Backend)
 		s.cond = sync.NewCond(&sync.Mutex{})
 		go s.watchBackends(events)
 	}
@@ -678,6 +681,12 @@ func (s *service) Close() {
 	s.closed = true
 	if s.stream != nil {
 		s.stream.Close()
+		s.cond.L.Lock()
+		s.gone = true
+		for id := range s.up {
+			s.down(id)
+		}
+		s.cond.L.Unlock()
 	}
 	s.sc.Close()
 }
@@ -698,20 +707,32 @@ func (s *service) handleBackendEvent(event *discoverd.Event) {
 		App:     event.Instance.Meta["FLYNN_APP_NAME"],
 		JobID:   event.Instance.Meta["FLYNN_JOB_ID"],
 	}
-	switch event.Kind {
-	case discoverd.EventKindUp:
+	s.cond.L.Lock()
+	defer s.cond.L.Unlock()
+	switch {
+	case s.gone:
+	case event.Kind == discoverd.EventKindUp:
+		s.up[backend.JobID] = backend
 		s.wm.Send(&router.Event{
 			Event:   router.EventTypeBackendUp,
 			Backend: backend,
 		})
-	case discoverd.EventKindDown:
-		s.wm.Send(&router.Event{
-			Event:   router.EventTypeBackendDown,
-			Backend: backend,
-		})
-
-		go s.waitForDrain(backend)
+	case event.Kind == discoverd.EventKindDown:
+		s.up[backend.JobID] = backend
+		s.down(backend.JobID)
 	}
+}
+
+// down ends a backend: its instance is gone, or the last route to the service. The caller
+// holds the lock of cond.
+func (s *service) down(jobID string) {
+	backend := s.up[jobID]
+	delete(s.up, jobID)
+	s.wm.Send(&router.Event{
+		Event:   router.EventTypeBackendDown,
+		Backend: backend,
+	})
+	go s.waitForDrain(backend)
 }
 
 // waitForDrain sends the drained event when the requests in flight are done.

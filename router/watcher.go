@@ -67,7 +67,6 @@ func (m *WatchManager) Unwatch(ch chan *router.Event) {
 func (m *WatchManager) Send(event *router.Event) {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
-	events := []*router.Event{event}
 	switch b, r := event.Backend, event.Route; event.Event {
 	case router.EventTypeBackendUp:
 		if m.backends[b.Service] == nil {
@@ -88,25 +87,15 @@ func (m *WatchManager) Send(event *router.Event) {
 		delete(m.draining, b.JobID)
 	case router.EventTypeRouteSet:
 		if r != nil {
-			m.routes[r.ID] = &router.Route{ID: r.ID, Type: r.Type, Service: r.Service, ParentRef: r.ParentRef}
+			m.routes[r.ID] = &router.Route{ID: r.ID, Type: r.Type, Service: r.Service, ParentRef: r.ParentRef, DrainBackends: r.DrainBackends}
 		}
 	case router.EventTypeRouteRemove:
-		if r == nil {
-			break
+		if r != nil {
+			delete(m.routes, r.ID)
 		}
-		delete(m.routes, r.ID)
-		if m.hasRoute(r.Service) {
-			break
-		}
-		events = events[:0]
-		for _, backend := range m.backends[r.Service] {
-			events = append(events, &router.Event{Event: router.EventTypeBackendDown, Backend: backend})
-		}
-		events = append(events, event)
-		delete(m.backends, r.Service)
 	}
 	for _, sub := range m.watchers {
-		sub.add(events...)
+		sub.add(event)
 	}
 }
 
@@ -117,15 +106,6 @@ func (m *WatchManager) count() int {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
 	return len(m.watchers)
-}
-
-func (m *WatchManager) hasRoute(service string) bool {
-	for _, route := range m.routes {
-		if route.Service == service {
-			return true
-		}
-	}
-	return false
 }
 
 type watchSub struct {
