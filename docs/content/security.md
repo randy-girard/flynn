@@ -365,9 +365,11 @@ not record its client yet is bound to the client that uses it next.
 Password sign-in (`POST /oauth/token` with `grant_type=password`, which
 `flynn login` and the dashboard use, and the form on `POST
 /oauth/authorize`) is throttled. All controller `web` processes count
-together, in the controller database, so a restart or `web=2` gives nobody
-more attempts. Attempts that several processes check at the same moment can
-pass together, but a wait is never longer than one refill of the budget below.
+together, in the controller database, so a restart gives nobody more attempts.
+A process counts a failure for the others only when the password was checked.
+Attempts that reach several processes at the same moment can therefore pass
+together: with `web=4`, someone who keeps all four in step gets about four times
+the budgets below. A wait is never longer than one refill.
 While the database cannot be read or written, each process counts on its own.
 The table (`login_limits`, controller migration 112) holds hashes that are keyed
 with the controller key (the first one of `AUTH_KEY`), so whoever has only this
