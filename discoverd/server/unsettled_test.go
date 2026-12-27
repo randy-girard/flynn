@@ -103,6 +103,47 @@ func TestStore_SetServiceMeta_SameWriteTwice(t *testing.T) {
 	}
 }
 
+// NEW-234: these writes carry no ID, because sent twice they give the same state and
+// the same answer. Only AddService says that the service exists, and every caller takes
+// that as done.
+func TestStore_WritesWithoutAnIDTwice(t *testing.T) {
+	s := MustOpenStore()
+	defer s.Close()
+	if err := s.AddService("service0", &discoverd.ServiceConfig{LeaderType: discoverd.LeaderTypeManual}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddService("service0", nil); !server.IsServiceExists(err) {
+		t.Errorf("the service again: %v", err)
+	}
+	if got := s.Config("service0"); got.LeaderType != discoverd.LeaderTypeManual {
+		t.Errorf("the second write changed the service: %+v", got)
+	}
+	for _, id := range []string{"inst0", "inst1"} {
+		if err := s.AddInstance("service0", &discoverd.Instance{ID: id, Addr: id + ":1", Proto: "tcp"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.SetServiceLeader("service0", "inst1"); err != nil {
+			t.Errorf("leader, write %d: %v", i, err)
+		}
+		if l, err := s.ServiceLeader("service0"); err != nil || l == nil || l.ID != "inst1" {
+			t.Errorf("leader after write %d: %v %v", i, l, err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.RemoveInstance("service0", "inst0"); err != nil {
+			t.Errorf("remove, write %d: %v", i, err)
+		}
+	}
+	// Also when it was the last one.
+	for i := 0; i < 2; i++ {
+		if err := s.RemoveInstance("service0", "inst1"); err != nil {
+			t.Errorf("remove of the last one, write %d: %v", i, err)
+		}
+	}
+}
+
 type snapshotSink struct {
 	bytes.Buffer
 }

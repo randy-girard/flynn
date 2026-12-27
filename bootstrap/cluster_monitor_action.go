@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/randy-girard/flynn/discoverd/client"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 type MonitorMetadata struct {
@@ -30,7 +31,7 @@ func (c *ClusterMonitorAction) Run(s *State) error {
 		return err
 	}
 	err = discoverd.DefaultClient.AddService("cluster-monitor", nil)
-	if err != nil {
+	if err != nil && !httphelper.IsObjectExistsError(err) {
 		return err
 	}
 	return discoverd.NewService("cluster-monitor").SetMeta(&discoverd.ServiceMeta{
