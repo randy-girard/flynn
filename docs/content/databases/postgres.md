@@ -195,7 +195,8 @@ the volume's memory, disk, process cap, and persistent-singleton cap. That
 replica is not an add-on and does not count against the resource quota. The
 customer cannot delete, unfollow, or promote it. Deleting the database
 deletes it. The page shows protected only while that replica is streaming
-and at most 16 MiB behind. A one-host cluster stays unprotected. The watch
+and at most 16 MiB behind. A replica or follower that has no connection to its
+running primary for 10 minutes gets a new copy of the data. A one-host cluster stays unprotected. The watch
 runs on one plugin process, fences the running primary before promotion, and
 creates at most one new platform replica every five seconds.
 
