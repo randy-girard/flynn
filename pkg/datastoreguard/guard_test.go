@@ -218,6 +218,31 @@ func TestReferencingAppUnknownTargetCountsEveryReference(t *testing.T) {
 	}
 }
 
+// DATA-95: pg:unfollow does not change the release of an app that is attached to the copy, so
+// *_LEADER stays there. An app without an account then held back the old primary for good.
+func TestAnAppKeepsTheLeaderOfACopyThatWasUnfollowed(t *testing.T) {
+	const old, copied = "postgresql-canyon-28550", "postgresql-ridge-11111"
+	env := map[string]string{"FLYNN_POSTGRES": copied, "FLYNN_POSTGRES_ROLE": "follower", "FLYNN_POSTGRES_LEADER": old}
+	unfollowed := map[string]string{"FLYNN_POSTGRES": copied, "FLYNN_POSTGRES_ROLE": "primary"}
+	for _, tc := range []struct {
+		name      string
+		env       map[string]string
+		resources []map[string]string
+		who       string
+	}{
+		{"unfollowed", env, []map[string]string{unfollowed}, ""},
+		{"still a follower", env, []map[string]string{env}, "shop"},
+		{"attached to a follower as well", env, []map[string]string{unfollowed, env}, "shop"},
+		{"it reads the old one too", map[string]string{"FLYNN_POSTGRES_LEADER": old, "X_URL": "postgres://u:p@leader." + old + ".discoverd:5432/db"}, []map[string]string{unfollowed}, "shop"},
+		{"the follower itself", env, nil, "shop"},
+	} {
+		src := &memRefs{refs: []AppRef{{ID: "db", Name: old}, {ID: "shop", Name: "shop", Env: tc.env, ResourceEnvs: tc.resources}}}
+		if who, err := ReferencingApp(src, old); err != nil || who != tc.who {
+			t.Errorf("%s: %q %v, want %q", tc.name, who, err, tc.who)
+		}
+	}
+}
+
 // NEW-126: an app that was attached before the failover keeps the old primary's
 // name in its URL, and the promoted primary answers there. The old primary only
 // follows, so the URL does not hold back its delete. Before, the app and the

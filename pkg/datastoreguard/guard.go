@@ -56,6 +56,9 @@ func RefuseIfReferenced(src Source, appName string) error {
 // appName is not in the snapshot its owner is unknown and every env match
 // counts, so the delete fails closed.
 //
+// An app that was attached to a follower keeps *_LEADER after the follower became a
+// database of its own. That counts only while one of its resources says so too.
+//
 // While the primary that appName follows serves its name (servedByLeader), only
 // another follower of appName counts: the others reach that primary.
 func ReferencingApp(src Source, appName string) (string, error) {
@@ -92,6 +95,9 @@ func ReferencingApp(src Source, appName string) (string, error) {
 			continue
 		}
 		if target != nil && ref.OwnerAccount != target.OwnerAccount && !attachedTo(ref, appName) {
+			continue
+		}
+		if target != nil && len(ref.ResourceEnvs) > 0 && !attachedTo(ref, appName) && !References(withoutLeader(ref.Env), appName) {
 			continue
 		}
 		if ref.Name != "" {
@@ -131,6 +137,17 @@ func hasValue(env map[string]string, suffix, value string) bool {
 		}
 	}
 	return false
+}
+
+// withoutLeader is env without the *_LEADER keys.
+func withoutLeader(env map[string]string) map[string]string {
+	out := make(map[string]string, len(env))
+	for k, v := range env {
+		if !hasSuffix(k, "_LEADER") {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // attachedTo reports whether one of the app's resources points at appName.
