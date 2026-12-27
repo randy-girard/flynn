@@ -113,6 +113,12 @@ func createTarFile(r *root, d *dirHandle, base string, hdr *tar.Header, reader i
 		return fmt.Errorf("unhandled tar header type %d", hdr.Typeflag)
 	}
 
+	if hdr.Typeflag == tar.TypeLink {
+		// The inode has the owner, extended attributes, mode and times of the
+		// entry it was made from. A chown would take its setuid bit away.
+		return nil
+	}
+
 	// On macOS and in user namespaces, changing ownership to the values in
 	// the layer tar may not be permitted.
 	if lchown {
@@ -136,12 +142,6 @@ func createTarFile(r *root, d *dirHandle, base string, hdr *tar.Header, reader i
 			}
 			return err
 		}
-	}
-
-	if hdr.Typeflag == tar.TypeLink {
-		// the inode already has the mode and times of the entry it was
-		// made from (the old code skipped them too)
-		return nil
 	}
 
 	// There is no lchmod on Linux, so a symlink keeps its mode. This must

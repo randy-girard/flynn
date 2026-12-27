@@ -501,6 +501,40 @@ func TestUnpackLchownDoesNotFollowSymlinks(t *testing.T) {
 
 // The overlay whiteouts of Unpack (a character device and the opaque
 // xattr) are written inside dest too. Needs root (mknod, trusted xattrs).
+// EDGE-107: a hard link has the owner of its file already. To set it again takes
+// the setuid bit off the file, and nothing puts it back.
+func TestUnpackKeepsSetuidOfAFileWithAHardlink(t *testing.T) {
+	run(t, func(t *testing.T, f *fixture, unpack func(io.Reader, string, bool) error) {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, hdr := range []*tar.Header{
+			{Name: "su", Typeflag: tar.TypeReg, Mode: 06755, Size: 1},
+			{Name: "su2", Typeflag: tar.TypeLink, Linkname: "su", Mode: 06755},
+		} {
+			hdr.Uid, hdr.Gid = os.Getuid(), os.Getgid()
+			if err := tw.WriteHeader(hdr); err != nil {
+				t.Fatal(err)
+			}
+			if hdr.Size > 0 {
+				tw.Write([]byte("x"))
+			}
+		}
+		tw.Close()
+		if err := unpack(&buf, f.dest, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"su", "su2"} {
+			info, err := os.Stat(filepath.Join(f.dest, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := info.Mode(), 0755|os.ModeSetuid|os.ModeSetgid; got != want {
+				t.Errorf("%s has mode %v, want %v", name, got, want)
+			}
+		}
+	})
+}
+
 func TestUnpackOverlayWhiteoutsStayInside(t *testing.T) {
 	if os.Getuid() != 0 || runtime.GOOS != "linux" {
 		t.Skip("needs root on linux")
