@@ -83,8 +83,9 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 		return err
 	}
 	if deployment.FinishedAt != nil {
-		log.Info("deployment already finished")
-		return nil
+		// The worker that finished it perhaps could not start the next one.
+		log.Info("deployment already finished, starting the next queued one")
+		return c.startNextQueued(log, deployment.AppID)
 	}
 
 	log = log.New(
@@ -264,7 +265,8 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 }
 
 // finish writes finished_at with the outcome in one write, then starts the
-// app's next queued deployment.
+// app's next queued deployment. After an error que runs the job again: a finished
+// deployment only starts the next one.
 func (c *context) finish(log log15.Logger, deployment *ct.Deployment, status, errMsg string) error {
 	log.Info("marking the deployment as done", "status", status)
 	finished, err := c.store.Finish(deployment.ID, status, errMsg)
@@ -276,10 +278,15 @@ func (c *context) finish(log log15.Logger, deployment *ct.Deployment, status, er
 		log.Warn("the deployment was already finished, not writing an outcome", "status", status)
 		return nil
 	}
-	if err := c.store.StartNextQueued(deployment.AppID); err != nil {
-		log.Error("error starting the next queued deployment", "err", err)
-	}
 	c.clearAppBuilding(deployment.AppID)
+	return c.startNextQueued(log, deployment.AppID)
+}
+
+func (c *context) startNextQueued(log log15.Logger, appID string) error {
+	if err := c.store.StartNextQueued(appID); err != nil {
+		log.Error("error starting the next queued deployment", "err", err)
+		return fmt.Errorf("start the next queued deployment: %w", err)
+	}
 	return nil
 }
 

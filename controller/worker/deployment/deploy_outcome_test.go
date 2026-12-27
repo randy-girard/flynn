@@ -39,6 +39,7 @@ type fakeDeployStore struct {
 	counts      *ct.Formation // SetCounts
 	countsErr   error
 	onCounts    func() // with the lock
+	startErrs   int    // so many calls of StartNextQueued fail
 	// onKeep runs (without the lock) before each refresh of the claim and can return its error.
 	onKeep func() error
 }
@@ -168,6 +169,10 @@ func (s *fakeDeployStore) SetFinishedOnly(id string) error {
 func (s *fakeDeployStore) StartNextQueued(appID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.startErrs > 0 {
+		s.startErrs--
+		return errors.New("connection refused")
+	}
 	s.op("start_next")
 	return nil
 }
@@ -357,6 +362,30 @@ func TestFailedDeployIsNotFinishedBeforeTheRollbackCompletes(t *testing.T) {
 	}
 	if n := indexOf(*ops, "start_next"); n < fin {
 		t.Errorf("ops %v: the next queued deployment must start only after this one is finished", *ops)
+	}
+}
+
+// Nothing else starts a queued deployment, and the app stays "deploy in progress" for as long
+// (PLAT-46). The worker can also end between the two writes.
+func TestTheNextQueuedDeploymentStartsAfterAFailedTry(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		c, client, store, ops := newOutcomeFixture(fails)
+		store.startErrs = 2
+		for try := 1; try <= 2; try++ {
+			if err := c.HandleDeployment(deployQueJob(t)); err == nil || !strings.Contains(err.Error(), "connection refused") {
+				t.Fatalf("try %d: %v, want an error, so that que tries again", try, err)
+			}
+			if got := store.view(client.dep); got.FinishedAt == nil || indexOf(*ops, "start_next") >= 0 {
+				t.Fatalf("try %d: %+v %v", try, got, *ops)
+			}
+		}
+		performs := atomic.LoadInt32(&client.performs)
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil || indexOf(*ops, "start_next") < 0 {
+			t.Errorf("the next try: %v %v", err, *ops)
+		}
+		if store.finishCalls != 1 || atomic.LoadInt32(&client.performs) != performs {
+			t.Errorf("the finished deployment ran again: %v", *ops)
+		}
 	}
 }
 
