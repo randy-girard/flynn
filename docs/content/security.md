@@ -1109,8 +1109,10 @@ can ask again: the next instance has another name. An operator finds the route i
 cannot tell them from the ones that `flynn addons:expose` made for an admin. One that
 already leads to an instance goes on leading there until it is deleted. An upgrade or a
 switchover gives the name of an instance to another one, and back when it fails. A system
-app therefore keeps the names it had until it is deleted: no tenant gets one of them in
-between, and an exposed route goes on leading to the database. These checks run
+app therefore keeps the names it had until it is deleted: a tenant's service or route cannot
+have one of them in between, and an exposed route goes on leading to the database. An app
+of a tenant cannot get one either, except when its request runs in the same moment as the
+switch. These checks run
 one after the other in the whole cluster, so what one release can ask for has limits: 500
 services, 63 characters after `$APP-` in a service name, and 16 MiB in all. They are for
 new releases. One that exists can still be scaled, deployed and rolled back to. System

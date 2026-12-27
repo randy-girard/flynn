@@ -549,7 +549,7 @@ func (s *providerStub) UpdateProvider(p *ct.Provider) error {
 func (s *providerStub) AppList() ([]*ct.App, error) { return s.apps, s.appErr }
 
 func ensureProvider(client providerClient, name, url string, tenantSafe bool) error {
-	return (&Installer{}).ensureProvider(client, "own", &Provider{Name: name, URL: url, TenantSafe: tenantSafe})
+	return (&Installer{}).ensureProvider(client, &ct.App{ID: "own", Name: name + "-plugin"}, &Provider{Name: name, URL: url, TenantSafe: tenantSafe})
 }
 
 // NEW-191: a plugin that is installed or updated can have another URL than the
@@ -583,15 +583,18 @@ func TestEnsureProviderUpdatesTheURL(t *testing.T) {
 		"another plugin's record":      {"http://frobdb.discoverd/v1", []*ct.App{plugin("own", "frobdb-plugin", "frobdb"), plugin("ha", "frobdb-ha-plugin", "frobdb")}, nil, false, "", "frobdb-ha-plugin", false},
 		"plugins of other providers":   {"http://frobdb.discoverd/v1", []*ct.App{plugin("own", "frobdb-plugin", "frobdb"), plugin("x", "demo-plugin", "demo")}, nil, false, next, "", false},
 		"an appliance of older Flynns": {"http://frobdb-api.discoverd:80/v1", []*ct.App{system("own", "frobdb-plugin"), system("x", "frobdb")}, nil, false, "", "frobdb", false},
-		"the database of the platform": {"http://postgres-api.discoverd/databases", nil, nil, false, "", "platform", false},
-		"an older controller":          {"http://frobdb-plugin.discoverd/v1", nil, nil, true, next, "older", false},
-		"the apps cannot be listed":    {"http://frobdb-plugin.discoverd/v1", nil, fmt.Errorf("down"), false, "", "", true},
+		// Its own app has the longest name that the service can belong to.
+		"its own, next to such an appliance":  {"http://frobdb-plugin.discoverd/v1", []*ct.App{system("own", "frobdb-plugin"), system("x", "frobdb")}, nil, false, next, "", false},
+		"its older one, next to an appliance": {"http://frobdb-plugin-api.discoverd/v1", []*ct.App{plugin("own", "frobdb-plugin", "frobdb"), system("x", "frobdb")}, nil, false, next, "", false},
+		"the database of the platform":        {"http://postgres-api.discoverd/databases", nil, nil, false, "", "platform", false},
+		"an older controller":                 {"http://frobdb-plugin.discoverd/v1", nil, nil, true, next, "older", false},
+		"the apps cannot be listed":           {"http://frobdb-plugin.discoverd/v1", nil, fmt.Errorf("down"), false, "", "", true},
 	} {
 		t.Run(what, func(t *testing.T) {
 			for _, safe := range []bool{false, true} {
 				stub := &providerStub{list: []*ct.Provider{{ID: "p1", Name: "frobdb", URL: tc.url}}, apps: tc.apps, appErr: tc.appErr, oldController: tc.old}
 				var log strings.Builder
-				err := (&Installer{Stdout: &log}).ensureProvider(stub, "own", &Provider{Name: "frobdb", URL: next, TenantSafe: safe})
+				err := (&Installer{Stdout: &log}).ensureProvider(stub, &ct.App{ID: "own", Name: "frobdb-plugin"}, &Provider{Name: "frobdb", URL: next, TenantSafe: safe})
 				if (err != nil) != tc.fails {
 					t.Fatal(err)
 				}

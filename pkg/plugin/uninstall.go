@@ -105,7 +105,7 @@ func (in *Installer) Uninstall(opts UninstallOptions) error {
 		}
 		return err
 	}
-	in.deleteProvider(api, rec)
+	in.deleteProvider(api, app, rec)
 	in.persistInventory()
 	in.logf("plugin %s uninstalled", rec.Name)
 	return nil
@@ -114,7 +114,7 @@ func (in *Installer) Uninstall(opts UninstallOptions) error {
 // deleteProvider deletes the provider of a plugin whose app is gone (NEW-191). It
 // stays when another app has it, and the controller keeps it while a resource of it
 // exists (--force). The plugin is uninstalled either way.
-func (in *Installer) deleteProvider(api uninstallAPI, rec Installed) {
+func (in *Installer) deleteProvider(api uninstallAPI, app *ct.App, rec Installed) {
 	if rec.Kind != KindResourceProvider {
 		return
 	}
@@ -132,7 +132,7 @@ func (in *Installer) deleteProvider(api uninstallAPI, rec Installed) {
 		stays(err)
 		return
 	}
-	if user := providerUser(apps, p, rec.AppID); user != "" {
+	if user := providerUser(apps, p, app); user != "" {
 		stays("it belongs to " + user)
 		return
 	}

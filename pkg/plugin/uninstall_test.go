@@ -317,14 +317,15 @@ func TestUninstallDeletesTheProvider(t *testing.T) {
 		asked  bool
 		log    string
 	}{
-		"its own":                        {own, []*ct.App{other("demo", KindResourceProvider, "demo")}, KindResourceProvider, nil, true, "deleted the provider frobdb"},
-		"an app of a tenant":             {"http://frobdb.discoverd/clusters", []*ct.App{{ID: "t", Name: "frobdb", Meta: map[string]string{MetaPluginRecord: `{"provider": "frobdb"}`}}}, KindResourceProvider, nil, true, "deleted"},
-		"resources left":                 {own, nil, KindResourceProvider, fmt.Errorf("provider frobdb still has 2 resource(s)"), true, "still has 2 resource(s)"},
-		"a controller without this API":  {own, nil, KindResourceProvider, ct.ErrNotFound, true, "stays"},
-		"another plugin has it":          {own, []*ct.App{other("frobdb-ha", KindResourceProvider, "frobdb")}, KindResourceProvider, nil, false, "frobdb-ha"},
-		"it leads to an older appliance": {"http://frobdb-api.discoverd/clusters", []*ct.App{{ID: "x", Name: "frobdb", Meta: map[string]string{"flynn-system-app": "true"}}}, KindResourceProvider, nil, false, "stays"},
-		"there is none":                  {"", nil, KindResourceProvider, nil, false, ""},
-		"no provider plugin":             {own, nil, KindApp, nil, false, ""},
+		"its own":                             {own, []*ct.App{other("demo", KindResourceProvider, "demo")}, KindResourceProvider, nil, true, "deleted the provider frobdb"},
+		"an app of a tenant":                  {"http://frobdb.discoverd/clusters", []*ct.App{{ID: "t", Name: "frobdb", Meta: map[string]string{MetaPluginRecord: `{"provider": "frobdb"}`}}}, KindResourceProvider, nil, true, "deleted"},
+		"resources left":                      {own, nil, KindResourceProvider, fmt.Errorf("provider frobdb still has 2 resource(s)"), true, "still has 2 resource(s)"},
+		"a controller without this API":       {own, nil, KindResourceProvider, ct.ErrNotFound, true, "stays"},
+		"another plugin has it":               {own, []*ct.App{other("frobdb-ha", KindResourceProvider, "frobdb")}, KindResourceProvider, nil, false, "frobdb-ha"},
+		"it leads to an older appliance":      {"http://frobdb-api.discoverd/clusters", []*ct.App{{ID: "x", Name: "frobdb", Meta: map[string]string{"flynn-system-app": "true"}}}, KindResourceProvider, nil, false, "stays"},
+		"its own, next to an older appliance": {own, []*ct.App{{ID: "x", Name: "frobdb", Meta: map[string]string{"flynn-system-app": "true"}}}, KindResourceProvider, nil, true, "deleted the provider frobdb"},
+		"there is none":                       {"", nil, KindResourceProvider, nil, false, ""},
+		"no provider plugin":                  {own, nil, KindApp, nil, false, ""},
 	} {
 		t.Run(what, func(t *testing.T) {
 			app := uninstallPluginApp("frobdb-plugin")

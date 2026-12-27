@@ -427,7 +427,7 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 	// the old release and has not changed the provider either, unless the controller
 	// did it and answers no more: the next update of the plugin sets it again.
 	if m.Kind == KindResourceProvider {
-		if err := in.ensureProvider(in.Client, app.ID, m.Provider); err != nil {
+		if err := in.ensureProvider(in.Client, app, m.Provider); err != nil {
 			return failed(err)
 		}
 	}
@@ -1718,9 +1718,8 @@ func (in *Installer) startClusterUpgrades(m *Manifest, jobs *releaseJobs) {
 	}
 }
 
-// ensureProvider makes the provider row of the plugin app with the id appID follow
-// its manifest. A row that belongs to somebody else stays as it is.
-func (in *Installer) ensureProvider(client providerClient, appID string, want *Provider) error {
+// ensureProvider makes the provider row of the plugin app own follow its manifest. A row that belongs to somebody else stays as it is.
+func (in *Installer) ensureProvider(client providerClient, own *ct.App, want *Provider) error {
 	providers, err := client.ProviderList()
 	if err != nil {
 		return fmt.Errorf("list providers: %w", err)
@@ -1738,7 +1737,7 @@ func (in *Installer) ensureProvider(client providerClient, appID string, want *P
 		if err != nil {
 			return fmt.Errorf("list the installed plugins: %w", err)
 		}
-		if user := providerUser(apps, p, appID); user != "" {
+		if user := providerUser(apps, p, own); user != "" {
 			in.logf("warning: the provider %s keeps its URL %s and tenant_safe=%t, because it belongs to %s", p.Name, p.URL, p.TenantSafe, user)
 			return nil
 		}
@@ -1772,15 +1771,15 @@ func providerIs(client providerClient, want ct.Provider) bool {
 }
 
 // providerUser is who else a provider belongs to: the platform, an app of the
-// system other than appID whose service it leads to, or another plugin that has the
+// system other than own whose service it leads to, or another plugin that has the
 // provider in its record. Its service can have another name than its app. The app of
 // the system is a plugin too, or an appliance from before the plugins.
-func providerUser(apps []*ct.App, p *ct.Provider, appID string) string {
+func providerUser(apps []*ct.App, p *ct.Provider, own *ct.App) string {
 	if pgappliance.IsPlatformApplianceURL(p.URL) {
 		return "the platform"
 	}
 	for _, app := range apps {
-		if app != nil && app.Plugin() && app.ID != appID && RecordFromApp(app).provider() == p.Name {
+		if app != nil && app.Plugin() && app.ID != own.ID && RecordFromApp(app).provider() == p.Name {
 			return "the app " + app.Name
 		}
 	}
@@ -1789,8 +1788,12 @@ func providerUser(apps []*ct.App, p *ct.Provider, appID string) string {
 		return ""
 	}
 	for _, name := range ct.ServiceOwnerNames(service) {
+		// A shorter name than its own is another app's: postgres next to postgres-plugin.
+		if name == own.Name {
+			return ""
+		}
 		for _, app := range apps {
-			if app != nil && app.Name == name && app.ID != appID && (app.System() || app.Plugin()) {
+			if app != nil && app.Name == name && app.ID != own.ID && (app.System() || app.Plugin()) {
 				return "the app " + app.Name
 			}
 		}
