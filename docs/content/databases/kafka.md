@@ -74,7 +74,8 @@ number of brokers with:
 flynn kafka:scale <n> [<resource>]
 ```
 
-`<n>` is 1 to 9. Each new broker joins before the next one starts. Replication
+Do not use `flynn scale` on the cluster's app: it moves no data off a broker before
+that stops, and an unfinished upgrade starts the broker again. `<n>` is 1 to 9. Each new broker joins before the next one starts. Replication
 factor and `min.insync.replicas` follow the brokers that have joined:
 `min(brokers, 3)` and one less than that. RF 3 and `min.insync.replicas` 2 are
 used only when three brokers are in. A topic create that asks for RF 3 while
