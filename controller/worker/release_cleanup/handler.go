@@ -47,7 +47,7 @@ func (c *context) HandleReleaseCleanup(job *que.Job) (err error) {
 	r := ct.ReleaseDeletion{AppID: data.AppID, ReleaseID: data.ReleaseID}
 	defer func() { c.createEvent(&r, err) }()
 
-	r.DeletedFiles, err = c.deleteFiles(data, log)
+	r.DeletedFiles, r.KeptFiles, err = c.deleteFiles(data, log)
 	return err
 }
 
@@ -61,7 +61,7 @@ func (c *context) HandleLayerCleanup(job *que.Job) error {
 		log.Error("error unmarshaling job", "err", err)
 		return err
 	}
-	_, err := c.deleteFiles(data, log.New("release_id", data.ReleaseID))
+	_, _, err := c.deleteFiles(data, log.New("release_id", data.ReleaseID))
 	return err
 }
 
@@ -73,14 +73,14 @@ type cleanup struct {
 }
 
 // deleteFiles deletes the files and returns which. It keeps a layer that an artifact names by now,
-// and puts off one that was stored or reused less than layerMinAge ago.
-func (c *context) deleteFiles(data cleanup, log log15.Logger) (deleted []string, err error) {
+// and puts off one that was stored or reused less than layerMinAge ago: kept counts its files.
+func (c *context) deleteFiles(data cleanup, log log15.Logger) (deleted []string, kept int, err error) {
 	var later []string
 	for _, uri := range data.FileURIs {
 		used, err := c.layerUsed(uri)
 		if err != nil {
 			log.Error("error looking for artifacts with the layer", "uri", uri, "err", err)
-			return deleted, err
+			return deleted, len(later), err
 		}
 		if used {
 			log.Info("keeping a layer that another artifact uses", "uri", uri)
@@ -92,21 +92,21 @@ func (c *context) deleteFiles(data cleanup, log log15.Logger) (deleted []string,
 			continue
 		} else if err != nil {
 			log.Error("error deleting file", "err", err)
-			return deleted, err
+			return deleted, len(later), err
 		}
 		deleted = append(deleted, uri)
 	}
 	log.Info(fmt.Sprintf("deleted %d files", len(deleted)))
 	if len(later) == 0 {
-		return deleted, nil
+		return deleted, 0, nil
 	}
 
 	log.Info("layers were stored a short time ago, looking again later", "count", len(later), "in", layerMinAge)
 	args, err := json.Marshal(cleanup{AppID: data.AppID, ReleaseID: data.ReleaseID, FileURIs: later})
 	if err != nil {
-		return deleted, err
+		return deleted, len(later), err
 	}
-	return deleted, c.que.Enqueue(&que.Job{Type: "release_layer_cleanup", Args: args, RunAt: time.Now().Add(layerMinAge)})
+	return deleted, len(later), c.que.Enqueue(&que.Job{Type: "release_layer_cleanup", Args: args, RunAt: time.Now().Add(layerMinAge)})
 }
 
 // layerMinAge is how long nobody must have stored or reused a layer before it is deleted. A push

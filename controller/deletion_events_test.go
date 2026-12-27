@@ -30,7 +30,7 @@ func (s *S) TestDeletionEventsGiveNoSecrets(c *C) {
 		DeletedResources: []*ct.Resource{{ID: "resource-1", Env: env}},
 	}})
 	add("release-1", ct.EventTypeReleaseDeletion, &ct.ReleaseDeletionEvent{ReleaseDeletion: &ct.ReleaseDeletion{
-		AppID: app.ID, ReleaseID: "release-1", RemainingApps: []string{"other-app"}, DeletedFiles: []string{"http://blobstore.discoverd/" + secret},
+		AppID: app.ID, ReleaseID: "release-1", RemainingApps: []string{"other-app"}, DeletedFiles: []string{"http://blobstore.discoverd/" + secret}, KeptFiles: 2,
 	}})
 	read := func(token, typ string) (string, *ct.Event) {
 		code, body := s.scopedStatus(c, http.MethodGet, token, "/events?object_types="+typ+"&app_id="+app.ID, "")
@@ -62,6 +62,7 @@ func (s *S) TestDeletionEventsGiveNoSecrets(c *C) {
 	c.Assert(r.ReleaseDeletion.ReleaseID, Equals, "release-1")
 	c.Assert(r.ReleaseDeletion.RemainingApps, HasLen, 1)
 	c.Assert(r.ReleaseDeletion.DeletedFiles, HasLen, 1)
+	c.Assert(r.ReleaseDeletion.KeptFiles, Equals, 2)
 
 	// One event by its id.
 	for _, typ := range []string{"app_deletion", "release_deletion"} {

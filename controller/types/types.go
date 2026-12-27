@@ -1414,6 +1414,9 @@ type ReleaseDeletion struct {
 	ReleaseID     string   `json:"release"`
 	RemainingApps []string `json:"remaining_apps"`
 	DeletedFiles  []string `json:"deleted_files"`
+	// KeptFiles is how many files of image layers were stored or reused a short
+	// time ago. They stay for an hour, and then go unless they are in use.
+	KeptFiles int `json:"kept_files,omitempty"`
 	// SummaryUnknown is set by the client when it may not read the
 	// release_deletion event, so the lists above are not known to be empty.
 	SummaryUnknown bool `json:"-"`

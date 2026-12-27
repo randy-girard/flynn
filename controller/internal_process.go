@@ -351,6 +351,7 @@ func countDeleted(e *ct.Event) *ct.Event {
 				ReleaseID:     in.ReleaseDeletion.ReleaseID,
 				RemainingApps: make([]string, len(in.ReleaseDeletion.RemainingApps)),
 				DeletedFiles:  make([]string, len(in.ReleaseDeletion.DeletedFiles)),
+				KeptFiles:     in.ReleaseDeletion.KeptFiles,
 			}
 		}
 		out = in

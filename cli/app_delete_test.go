@@ -13,6 +13,7 @@ import (
 )
 
 type fakeDeleteClient struct {
+	kept int
 	controller.Client
 	deleted []string
 	res     *ct.AppDeletion
@@ -85,7 +86,7 @@ func TestDeleteWithUnknownSummary(t *testing.T) {
 
 func (f *fakeDeleteClient) DeleteRelease(_, id string) (*ct.ReleaseDeletion, error) {
 	f.deleted = append(f.deleted, id)
-	return &ct.ReleaseDeletion{AppID: "a1", ReleaseID: id, SummaryUnknown: f.res == nil}, f.err
+	return &ct.ReleaseDeletion{AppID: "a1", ReleaseID: id, SummaryUnknown: f.res == nil, KeptFiles: f.kept}, f.err
 }
 
 // The same for a release, with an older controller (NEW-249).
@@ -102,6 +103,19 @@ func TestDeleteReleaseWithUnknownSummary(t *testing.T) {
 		if got := strings.TrimSpace(buf.String()); got != tc.want {
 			t.Fatalf("output %q, want %q", got, tc.want)
 		}
+	}
+}
+
+// EDGE-90: a layer that a push stored or reused a short time ago stays for now.
+func TestDeleteReleaseSaysWhatStays(t *testing.T) {
+	withApp(t, "app-a")
+	buf := captureLog(t)
+	if err := runReleaseDelete(parseDelete(t, "release:destroy", "-y", "r1"), &fakeDeleteClient{res: &ct.AppDeletion{}, kept: 2}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "Deleted release r1 (deleted 0 files; 2 were pushed less than an hour ago and stay for another hour, or as long as an image uses them)"
+	if got := strings.TrimSpace(buf.String()); got != want {
+		t.Fatalf("output %q, want %q", got, want)
 	}
 }
 

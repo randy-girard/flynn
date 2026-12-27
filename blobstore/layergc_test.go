@@ -397,7 +397,22 @@ func TestDeleteLayerWithMinimumAge(t *testing.T) {
 		t.Fatalf("objects = %v, want the whole layer", got)
 	}
 
+	// Both are old, and a push uploads one of them again at the moment.
 	ageObject(t, db, stem+".json", 2*time.Hour)
+	for _, name := range []string{stem + ".squashfs", stem + ".json"} {
+		if err := db.Exec("INSERT INTO uploads (name, backend) VALUES ($1, 'postgres')", name); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{stem + ".squashfs", stem + ".json"} {
+			if code := del(name, "1h"); code != http.StatusConflict {
+				t.Fatalf("DELETE %s = %d, want 409 for a layer that is being uploaded", name, code)
+			}
+		}
+		if err := db.Exec("DELETE FROM uploads"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	if code := del(stem+".squashfs", "1h"); code != http.StatusOK {
 		t.Fatalf("DELETE of an old layer = %d, want 200", code)
 	}

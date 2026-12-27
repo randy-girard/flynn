@@ -160,6 +160,12 @@ func (fx *fixture) queued() (n int) {
 
 func (fx *fixture) deletedFiles() []string {
 	fx.t.Helper()
+	return fx.deletion().DeletedFiles
+}
+
+// deletion is what the event says.
+func (fx *fixture) deletion() *ct.ReleaseDeletion {
+	fx.t.Helper()
 	var raw []byte
 	if err := fx.db.QueryRow(`SELECT data FROM events WHERE object_type = 'release_deletion' ORDER BY event_id DESC LIMIT 1`).Scan(&raw); err != nil {
 		fx.t.Fatal(err)
@@ -171,7 +177,7 @@ func (fx *fixture) deletedFiles() []string {
 	if e.Error != "" {
 		fx.t.Fatalf("event has an error: %s", e.Error)
 	}
-	return e.ReleaseDeletion.DeletedFiles
+	return e.ReleaseDeletion
 }
 
 // EDGE-90: a push of the same image got the stored layer from tarreceive and
@@ -196,6 +202,9 @@ func TestReleaseDeleteLeavesRecentlyReusedLayer(t *testing.T) {
 	}
 	if got := fx.deletedFiles(); !reflect.DeepEqual(got, []string{old.URI}) {
 		t.Fatalf("the event lists %v, want only the manifest", got)
+	}
+	if got := fx.deletion().KeptFiles; got != 2 {
+		t.Fatalf("the event says that %d files stay for now, want the 2 of the layer", got)
 	}
 
 	// The push registers its artifact. The second look, an hour later, finds it.
@@ -266,6 +275,9 @@ func TestReleaseDeleteOldLayer(t *testing.T) {
 		}
 		if got := fx.deletedFiles(); len(got) != 3-want {
 			t.Fatalf("pushed %v: the event lists %v", pushed, got)
+		}
+		if got := fx.deletion().KeptFiles; got != 0 {
+			t.Fatalf("pushed %v: the event says that %d files stay for now", pushed, got)
 		}
 		if n := fx.queued(); n != 0 {
 			t.Fatalf("%d jobs are left", n)

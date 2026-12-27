@@ -90,6 +90,8 @@ Examples:
 usage: flynn release:destroy [-y] <id>
 
 Delete a release. Any associated file artifacts (e.g. slugs) will also be deleted.
+Files of image layers that were pushed or reused less than an hour ago stay for
+another hour, or as long as an image uses them.
 
 Options:
 	-y, --yes  skip the confirmation prompt when deleting a release
@@ -411,6 +413,8 @@ func runReleaseDelete(args *docopt.Args, client controller.Client) error {
 		log.Printf("Deleted release %s", releaseID)
 	} else if len(res.RemainingApps) > 0 {
 		log.Printf("Release scaled down for app but not fully deleted (still associated with %d other apps)", len(res.RemainingApps))
+	} else if res.KeptFiles > 0 {
+		log.Printf("Deleted release %s (deleted %d files; %d were pushed less than an hour ago and stay for another hour, or as long as an image uses them)", releaseID, len(res.DeletedFiles), res.KeptFiles)
 	} else {
 		log.Printf("Deleted release %s (deleted %d files)", releaseID, len(res.DeletedFiles))
 	}
