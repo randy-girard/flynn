@@ -600,3 +600,32 @@ func TestUnpackOrdinaryLayers(t *testing.T) {
 		})
 	}
 }
+
+// A whiteout names one file of its own directory. ".wh..." and ".wh.." name
+// the parent and the directory itself: the first one removed everything next
+// to the directory the layer is unpacked into.
+func TestUnpackWhiteoutOfTheParentIsRefused(t *testing.T) {
+	for _, u := range unpackers {
+		for _, name := range []string{".wh...", ".wh..", ".wh.", "x/.wh...", "x/.wh..", "x/.wh."} {
+			t.Run(u.name+" "+name, func(t *testing.T) {
+				f := newFixture(t)
+				next := filepath.Join(filepath.Dir(f.dest), "next")
+				if err := os.WriteFile(next, []byte("next"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if err := u.fn(layer(t, dir("x/"), file("x/a", "a"), file("b", "b")), f.dest, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := u.fn(layer(t, file(name, "")), f.dest, false); err == nil {
+					t.Error("no error")
+				}
+				for _, p := range []string{next, filepath.Join(f.dest, "x", "a"), filepath.Join(f.dest, "b")} {
+					if _, err := os.Lstat(p); err != nil {
+						t.Error(err)
+					}
+				}
+				f.checkOutside(t)
+			})
+		}
+	}
+}

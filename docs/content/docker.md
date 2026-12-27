@@ -63,7 +63,8 @@ the way the container resolves them: a layer with `x -> /home/me/.ssh`
 followed by `x/authorized_keys` writes the image's own
 `/home/me/.ssh/authorized_keys`, never the file on your machine. An entry
 whose name leaves the image with `..` (`../x`), a hardlink whose target is
-not a file in the image (its target is looked up the same way), and a
+not a file in the image (its target is looked up the same way), a whiteout
+that names its own directory or the one above (`.wh..`, `.wh...`), and a
 symlink loop refuse the push. Device
 nodes, FIFOs and setuid bits are kept (the CLI skips device nodes it is not
 allowed to create).

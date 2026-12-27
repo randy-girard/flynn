@@ -1,6 +1,10 @@
 package archive
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
 
 var errNotSupportedPlatform = errors.New("platform and architecture is not supported")
 
@@ -25,3 +29,15 @@ const whiteoutLinkDir = whiteoutMetaPrefix + "plnk"
 // whiteoutOpaqueDir file means directory has been made opaque - meaning
 // readdir calls to this directory do not follow to lower layers.
 const whiteoutOpaqueDir = whiteoutMetaPrefix + ".opq"
+
+// whiteoutName is the name that the whiteout base removes from its own
+// directory. ".wh.." and ".wh..." would name that directory and its parent,
+// which can be outside the root: they are refused.
+func whiteoutName(base string) (string, error) {
+	switch name := strings.TrimPrefix(base, whiteoutPrefix); name {
+	case "", ".", "..":
+		return "", fmt.Errorf("archive: invalid whiteout %q", base)
+	default:
+		return name, nil
+	}
+}

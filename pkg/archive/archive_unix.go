@@ -34,7 +34,10 @@ func (c overlayWhiteoutConverter) ConvertRead(hdr *tar.Header, d *dirHandle, bas
 
 	// if a file was deleted and we are using overlay, we need to create a character device
 	if strings.HasPrefix(base, whiteoutPrefix) {
-		originalBase := base[len(whiteoutPrefix):]
+		originalBase, err := whiteoutName(base)
+		if err != nil {
+			return false, err
+		}
 
 		if err := mknodAt(d, originalBase, unix.S_IFCHR, 0); err != nil {
 			return false, errors.Wrapf(err, "failed to mknod(%q, S_IFCHR, 0)", d.join(originalBase))
@@ -79,7 +82,10 @@ func (flatWhiteoutConverter) ConvertRead(hdr *tar.Header, d *dirHandle, base str
 	}
 
 	if strings.HasPrefix(base, whiteoutPrefix) {
-		original := base[len(whiteoutPrefix):]
+		original, err := whiteoutName(base)
+		if err != nil {
+			return false, err
+		}
 		if err := removeAllAt(d.fd, original); err != nil {
 			return false, &os.PathError{Op: "remove", Path: d.join(original), Err: err}
 		}

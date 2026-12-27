@@ -17,7 +17,8 @@
 // An entry replaces an existing file or symlink (it is removed first and
 // the new node is created with O_EXCL, never written through), owner, mode
 // and times are set without following a symlink, and a hardlink must name
-// a file inside the destination. Device nodes, FIFOs and setuid bits are
+// a file inside the destination. A whiteout removes one name of its own
+// directory, never the directory itself or its parent. Device nodes, FIFOs and setuid bits are
 // kept (base images have them; mknod is skipped when not permitted).
 package archive
 
