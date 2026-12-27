@@ -135,6 +135,19 @@ func TestDockerfileReleaseIsUnchanged(t *testing.T) {
 	}
 }
 
+// EDGE-117: what the ENV of the last image put into the app goes with that image.
+func TestDockerfileReleaseTakesTheEnvOfTheNewImage(t *testing.T) {
+	image := func(env map[string]string) *ct.Artifact {
+		m := &ct.ImageManifest{Type: ct.ImageManifestTypeV1, Entrypoints: map[string]*ct.ImageEntrypoint{"_default": {Env: env}}}
+		return &ct.Artifact{ID: "a", RawManifest: m.RawManifest()}
+	}
+	env := map[string]string{"OLD": "1", "USER": "1"}
+	got := dockerfileRelease("app", &ct.Release{Env: env}, image(map[string]string{"OLD": "1"}), image(map[string]string{"NEW": "1"}), env, nil).Env
+	if want := map[string]string{"NEW": "1", "USER": "1"}; mustJSON(t, got) != mustJSON(t, want) {
+		t.Fatalf("env = %v, want %v", got, want)
+	}
+}
+
 func TestSlugReleaseDoesNotWriteIntoPreviousMeta(t *testing.T) {
 	prev := &ct.Release{Meta: map[string]string{"keep": "me", "rev": "old"}}
 	before := mustJSON(t, prev)

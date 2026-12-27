@@ -261,17 +261,11 @@ func runDockerPushLegacy(args *docopt.Args, client controller.Client) error {
 		return err
 	}
 
-	prevImage := lastDockerImage(client, prevRelease)
-
 	// create and deploy a release with the image config and created artifact
 	log.Printf("flynn: deploying release using artifact URI %s", artifact.URI)
-	release := dockerimage.NewAppRelease(app.Name, prevRelease, artifact.ID, dockerimage.BuildResultFromInspect(
+	release := dockerPushRelease(client, app, prevRelease, artifact.ID, dockerimage.BuildResultFromInspect(
 		config.Entrypoint, config.Cmd, config.Env, config.ExposedPorts,
-	), dockerimage.ReleaseOptions{
-		Env:       prevRelease.Env,
-		Meta:      prevRelease.Meta,
-		PrevImage: prevImage,
-	})
+	))
 	if release.Meta == nil {
 		release.Meta = make(map[string]string, 1)
 	}
@@ -287,12 +281,17 @@ func runDockerPushLegacy(args *docopt.Args, client controller.Client) error {
 	return nil
 }
 
-func lastDockerImage(client controller.Client, prev *ct.Release) *ct.Artifact {
-	image, err := dockerimage.LastImage(client, prev)
+// dockerPushRelease is the release of a pushed image after prev.
+func dockerPushRelease(client controller.Client, app *ct.App, prev *ct.Release, artifactID string, build *dockerimage.BuildResult) *ct.Release {
+	last, err := dockerimage.LastImage(client, prev)
 	if err != nil {
 		log.Printf("warning: cannot read the last image of the app, so the app keeps what its ENV set: %s", err)
 	}
-	return image
+	return dockerimage.NewAppRelease(app.Name, prev, artifactID, build, dockerimage.ReleaseOptions{
+		Env:       prev.Env,
+		Meta:      prev.Meta,
+		PrevImage: last,
+	})
 }
 
 func dockerPush(client controller.Client, repo, tag string) (*ct.Artifact, error) {
@@ -430,13 +429,7 @@ func runDockerPushTar(args *docopt.Args, client controller.Client) error {
 		return err
 	}
 
-	prevImage := lastDockerImage(client, prevRelease)
-	release := dockerimage.NewAppRelease(app.Name, prevRelease, artifact.ID, build, dockerimage.ReleaseOptions{
-		Env:       prevRelease.Env,
-		Meta:      prevRelease.Meta,
-		PrevImage: prevImage,
-	})
-
+	release := dockerPushRelease(client, app, prevRelease, artifact.ID, build)
 	if err := client.CreateRelease(app.ID, release); err != nil {
 		return err
 	}

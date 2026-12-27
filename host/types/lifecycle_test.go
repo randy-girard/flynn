@@ -224,6 +224,12 @@ func TestJobLifecycleWebhookCodes(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", typ, got, want)
 		}
 	}
+	// One that failed by itself is a crash.
+	failed, one := sampleJob("", "", "release"), 1
+	failed.Status, failed.ExitStatus = StatusCrashed, &one
+	if code, desc, _ := JobLifecycleWebhook(JobEventStop, failed); code != CodeJobCrash || strings.Contains(desc, "before its end") {
+		t.Errorf("a release command that failed: %s %s", code, desc)
+	}
 }
 
 func namedSampleJob(name, profile, procType string) *ActiveJob {

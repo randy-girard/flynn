@@ -530,6 +530,13 @@ func (s *S) TestIncludedHTTPRouteIsEnforced(c *C) {
 	c.Assert(routes, HasLen, 1)
 	c.Assert(routes[0].Domain, Equals, "included-lock.lock.example")
 	c.Assert(routes[0].Included, Equals, true)
+	one, err := client.GetRoute(app.ID, routes[0].FormattedID())
+	c.Assert(err, IsNil)
+	c.Assert(one.Included, Equals, true)
+	one.Included, one.Sticky = false, true
+	c.Assert(client.UpdateRoute(app.ID, one.FormattedID(), one), IsNil)
+	c.Assert(one.Sticky, Equals, true)
+	c.Assert(one.Included, Equals, true)
 
 	err = client.DeleteRoute(app.ID, routes[0].FormattedID())
 	c.Assert(err, NotNil)
