@@ -3,6 +3,7 @@ package resource
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -66,6 +67,8 @@ func provisionStatusError(status int, body []byte) error {
 		code = hh.ObjectNotFoundErrorCode
 	case http.StatusForbidden:
 		code = hh.ForbiddenErrorCode
+	case http.StatusConflict:
+		code = hh.ConflictErrorCode
 	}
 	return hh.JSONError{
 		Code:    code,
@@ -142,6 +145,11 @@ func DeprovisionAny(uri string, ids ...string) error {
 
 func retryDeprovision(err error) bool {
 	if err == nil {
+		return false
+	}
+	// A refusal can name an app or an instance with 404 in its name.
+	var refused hh.JSONError
+	if errors.As(err, &refused) && refused.Code == hh.ConflictErrorCode {
 		return false
 	}
 	msg := strings.ToLower(err.Error())

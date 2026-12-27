@@ -309,3 +309,26 @@ func TestDeprovisionAnyDoesNotRetryFollowers(t *testing.T) {
 		t.Fatalf("must not retry name after follower block: %v", seen)
 	}
 }
+
+// The refusal names an app or an instance, and a name can have 404 in it. The next ID
+// would drop the backups (DATA-89).
+func TestDeprovisionAnyDoesNotRetryAConflict(t *testing.T) {
+	for _, plain := range []bool{false, true} {
+		var seen []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if seen = append(seen, r.URL.Query().Get("id")); len(seen) > 1 {
+				return
+			}
+			if plain {
+				http.Error(w, "the app shop-404 was not found idle", http.StatusConflict)
+				return
+			}
+			hh.ConflictError(w, "The app shop-404 still names redis-reef-40404 in its env.")
+		}))
+		defer srv.Close()
+		err := DeprovisionAny(srv.URL+"/clusters", "store-uuid", "redis-reef-40404")
+		if err == nil || !strings.Contains(err.Error(), "shop-404") || len(seen) != 1 {
+			t.Errorf("plain %v: %v, asked for %v", plain, err, seen)
+		}
+	}
+}
