@@ -258,9 +258,9 @@ follower otherwise starts on any host. When an upgrade replaces a follower, the 
 the old follower's name and is scaled back up to its original process count; a
 failed switch restores both apps. A primary cannot be deleted while it still has
 followers. After a failover the fenced old primary is the follower, so
-`flynn addons:destroy` takes it first and then the promoted primary. While an app uses
-the name of the old primary, the destroy of its resource is refused, because it takes
-that URL from the app: run the `addons:attach` commands of the answer first. After a
+`flynn addons:destroy` takes it first and then the promoted primary. While an app
+would lose the database with it, because it has only that add-on or still uses the name
+of the old primary, the destroy is refused: run the commands of the answer first. After a
 promote or failover the promoted instance stays until both resources that need it
 are destroyed: its own, and the one of the old primary. Until then both have the promoted instance's name.
 The add-on commands refuse that name and print both IDs, with the variables of

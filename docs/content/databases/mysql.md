@@ -154,9 +154,9 @@ marked deposed. One promote, failover or unfollow runs per primary at a time,
 also across the two plugin processes, and a promote or unfollow is refused while
 an upgrade of it runs. If the controller does not answer, these commands,
 `mysql:info`, `mysql:follow` and `addons:destroy` fail and can be run again; they change nothing. The old primary stays stopped with its data;
-destroying its resource, or the promoted instance, deletes it. While an app uses the
-name of the old primary, the destroy of its resource is refused, because it takes that
-URL from the app: run the `addons:attach` commands of the answer first. The promoted
+destroying its resource, or the promoted instance, deletes it. While an app would
+lose the database with it, because it has only that add-on or still uses the name of
+the old primary, the destroy is refused: run the commands of the answer first. The promoted
 instance stays until both resources that need it are destroyed: its own, and the
 one of the old primary. Until then both have the promoted instance's name.
 The add-on commands refuse that name and print both IDs, with the variables of
@@ -225,8 +225,9 @@ the primary, which must be writable with that GTID and accept a write. A
 failover that stops half way, because a step failed or the plugin process died,
 is finished by the next check; nothing takes writes until the old primary is
 stopped and marked deposed. It stays stopped with its data, which can include
-writes that the follower never got. The new primary serves both names, so you can
-destroy the add-on of either one and the URLs of the other keep working. The old
+writes that the follower never got. The new primary serves both names. While an
+app uses the old name, the add-on of the old primary cannot be destroyed: run the
+commands of the answer first. The old
 data goes with the old primary's add-on or with the new primary, whichever you
 destroy first. The replacement replica is owned by the tenant that owns the resource;
 destroying it turns auto-failover off for the primary. One node, with no follower, does

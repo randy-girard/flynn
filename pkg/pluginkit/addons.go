@@ -120,20 +120,22 @@ type ReleaseGetter interface {
 	GetAppRelease(string) (*ct.Release, error)
 }
 
-// InUse is an *InUseError while an app uses the name of an old primary that another
-// instance serves since its promotion, when that instance stays for a resource of its
-// own. The URLs with the old name are of the old primary's resource. The controller
-// drops that one after the plugin's answer, and then the CLI and the dashboard take
-// every variable with its URLs from the app. They use the resource as it was before
-// the destroy, so moving the URLs during it does not help (NEW-222). An app that is
-// being deleted does not count.
+// InUse is an *InUseError while an app would lose the URL of a database that stays. After
+// a promote the add-ons of the old primary and of the new one lead to one instance, which
+// stays until the last of them goes. The controller drops the destroyed one after the
+// plugin's answer, and then the CLI and the dashboard take its URLs from the apps. They
+// use the resource as it was before the destroy, so moving the URLs during it does not
+// help (NEW-222). An app that is being deleted does not count.
 func (d Destroy) InUse(c ReleaseGetter, all Places) error {
 	if d.row == nil {
 		return nil
 	}
 	for _, by := range all {
-		old := strings.TrimSpace(by.Serves)
-		if by.Replica || by.Gone || old == "" || strings.EqualFold(old, by.App) || !leadsTo(d.row.Env, old) {
+		served := strings.TrimSpace(by.Serves)
+		if strings.EqualFold(served, by.App) {
+			served = ""
+		}
+		if by.Replica || by.Gone || !leadsTo(d.row.Env, by.App, served) {
 			continue
 		}
 		server, err := c.GetApp(by.App)
@@ -144,7 +146,7 @@ func (d Destroy) InUse(c ReleaseGetter, all Places) error {
 		if len(stay) == 0 {
 			continue // The database goes too.
 		}
-		var uses, commands []string
+		var uses, commands, stuck []string
 		for _, id := range d.row.Apps {
 			app, err := c.GetApp(id)
 			if errors.Is(err, ct.ErrNotFound) {
@@ -164,54 +166,177 @@ func (d Destroy) InUse(c ReleaseGetter, all Places) error {
 			if err != nil {
 				return fmt.Errorf("read the release of the app %s: %w", app.Name, err)
 			}
-			var keys []string
-			for _, key := range slices.Sorted(maps.Keys(release.Env)) {
-				if strings.HasSuffix(key, "_URL") && resname.URLOfInstance(release.Env[key], old) {
-					keys = append(keys, key)
-					commands = append(commands, attachCommand(app.Name, release.Env, key, by.App, stay)...)
+			u := appURLs{app: app.Name, env: release.Env, row: d.row.Env, instance: by.App, served: served}
+			for _, r := range d.list {
+				if r != d.row && !slices.Contains(destroyedOf(server), r.ID) && (slices.Contains(r.Apps, app.ID) || slices.Contains(r.Apps, app.Name)) {
+					u.others = append(u.others, r)
 				}
 			}
-			if len(keys) > 0 {
-				uses = append(uses, fmt.Sprintf("the app %s still uses that name in %s", app.Name, listed(keys)))
+			keys := u.lost(stay)
+			if len(keys) == 0 {
+				continue
+			}
+			uses = append(uses, fmt.Sprintf("the app %s uses it by %s", app.Name, listed(keys)))
+			do, left := u.keep(stay)
+			commands = append(commands, do...)
+			if len(left) > 0 {
+				stuck = append(stuck, fmt.Sprintf("%s of the app %s", listed(left), app.Name))
 			}
 		}
 		if len(uses) == 0 {
 			continue
 		}
 		// The controller tries another ID after some errors, but not after one about a follower.
-		text := fmt.Sprintf("A follower, %s, took over the name %s when it was promoted, and %s. Destroying this add-on takes that URL from the app. ", by.App, old, listed(uses))
-		if len(commands) > 0 {
-			text += fmt.Sprintf("Give the app the URL of %s first: run %s. Each command deploys the app. Then destroy this add-on again. ", by.App, listed(commands))
+		text := fmt.Sprintf("The database of this add-on is on %s, a promoted follower, and stays for another add-on, and %s. Destroying this add-on takes that from the app. ", by.App, listed(uses))
+		if len(stuck) == 0 {
+			text += fmt.Sprintf("First run %s. Each command deploys the app. Then destroy this add-on again. ", listed(commands))
 		} else {
 			var ids []string
 			for _, r := range stay {
 				ids = append(ids, r.ID)
 			}
-			text += fmt.Sprintf("No other add-on of the database (%s) has a URL that works, so keep this one. ", listed(ids))
+			text += fmt.Sprintf("The other add-ons of the database (%s) cannot replace %s, so keep this one. ", listed(ids), listed(stuck))
 		}
 		return &InUseError{text + "If you see this for apps:delete, do nothing: the controller tries again in a few seconds and then goes on."}
 	}
 	return nil
 }
 
-func leadsTo(env map[string]string, instance string) bool {
-	return slices.ContainsFunc(slices.Collect(maps.Values(env)), func(v string) bool { return resname.URLOfInstance(v, instance) })
-}
-
-// attachCommand is what gives key of the app the URL of one of the add-ons that leads
-// to instance, and nothing when none does.
-func attachCommand(app string, env map[string]string, key, instance string, addOns []*ct.Resource) []string {
-	as := strings.TrimSuffix(key, "_URL")
-	for _, r := range addOns {
-		url := func(name string) string { return resname.MergeAttachment(env, r.Env, name, false)[name+"_URL"] }
-		switch {
-		case resname.URLOfInstance(url(as), instance):
-			return []string{fmt.Sprintf("`flynn -a %s addons:attach %s --as %s`", app, r.ID, as)}
-		case resname.URLOfInstance(url("NEW"), instance):
-			return []string{fmt.Sprintf("`flynn -a %s env:set %s=<the URL of %s>`", app, key, r.ID)}
+// leadsTo is whether a value of env is a URL of an instance with one of names.
+func leadsTo(env map[string]string, names ...string) bool {
+	for _, v := range env {
+		if slices.ContainsFunc(names, func(name string) bool { return resname.URLOfInstance(v, name) }) {
+			return true
 		}
 	}
-	return nil
+	return false
+}
+
+// appURLs is the variables of an app that has the destroyed add-on.
+type appURLs struct {
+	app    string
+	env    map[string]string // of the app
+	row    map[string]string // of the destroyed add-on
+	others []*ct.Resource    // the other add-ons of the app
+
+	instance string // it has the database
+	served   string // the name of an old primary that it took over, or ""
+}
+
+func (u appURLs) leads(url string) bool {
+	return leadsTo(map[string]string{"": url}, u.instance, u.served)
+}
+
+func (u appURLs) remaining() (envs []map[string]string) {
+	for _, r := range u.others {
+		envs = append(envs, r.Env)
+	}
+	return envs
+}
+
+// lost is the variables with a URL of the instance that the app must not have when the
+// add-on goes. Those are the ones that the clients take then. The others are the add-on's
+// own URLs with the name of the old primary: an older dashboard takes them, and the
+// instance with that name goes. They count only when one of stay can replace them.
+func (u appURLs) lost(stay []*ct.Resource) (keys []string) {
+	taken := resname.UnsetAttachmentKeeping(u.env, u.row, u.remaining())
+	for _, key := range slices.Sorted(maps.Keys(u.env)) {
+		v := u.env[key]
+		if !u.leads(v) {
+			continue
+		}
+		to, gone := taken[key]
+		if gone && to == nil || leadsTo(map[string]string{"": v}, u.served) && hasValue(u.row, v) && !slices.ContainsFunc(u.remaining(), func(env map[string]string) bool { return hasValue(env, v) }) &&
+			slices.ContainsFunc(stay, func(r *ct.Resource) bool { return u.replaces(key, r) }) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func hasValue(env map[string]string, value string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(env)), func(v string) bool { return strings.TrimSpace(v) == value })
+}
+
+// replaces is whether addons:attach of r with --as gives key a URL of the instance.
+func (u appURLs) replaces(key string, r *ct.Resource) bool {
+	return u.leads(resname.MergeAttachment(u.env, r.Env, attachmentName(key), false)[key])
+}
+
+func attachmentName(key string) string { return strings.TrimSuffix(key, "_URL") }
+
+// attach is u after addons:attach of r.
+func (u appURLs) attach(r *ct.Resource, as string) appURLs {
+	env := maps.Clone(u.env)
+	maps.Copy(env, resname.MergeAttachment(u.env, r.Env, as, false))
+	u.env = env
+	if !slices.Contains(u.others, r) {
+		u.others = append(slices.Clone(u.others), r)
+	}
+	return u
+}
+
+// renamed is u with the name of the instance in the URL of key, not that of the old
+// primary. The login works with both.
+func (u appURLs) renamed(key string) appURLs {
+	if u.served != "" {
+		u.env = maps.Clone(u.env)
+		u.env[key] = strings.Replace(u.env[key], "leader."+u.served+".discoverd", "leader."+u.instance+".discoverd", 1)
+	}
+	return u
+}
+
+// keep is the commands after which the app loses nothing, or the variables that no
+// command can save. An add-on with the name of the instance itself comes first: the one
+// with the name of an old primary may be the next to go.
+func (u appURLs) keep(stay []*ct.Resource) (commands, stuck []string) {
+	stay = slices.Clone(stay)
+	slices.SortStableFunc(stay, func(a, b *ct.Resource) int {
+		switch own := leadsTo(a.Env, u.instance); {
+		case own == leadsTo(b.Env, u.instance):
+			return 0
+		case own:
+			return -1
+		}
+		return 1
+	})
+	for i, r := range stay {
+		do, left := u.keepWith(r, stay)
+		if len(left) == 0 {
+			return do, nil
+		}
+		if i == 0 {
+			stuck = left
+		}
+	}
+	return nil, stuck
+}
+
+// keepWith is keep with the URL of r.
+func (u appURLs) keepWith(r *ct.Resource, stay []*ct.Resource) (commands, stuck []string) {
+	for _, key := range u.lost(stay) {
+		if !slices.Contains(u.lost(stay), key) {
+			continue // A command before this saves it too.
+		}
+		// The CLI refuses env:set of a variable that an add-on of the app gives.
+		_, given := resname.LockedKeys(u.env, append(u.remaining(), u.row)...)[key]
+		plain, moved := u.attach(r, ""), u.renamed(key)
+		switch {
+		case given && u.replaces(key, r):
+			commands = append(commands, fmt.Sprintf("`flynn -a %s addons:attach %s --as %s`", u.app, r.ID, attachmentName(key)))
+			u = u.attach(r, attachmentName(key))
+		case leadsTo(r.Env, u.instance, u.served) && !slices.Contains(plain.lost(stay), key):
+			commands = append(commands, fmt.Sprintf("`flynn -a %s addons:attach %s`", u.app, r.ID))
+			u = plain
+		case !given && !slices.Contains(moved.lost(stay), key):
+			// A URL that the user made, for another database of the instance.
+			commands = append(commands, fmt.Sprintf("`flynn -a %s env:set %s=<its URL with the host leader.%s.discoverd>`", u.app, key, u.instance))
+			u = moved
+		default:
+			stuck = append(stuck, key)
+		}
+	}
+	return commands, stuck
 }
 
 // listed is "a", "a and b" or "a, b and c".

@@ -146,9 +146,9 @@ lists them and the CLI prints the apps and keys. Apps cannot write between
 the stop and their deploy. If a step fails after the new primary takes writes,
 the promote says what is left; run it again to finish. That also ends a promote
 whose plugin process died. The old primary stays stopped with its data;
-destroying its resource, or the promoted instance, deletes it. While an app uses the
-name of the old primary, the destroy of its resource is refused, because it takes that
-URL from the app: run the `addons:attach` commands of the answer first. The promoted
+destroying its resource, or the promoted instance, deletes it. While an app would
+lose the database with it, because it has only that add-on or still uses the name of
+the old primary, the destroy is refused: run the commands of the answer first. The promoted
 instance stays until both resources that need it are destroyed: its own, and the
 one of the old primary. Until then both have the promoted instance's name.
 The add-on commands refuse that name and print both IDs, with the variables of
