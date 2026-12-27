@@ -12,13 +12,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/inconshreveable/log15"
 	"github.com/randy-girard/flynn/pkg/connutil"
+	"github.com/randy-girard/flynn/router/types"
 	"golang.org/x/sys/unix"
 )
 
@@ -254,6 +257,48 @@ func TestBackendConnectionsDetectDeadPeerInBoundedTime(t *testing.T) {
 		}
 		if o.keepalive == 0 || o.keepalive > 30*time.Second {
 			t.Errorf("%s: keepalive gives up on an idle dead backend after %v, want at most 30s", tc.method, o.keepalive)
+		}
+	}
+}
+
+// The short limit is only for a request that another backend can get after this one
+// (EDGE-111). A DELETE without a body is not repeated, so it would fail after half a second
+// that a busy network can take.
+func TestOnlyARepeatableRequestHasTheShortLimit(t *testing.T) {
+	rec := &recordingDialer{backendDialer: dialer, conns: map[string]net.Conn{}}
+	dialer = rec
+	defer func() { dialer = rec.backendDialer }()
+
+	seen := make(chan time.Duration, 1)
+	var backends []*router.Backend
+	for range 2 {
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen <- connDeadPeerOpts(t, rec.conn(r.RemoteAddr)).userTimeout
+		}))
+		defer backend.Close()
+		backends = append(backends, &router.Backend{Service: "test", Addr: backend.Listener.Addr().String()})
+	}
+	srv := httptest.NewServer(NewReverseProxy(ReverseProxyConfig{
+		BackendListFunc: func() []*router.Backend { return backends },
+		RequestTracker:  nopTracker{},
+		Logger:          log15.New(),
+		Service:         "test",
+	}))
+	defer srv.Close()
+
+	for method, want := range map[string]time.Duration{"GET": backendAckTimeout, "DELETE": backendDeadPeerTimeout} {
+		var got []time.Duration
+		for range 12 { // the first ones on each backend dial
+			req, _ := http.NewRequest(method, srv.URL, nil)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			got = append(got, <-seen)
+		}
+		if got[len(got)-1] != want || method == "DELETE" && slices.Min(got) != want {
+			t.Errorf("%s: TCP_USER_TIMEOUT = %v, want %v on a pooled connection", method, got, want)
 		}
 	}
 }
