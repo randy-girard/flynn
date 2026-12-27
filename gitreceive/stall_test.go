@@ -109,10 +109,16 @@ func testPostRPCStalledBody(t *testing.T, caps string) {
 		}
 		t.Fatalf("timed out waiting for %s", what)
 	}
-	waitFor("the lease", func() bool { return locks.held("app-1") })
-	mu.Lock()
-	repo := repos[len(repos)-1]
-	mu.Unlock()
+	// The lease is taken before the repo is there (CORE-75).
+	var repo string
+	waitFor("the lease and the repo", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(repos) > 0 {
+			repo = repos[len(repos)-1]
+		}
+		return repo != "" && locks.held("app-1")
+	})
 
 	start := time.Now()
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
