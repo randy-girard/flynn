@@ -20,3 +20,17 @@ ROOT="$(cd "$(dirname "${BATS_TEST_FILENAME}")/../.." && pwd)"
     return 1
   fi
 }
+
+# The output of a command is the same (EDGE-50): suite.sh took an app for missing when
+# grep -q closed the pipe before awk had written it all. A script that suite.sh sends to a
+# node is part of it, so this looks at every line but comments.
+@test "no script under script/ pipes a command into grep -q" {
+  local bad
+  bad="$(cd "${ROOT}" && grep -rnE --include='*.sh' '(^|[^|])\|[[:space:]]*[ef]?grep[[:space:]]+(-[A-Za-z]+[[:space:]]+)*-[A-Za-z]*q' script \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+  if [[ -n "${bad}" ]]; then
+    echo "write grep -q ... <<<\"\$(command)\" instead:"
+    echo "${bad}"
+    return 1
+  fi
+}

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Release helpers
 
 # next_release_version takes the previous release version

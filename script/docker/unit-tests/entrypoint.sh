@@ -34,6 +34,8 @@ echo "==> go vet check (same as GitHub Actions)"
 util/commit-validator/validate-govet
 
 if [[ "${FLYNN_TEST_SKIP_CHECKS:-}" != "1" ]]; then
+  echo "==> shellcheck"
+  make lint-scripts
   echo "==> bats script tests"
   bats script/test
   echo "==> shell contract tests (script/vagrant/test, script/test-*.sh)"

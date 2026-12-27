@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared helpers for script/clean-flynn. Sourced; not executed.
 #
 # vagrant-dev overlays host ./build-dev onto guest build/ as a synced_folder.

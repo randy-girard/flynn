@@ -53,7 +53,8 @@ jobs:
             bats \
             jq \
             curl \
-            git
+            git \
+            shellcheck
 
       - name: Start PostgreSQL
         run: |
@@ -76,6 +77,9 @@ jobs:
 
       - name: Run go vet check
         run: util/commit-validator/validate-govet
+
+      - name: Lint scripts
+        run: make lint-scripts
 
       - name: Run bats script tests
         run: bats script/test

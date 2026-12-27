@@ -185,6 +185,9 @@ test-scripts: test-vagrant ## Run script/vagrant/test/*.sh and script/test-*.sh 
 	done; \
 	if [ -n "$$failed" ]; then echo "FAILED:$$failed" >&2; exit 1; fi
 
+lint-scripts: ## Run shellcheck over script/**/*.sh
+	@find script -name '*.sh' -print0 | xargs -0 shellcheck -x -S warning
+
 help: ## Show this help
 	@awk 'BEGIN { \
 		FS = ":.*##"; \
@@ -206,4 +209,4 @@ help: ## Show this help
 .PHONY: help build release clean test test-unit test-unit-root test-unit-native test-unit-root-native test-integration install-git-hooks \
 	vagrant vagrant-setup vagrant-up vagrant-status vagrant-ssh vagrant-build vagrant-cli vagrant-bootstrap vagrant-update vagrant-plugin \
 	vagrant-probe vagrant-monitor vagrant-chaos vagrant-reload vagrant-stop vagrant-destroy vagrant-smoke vagrant-smoke-list vagrant-smoke-status vagrant-smoke-ssh \
-	vagrant-smoke-up vagrant-smoke-reload vagrant-smoke-stop vagrant-smoke-destroy test-vagrant test-scripts
+	vagrant-smoke-up vagrant-smoke-reload vagrant-smoke-stop vagrant-smoke-destroy test-vagrant test-scripts lint-scripts

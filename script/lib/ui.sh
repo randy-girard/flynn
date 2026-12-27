@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shell UI helpers (POSIX-portable color).
 #
 # Never use `echo -e '\e[...m'`:

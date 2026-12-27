@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Helpers for interacting with AWS services
 
 check_aws_keys() {
@@ -28,7 +29,8 @@ sync_cloudfront() {
 
   info "waiting for CloudFront invalidation (can take ~10mins)"
   while true; do
-    local status="$($cf_cmd | grep '^Status' | awk '{print $2}')"
+    local status
+    status="$($cf_cmd | grep '^Status' | awk '{print $2}')"
     if [[ "${status}" = "Completed" ]]; then
       break
     fi

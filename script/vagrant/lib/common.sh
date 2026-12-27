@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034 # the scripts that source this file read the variables
 # Shared paths and Vagrant helpers for the laptop loop and smoke.
 # Runtime state stays isolated; this file is only code.
 

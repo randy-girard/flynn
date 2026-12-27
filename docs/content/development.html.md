@@ -80,8 +80,8 @@ Go builds use vendored modules (`GOFLAGS=-mod=vendor`). Match `gofmt -s`.
 GitHub Actions, `script/run-unit-tests`, and Vagrant smoke all run
 `util/commit-validator/validate-gofmt` and fail if changed Go is not formatted.
 GitHub Actions and `script/run-unit-tests` also run
-`util/commit-validator/validate-govet`, which fails on any `go vet` finding, and
-`make test-scripts` (see [Smoke script regressions](#smoke-script-regressions)).
+`util/commit-validator/validate-govet`, which fails on any `go vet` finding,
+`make lint-scripts` (shellcheck over `script/**/*.sh`), and `make test-scripts` (see [Smoke script regressions](#smoke-script-regressions)).
 
 ## Building
 
@@ -371,11 +371,10 @@ Docker unit-test run (only this repo is mounted), those checks print
 `skip … not checked out` and the rest still run. Run `make test-scripts`
 natively in the workspace to cover them.
 
-These scripts use `set -o pipefail`, so do not pipe a file reader (`awk`,
-`sed`, `grep`, `cat`, `tar`) into `grep -q`: `grep -q` exits on the first
-match, the writer gets SIGPIPE (exit 141) and the pipeline fails. The CI
+These scripts use `set -o pipefail`, so do not pipe a command into
+`grep -q`: `grep -q` exits on the first match, the writer gets SIGPIPE (exit 141) and the pipeline fails. The CI
 runner's `mawk` hits this most runs. Use a here-string instead,
-`grep -q pattern <<<"$(awk '…' file)"`; `script/test/unit-workflow.bats`
+`grep -q pattern <<<"$(awk '…' file)"`; `script/test/grep-pipes.bats`
 rejects the piped form.
 
 ### Integration tests
@@ -532,8 +531,8 @@ The smoke header in `script/vagrant/suite.sh` lists the rest.
 
 * **[Unit tests](https://github.com/randy-girard/flynn/actions/workflows/unit-tests.yml)**
   — `push` and `pull_request` to `develop` and `main`, on `ubuntu-24.04`.
-  Builds host binaries, `validate-gofmt`, `validate-govet`, `bats script/test`,
-  `make test-scripts`, `make test-unit-root-native`. The workflow token is `contents: read` and the
+  Builds host binaries, `validate-gofmt`, `validate-govet`, `make lint-scripts`,
+  `bats script/test`, `make test-scripts`, `make test-unit-root-native`. The workflow token is `contents: read` and the
   unit job checks out with `persist-credentials: false`, so test code cannot
   push to the repo. Only the `coverage-badge` job, which runs after a green
   push to `develop` or `main`, gets `contents: write` to commit the badge.

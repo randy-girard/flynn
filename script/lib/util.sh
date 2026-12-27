@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Various utility functions
 
 sha256() {

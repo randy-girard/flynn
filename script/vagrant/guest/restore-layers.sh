@@ -13,7 +13,7 @@ cd "${ROOT}"
 mkdir -p /var/lib/flynn/layer-cache
 
 cache_ready() {
-  if ! find /var/lib/flynn/layer-cache -name '*.squashfs' -print -quit | grep -q .; then
+  if [[ -z "$(find /var/lib/flynn/layer-cache -name '*.squashfs' -print -quit)" ]]; then
     return 1
   fi
   while read -r blob; do

@@ -65,7 +65,7 @@ fi
 # shellcheck source=/dev/null
 source "${lib}"
 pat="$(flynn_apt_transient_pattern)"
-echo 'E: Failed to fetch https://download.docker.com/linux/ubuntu noble InRelease' | grep -qE "${pat}" \
+grep -qE "${pat}" <<<'E: Failed to fetch https://download.docker.com/linux/ubuntu noble InRelease' \
   || { echo "transient pattern must match docker.com fetch failures" >&2; exit 1; }
 
 echo "ok apt-get retry shim + transient pattern"

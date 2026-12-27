@@ -71,7 +71,7 @@ image_block() {
 
 need_base() {
   local id=$1 base=$2
-  if ! image_block "${id}" | grep -qE "\"base\": \"${base}\""; then
+  if ! grep -qE "\"base\": \"${base}\"" <<<"$(image_block "${id}")"; then
     echo "${id} must use base ${base}" >&2
     image_block "${id}" | head -n 8 >&2
     exit 1
@@ -112,7 +112,7 @@ need_base tarreceive ubuntu-noble
 need_base postgres ubuntu-noble
 need_base host ubuntu-noble
 
-if image_block dockerbuilder-24 | grep -q 'heroku-24-build'; then
+if grep -q 'heroku-24-build' <<<"$(image_block dockerbuilder-24)"; then
   echo "dockerbuilder-24 must not inherit heroku-24-build" >&2
   exit 1
 fi

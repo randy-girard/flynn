@@ -51,8 +51,6 @@ if [[ "${FLYNN_VAGRANT_YES}" == "1" ]]; then
 fi
 
 DEV_MACHINE="${FLYNN_VAGRANT_BUILDER}"
-DEV_MEMORY="${BUILDER_MEMORY}"
-DEV_CPUS="${BUILDER_CPUS}"
 
 usage() {
   cat <<EOF

@@ -371,7 +371,6 @@ NODE_IPS=("${NODE1_IP}")
 PEER_IPS="${NODE1_IP}"
 TEARDOWN_NODES=(node1)
 MIN_HOSTS=1
-TOPOLOGY_SIZE=1
 TOPOLOGY_LABEL="1-node"
 TOPOLOGY_ACTION=""
 CHECK_PHASE_PREFIX=""
@@ -1186,7 +1185,7 @@ node_ssh_config_path() {
 
 vagrant_vm_running() {
   local node=$1
-  vagrant status "${node}" 2>/dev/null | grep -qE "^${node}[[:space:]]+running"
+  grep -qE "^${node}[[:space:]]+running" <<<"$(vagrant status "${node}" 2>/dev/null)"
 }
 
 # SKIP_VAGRANT_UP=1 only works when that VM is already up. A failed smoke
@@ -1537,7 +1536,7 @@ EOF
 }
 
 dump_overlay_diagnostics() {
-  local node bridges bridge
+  local node bridges
   info "overlay / postgres diagnostics (cross-node flannel)"
   bridges="$(overlay_bridge_ips | sort -u | tr '\n' ' ')"
   info "discovered flynnbr0 addresses: ${bridges:-none}"
@@ -1609,7 +1608,7 @@ flannel_up_all() {
     node_root_script "${node}" <<'EOF' >/dev/null 2>&1
 set -euo pipefail
 ip link show flannel.1 >/dev/null 2>&1
-ip -4 addr show flynnbr0 2>/dev/null | grep -q 'inet '
+grep -q 'inet ' <<<"$(ip -4 addr show flynnbr0 2>/dev/null)"
 EOF
   done
 }
@@ -1811,7 +1810,7 @@ mariadb_is_read_write() { mysql_is_read_write; }
 mongodb_is_read_write() { sirenia_primary_read_write mongodb; }
 
 redis_is_ready() {
-  flynn_ds redis redis-cli PING | grep -qi PONG
+  grep -qi PONG <<<"$(flynn_ds redis redis-cli PING)"
 }
 
 # Kafka/ClickHouse volume data is not in flynn cluster backup. After restore
@@ -1826,7 +1825,7 @@ kafka_engine_ready() {
   local cluster
   cluster="$(flynn1 -a "${APP_NAME}" env get FLYNN_KAFKA 2>/dev/null | tr -d '[:space:]' || true)"
   [[ -n "${cluster}" ]] || return 1
-  flynn1 -a "${cluster}" ps 2>/dev/null | grep -q kafka
+  grep -q kafka <<<"$(flynn1 -a "${cluster}" ps 2>/dev/null)"
 }
 
 # Plugin CLI jobs can return Flynn's generic "unknown_error: Something went
@@ -1836,7 +1835,7 @@ kafka_topics() {
 }
 
 kafka_has_smoke_probe() {
-  echo "$(kafka_topics)" | grep -q smoke_probe
+  grep -q smoke_probe <<<"$(kafka_topics)"
 }
 
 kafka_cluster_ready() {
@@ -2687,8 +2686,8 @@ if [[ -f /etc/flynn/admin.env ]]; then
   set +a
 fi
 flynn login --email "${admin_email}" --password "${admin_password}"
-flynn whoami | grep -qi '^email:'
-flynn cluster | grep -q '^default[[:space:]]'
+grep -qi '^email:' <<<"\$(flynn whoami)"
+grep -q '^default[[:space:]]' <<<"\$(flynn cluster)"
 # Controller TLS pin must match; a stale pin from a prior bootstrap fails here.
 flynn apps >/dev/null
 echo "CLI cluster 'default' registered and controller reachable"
@@ -3670,7 +3669,7 @@ if [[ -f /tmp/smoke-fw-listen.pid ]]; then
   rm -f /tmp/smoke-fw-listen.pid
 fi
 pkill -f smoke-fw-listen.py >/dev/null 2>&1
-if ! ufw status | grep -q '192.168.0.0/16'; then
+if ! grep -q '192.168.0.0/16' <<<"\$(ufw status)"; then
   ufw allow from 192.168.0.0/16 comment flynn-cluster >/dev/null
 fi
 rm -f /tmp/smoke-fw-listen.py /tmp/smoke-fw-listen.log
@@ -3681,7 +3680,7 @@ EOF
 
   node_root_script node1 <<'EOF'
 set -euo pipefail
-if ufw status | grep -q '192.168.0.0/16'; then
+if grep -q '192.168.0.0/16' <<<"$(ufw status)"; then
   ufw --force delete allow from 192.168.0.0/16 comment flynn-cluster >/dev/null \
     || ufw --force delete allow from 192.168.0.0/16 >/dev/null
 fi
@@ -4269,7 +4268,7 @@ EOF
 }
 
 blobstore_default_backend_minio() {
-  node_ssh node1 "sudo -H FLYNN_SKIP_UPDATE_CHECK=1 flynn-host blobstore:status" </dev/null | grep -q 'Default backend: minio'
+  grep -q 'Default backend: minio' <<<"$(node_ssh node1 "sudo -H FLYNN_SKIP_UPDATE_CHECK=1 flynn-host blobstore:status" </dev/null)"
 }
 
 verify_blobstore_minio_backend() {
@@ -4425,7 +4424,7 @@ pipeline_prod_app() {
 
 otel_flynnbr0_ready() {
   node_root_script node1 <<'EOF'
-ip -4 -o addr show flynnbr0 2>/dev/null | awk '{print $4}' | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'
+grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/' <<<"$(ip -4 -o addr show flynnbr0 2>/dev/null | awk '{print $4}')"
 EOF
 }
 
@@ -4667,7 +4666,7 @@ probe_pipeline_promote() {
   cli_probe "${label}" "cli-help-pipeline-promote" "pipeline:promote|-a" \
     flynn1 help pipeline || return 1
 
-  if flynn1 apps 2>/dev/null | awk 'NR>1 {print $2}' | grep -qx "${dest}"; then
+  if grep -qx "${dest}" <<<"$(flynn1 apps 2>/dev/null | awk 'NR>1 {print $2}')"; then
     record_check "${label}" "cli-pipeline-create-app" "PASS" "exists ${dest}"
     echo "cli ${label} cli-pipeline-create-app: PASS exists ${dest}"
   else
@@ -4675,7 +4674,7 @@ probe_pipeline_promote() {
       flynn1 create -r "" "${dest}" || return 1
   fi
 
-  if flynn1 pipeline 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "${pipe}"; then
+  if grep -qx "${pipe}" <<<"$(flynn1 pipeline 2>/dev/null | awk 'NR>1 {print $1}')"; then
     record_check "${label}" "cli-pipeline-create" "PASS" "exists ${pipe}"
     echo "cli ${label} cli-pipeline-create: PASS exists ${pipe}"
   else
@@ -5030,7 +5029,7 @@ git config user.email "smoke@flynn.test"
 git config user.name "smoke"
 git add -A
 git commit -m init
-if flynn apps | grep -qE "(^|\\s)${APP_NAME}(\\s|\$)"; then
+if grep -qE "(^|\\s)${APP_NAME}(\\s|\$)" <<<"\$(flynn apps)"; then
   flynn -a "${APP_NAME}" delete --yes || true
 fi
 flynn create --remote flynn "${APP_NAME}"
@@ -5068,11 +5067,11 @@ step_provision_datastores() {
   info "creating throwaway app ${app} for datastore addons:create"
   node_root_script node1 <<EOF
 set -euo pipefail
-if flynn apps | grep -qE "(^|\\s)${app}(\\s|\$)"; then
+if grep -qE "(^|\\s)${app}(\\s|\$)" <<<"\$(flynn apps)"; then
   flynn -a "${app}" delete --yes || true
 fi
 flynn create --remote '' "${app}"
-flynn apps | grep -qE "(^|\\s)${app}(\\s|\$)"
+grep -qE "(^|\\s)${app}(\\s|\$)" <<<"\$(flynn apps)"
 EOF
   for provider in "${DATASTORE_PROVIDERS[@]}"; do
     if ! add_throwaway_resource "${app}" "${provider}"; then
@@ -5139,7 +5138,7 @@ git config user.email "smoke@flynn.test"
 git config user.name "smoke"
 git add -A
 git commit -m init
-if flynn apps | grep -qE "(^|\\s)${BUILDPACK_APP_NAME}(\\s|\$)"; then
+if grep -qE "(^|\\s)${BUILDPACK_APP_NAME}(\\s|\$)" <<<"\$(flynn apps)"; then
   flynn -a "${BUILDPACK_APP_NAME}" delete --yes || true
 fi
 flynn create --remote flynn "${BUILDPACK_APP_NAME}"
@@ -5170,7 +5169,7 @@ git config user.email "smoke@flynn.test"
 git config user.name "smoke"
 git add -A
 git commit -m init
-if flynn apps | grep -qE "(^|\\s)${DOCKER_APP_NAME}(\\s|\$)"; then
+if grep -qE "(^|\\s)${DOCKER_APP_NAME}(\\s|\$)" <<<"\$(flynn apps)"; then
   flynn -a "${DOCKER_APP_NAME}" delete --yes || true
 fi
 flynn create --remote flynn "${DOCKER_APP_NAME}"
@@ -5215,10 +5214,10 @@ for attempt in 1 2 3; do
   sleep 10
 done
 [[ "\${ok}" == "1" ]]
-if [[ "${recreate}" == "1" ]] && flynn apps | grep -qE "(^|\\s)${DOCKER_PUSH_APP_NAME}(\\s|\$)"; then
+if [[ "${recreate}" == "1" ]] && grep -qE "(^|\\s)${DOCKER_PUSH_APP_NAME}(\\s|\$)" <<<"\$(flynn apps)"; then
   flynn -a "${DOCKER_PUSH_APP_NAME}" delete --yes || true
 fi
-if ! flynn apps | grep -qE "(^|\\s)${DOCKER_PUSH_APP_NAME}(\\s|\$)"; then
+if ! grep -qE "(^|\\s)${DOCKER_PUSH_APP_NAME}(\\s|\$)" <<<"\$(flynn apps)"; then
   flynn create --remote flynn "${DOCKER_PUSH_APP_NAME}"
 fi
 timeout 600 flynn -a "${DOCKER_PUSH_APP_NAME}" docker push "${DOCKER_PUSH_IMAGE}"
@@ -5283,7 +5282,7 @@ if [[ "${SMOKE_SKIP_PG_EXTENSIONS:-0}" != "1" ]]; then
 ok=0
 for i in \$(seq 1 12); do
   exts="\$(flynn -a "\${APP}" pg:psql -- -tAc "SELECT name FROM pg_available_extensions WHERE name IN ('postgis','pgrouting','timescaledb') ORDER BY 1" 2>/dev/null || true)"
-  if echo "\${exts}" | grep -qx postgis && echo "\${exts}" | grep -qx pgrouting && echo "\${exts}" | grep -qx timescaledb; then
+  if grep -qx postgis <<<"\${exts}" && grep -qx pgrouting <<<"\${exts}" && grep -qx timescaledb <<<"\${exts}"; then
     ok=1
     break
   fi
@@ -5338,19 +5337,19 @@ KPREFIX="\$(flynn -a "\${APP}" env get KAFKA_TOPIC_PREFIX 2>/dev/null | tr -d '[
 for i in \$(seq 1 30); do
   if [[ -n "\${KPREFIX}" ]]; then
     if flynn -a "\${APP}" kafka topics create "\${KPREFIX}smoke_probe" --partitions 1 --replication 1 \\
-      || flynn -a "\${APP}" kafka topics | grep -q smoke_probe; then
+      || grep -q smoke_probe <<<"\$(flynn -a "\${APP}" kafka topics)"; then
       ok=1
       break
     fi
   elif flynn -a "\${APP}" kafka topics create smoke_probe --partitions 1 --replication 1 \\
-    || flynn -a "\${APP}" kafka topics | grep -q smoke_probe; then
+    || grep -q smoke_probe <<<"\$(flynn -a "\${APP}" kafka topics)"; then
     ok=1
     break
   fi
   sleep 10
 done
 test "\$ok" = 1
-flynn -a "\${APP}" kafka topics | grep -q smoke_probe
+grep -q smoke_probe <<<"\$(flynn -a "\${APP}" kafka topics)"
 fi
 
 if [[ "${seed_clickhouse}" == "1" ]]; then
@@ -6589,7 +6588,7 @@ step_cli_functions() {
 # logaggregator lines cannot fake a pass.
 vol_log_has() {
   local needle=$1
-  if flynn1 -a "${DOCKER_APP_NAME}" log -n 400 | grep -qF "${needle}"; then
+  if grep -qF "${needle}" <<<"$(flynn1 -a "${DOCKER_APP_NAME}" log -n 400)"; then
     return 0
   fi
   # logaggregator can lag or omit one-shot stdout (seen 2026-09-20 1-node:
@@ -6597,7 +6596,7 @@ vol_log_has() {
   local id
   id="$(node_ssh node1 "sudo flynn-host ps -aq -f '{{if and (eq (metadata \"flynn-controller.app_name\") \"${DOCKER_APP_NAME}\") (eq (metadata \"flynn-controller.type\") \"vol\")}}{{.Job.ID}}{{end}}'" </dev/null | awk 'NF{print; exit}')"
   [[ -n "${id}" ]] || return 1
-  node_ssh node1 "sudo flynn-host log $(printf '%q' "${id}")" </dev/null | grep -qF "${needle}"
+  grep -qF "${needle}" <<<"$(node_ssh node1 "sudo flynn-host log $(printf '%q' "${id}")" </dev/null)"
 }
 
 vol_scale_zero() {
@@ -6623,7 +6622,8 @@ vol_unattached() {
 
 step_volume() {
   local label=$1
-  local token="vol-smoke-${label}-$(date +%s)"
+  local token
+  token="vol-smoke-${label}-$(date +%s)"
   local vm_json="/tmp/vol-release-${token}.json"
   local id="" ids id_loop out
 
@@ -7347,7 +7347,7 @@ EOF
   info "creating throwaway app ${app} for tagged postgres dedicated"
   node_root_script node1 <<EOF
 set -euo pipefail
-if flynn apps | grep -qE "(^|\\s)${app}(\\s|\$)"; then
+if grep -qE "(^|\\s)${app}(\\s|\$)" <<<"\$(flynn apps)"; then
   flynn -a "${app}" delete --yes || true
 fi
 flynn create --remote '' "${app}"
@@ -7913,7 +7913,6 @@ apply_topology() {
     echo "unsupported topology size ${size} (want 1 or >=3, not 2)" >&2
     return 1
   fi
-  TOPOLOGY_SIZE="${size}"
   NODES=()
   NODE_IPS=()
   for i in $(seq 1 "${size}"); do

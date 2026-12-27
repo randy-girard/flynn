@@ -164,7 +164,7 @@ chaos_wait_healthy() {
 # A host-restart or node-reboot writes the node to $CHAOS_RUN_DIR/avoid so the
 # background monitor samples from another node until the round ends.
 chaos_inject() {
-  local kind="$1" seed="$2" nodes=() name node out st=0 attempt
+  local kind="$1" seed="$2" nodes=() name node out st=0
   while IFS= read -r name; do
     [[ -n "${name}" ]] && nodes+=("${name}")
   done < <(flynn_vagrant_running_cluster_nodes)
@@ -193,7 +193,7 @@ chaos_inject() {
       # A vagrant ssh that fails before the guest script prints a target
       # (for example right after a node boots) is retried; the fault itself
       # has not run yet.
-      for attempt in 1 2 3; do
+      for _ in 1 2 3; do
         set +e
         out="$(run_as_root_on "${nodes[0]}" "cd ${SRC} && FAULT=${kind} SEED=${seed} APP_MATCH='${CHAOS_APP:-}' script/vagrant/guest/chaos-fault.sh" 2>&1)"
         st=$?
@@ -276,7 +276,6 @@ chaos_start_ingress() {
   for app in ${CHAOS_INGRESS_APPS:-}; do
     targets+=" app:${app}"
   done
-  CHAOS_INGRESS_TARGETS="${targets}"
   touch "${dir}/ingress.tsv" "${dir}/ingress.on"
   INGRESS_TARGETS="${targets}" INGRESS_TIMEOUT="${CHAOS_INGRESS_TIMEOUT:-1.5}" \
     bash "${CHAOS_LIB_DIR}/../host/ingress-probe.sh" "${dir}" "$(flynn_vagrant_cluster_domain)" "${pairs[@]}" \

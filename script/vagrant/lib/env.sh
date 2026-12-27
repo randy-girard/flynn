@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034 # the scripts that source this file read the variables
 # Select the smoke or laptop-loop Vagrant env. Call flynn_vagrant_use first.
 # Smoke: .vagrant, builder/nodeN, 192.168.56.0/24, ./build
 # Dev:   .vagrant-dev, dev-builder/dev-nodeN, 192.168.57.0/24, ./build-dev

@@ -21,6 +21,7 @@ All patches are reviewed, including patches from maintainers. At least one revie
 * Go must match `gofmt -s`
 * `go vet` must report nothing (`util/commit-validator/validate-govet`; CI runs it)
 * `make test-scripts` (the `script/vagrant/test/*.sh` driver contracts and `script/test-*.sh`) must pass; CI runs it
+* `make lint-scripts` (`shellcheck -S warning` over `script/**/*.sh`) must report nothing; CI runs it. It needs `shellcheck` on your machine (`brew install shellcheck`)
 * Shell scripts should follow the [Google Shell Style Guide](https://google.github.io/styleguide/shell.xml)
 * Commit subjects **always** use [Conventional Commits](https://www.conventionalcommits.org/): `<type>(<scope>): <summary>` (for example `feat(cli): …`, `fix(host): …`, `test(router): …`, `docs: …`)
 

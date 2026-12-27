@@ -9,7 +9,6 @@
 FLYNN_MONGODB_APT_KEY_URL="https://pgp.mongodb.com/server-8.0.asc"
 FLYNN_MONGODB_APT_KEYRING="/etc/apt/keyrings/mongodb-server-8.0.asc"
 FLYNN_MONGODB_APT_LIST="/etc/apt/sources.list.d/mongodb-org-8.0.list"
-FLYNN_MONGODB_APT_KEY_ID="41DE058A4E7DCA05"
 
 flynn_mongodb_install_apt_repo() {
   install -m 0755 -d /etc/apt/keyrings

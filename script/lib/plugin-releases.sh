@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Dispatch plugin "Build and Release" workflows after a Flynn GitHub Release
 # is published. Repo list comes from PLUGIN_RELEASE_REPOS (Actions variable),
 # never a hardcoded appliance name in Flynn.

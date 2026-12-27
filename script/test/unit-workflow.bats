@@ -326,3 +326,22 @@ YAML
   assert_success
   assert_output $'echo ${{ inputs.x }}\n          echo ${{ github.event.y }}'
 }
+
+@test "unit workflow, run-unit-tests and the unit container lint the scripts" {
+  # EDGE-50: 13000 lines of bash had no linter. shellcheck is that of Ubuntu 24.04.
+  recipe="$(awk '/^lint-scripts:/{r=1;next} r && /^[^\t]/{r=0} r' "${ROOT}/Makefile")"
+  if ! grep -Eq "find script -name '\*\.sh'.*shellcheck .*-S warning" <<<"${recipe}"; then
+    echo "make lint-scripts must run shellcheck -S warning over every script/**/*.sh" >&2
+    return 1
+  fi
+  job="$(workflow_job "${ROOT}/.github/workflows/unit-tests.yml" unit)"
+  grep -Eq '^[[:space:]]+run:[[:space:]]*make lint-scripts[[:space:]]*$' <<<"${job}"
+  grep -Eq '^[[:space:]]+shellcheck( \\)?$' <<<"${job}"
+  grep -Eq '^[[:space:]]+shellcheck( \\)?$' "${ROOT}/script/docker/unit-tests/Dockerfile"
+  for f in "${ROOT}/script/run-unit-tests" "${ROOT}/script/docker/unit-tests/entrypoint.sh"; do
+    if ! grep -Eq '^[[:space:]]*make lint-scripts[[:space:]]*$' "${f}"; then
+      echo "${f} must run make lint-scripts" >&2
+      return 1
+    fi
+  done
+}

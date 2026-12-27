@@ -65,7 +65,7 @@ running() {
     return
   fi
   for f in /proc/[0-9]*/cmdline; do
-    tr '\0' ' ' < "${f}" 2>/dev/null | grep -Fq -- "$1" && return 0
+    grep -Fq -- "$1" <<<"$(tr '\0' ' ' < "${f}" 2>/dev/null)" && return 0
   done
   return 1
 }

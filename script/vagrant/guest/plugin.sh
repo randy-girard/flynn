@@ -27,7 +27,7 @@ if [[ "${FLYNN_VAGRANT_YES:-0}" == "1" ]]; then
 fi
 
 installed="$(flynn-host plugin:list)"
-if awk '$1 != "NAME" { print $1 }' <<<"${installed}" | grep -Fxq "${app}"; then
+if grep -Fxq "${app}" <<<"$(awk '$1 != "NAME" { print $1 }' <<<"${installed}")"; then
   echo "${app} is installed; updating from ${dir}"
   exec flynn-host plugin:update --rebuild ${yes[@]+"${yes[@]}"} "${dir}"
 fi
