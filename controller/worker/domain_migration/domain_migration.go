@@ -212,6 +212,10 @@ func dupRelease(release *ct.Release) *ct.Release {
 	}
 }
 
+// waitForDeployment waits for the app's latest deployment if it is in
+// progress, so that the migration starts from the release it leaves current.
+// A deployment that is already over, complete or failed, is not waited on: a
+// failed one was rolled back, and an old failure must not block the migration.
 func (m *migration) waitForDeployment(app string) error {
 	list, err := m.client.DeploymentList(app)
 	if err != nil || len(list) == 0 {
@@ -222,12 +226,11 @@ func (m *migration) waitForDeployment(app string) error {
 		return nil
 	}
 
-	events := make(chan *ct.Event)
-	stream, err := m.client.StreamEvents(ct.StreamEventsOptions{
-		AppID:       d.AppID,
-		ObjectID:    d.ID,
-		ObjectTypes: []ct.EventType{ct.EventTypeDeployment},
-	}, events)
+	// StreamDeployment replays the deployment's past events before new
+	// ones, so an outcome written since the list was read is delivered too
+	// (EDGE-98: it was missed, and the wait ran into the timeout).
+	events := make(chan *ct.DeploymentEvent)
+	stream, err := m.client.StreamDeployment(d, events)
 	if err != nil {
 		return err
 	}
@@ -239,18 +242,25 @@ func (m *migration) waitForDeployment(app string) error {
 	timeout := time.After(2 * time.Minute)
 	for {
 		select {
-		case event := <-events:
-			var data *ct.DeploymentEvent
-			if err := json.Unmarshal(event.Data, &data); err != nil {
+		case event, ok := <-events:
+			if !ok {
+				// The stream resumes after a dropped connection, so
+				// this is final, and the outcome is not known.
+				err := fmt.Errorf("deployment event stream ended before the deployment finished: %v", stream.Err())
+				log.Error(err.Error())
 				return err
 			}
-			if data.Status == "complete" {
+			switch event.Status {
+			case "complete":
 				log.Info("deployment complete")
 				return nil
-			}
-			if data.Status == "failed" {
-				log.Error("deployment failed", "error", data.Error)
-				return errors.New(data.Error)
+			case "failed":
+				err := event.Err()
+				if err == nil {
+					err = errors.New("deployment failed")
+				}
+				log.Error("deployment failed", "error", err)
+				return err
 			}
 		case <-timeout:
 			err := errors.New("timed out waiting for deployment")
