@@ -1,6 +1,7 @@
 package postgresql
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -26,8 +27,9 @@ var copyRetryDelay = 10 * time.Second
 // and the new copy at once (NEW-251): each copy failed when the volume was full, and
 // began again, so no database above half the volume (20 GiB) could be updated. The data
 // of an async that needs a copy is out of date, and the primary and the sync have it.
-// A sync keeps its data: it can be the only other copy.
-func (p *Process) makeRoomForCopy(log log15.Logger, upstream *discoverd.Instance) error {
+// A sync keeps its data: it can be the only other copy. superseded is closed when the
+// peer gets another upstream.
+func (p *Process) makeRoomForCopy(log log15.Logger, upstream *discoverd.Instance, superseded <-chan struct{}) error {
 	if entries, err := os.ReadDir(p.dataDir); err != nil || len(entries) == 0 {
 		return nil
 	}
@@ -46,9 +48,22 @@ func (p *Process) makeRoomForCopy(log log15.Logger, upstream *discoverd.Instance
 		return nil
 	}
 	if need > total {
-		return fmt.Errorf("the volume is too small for a copy of the upstream: %d MiB needed, it has %d MiB", need>>20, total>>20)
+		// Unless the file system compresses the data, the copy fails too.
+		log.Warn("the volume is smaller than the databases of the upstream, so the copy goes next to the old data", "need_mib", need>>20, "volume_mib", total>>20)
+		return nil
 	}
-	if p.applying != state.RoleAsync && p.dataDirInitialized() {
+	if ok, reason := upstreamOnline(p.upstreamStatus(upstream.Addr)); !ok {
+		return fmt.Errorf("no room for a copy next to the old data, which stays while the upstream has no good copy: %s", reason)
+	}
+	select {
+	case <-superseded:
+		return errBasebackupSuperseded
+	default:
+	}
+	if p.stopped() {
+		return errors.New("stopped")
+	}
+	if state.Role(p.wantedRole.Load()) != state.RoleAsync && p.dataDirInitialized() {
 		return fmt.Errorf("no room for a copy of the upstream next to the old data, which only an async gives up: %d MiB needed, %d MiB free", need>>20, free>>20)
 	}
 	log.Warn("no room for the copy next to the old data, so the old data is deleted first", "need_mib", need>>20, "free_mib", free>>20)

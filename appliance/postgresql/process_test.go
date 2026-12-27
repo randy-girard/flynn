@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx"
 	"github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/pkg/attempt"
+	"github.com/randy-girard/flynn/pkg/sirenia/client"
 	"github.com/randy-girard/flynn/pkg/sirenia/state"
 	"golang.org/x/sys/unix"
 )
@@ -728,6 +729,10 @@ func (PostgresSuite) TestAnAsyncWithoutRoomGetsItsCopy(c *C) {
 	standby.statfs = func(_ string, fs *unix.Statfs_t) error {
 		fs.Bsize, fs.Blocks, fs.Bavail = 1, uint64(size+copyWALRoom), uint64(copyWALRoom)
 		return nil
+	}
+	standby.upstreamStatus = func(string) (*client.Status, error) {
+		info, err := primary.Info()
+		return &client.Status{Database: info}, err
 	}
 	asked := false
 	standby.databaseSize = func(up *discoverd.Instance) (int64, error) {

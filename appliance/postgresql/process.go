@@ -155,9 +155,9 @@ type Process struct {
 	// databaseSize and statfs are for makeRoomForCopy. Tests replace them.
 	databaseSize func(upstream *discoverd.Instance) (int64, error)
 	statfs       func(path string, buf *unix.Statfs_t) error
-	// applying is the role of the last configuration, also of one that failed or
-	// is still being applied. It needs mtx.
-	applying state.Role
+	// wantedRole is the state.Role of the last call of Reconfigure, also while that
+	// call still waits for mtx.
+	wantedRole atomic.Int64
 	// stalledVal is set by watchStandbyProgress while this standby is stuck
 	// (see stalled_standby.go) and reported in /status as standby_stalled.
 	stalledVal           atomic.Bool
@@ -328,6 +328,7 @@ func (p *Process) Reconfigure(config *state.Config) error {
 	// A reseed holds p.mtx for the whole pg_basebackup. Abort one that pulls
 	// from an upstream sirenia has replaced, or the new config waits on a
 	// copy from a dead primary.
+	p.wantedRole.Store(int64(config.Role))
 	p.cancelSupersededBasebackup(config)
 	p.mtx.Lock()
 	defer p.mtx.Unlock()
@@ -476,11 +477,6 @@ func standbyPromotionSkipsRestart(prev, next *state.Config) bool {
 
 func (p *Process) reconfigure(config *state.Config) (err error) {
 	log := p.log.New("fn", "reconfigure")
-	if config != nil {
-		p.applying = config.Role
-	} else if c := p.config(); c != nil {
-		p.applying = c.Role // Start
-	}
 
 	defer func() {
 		if err == nil {
@@ -780,7 +776,10 @@ func (p *Process) pullBasebackup(log log15.Logger, upstream *discoverd.Instance)
 		log.Error("error removing stale basebackup staging directory", "path", staging, "err", err)
 		return err
 	}
-	if err := p.makeRoomForCopy(log, upstream); err != nil {
+	superseded := make(chan struct{})
+	p.setBasebackupUpstream(upstream, superseded)
+	defer p.setBasebackupUpstream(nil, nil)
+	if err := p.makeRoomForCopy(log, upstream, superseded); err != nil {
 		log.Error("error making room for the basebackup", "err", err)
 		return err
 	}
@@ -792,9 +791,6 @@ func (p *Process) pullBasebackup(log log15.Logger, upstream *discoverd.Instance)
 	log.Info("pulling basebackup", "staging", staging)
 	p.basebackup.Store(&client.BasebackupProgress{UpdatedAt: time.Now().UTC()})
 	defer p.basebackup.Store(nil)
-	superseded := make(chan struct{})
-	p.setBasebackupUpstream(upstream, superseded)
-	defer p.setBasebackupUpstream(nil, nil)
 	cmd := exec.Command(
 		p.binPath("pg_basebackup"),
 		"--pgdata", staging,
