@@ -232,3 +232,27 @@ func lockSystemName(tx *postgres.DBTx, app *ct.App, renamed bool) error {
 	}
 	return nil
 }
+
+// NameRule refuses the name of an app of a tenant because of owner, the app that has,
+// had or serves that name or the start of it. nil refuses nothing.
+type NameRule func(owner *ct.App) error
+
+// check asks the rule about the name of app, which is new in tx. The owner can be as new:
+// see serviceNamesLock.
+func (refuse NameRule) check(tx *postgres.DBTx, app *ct.App) error {
+	if refuse == nil || app.System() {
+		return nil
+	}
+	if err := tx.QueryRow("SELECT pg_advisory_xact_lock_shared($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
+		return err
+	}
+	owners, err := ownersNamed(tx, ownerNames([]string{app.Name}))
+	if err != nil {
+		return err
+	}
+	delete(owners.named, app.Name) // app itself
+	if owner := owners.of(app.Name); owner != nil {
+		return refuse(owner)
+	}
+	return nil
+}

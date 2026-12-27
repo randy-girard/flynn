@@ -1784,11 +1784,24 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	// Release.ServiceNames lists for each release that can run, so that nobody has to
 	// read the releases under the lock: the service with a dash at the end, so that
 	// "<app>-" finds "<app>" and "<app>-*", and no more of it than the longest name of
-	// an app with the dash. A trigger also sees an older controller that still runs.
+	// an app with the dash. The triggers also see an older controller that still runs.
 	migrations.Add(113,
 		`ALTER TABLE apps ADD COLUMN former_names text[] NOT NULL DEFAULT '{}'`,
 		`UPDATE apps SET former_names = ARRAY[regexp_replace(name, '-retired1(-[0-9]+)?$', '')]
 			WHERE deleted_at IS NULL AND meta->>'flynn-system-app' = 'true' AND name ~ '.-retired1(-[0-9]+)?$'`,
+		// Tenants can get the names of an app that is no longer of the system.
+		`CREATE FUNCTION set_former_names() RETURNS TRIGGER AS $$
+			BEGIN
+				IF NEW.meta->>'flynn-system-app' IS DISTINCT FROM 'true' THEN
+					NEW.former_names = '{}';
+				ELSIF NEW.name <> OLD.name AND OLD.meta->>'flynn-system-app' = 'true' THEN
+					NEW.former_names = array_append(array_remove(NEW.former_names, OLD.name), OLD.name);
+				END IF;
+				RETURN NEW;
+			END;
+		$$ LANGUAGE plpgsql`,
+		`CREATE TRIGGER set_former_names BEFORE UPDATE OF name, meta ON apps
+			FOR EACH ROW EXECUTE PROCEDURE set_former_names()`,
 		`CREATE INDEX apps_former_names_idx ON apps USING gin (former_names) WHERE deleted_at IS NULL AND former_names <> '{}'`,
 		`CREATE TABLE release_services (
 			app_id     uuid NOT NULL,

@@ -585,3 +585,63 @@ func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
 		}
 	}
 }
+
+// NEW-227: a tenant asks for a name in the moment in which a plugin makes the instance
+// that has it. The first look at the names does not see the instance yet.
+func (s *S) TestTenantTakesTheNameOfAnInstanceAtTheSameTime(c *C) {
+	tenant, _, admin := s.tenantAndAdmin(c)
+	cfg, err := pgtestutils.ConnConfigForDatabase("controllertest")
+	c.Assert(err, IsNil)
+	conn, err := pgx.Connect(cfg)
+	c.Assert(err, IsNil)
+	defer conn.Close()
+	const refused = ".*belongs to a database.*"
+	for what, tc := range map[string]struct {
+		client  controller.Client
+		renamed bool
+		want    string
+	}{
+		"a new app": {tenant, false, refused}, "a renamed app": {tenant, true, refused},
+		"a new app of an admin": {admin, false, ""}, "a renamed app of an admin": {admin, true, ""},
+	} {
+		comment := Commentf(what)
+		tag := "n227-" + random.String(6)
+		app := &ct.App{Name: tag}
+		if tc.renamed {
+			c.Assert(tc.client.CreateApp(app), IsNil)
+		}
+		tx, err := conn.Begin()
+		c.Assert(err, IsNil)
+		// What the controller does for the app of the plugin.
+		_, err = tx.Exec("INSERT INTO apps (app_id, name, meta) VALUES ($1, $2, $3)", random.UUID(), tag+"-48291", engineApp("").Meta)
+		c.Assert(err, IsNil)
+		_, err = tx.Exec("SELECT pg_advisory_xact_lock($1)", int64(83420190))
+		c.Assert(err, IsNil)
+		done := make(chan error, 1)
+		go func() {
+			if tc.renamed {
+				done <- tc.client.UpdateApp(&ct.App{ID: app.ID, Name: tag + "-48291-x"})
+			} else {
+				done <- tc.client.CreateApp(&ct.App{Name: tag + "-48291-x"})
+			}
+		}()
+		time.Sleep(300 * time.Millisecond)
+		c.Assert(tx.Commit(), IsNil)
+		if err := <-done; tc.want == "" {
+			c.Check(err, IsNil, comment)
+		} else {
+			c.Check(err, ErrorMatches, tc.want, comment)
+		}
+	}
+}
+
+// An older controller that still runs during an update writes no former name.
+func (s *S) TestTheDatabaseRecordsAFormerName(c *C) {
+	tag := "n227f-" + random.String(6)
+	tenant, _, _ := s.tenantAndAdmin(c)
+	instance := s.createTestApp(c, engineApp(tag+"-1"))
+	c.Assert(s.hc.db.Exec("UPDATE apps SET name = $2, updated_at = now() WHERE app_id = $1", instance.ID, tag+"-1-retired1"), IsNil)
+	c.Assert(tenant.CreateApp(&ct.App{Name: tag + "-1"}), ErrorMatches, ".*belongs to a database.*")
+	c.Assert(s.hc.db.Exec("UPDATE apps SET meta = '{}' WHERE app_id = $1", instance.ID), IsNil)
+	c.Assert(tenant.CreateApp(&ct.App{Name: tag + "-1"}), IsNil)
+}

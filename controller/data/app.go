@@ -29,16 +29,13 @@ func NewAppRepo(db *postgres.DB, defaultDomain string, routes *RouteRepo) *AppRe
 
 // Add writes a new app. A user that owns it does not have to exist.
 func (r *AppRepo) Add(data interface{}) error {
-	return r.add(data.(*ct.App), false)
+	return r.AddNamed(data.(*ct.App), false, nil)
 }
 
-// AddToUser is Add for an app that must not be left without its owner: a user
-// that it names must exist, and is not deleted meanwhile.
-func (r *AppRepo) AddToUser(app *ct.App) error {
-	return r.add(app, true)
-}
-
-func (r *AppRepo) add(app *ct.App, ownerIsUser bool) error {
+// AddNamed is Add for an app of a tenant. With ownerIsUser it must not be left without
+// its owner: a user that it names must exist, and is not deleted meanwhile. names can
+// refuse its name.
+func (r *AppRepo) AddNamed(app *ct.App, ownerIsUser bool, names NameRule) error {
 	// Reject a bad name before taking a pool connection.
 	if app.Name != "" {
 		if err := utils.ValidateAppName(app.Name, app.System() || app.Plugin()); err != nil {
@@ -116,6 +113,9 @@ func (r *AppRepo) add(app *ct.App, ownerIsUser bool) error {
 	if err := lockSystemName(tx, app, false); err != nil {
 		return err
 	}
+	if err := names.check(tx, app); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -178,6 +178,11 @@ func (r *AppRepo) TxGet(tx rowQueryer, id string) (*ct.App, error) {
 }
 
 func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, error) {
+	return r.UpdateNamed(id, data, nil)
+}
+
+// UpdateNamed is Update with a rule for a new name.
+func (r *AppRepo) UpdateNamed(id string, data map[string]interface{}, names NameRule) (interface{}, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, err
@@ -190,7 +195,13 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 
 	prev := *app
 	var movedServices []string
-	for k, v := range data {
+	// The name first: set_former_names must not see an app get the mark of the system
+	// before it leaves the name that it had without it.
+	for _, k := range []string{"name", "strategy", "meta", "deploy_timeout"} {
+		v, ok := data[k]
+		if !ok {
+			continue
+		}
 		switch k {
 		case "name":
 			next, ok := v.(string)
@@ -282,18 +293,6 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 		}
 	}
 
-	// See serviceNamesLock. Tenants can get the names of an app that is no longer of
-	// the system.
-	if prev.System() && !app.System() {
-		err = tx.Exec("app_clear_former_names", app.ID)
-	} else if prev.System() && app.Name != prev.Name {
-		err = tx.Exec("app_add_former_name", app.ID, prev.Name)
-	}
-	if err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-
 	if err := CreateEvent(tx.Exec, &ct.Event{
 		AppID:      app.ID,
 		ObjectID:   app.ID,
@@ -307,6 +306,12 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 	// The last thing before the commit: see serviceNamesLock.
 	if app.Name != prev.Name || app.System() != prev.System() {
 		if err := lockSystemName(tx, app, prev.System()); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	}
+	if app.Name != prev.Name {
+		if err := names.check(tx, app); err != nil {
 			tx.Rollback()
 			return nil, err
 		}

@@ -94,7 +94,7 @@ func TestNoAppIsLeftToADeletedUser(t *testing.T) {
 	}
 	for name, give := range map[string]func(r *userRace) error{
 		"create": func(r *userRace) error {
-			return r.apps.AddToUser(&ct.App{Name: "race-new-" + r.user[:8], OwnerAccount: "user:" + r.user})
+			return r.apps.AddNamed(&ct.App{Name: "race-new-" + r.user[:8], OwnerAccount: "user:" + r.user}, true, nil)
 		},
 		"transfer": func(r *userRace) error {
 			return r.tenancy.TransferApp(r.app, "user:"+r.user)
@@ -167,7 +167,7 @@ func TestAppOwnersWithoutAUserRow(t *testing.T) {
 		}
 	}
 	for i, owner := range []string{"", "org:y", "user:pXw3kq0Hn8vG1mZt7uYb5cRd2eFa9sLj4oIiQhTgNfM", "user:"} {
-		if err := apps.AddToUser(&ct.App{Name: fmt.Sprintf("no-uuid-%d", i), OwnerAccount: owner}); err != nil {
+		if err := apps.AddNamed(&ct.App{Name: fmt.Sprintf("no-uuid-%d", i), OwnerAccount: owner}, true, nil); err != nil {
 			t.Errorf("create for the user %q: %v", owner, err)
 		}
 		if err := tenancy.TransferApp(app.ID, owner); err != nil {
@@ -177,7 +177,7 @@ func TestAppOwnersWithoutAUserRow(t *testing.T) {
 	gone := random.UUID()
 	for _, owner := range []string{"user:" + gone, "user:" + strings.ToUpper(gone)} {
 		for what, err := range map[string]error{
-			"create":   apps.AddToUser(&ct.App{Name: "no-user", OwnerAccount: owner}),
+			"create":   apps.AddNamed(&ct.App{Name: "no-user", OwnerAccount: owner}, true, nil),
 			"transfer": tenancy.TransferApp(app.ID, owner),
 		} {
 			if invalid, ok := err.(ct.ValidationError); !ok || invalid.Field != "owner_account" {

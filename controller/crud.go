@@ -64,10 +64,7 @@ func crudRegister(r *routeTable, resource string, example interface{}, repo Repo
 							return
 						}
 						add = func(interface{}) error {
-							if ownerIsUser {
-								return api.orUserDeleted(ctx, api.appRepo.AddToUser(app))
-							}
-							return api.orUserDeleted(ctx, api.appRepo.Add(app))
+							return api.orUserDeleted(ctx, api.appRepo.AddNamed(app, ownerIsUser, databaseNames(ctx)))
 						}
 					}
 				}

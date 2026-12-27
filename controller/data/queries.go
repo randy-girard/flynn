@@ -25,8 +25,6 @@ var preparedStatements = map[string]string{
 	"app_insert":                               appInsertQuery,
 	"app_update_strategy":                      appUpdateStrategyQuery,
 	"app_update_name":                          appUpdateNameQuery,
-	"app_add_former_name":                      appAddFormerNameQuery,
-	"app_clear_former_names":                   appClearFormerNamesQuery,
 	"app_hold":                                 appHoldQuery,
 	"apps_declare_service":                     appsDeclareServiceQuery,
 	"app_update_meta":                          appUpdateMetaQuery,
@@ -428,10 +426,6 @@ INSERT INTO apps (app_id, name, meta, strategy, deploy_timeout, owner_account, c
 UPDATE apps SET strategy = $2, updated_at = now() WHERE app_id = $1`
 	appUpdateNameQuery = `
 UPDATE apps SET name = $2, updated_at = now() WHERE app_id = $1`
-	appAddFormerNameQuery = `
-UPDATE apps SET former_names = array_append(array_remove(former_names, $2::text), $2::text) WHERE app_id = $1`
-	appClearFormerNamesQuery = `
-UPDATE apps SET former_names = '{}' WHERE app_id = $1`
 	// It waits for a rename and for nothing else.
 	appHoldQuery = `
 SELECT name FROM apps WHERE app_id = $1 FOR KEY SHARE`

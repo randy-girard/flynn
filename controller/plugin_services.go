@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/pkg/httphelper"
@@ -55,23 +56,20 @@ func (c *controllerAPI) pluginServiceError(ctx context.Context, what string, nam
 	return nil
 }
 
-// appNameError refuses a name for an app of a tenant when something else answers
-// on it: a plugin (pluginServiceError), or a database instance, which has the
-// name that it took over in a failover (NEW-174) and every "<app>-*" name.
-func (c *controllerAPI) appNameError(ctx context.Context, name string) error {
+// databaseNames refuses a name for an app of a tenant when a database instance answers on
+// it: one has the name that it took over in a failover (NEW-174), those that it had, and
+// every "<app>-*" name.
+func databaseNames(ctx context.Context) data.NameRule {
 	if routeServiceCallerIsAdmin(authz.TokenFromContext(ctx)) {
 		return nil
 	}
-	name = strings.TrimSpace(name)
-	if err := c.pluginServiceError(ctx, "app name", name); err != nil {
-		return err
+	return func(owner *ct.App) error {
+		if !databaseInstance(owner) {
+			return nil
+		}
+		// The message does not name the instance: it can be another account's.
+		return ct.ValidationError{Field: "name", Message: "belongs to a database: use another name"}
 	}
-	owner, err := c.lookupServiceOwnerApp(name)
-	if err != nil || owner == nil || owner.Name == name || !databaseInstance(owner) {
-		return err
-	}
-	// The message does not name the instance: it can be another account's.
-	return ct.ValidationError{Field: "name", Message: "belongs to a database: use another name"}
 }
 
 // databaseInstance tells whether a plugin made app for one resource. The
