@@ -1,6 +1,7 @@
 package pluginkit
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,28 @@ func neverRan(j *ct.Job) bool {
 		return strings.TrimSpace(j.HostID) == "" && j.ExitStatus == nil && j.HostError == nil
 	}
 	return JobCanRun(j) && !JobRuns(j)
+}
+
+// RanSince is whether an app ran on a host after its jobs were listed as before: jobs, which
+// are those of now, have one that did not run then, or the end of one whose host was away.
+//
+// A failover asks it when it has stopped a lost primary. The host can come back right before
+// that, and what the primary wrote then nobody has seen (NEW-241).
+func RanSince(before, jobs []*ct.Job) bool {
+	ended := func(j *ct.Job) bool { return j.ExitStatus != nil || j.HostError != nil }
+	was := map[string]*ct.Job{}
+	for _, j := range before {
+		if j != nil {
+			was[jobRef(j)] = j
+		}
+	}
+	return slices.ContainsFunc(jobs, func(j *ct.Job) bool {
+		if j == nil || neverRan(j) {
+			return false
+		}
+		old := was[jobRef(j)]
+		return old == nil || neverRan(old) || JobRuns(j) && !JobRuns(old) || ended(j) && !ended(old)
+	})
 }
 
 // waitIsLong is how long something waits before Waits says so.

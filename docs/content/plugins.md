@@ -1383,7 +1383,9 @@ framing).
     acknowledged after the sighting can be lost, so give `Last` a small maximum age.
     Call `Look` and `Last` once more under the lock, right before you stop the
     primary, and refuse on any error but `ErrNoSighting`. Refuse also while the
-    follower is still connected to the primary. Postgres and MySQL do all this.
+    follower is still connected to the primary. When the primary is stopped, list its
+    jobs again. `RanSince` tells whether it ran after the list with which you decided,
+    because its host was back. Undo the failover then. Postgres and MySQL do all this.
   - Attached env (`RejectAttachedEnvChange`): while a resource is attached,
     no key its attachment injects can be set or unset, whatever its name.
     Detach frees them. `flynn env:set`/`env:unset` and every datastore

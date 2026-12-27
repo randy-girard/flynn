@@ -141,3 +141,43 @@ func TestAdoptWaitsForTheEndOfAJobWithoutAHost(t *testing.T) {
 		}
 	}
 }
+
+// NEW-241: the host of a lost primary can come back right before the failover stops it.
+func TestRanSince(t *testing.T) {
+	later, zero, broken := noon.Add(time.Minute), int32(0), "the host restarted"
+	at := func(change func(jobs []*ct.Job)) []*ct.Job {
+		jobs := []*ct.Job{nil, lostJob("a", noon), unplacedJob(ct.JobStateBlocked, later)}
+		if change != nil {
+			change(jobs)
+		}
+		return jobs
+	}
+	for name, tc := range map[string]struct {
+		change func(jobs []*ct.Job)
+		more   []*ct.Job
+		want   bool
+	}{
+		"nothing changed":                          {nil, nil, false},
+		"the scale to 0 ended the job that waited": {func(jobs []*ct.Job) { jobs[2].State = ct.JobStateDown }, nil, false},
+		"another one waits, and got no host":       {nil, []*ct.Job{{UUID: "b", State: ct.JobStatePending}}, false},
+		"it starts":                                {func(jobs []*ct.Job) { jobs[2].State, jobs[2].HostID = ct.JobStateStarting, "h" }, nil, true},
+		"it ran, and the scale to 0 ended it": {func(jobs []*ct.Job) {
+			jobs[2].State, jobs[2].HostID, jobs[2].ExitStatus = ct.JobStateDown, "h", &zero
+		}, nil, true},
+		"it got a host, and that one is lost too": {func(jobs []*ct.Job) { jobs[2].State, jobs[2].HostID = ct.JobStateDown, "h" }, nil, true},
+		"another one ran":                         {nil, []*ct.Job{{UUID: "b", State: ct.JobStateDown, HostID: "h", ExitStatus: &zero}}, true},
+		"the last one runs on":                    {func(jobs []*ct.Job) { jobs[1].State = ct.JobStateUp }, nil, true},
+		"the last one ran until the scale":        {func(jobs []*ct.Job) { jobs[1].ExitStatus = &zero }, nil, true},
+		"the host is back, and lost the job":      {func(jobs []*ct.Job) { jobs[1].HostError = &broken }, nil, true},
+		"the row of the last one is written":      {func(jobs []*ct.Job) { jobs[1].UpdatedAt = &later }, nil, false},
+	} {
+		if got := RanSince(at(nil), append(at(tc.change), tc.more...)); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	// A primary that ended by itself on a host that is there.
+	crashed := []*ct.Job{{UUID: "a", State: ct.JobStateDown, HostID: "h", ExitStatus: &zero}}
+	if RanSince(crashed, crashed) {
+		t.Error("it ended before, and did not run again")
+	}
+}
