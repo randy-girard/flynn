@@ -1769,6 +1769,14 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`CREATE UNIQUE INDEX providers_url_key ON providers (url) WHERE deleted_at IS NULL`,
 		`INSERT INTO event_types (name) VALUES ('provider_deletion')`,
 	)
+
+	// The failed password sign-ins, counted by all controller processes
+	// together (CORE-31-F1). See LoginLimitRepo. An older controller that
+	// still runs beside this one counts in its memory only.
+	migrations.Add(112,
+		`CREATE TABLE login_limits (key text PRIMARY KEY, until timestamptz NOT NULL)`,
+		`CREATE INDEX login_limits_until_idx ON login_limits (until)`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

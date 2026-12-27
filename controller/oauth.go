@@ -169,18 +169,16 @@ func (c *controllerAPI) oauthAuthorizeLogin(w http.ResponseWriter, req *http.Req
 		return
 	}
 	u, err := c.authenticatePassword(identifier, password)
+	res.settle(err)
 	if err != nil {
 		if errors.As(err, new(loginStoreError)) {
-			res.cancel()
 			log.Printf("oauth: the database did not answer: %v", err)
 			c.writeAuthorizeLoginForm(w, q, "the controller cannot reach its database, try again")
 			return
 		}
-		res.failure()
 		c.writeAuthorizeLoginForm(w, q, "invalid credentials")
 		return
 	}
-	res.success()
 	tok := random.Hex(32)
 	if err := c.tenancy.CreateOAuthSession(u.ID, tok, time.Now().Add(oauthSessionTTL)); err != nil {
 		httphelper.Error(w, err)
@@ -448,16 +446,13 @@ func (c *controllerAPI) oauthTokenPassword(w http.ResponseWriter, req *http.Requ
 		return
 	}
 	u, err := c.authenticatePassword(identifier, req.FormValue("password"))
+	res.settle(err)
 	if err != nil {
-		if loginUnchecked(w, err) {
-			res.cancel()
-			return
+		if !loginUnchecked(w, err) {
+			oauthTokenError(w, http.StatusUnauthorized, "invalid_grant", "invalid credentials")
 		}
-		res.failure()
-		oauthTokenError(w, http.StatusUnauthorized, "invalid_grant", "invalid credentials")
 		return
 	}
-	res.success()
 	cid := firstNonEmpty(req.FormValue("client_id"), oauthClientID)
 	c.writeOAuthTokens(w, req, u, cid, "", "")
 }
@@ -558,6 +553,9 @@ func (c *controllerAPI) authenticatePassword(identifier, password string) (*ct.U
 		return nil, fmt.Errorf("invalid credentials")
 	}
 	if err := c.loginBlocked(u); err != nil {
+		if !errors.As(err, new(loginStoreError)) {
+			err = loginRefusedError{err}
+		}
 		return nil, err
 	}
 	return u, nil
@@ -600,6 +598,10 @@ func oauthClientMismatch(requested, issued string) bool {
 // loginStoreError is a login that could not be checked, because the database
 // did not answer. It says nothing about the credentials.
 type loginStoreError struct{ error }
+
+// loginRefusedError is a user who may not sign in, though the password is
+// right. It was not a guess, so it does not count as a failure.
+type loginRefusedError struct{ error }
 
 // oauthUnavailable answers a request that failed on the database, and reports
 // whether it did. invalid_grant would tell the client to throw its login away.

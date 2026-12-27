@@ -1,0 +1,150 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+
+	. "github.com/flynn/go-check"
+	"github.com/randy-girard/flynn/controller/tenancy"
+)
+
+// otherController is another web process of the controller: the same database,
+// its own memory.
+func (s *S) otherController() (string, func()) {
+	handler, _, _ := appHandler(s.hc)
+	srv := httptest.NewServer(handler)
+	return srv.URL, srv.Close
+}
+
+// passLoginTime makes every recorded failure this many seconds older.
+func (s *S) passLoginTime(c *C, seconds float64) {
+	c.Assert(s.hc.db.Exec(`UPDATE login_limits SET until = until - $1 * interval '1 second'`, seconds), IsNil)
+}
+
+// The controller runs as several processes, and restarts. Each used to count
+// the failed sign-ins on its own (CORE-31-F1).
+func (s *S) TestLoginLimitsAreSharedAndSurviveARestart(c *C) {
+	const right, wrong = "core31f1-right", "wrong"
+	const owner, victim = "core31f1-a@example.com", "core31f1-b@example.com"
+	s.createLoginUser(c, owner, "core31f1-a", right, false)
+	s.createLoginUser(c, victim, "core31f1-b", right, false)
+	lim := defaultLoginLimits()
+	other, done := s.otherController()
+	defer done()
+	web := []string{s.srv.URL, other}
+	grant := func(srv, ip, email, pw string) int {
+		code, _, _ := passwordGrantStatus(c, srv, ip, email, pw)
+		return code
+	}
+	var stop []func()
+	defer func() {
+		for _, f := range stop {
+			f()
+		}
+	}()
+	restarted := func() string {
+		srv, done := s.otherController()
+		stop = append(stop, done)
+		return srv
+	}
+
+	// One account from one address: five in all, not five for each process.
+	for i := 0; i < lim.pairBurst; i++ {
+		c.Assert(grant(web[i%2], "198.51.100.1", owner, wrong), Equals, http.StatusUnauthorized, Commentf("attempt %d", i+1))
+	}
+	for i, srv := range append(web, restarted()) {
+		code, hdr, body := passwordGrantStatus(c, srv, "198.51.100.1", owner, right)
+		c.Assert(code, Equals, http.StatusTooManyRequests, Commentf("process %d: %v", i, body["error"]))
+		retry, err := strconv.Atoi(hdr.Get("Retry-After"))
+		c.Assert(err, IsNil)
+		c.Assert(retry > 50 && retry <= 60, Equals, true, Commentf("process %d: Retry-After %d", i, retry))
+	}
+	c.Assert(s.authorizeLoginStatus(c, "198.51.100.1", owner, right), Equals, http.StatusTooManyRequests)
+	// It is a backoff: after a minute there is one more attempt, for all.
+	fresh := restarted()
+	s.passLoginTime(c, 60)
+	c.Assert(grant(fresh, "198.51.100.1", owner, wrong), Equals, http.StatusUnauthorized)
+	c.Assert(grant(restarted(), "198.51.100.1", owner, right), Equals, http.StatusTooManyRequests)
+
+	// One account from many addresses. The address where its owner signed in
+	// on one process is known to the others.
+	c.Assert(grant(web[0], "203.0.113.7", victim, right), Equals, http.StatusOK)
+	for i := 0; i < lim.accountBurst; i++ {
+		c.Assert(grant(web[i%2], fmt.Sprintf("10.31.1.%d", i+1), victim, wrong), Equals, http.StatusUnauthorized, Commentf("address %d", i+1))
+	}
+	for i, srv := range append(web, restarted()) {
+		c.Assert(grant(srv, fmt.Sprintf("10.31.2.%d", i+1), victim, right), Equals, http.StatusTooManyRequests, Commentf("process %d", i))
+		c.Assert(grant(srv, "203.0.113.7", victim, right), Equals, http.StatusOK, Commentf("process %d", i))
+	}
+
+	// One address, many accounts.
+	for i := 0; i < lim.ipBurst; i++ {
+		c.Assert(grant(web[i%2], "198.51.100.31", fmt.Sprintf("core31f1-s%d@example.com", i), wrong), Equals, http.StatusUnauthorized, Commentf("account %d", i+1))
+	}
+	for i, srv := range append(web, restarted()) {
+		c.Assert(grant(srv, "198.51.100.31", owner, right), Equals, http.StatusTooManyRequests, Commentf("process %d", i))
+	}
+}
+
+// Only failures count, and the table says nothing of who tried to sign in.
+func (s *S) TestLoginLimitsRecordOnlyFailures(c *C) {
+	const right, email = "core31f1-right", "core31f1-c@example.com"
+	s.createLoginUser(c, email, "core31f1-c", right, false)
+	rows := func() (out []string) {
+		res, err := s.hc.db.Query(`SELECT key || ' ' || until::text || ' ' || xmin::text FROM login_limits ORDER BY key`)
+		c.Assert(err, IsNil)
+		defer res.Close()
+		for res.Next() {
+			var row string
+			c.Assert(res.Scan(&row), IsNil)
+			out = append(out, row)
+		}
+		c.Assert(res.Err(), IsNil)
+		return out
+	}
+	for i := 0; i < 3*defaultLoginLimits().pairBurst; i++ {
+		code, _, _ := passwordGrantStatus(c, s.srv.URL, "198.51.100.40", email, right)
+		c.Assert(code, Equals, http.StatusOK)
+	}
+	first := rows()
+	c.Assert(first, HasLen, 1) // the address is known
+	code, _, _ := passwordGrantStatus(c, s.srv.URL, "198.51.100.40", email, right)
+	c.Assert(code, Equals, http.StatusOK)
+	c.Assert(rows(), DeepEquals, first)
+
+	code, _, _ = passwordGrantStatus(c, s.srv.URL, "198.51.100.41", email, "wrong")
+	c.Assert(code, Equals, http.StatusUnauthorized)
+	all := rows()
+	c.Assert(all, HasLen, 4)
+	for _, row := range all {
+		c.Assert(row, Matches, `[0-9a-f]{64} .*`)
+	}
+}
+
+// In hosted mode the owner of an unverified account who types the right
+// password is refused, and that is not a guess.
+func (s *S) TestRightPasswordOfUnverifiedUserIsNoFailure(c *C) {
+	const right, email = "core31f1-right", "core31f1-d@example.com"
+	u := s.createLoginUser(c, email, "core31f1-d", right, false)
+	c.Assert(s.hc.db.Exec(`UPDATE users SET email_verified = false WHERE id = $1`, u.ID), IsNil)
+	c.Assert(s.api.tenancy.SetSettings(tenancy.ModeHosted, nil), IsNil)
+	defer func() { c.Assert(s.api.tenancy.SetSettings(tenancy.ModeSelfHosted, nil), IsNil) }()
+	n := defaultLoginLimits().pairBurst + 2
+	for i := 0; i < n; i++ {
+		code, _, body := passwordGrantStatus(c, s.srv.URL, "198.51.100.50", email, right)
+		c.Assert(code, Equals, http.StatusUnauthorized, Commentf("attempt %d", i+1))
+		answer, _ := json.Marshal(body)
+		c.Assert(string(answer), Equals, `{"error":"invalid_grant","error_description":"invalid credentials"}`)
+		c.Assert(s.authorizeLoginStatus(c, "198.51.100.50", email, right), Equals, http.StatusUnauthorized)
+	}
+	// A wrong one is.
+	for i := 0; i < defaultLoginLimits().pairBurst; i++ {
+		code, _, _ := passwordGrantStatus(c, s.srv.URL, "198.51.100.50", email, "wrong")
+		c.Assert(code, Equals, http.StatusUnauthorized, Commentf("attempt %d", i+1))
+	}
+	code, _, _ := passwordGrantStatus(c, s.srv.URL, "198.51.100.50", email, right)
+	c.Assert(code, Equals, http.StatusTooManyRequests)
+}

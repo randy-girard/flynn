@@ -1,6 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -26,8 +30,11 @@ import (
 //   - address: one address trying many accounts. Generous enough for many
 //     users behind one NAT; CONTROLLER_LOGIN_IP_BURST raises it.
 //
-// State is in memory per controller process (like the request limiter), and
-// bounded by maxEntries.
+// The failures and the known addresses are in the database, for all controller
+// processes together and over a restart (CORE-31-F1); only failures, and an
+// address that is new, are written. Each process also keeps its own buckets in
+// memory, bounded by maxEntries. They hold the attempts whose password is being
+// checked, and they are all there is while the database does not answer.
 type loginLimits struct {
 	pairBurst    int
 	pairEvery    time.Duration
@@ -83,13 +90,26 @@ func (b *loginBucket) wait() time.Duration {
 	return time.Duration((1 - b.tokens) * float64(b.every))
 }
 
+// loginStore is data.LoginLimitRepo. A bucket is kept there as the time until
+// it is full: each failure adds the time of one refill to it.
+type loginStore interface {
+	Remaining(keys []string) (map[string]time.Duration, error)
+	Extend(keys []string, every []time.Duration) error
+	Keep(key string, ttl time.Duration) error
+	Sweep() error
+}
+
 type loginLimiter struct {
+	store loginStore // nil: this process only
+
 	mu        sync.Mutex
 	limits    loginLimits
 	now       func() time.Time
 	buckets   map[string]*loginBucket
 	trusted   map[string]map[string]time.Time // account -> address -> expiry
 	lastSweep time.Time
+
+	lastStoreSweep time.Time
 }
 
 func newLoginLimiter(l loginLimits) *loginLimiter {
@@ -106,8 +126,27 @@ type loginReservation struct {
 	l       *loginLimiter
 	account string
 	ip      string
-	keys    []string
+	buckets []loginWant
 }
+
+// loginWant is a bucket that an attempt takes a token from.
+type loginWant struct {
+	key   string
+	burst int
+	every time.Duration
+}
+
+// loginKey is the key of a bucket, or of a known address, in the database. An
+// identifier can be anything, even a password typed in the wrong field.
+func loginKey(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
+func loginPairKey(account, ip string) string    { return "p\x00" + account + "\x00" + ip }
+func loginAccountKey(account string) string     { return "a\x00" + account }
+func loginAddressKey(ip string) string          { return "i\x00" + ip }
+func loginTrustedKey(account, ip string) string { return "t\x00" + account + "\x00" + ip }
 
 func normalizeLoginAccount(identifier string) string {
 	return strings.ToLower(strings.TrimSpace(identifier))
@@ -121,28 +160,29 @@ func (l *loginLimiter) reserve(identifier, ip string) (loginReservation, time.Du
 		return loginReservation{}, 0, true
 	}
 	account := normalizeLoginAccount(identifier)
+	wants := func(trusted bool) []loginWant {
+		var ws []loginWant
+		if account != "" {
+			ws = append(ws, loginWant{loginPairKey(account, ip), l.limits.pairBurst, l.limits.pairEvery})
+			if !trusted {
+				ws = append(ws, loginWant{loginAccountKey(account), l.limits.accountBurst, l.limits.accountEvery})
+			}
+		}
+		if ip != "" {
+			ws = append(ws, loginWant{loginAddressKey(ip), l.limits.ipBurst, l.limits.ipEvery})
+		}
+		return ws
+	}
+	trusted, retry := l.shared(account, ip, wants)
+	if retry > 0 {
+		return loginReservation{}, retry, false
+	}
+
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sweepLocked(now)
-
-	type want struct {
-		key   string
-		burst int
-		every time.Duration
-	}
-	var ws []want
-	if account != "" {
-		ws = append(ws, want{"p\x00" + account + "\x00" + ip, l.limits.pairBurst, l.limits.pairEvery})
-		if !l.trustedLocked(account, ip, now) {
-			ws = append(ws, want{"a\x00" + account, l.limits.accountBurst, l.limits.accountEvery})
-		}
-	}
-	if ip != "" {
-		ws = append(ws, want{"i\x00" + ip, l.limits.ipBurst, l.limits.ipEvery})
-	}
-
-	var retry time.Duration
+	ws := wants(trusted || l.trustedLocked(account, ip, now))
 	bs := make([]*loginBucket, len(ws))
 	for i, w := range ws {
 		b := l.buckets[w.key]
@@ -159,21 +199,56 @@ func (l *loginLimiter) reserve(identifier, ip string) (loginReservation, time.Du
 		}
 	}
 	if retry > 0 {
-		if retry < time.Second {
-			retry = time.Second
-		}
-		return loginReservation{}, retry, false
+		return loginReservation{}, max(retry, time.Second), false
 	}
-	r := loginReservation{l: l, account: account, ip: ip}
+	r := loginReservation{l: l, account: account, ip: ip, buckets: ws}
 	for i, w := range ws {
 		bs[i].tokens--
 		if l.buckets[w.key] == nil {
 			l.makeRoomLocked()
 			l.buckets[w.key] = bs[i]
 		}
-		r.keys = append(r.keys, w.key)
 	}
 	return r, 0, true
+}
+
+// shared asks the database, for all processes, whether the address is known
+// for the account and how long the attempt has to wait. When the database does
+// not answer, the buckets of this process decide.
+func (l *loginLimiter) shared(account, ip string, wants func(trusted bool) []loginWant) (trusted bool, retry time.Duration) {
+	if l.store == nil {
+		return false, 0
+	}
+	trustedKey := loginKey(loginTrustedKey(account, ip))
+	keys := []string{trustedKey}
+	for _, w := range wants(false) {
+		keys = append(keys, loginKey(w.key))
+	}
+	left, err := l.store.Remaining(keys)
+	if err != nil {
+		log.Printf("login limits: the failures of the other processes are not known: %v", err)
+		return false, 0
+	}
+	trusted = account != "" && ip != "" && left[trustedKey] > 0
+	for _, w := range wants(trusted) {
+		// The bucket has a token while at least one refill is not missing.
+		if d := left[loginKey(w.key)] - time.Duration(w.burst-1)*w.every; d > retry {
+			retry = max(d, time.Second)
+		}
+	}
+	return trusted, retry
+}
+
+// settle ends the attempt with the error of authenticatePassword.
+func (r loginReservation) settle(err error) {
+	switch {
+	case err == nil, errors.As(err, new(loginRefusedError)):
+		r.success()
+	case errors.As(err, new(loginStoreError)):
+		r.cancel()
+	default:
+		r.failure()
+	}
 }
 
 // cancel gives the tokens back: nobody checked the credentials.
@@ -188,8 +263,8 @@ func (r loginReservation) cancel() {
 
 func (r loginReservation) giveBackLocked(now time.Time) {
 	l := r.l
-	for _, k := range r.keys {
-		if b := l.buckets[k]; b != nil {
+	for _, w := range r.buckets {
+		if b := l.buckets[w.key]; b != nil {
 			b.refill(now)
 			b.tokens++
 			if b.tokens > float64(b.burst) {
@@ -204,6 +279,11 @@ func (r loginReservation) success() {
 	l := r.l
 	if l == nil {
 		return
+	}
+	if l.store != nil && r.account != "" && r.ip != "" {
+		if err := l.store.Keep(loginKey(loginTrustedKey(r.account, r.ip)), l.limits.trustTTL); err != nil {
+			log.Printf("login limits: a known address is not recorded: %v", err)
+		}
 	}
 	now := l.now()
 	l.mu.Lock()
@@ -235,8 +315,35 @@ func (r loginReservation) success() {
 	ips[r.ip] = now.Add(l.limits.trustTTL)
 }
 
-// failure keeps the tokens taken by reserve.
-func (r loginReservation) failure() {}
+// failure keeps the tokens taken by reserve, and takes them for every process.
+func (r loginReservation) failure() {
+	l := r.l
+	if l == nil || l.store == nil || len(r.buckets) == 0 {
+		return
+	}
+	var keys []string
+	var every []time.Duration
+	for _, w := range r.buckets {
+		keys = append(keys, loginKey(w.key))
+		every = append(every, w.every)
+	}
+	if err := l.store.Extend(keys, every); err != nil {
+		log.Printf("login limits: a failure is not recorded: %v", err)
+		return
+	}
+	now := l.now()
+	l.mu.Lock()
+	sweep := now.Sub(l.lastStoreSweep) >= time.Minute
+	if sweep {
+		l.lastStoreSweep = now
+	}
+	l.mu.Unlock()
+	if sweep {
+		if err := l.store.Sweep(); err != nil {
+			log.Printf("login limits: old rows are not deleted: %v", err)
+		}
+	}
+}
 
 func (l *loginLimiter) trustedLocked(account, ip string, now time.Time) bool {
 	if ip == "" {
