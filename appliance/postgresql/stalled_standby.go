@@ -160,7 +160,9 @@ func (p *Process) watchStandbyProgress() {
 		}
 		ok, reason := upstreamOnline(p.upstreamStatus(cfg.Upstream.Addr))
 		stuck := tracker.observe(time.Now(), receiver, lsn, ok)
-		p.stalledVal.Store(stuck)
+		// After a failed copy it runs on its old data, and nothing has changed for others
+		// until it streams.
+		p.stalledVal.Store(stuck || failed > 0)
 		if !stuck {
 			if !ok && receiver != "streaming" {
 				log.Debug("standby not streaming, upstream not online, not reseeding", "upstream", cfg.Upstream.Addr, "reason", reason)

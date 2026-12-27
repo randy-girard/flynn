@@ -2,6 +2,8 @@ package postgresql
 
 import (
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -141,12 +143,50 @@ func (PostgresSuite) TestStandbyWaitsLongerAfterEachFailedReseed(c *C) {
 	c.Assert(standby.Reconfigure(pgConfig(state.RoleSync, closed, nil)), IsNil)
 	upstreamUp.Store(true)
 	before := standby.startGen.Load()
-	time.Sleep(20 * time.Second)
+	hidden := 0
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if standby.startGen.Load() > before && !standby.standbyStalled() {
+			hidden++
+		}
+	}
+	// It has no good data between two copies either: pg:status shows that, and no new
+	// replica copies from it.
+	c.Assert(hidden, Equals, 0, Commentf("not stalled in %d samples after the first failed copy", hidden))
 	n := standby.startGen.Load() - before
 	c.Logf("%d restarts in 20s", n)
 	c.Assert(n >= 1, Equals, true, Commentf("it never tried"))
 	c.Assert(n <= 4, Equals, true, Commentf("%d restarts in 20s", n)) // after 1, 2, 4 and 8 seconds
 	c.Assert(standby.Running(), Equals, true)
+
+	// The port answers again, with the WAL that the standby waits for. It needs no copy.
+	l, err := net.Listen("tcp", "127.0.0.1:"+closed.port)
+	c.Assert(err, IsNil)
+	defer l.Close()
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				up, err := net.Dial("tcp", "127.0.0.1:"+primary.port)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				go func() { io.Copy(up, conn); up.Close() }()
+				io.Copy(conn, up)
+			}()
+		}
+	}()
+	err = queryAttempts.Run(func() error {
+		if standby.standbyStalled() {
+			return errors.New("still stalled")
+		}
+		return nil
+	})
+	c.Assert(err, IsNil, Commentf("it streams again and is shown as stalled"))
 }
 
 // TestStandbyProgressWatchKeepsHealthyStandby: an idle primary sends no WAL,
