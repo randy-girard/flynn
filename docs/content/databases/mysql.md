@@ -58,6 +58,10 @@ The CPU and memory are the instance job's limits; `innodb_buffer_pool_size` is 5
 256 MB is refused. Check it with `SELECT @@innodb_buffer_pool_size;`. See
 [database runtimes](../databases.html.md) for the rules.
 
+The volume holds the binary logs too, which followers read. MySQL deletes them after 3
+days, and earlier when the volume is nearly full. A follower that was away for longer
+copies the data again. An instance from an older plugin does this from its next start on.
+
 ## Usage
 
 ### Adding a database to an app
