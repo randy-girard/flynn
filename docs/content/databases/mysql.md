@@ -304,7 +304,9 @@ metrics, failover checks) verify the server against that instance's
 and Backup (dump and restore) pages act only on the signed-in app's own
 instances: each connects to that instance's service with that instance's
 admin login, never to the shared `leader.mysql.discoverd`. Restore needs a
-writable instance; with two primaries pick one with `?instance=<name>`. An instance whose release has no CA is
+writable instance; with two primaries pick one with `?instance=<name>`. A
+restore from the dashboard runs with the login of the app: a file that changes
+logins or server settings, or that has the schema `mysql`, fails. An instance whose release has no CA is
 reached with encryption only until `MYSQL_TLS_*` is set on its release.
 
 The server private key is never published in discoverd metadata (only the
