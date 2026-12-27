@@ -119,7 +119,8 @@ that it had not received are lost, and the command says so. The old primary keep
 its volume until you destroy its resource, so it does not rejoin as a follower. `--force` does not
 skip the wait for a primary that answers, and a follower that has no data or is
 still copying is refused also with it.
-`flynn redis:unfollow` restarts the follower standalone and checks a write. An
+`flynn redis:unfollow` restarts the follower standalone and checks a write. It is
+refused while the follower still copies its data or does not answer. An
 old primary that follows the one that took over its name cannot be unfollowed;
 promote it instead.
 `redis:info` reads roles from the releases, so it is right on either plugin
