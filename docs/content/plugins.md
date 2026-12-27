@@ -1234,7 +1234,7 @@ framing).
     `InstanceApp` reads the app of an instance by its name. It is
     `ErrNoInstance` when a tenant took the name of an instance that was
     destroyed: then the instance is gone, and a destroy changes nothing and
-    says so.
+    says so. `AppsToDelete` is which apps a destroy may delete.
   - Instance releases (`Releases`): each API process has its own memory, and
     what another one did to an instance (promote, unfollow, failover) is only in
     the instance's release. `Reader` lists the apps and reads only the releases

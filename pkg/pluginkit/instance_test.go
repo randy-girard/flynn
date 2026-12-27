@@ -2,6 +2,7 @@ package pluginkit
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,5 +50,40 @@ func TestInstanceApp(t *testing.T) {
 		if app != nil || err == nil || errors.Is(err, ErrNoInstance) || c.err != nil && err != c.err {
 			t.Errorf("%v: %v, %v", c.err, app, err)
 		}
+	}
+}
+
+type someApps map[string]*ct.App
+
+func (c someApps) GetApp(name string) (*ct.App, error) {
+	if name == "db-unread-11111" {
+		return nil, errors.New("no")
+	}
+	if app := c[name]; app != nil {
+		return app, nil
+	}
+	return nil, ct.ErrNotFound
+}
+
+func TestAppsToDelete(t *testing.T) {
+	isolated := func(n string) bool { return strings.HasPrefix(n, "db-") && !strings.Contains(n, "-retired") }
+	c := someApps{}
+	for name, meta := range map[string]map[string]string{
+		"db-cove-11111":          {"flynn-system-app": "true"},
+		"db-cove-11111-retired1": {"flynn-system-app": "true"},
+		"db-fake-11111-retired1": {"owner": "a tenant"},
+		"db-evil-33333":          {"owner": "a tenant"},
+		"shop":                   {},
+		"router":                 {"flynn-system-app": "true"},
+	} {
+		c[name] = &ct.App{Name: name, Meta: meta}
+	}
+	names := []string{"shop", "gone", "router", "db-fake-11111-retired1", "db-cove-11111-retired1", "db-gone-11111", "db-unread-11111", "db-cove-11111"}
+	got, err := AppsToDelete(c, names, isolated)
+	if want := names[4:]; err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %v, %v, want %v", got, err, want)
+	}
+	if got, err = AppsToDelete(c, []string{"db-cove-11111", "db-evil-33333"}, isolated); got != nil || !errors.Is(err, ErrNoInstance) || !strings.Contains(err.Error(), "db-evil-33333") {
+		t.Errorf("a tenant's app: %v, %v", got, err)
 	}
 }
