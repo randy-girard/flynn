@@ -286,9 +286,10 @@ retried. The same can happen while the worker still rolls the release out. So
 it claims the deployment (`claimed_by` and `claimed_at` in the `deployments`
 table) and refreshes the claim every 5 seconds. Another worker leaves the
 deployment alone until the claim is 30 seconds old, and then goes on with the
-deploy. A worker that finds that it lost its claim stops, and neither rolls
-back nor finishes the deployment. One that is told to stop gives the claim
-back. `flynn-host update`, `flynn release deploy`, `git push` and the
+deploy. A worker looks at its claim again before it makes the new release
+current. One that finds that it lost its claim stops: it does not change the
+app's release, roll back or finish the deployment. One that is told to stop
+gives the claim back. `flynn-host update`, `flynn release deploy`, `git push` and the
 other deploy commands succeed only on `complete` and fail on `failed`. A
 controller from before this change set `finished_at` before the rollback;
 against one, a deployment with `finished_at` and no outcome is waited on for
