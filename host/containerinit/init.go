@@ -61,6 +61,7 @@ type Config struct {
 	Ports     []host.Port
 	Resources resource.Resources
 	LogLevel  log15.Lvl
+	RunsToEnd bool // see host.RunsToEnd
 }
 
 const SharedPath = "/.container-shared"
@@ -200,6 +201,7 @@ func newContainerInit(c *Config, logFile *os.File) *ContainerInit {
 		streams:    make(map[chan StateChange]struct{}),
 		hungAfter:  hungHostWait,
 		openStdin:  c.OpenStdin,
+		runsToEnd:  c.RunsToEnd,
 		logFile:    logFile,
 	}
 }
@@ -231,6 +233,18 @@ type ContainerInit struct {
 	// signalForwarded is set once init delivers a signal to the app (stop,
 	// flynn-host signal). A signal death without one is a crash.
 	signalForwarded atomic.Bool
+	stopped         atomic.Bool // one of these signals was for a stop
+	runsToEnd       bool        // see Config
+}
+
+// forward delivers sig to the app.
+func (c *ContainerInit) forward(sig syscall.Signal) error {
+	c.signalForwarded.Store(true)
+	switch sig {
+	case syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGKILL:
+		c.stopped.Store(true)
+	}
+	return c.process.Signal(sig)
 }
 
 func (c *ContainerInit) GetState(arg *struct{}, status *State) error {
@@ -249,11 +263,7 @@ func (c *ContainerInit) Signal(sig int, res *struct{}) error {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 	logger.Info("forwarding signal to job", "type", syscall.Signal(sig))
-	c.signalForwarded.Store(true)
-	if err := c.process.Signal(syscall.Signal(sig)); err != nil {
-		return err
-	}
-	return nil
+	return c.forward(syscall.Signal(sig))
 }
 
 func (c *ContainerInit) DiscoverdDeregister(arg, res *struct{}) error {
@@ -616,8 +626,7 @@ func babySit(init *ContainerInit, hbs []discoverd.Heartbeater) int {
 				shutdownOnce.Do(closeHBs)
 			}
 			log.Info("forwarding signal to job", "type", sig)
-			init.signalForwarded.Store(true)
-			init.process.Signal(sig)
+			init.forward(sig.(syscall.Signal))
 		}
 	}()
 
@@ -642,18 +651,22 @@ func babySit(init *ContainerInit, hbs []discoverd.Heartbeater) int {
 	if wstatus.Signaled() {
 		log.Debug("job exited due to signal", "signal", wstatus.Signal(), "forwarded", init.signalForwarded.Load())
 	}
-	return appExitStatus(wstatus, init.signalForwarded.Load())
+	return appExitStatus(wstatus, init.signalForwarded.Load(), init.stopped.Load(), init.runsToEnd)
 }
 
 // appExitStatus is 0 when the app died from a signal init forwarded (a
 // requested stop) and 128+signal when it was killed some other way (kill from
-// outside the container, kernel OOM killer), so the job is reported crashed.
-func appExitStatus(ws syscall.WaitStatus, forwarded bool) int {
-	if ws.Signaled() {
-		if forwarded {
-			return 0
-		}
+// outside the container, kernel OOM killer), so the job is reported crashed. An app that
+// runsToEnd and was stopped did not do its work, also when it catches the signal and says
+// 0: it gets a status that tells so.
+func appExitStatus(ws syscall.WaitStatus, forwarded, stopped, runsToEnd bool) int {
+	switch {
+	case ws.Signaled() && !forwarded:
 		return 128 + int(ws.Signal())
+	case runsToEnd && (ws.Signaled() || stopped && ws.ExitStatus() == 0):
+		return host.StoppedExitStatus
+	case ws.Signaled():
+		return 0
 	}
 	return ws.ExitStatus()
 }

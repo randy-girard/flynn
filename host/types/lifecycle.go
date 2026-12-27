@@ -36,6 +36,16 @@ const (
 	CodeJobScaleDown = "H19" // stopped because the formation scaled down
 )
 
+// StoppedExitStatus is the exit status of a job that has to run to its end and was stopped
+// before that (128+SIGTERM). Any other job that was stopped has 0.
+const StoppedExitStatus = 143
+
+// RunsToEnd is whether a stop of job means that its work is not done. A deploy takes a
+// release command that ended with 0 as done and does not run it again (EDGE-126).
+func RunsToEnd(job *Job) bool {
+	return job != nil && strings.EqualFold(strings.TrimSpace(job.Metadata[MetaControllerType]), "release")
+}
+
 const jobNameMax = 9999
 
 // JobShortName is the allocated process name (web.1), from metadata or FLYNN_JOB_NAME.

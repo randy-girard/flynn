@@ -1037,6 +1037,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 		LogLevel:  l.InitLogLevel,
 		Hostname:  hostname,
 		MAC:       container.MAC,
+		RunsToEnd: host.RunsToEnd(job),
 	}
 	if container.IP != nil {
 		initConfig.IP = container.IP.String() + "/24"

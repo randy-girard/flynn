@@ -299,7 +299,11 @@ func (h *Host) StopJobWithReason(id, reason string) error {
 		// if the job doesn't exist in the backend, mark it as done
 		// to avoid it remaining in the starting state indefinitely
 		if !h.backend.JobExists(id) {
-			h.state.SetStatusDone(id, 0)
+			status := 0
+			if host.RunsToEnd(job.Job) {
+				status = host.StoppedExitStatus
+			}
+			h.state.SetStatusDone(id, status)
 		}
 
 		return nil

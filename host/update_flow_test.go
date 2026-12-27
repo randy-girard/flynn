@@ -169,6 +169,30 @@ func TestUpdateSuccessClosesEverything(t *testing.T) {
 	}
 }
 
+// A release command that is stopped before its container runs did not do its work, and the
+// next deploy of the release must run it (EDGE-126). For another job a stop is no crash.
+func TestStoppingAReleaseJobThatHasNotStarted(t *testing.T) {
+	h, _ := updateTestHost(t)
+	h.backend = noContainers{}
+	for typ, want := range map[string]int{"release": 143, " Release": 143, "web": 0} {
+		id := "j-" + typ
+		if err := h.state.AddJob(&host.Job{ID: id, Metadata: map[string]string{host.MetaControllerType: typ}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.StopJob(id); err != nil {
+			t.Fatal(err)
+		}
+		job := h.state.GetJob(id)
+		if job.ExitStatus == nil || *job.ExitStatus != want {
+			t.Errorf("%q: status %s, exit %v, want %d", typ, job.Status, job.ExitStatus, want)
+		}
+	}
+}
+
+type noContainers struct{ Backend }
+
+func (noContainers) JobExists(string) bool { return false }
+
 // A refused stop does not mark the job with its reason, and a stop on a
 // closed database is a retryable 503, not a panic, with a reason too.
 func TestStopJobWithReasonWhenRefused(t *testing.T) {

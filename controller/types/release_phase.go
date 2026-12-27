@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	host "github.com/randy-girard/flynn/host/types"
 )
 
 // IsReleaseProcessType reports a Procfile `release` process: run once after
@@ -75,9 +77,9 @@ func ReleasePhaseNewJob(release *Release) *NewJob {
 // one: its host is not followed at the moment or was lost, or the job did
 // not start (EDGE-80). Its outcome is unknown; see ReleasePhaseUnsettled.
 //
-// A job that was stopped (flynn kill, a host shutdown) is recorded by the
-// host as exit 0 and counts here; that is older than EDGE-80 and tracked
-// separately.
+// The host gives a job that was stopped (flynn kill, a host shutdown) the
+// status host.StoppedExitStatus, so it does not count. A host from before
+// EDGE-126 gives it 0.
 func ReleasePhaseCompleted(jobs []*Job, releaseID string) bool {
 	if releaseID == "" {
 		return false
@@ -153,5 +155,8 @@ func ReleasePhaseNoExitError(job *Job) error {
 
 // ReleasePhaseExitError is a non-zero exit from the release command.
 func ReleasePhaseExitError(exitStatus int) error {
+	if exitStatus == host.StoppedExitStatus {
+		return fmt.Errorf("release command was stopped before its end (exit status %d)", exitStatus)
+	}
 	return fmt.Errorf("release command failed with exit status %d", exitStatus)
 }

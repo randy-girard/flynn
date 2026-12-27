@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	host "github.com/randy-girard/flynn/host/types"
 )
 
 func TestDefaultImagePlatformMatchesTheBuild(t *testing.T) {
@@ -603,6 +605,20 @@ func TestReleasePhaseCompleted(t *testing.T) {
 	}
 	if ReleasePhaseCompleted([]*Job{{ReleaseID: "rel-1", Type: ProcessTypeRelease, State: JobStateDown, ExitStatus: &fail}}, "rel-1") {
 		t.Fatal("failed exit must not complete the phase")
+	}
+}
+
+// flynn kill, or a host that shuts down, gives the job an exit status of its own (EDGE-126).
+func TestAStoppedReleaseJobIsNotACompletedRun(t *testing.T) {
+	status := int32(host.StoppedExitStatus)
+	if ReleasePhaseCompleted([]*Job{{ReleaseID: "rel-1", Type: ProcessTypeRelease, State: JobStateDown, ExitStatus: &status}}, "rel-1") {
+		t.Error("the next deploy would not run the command")
+	}
+	if got := ReleasePhaseExitError(int(status)).Error(); got != "release command was stopped before its end (exit status 143)" {
+		t.Error(got)
+	}
+	if got := ReleasePhaseExitError(1).Error(); got != "release command failed with exit status 1" {
+		t.Error(got)
 	}
 }
 

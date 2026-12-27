@@ -26,7 +26,34 @@ func TestAppExitStatus(t *testing.T) {
 		{"killed from outside", killed(syscall.SIGKILL), false, 137},
 		{"segfault", killed(syscall.SIGSEGV), false, 139},
 	} {
-		if got := appExitStatus(tc.ws, tc.forwarded); got != tc.want {
+		if got := appExitStatus(tc.ws, tc.forwarded, tc.forwarded, false); got != tc.want {
+			t.Errorf("%s: appExitStatus = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A stop is no success for a command that has to run to its end (EDGE-126). 143 and not
+// 137: flynn-host takes that for the kernel's OOM kill.
+func TestAStoppedCommandDidNotSucceed(t *testing.T) {
+	exited := func(code int) syscall.WaitStatus { return syscall.WaitStatus(code << 8) }
+	killed := func(sig syscall.Signal) syscall.WaitStatus { return syscall.WaitStatus(sig) }
+	for _, tc := range []struct {
+		name               string
+		ws                 syscall.WaitStatus
+		forwarded, stopped bool
+		want               int
+	}{
+		{"it ends", exited(0), false, false, 0},
+		{"it fails", exited(3), false, false, 3},
+		{"a signal that is no stop", exited(0), true, false, 0},
+		{"it dies from one", killed(syscall.SIGHUP), true, false, 143},
+		{"stopped", killed(syscall.SIGTERM), true, true, 143},
+		{"stopped by force", killed(syscall.SIGKILL), true, true, 143},
+		{"it catches the stop and says 0", exited(0), true, true, 143},
+		{"it catches the stop and says 1", exited(1), true, true, 1},
+		{"killed from outside", killed(syscall.SIGKILL), false, false, 137},
+	} {
+		if got := appExitStatus(tc.ws, tc.forwarded, tc.stopped, true); got != tc.want {
 			t.Errorf("%s: appExitStatus = %d, want %d", tc.name, got, tc.want)
 		}
 	}

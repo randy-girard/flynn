@@ -236,10 +236,9 @@ the command again only if no earlier run for that release exited 0; while
 the job list shows one still running, it waits for that one. A release job
 that is stuck therefore holds up later deploys of that release until their
 timeout; the error names the job. Stopping it with `flynn -a APP kill JOB`
-ends the wait, but a stopped job is recorded as exit 0, so later deploys of
-that release take the command as done: after killing a release job, deploy
-a new release (for example with `flynn env:set`) to have the command run
-again. A release job whose host became unreachable shows as down with no
+ends the wait. A release job that was stopped, also by a host that shut
+down, has exit status 143: a deploy that waits for it fails, and the next
+deploy of that release runs the command again. A release job whose host became unreachable shows as down with no
 exit status. Its outcome is unknown, since the command may still be running
 there: a deploy that waits for it gives it 2 minutes to show an exit status
 and then fails, and for 10 minutes a new deploy of that release fails
