@@ -99,7 +99,7 @@ usage: script/vagrant.sh [--yes] [--force-build] [--skip-laptop-connect] <setup|
              <fault>:ingress-longest=<max> seconds in a row from the ingress
              prober; default tenant-job:tenants=0
              datastore-replica:tenants=0, <fault>:ingress=0 for every
-             fault but node-reboot:ingress=10 node-reboot:ingress-longest=5). A tenant app needs web=2 for tenant-job rounds
+             fault). A tenant app needs web=2 for tenant-job rounds
              (flynn -a <app> scale web=2). The ingress prober asks the
              router, the controller and each tenant app that answered at
              baseline on every node IP once a second (CHAOS_INGRESS_NODES,

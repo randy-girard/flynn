@@ -517,13 +517,13 @@ chaos_write_report() {
 
 # CHAOS_DEFAULT_BUDGET: killing one tenant job or a datastore replica must not
 # cost a single failed tenant ingress sample, and no fault may cost a second
-# in which no node serves a probed target (ingress.tsv, cluster level), except
-# node-reboot: a powered-off node does not reset its connections, so a request
-# to a backend there waits about 1 s before the router tries another one
-# (router/proxy/transport.go), and one that cannot be repeated fails. Measured
-# on the 3-node dev cluster when that wait was 5 s: 0 and 1 failed seconds per
-# node-reboot round, 0 for every other fault.
-CHAOS_DEFAULT_BUDGET="tenant-job:tenants=0 datastore-replica:tenants=0 system-job:ingress=0 plugin-job:ingress=0 datastore-primary:ingress=0 datastore-replica:ingress=0 tenant-job:ingress=0 host-restart:ingress=0 node-reboot:ingress=10 node-reboot:ingress-longest=5"
+# in which no node serves a probed target (ingress.tsv, cluster level). That
+# holds for node-reboot too: a powered-off node does not reset its connections,
+# but the router tries another backend within the timeout of a probe
+# (router/proxy/transport.go). Measured on the 3-node dev cluster: 0 failed
+# seconds in 8 node-reboot rounds. In the 7 before the routers avoided a dead
+# host, single nodes that were still up missed 17 probes; in the one after, none.
+CHAOS_DEFAULT_BUDGET="tenant-job:tenants=0 datastore-replica:tenants=0 system-job:ingress=0 plugin-job:ingress=0 datastore-primary:ingress=0 datastore-replica:ingress=0 tenant-job:ingress=0 host-restart:ingress=0 node-reboot:ingress=0"
 
 # chaos_check_budget prints a FAILED line and returns 1 when CHAOS_BUDGET or
 # CHAOS_MAX_SKIPPED cannot be parsed, so a typo fails before the first fault.

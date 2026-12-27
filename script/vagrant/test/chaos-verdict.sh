@@ -152,20 +152,23 @@ verdict ingress-one-node 0 "PASSED: 1 recovered, 0 skipped"
 verdict ingress-reboot 0 "PASSED: 1 recovered, 0 skipped"
 verdict ingress-reboot 0 "PASSED: 1 recovered, 0 skipped" "CHAOS_BUDGET=node-reboot:ingress=0 node-reboot:ingress-longest=0"
 
-# A powered-off node does not reset its connections: a request to a backend
-# there waits before the router tries another one, so every node can miss a
-# probe for a few seconds. The default node-reboot budget allows that
-# (measured: 0 and 1 failed seconds), not more.
-{ probes 100 119 controller 200 200 000; probes 120 124 controller 000 000 000; probes 125 220 controller 200 200 000; } |
+# A powered-off node does not reset its connections. The routers go on to another
+# backend in time, so by default that round may not cost a second either (EDGE-111).
+{ probes 100 119 controller 200 200 000; probes 120 120 controller 000 000 000; probes 121 220 controller 200 200 000; } |
   ingress_case ingress-reboot-blip "$(wround 1 node-reboot 100 220 "node=dev-node3 power off 60s")"
-verdict ingress-reboot-blip 0 "PASSED: 1 recovered, 0 skipped"
+verdict ingress-reboot-blip 1 "FAILED: round 1 node-reboot had 1 failed ingress probe seconds (controller=1), budget 0"
+# With a budget for it: the sum, and the longest outage.
+reboot_budget="CHAOS_BUDGET=node-reboot:ingress=10 node-reboot:ingress-longest=5"
+{ probes 100 119 controller 200 200 000; probes 120 124 controller 000 000 000; probes 125 220 controller 200 200 000; } |
+  ingress_case ingress-reboot-short "$(wround 1 node-reboot 100 220 "node=dev-node3 power off 60s")"
+verdict ingress-reboot-short 0 "PASSED: 1 recovered, 0 skipped" "${reboot_budget}"
 { probes 100 119 controller 200 200 000; probes 120 125 controller 000 000 000; probes 126 220 controller 200 200 000; } |
   ingress_case ingress-reboot-long "$(wround 1 node-reboot 100 220 "node=dev-node3 power off 60s")"
-verdict ingress-reboot-long 1 "FAILED: round 1 node-reboot had a 6s ingress outage (controller), budget 5s"
+verdict ingress-reboot-long 1 "FAILED: round 1 node-reboot had a 6s ingress outage (controller), budget 5s" "${reboot_budget}"
 { probes 100 104 controller 000 000 000; probes 105 109 controller 200 200 200; probes 110 113 controller 000 000 000
   probes 114 120 controller 200 200 200; probes 121 123 controller 000 000 000; probes 124 220 controller 200 200 000; } |
   ingress_case ingress-reboot-many "$(wround 1 node-reboot 100 220 "node=dev-node3 power off 60s")"
-verdict ingress-reboot-many 1 "FAILED: round 1 node-reboot had 12 failed ingress probe seconds (controller=12), budget 10"
+verdict ingress-reboot-many 1 "FAILED: round 1 node-reboot had 12 failed ingress probe seconds (controller=12), budget 10" "${reboot_budget}"
 # Any other fault: not one failed second by default.
 { probes 100 104 controller 200 200 200; probes 105 105 controller 000 000 000; probes 106 150 controller 200 200 200; } |
   ingress_case ingress-host-restart "$(wround 1 host-restart 100 150 "node=dev-node2 systemctl restart flynn-host")"
