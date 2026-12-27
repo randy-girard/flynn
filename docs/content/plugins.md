@@ -1264,6 +1264,15 @@ framing).
     step that must not run twice (delete a job, change a formation). `Index` tells
     which of two locks of a resource came later, without the clocks of the hosts.
     Tests use `pluginkittest.Discoverd`.
+  - Failover evidence (`Sightings`): how far each primary was when an API process read it
+    last, in memory and in discoverd for the other processes. `Last` is for a primary
+    whose job is gone. `CrashFailover` is for one that starts and ends again and again:
+    its job waits, the scheduler counts three or more restarts in a row, and nobody got
+    a position for two minutes. Store the try with `MarkCrashFailover` right before you
+    stop the primary, ask `CrashStopped` after that, and show `CrashNote` in
+    `<plugin>:info`. A read of a primary that takes no writes yet returns
+    `ErrStarting`; one that serves and does not say its position returns
+    `ErrNoPosition`.
   - Controller requests (`NewControllerClient`, `ControllerGET`): one request may
     take 30 seconds (`ControllerTimeout`), with its body. `controller.NewClient`
     limits only the wait for the headers, and `http.DefaultClient` nothing: a

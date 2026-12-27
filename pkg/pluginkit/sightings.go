@@ -35,6 +35,10 @@ type Sighting struct {
 	// Job is the job of the primary that was up then, or the last one that had
 	// ended when RunsOn is set.
 	Job string `json:"job,omitempty"`
+	// PositionJob is the job of the run that Position is from, when the primary answered
+	// without its position since. Unsaid is set when it took writes then, in a later run.
+	PositionJob string `json:"position_job,omitempty"`
+	Unsaid      bool   `json:"unsaid,omitempty"`
 	// Addr is the address (ip:port) that the primary had. Look uses it when
 	// discoverd does not have the primary any more.
 	Addr string `json:"addr,omitempty"`
@@ -114,6 +118,8 @@ type Sightings struct {
 	id       string // of the record of this process
 	own      map[string]Sighting
 	quiet    map[string]time.Time // since when this process gets no answer
+	silent   map[string]time.Time // since when it gets no position
+	waits    map[string]waiting   // the primaries whose job waits for its next start
 	lists    map[string]time.Time // the primaries whose jobs are listed now, and since when
 	watching map[string]bool      // the primaries that a sample reads now
 	reads    chan struct{}
@@ -140,6 +146,11 @@ func (s *Sightings) Record(app string, seen Sighting) {
 	}
 	s.record(app, seen)
 	delete(s.quiet, app)
+	if seen.Position != "" && seen.At.Equal(seen.Answered) {
+		delete(s.silent, app)
+	} else {
+		s.noPosition(app, seen.Answered)
+	}
 }
 
 func (s *Sightings) record(app string, seen Sighting) {
@@ -160,9 +171,20 @@ func (s *Sightings) noAnswer(app string, now time.Time) {
 		s.quiet = map[string]time.Time{}
 	}
 	s.quiet[app] = now
+	s.noPosition(app, now)
 	if seen, ok := s.own[app]; ok {
 		seen.Quiet = now
 		s.record(app, seen)
+	}
+}
+
+// noPosition records a look at now that got no position. s.mu is held.
+func (s *Sightings) noPosition(app string, now time.Time) {
+	if s.silent == nil {
+		s.silent = map[string]time.Time{}
+	}
+	if _, ok := s.silent[app]; !ok {
+		s.silent[app] = now
 	}
 }
 
@@ -173,6 +195,10 @@ const lookTimeout = 2 * time.Second
 // ErrNoPosition is what a read for Look returns when the primary answers without
 // its position, for example because the tenants use every connection.
 var ErrNoPosition = errors.New("the primary runs, but does not say its position")
+
+// ErrStarting is the ErrNoPosition of a primary that takes no writes yet, for example
+// because it recovers from a crash.
+var ErrStarting = fmt.Errorf("%w: it starts", ErrNoPosition)
 
 // Read asks the primary for its position, at addr (ip:port) or, when that is empty,
 // by its name. An empty position is the answer of a server that is no primary now, and
@@ -421,6 +447,8 @@ func (s *Sightings) look(app, endpoint string, seen Sighting, listed bool, read 
 	case err != nil:
 		last, _ := s.Own(app)
 		seen.Position, seen.At = last.Position, last.At
+		seen.PositionJob = last.positionJob()
+		seen.Unsaid = last.Unsaid || seen.PositionJob != seen.Job && !errors.Is(err, ErrStarting)
 	case seen.Position == "":
 		return
 	case s.Amend != nil:
@@ -727,8 +755,9 @@ type heard struct {
 }
 
 // answer is the last one that another process got from a primary: when by its clock, and
-// when by the clock of this process it was in the records first.
-type answer struct{ said, heard time.Time }
+// when by the clock of this process it was in the records first. saidPosition and position
+// are the same for the last one with a position.
+type answer struct{ said, heard, saidPosition, position time.Time }
 
 // hear compares the clocks of the processes with the one of this process, which read
 // their records at now. A process wrote its record before that, and one that is new
@@ -766,7 +795,10 @@ func (s *Sightings) hear(records map[string]record, index uint64, now time.Time)
 		for app, seen := range r.Sightings {
 			a, ok := h.answers[app]
 			if !ok || !a.said.Equal(seen.Answered) {
-				a = answer{said: seen.Answered, heard: now}
+				a.said, a.heard = seen.Answered, now
+			}
+			if !ok || !a.saidPosition.Equal(seen.At) {
+				a.saidPosition, a.position = seen.At, now
 			}
 			answers[app] = a
 		}
@@ -851,19 +883,9 @@ func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, max
 		return Sighting{}, ErrRunsOn
 	}
 	if s.Store != nil {
-		records, index, err := s.stored()
+		records, err := s.heardFrom(now)
 		if err != nil {
-			s.failed(now) // Another process can reach the primary, and cannot say so.
 			return Sighting{}, err
-		}
-		if !s.hear(records, index, now) {
-			return Sighting{}, errors.New("discoverd gave an answer from before the last one")
-		}
-		s.mu.Lock()
-		away := !s.away.IsZero() && now.Sub(s.away) < storeBack
-		s.mu.Unlock()
-		if away {
-			return Sighting{}, errors.New("discoverd failed a moment ago, so another process may not have said yet that the primary runs")
 		}
 		theirs, unlisted, err := s.theirs(app, records, jobs, stopped, now)
 		if err != nil {
@@ -896,6 +918,25 @@ func (s *Sightings) Last(app string, jobs []*ct.Job, stopped, now time.Time, max
 		return Sighting{}, ErrNoSighting
 	}
 	return last, nil
+}
+
+// heardFrom are the records of all processes, for a failover at now. It fails when one of
+// them may not have been able to say that a primary runs.
+func (s *Sightings) heardFrom(now time.Time) (map[string]record, error) {
+	records, index, err := s.stored()
+	if err != nil {
+		s.failed(now) // Another process can reach the primary, and cannot say so.
+		return nil, err
+	}
+	if !s.hear(records, index, now) {
+		return nil, errors.New("discoverd gave an answer from before the last one")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.away.IsZero() && now.Sub(s.away) < storeBack {
+		return nil, errors.New("discoverd failed a moment ago, so another process may not have said yet that the primary runs")
+	}
+	return records, nil
 }
 
 // theirs is what the other processes know of the last run of app, or ErrRunsOn when it

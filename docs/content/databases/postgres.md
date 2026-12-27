@@ -232,6 +232,26 @@ plugin and from the follower looks the same as one without power. If your apps s
 reach the primary there, what they write after that is only on the old primary. That
 one is stopped when its host is back, and keeps its data.
 
+A primary that starts and ends again and again has a job for most of the time, so it
+does not count as down. Flynn promotes its follower when all of this is true:
+
+- the scheduler has restarted the primary at least three times in a row, and its job
+  waits for the next start;
+- no plugin process has got a position from it for two minutes;
+- nobody deploys, upgrades or restarts it;
+- the follower has the last position that a plugin process read, no more than 30
+  seconds before the end of that run.
+
+What can be lost is what the primary acknowledged after that position, and in later
+runs that were too short for a read. This happens at most once an hour for a database.
+A new primary that crashes too likely has the same cause, for example a setting or a
+full disk, so look at `flynn -a <name> log`. The line `crash_loop` of `flynn pg:info`
+shows how often the instance was restarted, and until when there is no other failover.
+
+Flynn does not promote for a primary that gives its position in each of its short runs,
+for one that took writes in a later run but had no connection left for the plugin, and
+for one whose job stays up and does not answer. `flynn pg:promote --force` is the way out.
+
 The promote is the same verified
 sequence as `pg:promote`: the old primary is stopped and stamped `deposed` (it
 refuses to start writable)
