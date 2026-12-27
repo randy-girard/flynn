@@ -186,16 +186,27 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 		}
 	}()
 
-	// for recovery purposes, fetch old formation
+	// for recovery purposes, fetch both formations. f stays nil until both are known, so nothing is
+	// rolled back without them.
 	log.Info("getting old formation")
+	var oldFormation, newFormation *ct.Formation
 	err = retryAPICall("get old formation "+deployment.OldReleaseID, apiRetryBudget, claim.stop, log, func() (err error) {
-		f, err = c.client.GetFormation(deployment.AppID, deployment.OldReleaseID)
+		oldFormation, err = c.client.GetFormation(deployment.AppID, deployment.OldReleaseID)
 		return err
 	})
 	if err != nil {
 		log.Error("error getting old formation", "release_id", deployment.OldReleaseID, "err", err)
 		return err
 	}
+	err = retryAPICall("get new formation "+deployment.NewReleaseID, apiRetryBudget, claim.stop, log, func() (err error) {
+		newFormation, err = c.client.GetFormation(deployment.AppID, deployment.NewReleaseID)
+		return err
+	})
+	if err != nil && err != controller.ErrNotFound {
+		log.Error("error getting new formation", "release_id", deployment.NewReleaseID, "err", err)
+		return err
+	}
+	f = formationToRestore(deployment, oldFormation, newFormation)
 
 	j := &DeployJob{
 		Deployment:   deployment,
@@ -260,6 +271,32 @@ func (c *context) finish(log log15.Logger, deployment *ct.Deployment, status, er
 	}
 	c.clearAppBuilding(deployment.AppID)
 	return nil
+}
+
+// formationToRestore is what a rollback starts again. old is the formation of the old release, and
+// new that of the new one or nil, both from before this run. When an earlier run has moved
+// processes already, old has fewer than the app had, or none, and the deployment knows how many.
+// Without such a run fewer processes are what the user wanted since.
+func formationToRestore(d *ct.Deployment, old, new *ct.Formation) *ct.Formation {
+	ran := false
+	if new != nil {
+		for _, n := range new.Processes {
+			ran = ran || n > 0
+		}
+	}
+	out := *old
+	out.Processes = make(map[string]int, len(d.Processes))
+	for typ, n := range old.Processes {
+		out.Processes[typ] = n
+	}
+	for typ, n := range d.Processes {
+		// one-down-one-up can have stopped the last old job before the first new one started.
+		if have := old.Processes[typ]; have < n && (ran || have == 0 && d.Strategy == "one-down-one-up") {
+			out.Processes[typ] = n
+			out.Tags = d.Tags // the roll can have changed those of the formation
+		}
+	}
+	return &out
 }
 
 // resumeRollback handles a claim of a deployment that a worker already

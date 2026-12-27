@@ -108,8 +108,9 @@ func (d *DeployJob) Perform() error {
 		d.oldFormation.Processes = ct.WithoutReleaseProcessCounts(d.oldFormation.Processes)
 	}
 	d.newFormation.Processes = ct.WithoutReleaseProcessCounts(d.newFormation.Processes)
+	d.adoptScale(log)
 
-	if processesEqual(d.newFormation.Processes, d.Processes) {
+	if (processesEqual(d.newFormation.Processes, d.Processes) || d.rolled()) && !d.omniRollUnfinished() {
 		if d.Strategy == "sirenia" && d.sireniaOldReleaseActive() {
 			log.Info("sirenia new formation matches target but old release still active, continuing deploy")
 		} else if d.Strategy == "sirenia" && d.sireniaEnginesOutsideNewRelease() {
@@ -144,6 +145,53 @@ func (d *DeployJob) Perform() error {
 		return err
 	}
 	return deployFunc()
+}
+
+// adoptScale takes over a count that the user has raised since the deployment was made. The old
+// release is the release of the app until the deployment is done, so this is the one that
+// flynn scale changes. A lower count can also come from an earlier run of this deployment.
+func (d *DeployJob) adoptScale(log log15.Logger) {
+	if d.oldFormation == nil {
+		return
+	}
+	counts := make(map[string]int, len(d.Processes))
+	for typ, n := range d.Processes {
+		counts[typ] = n
+	}
+	for typ, n := range d.oldFormation.Processes {
+		if n > counts[typ] && !(d.Strategy == "sirenia" && typ == d.sireniaProcessType()) {
+			log.Info("the app was scaled up since the deployment was made", "job.type", typ, "from", counts[typ], "to", n)
+			counts[typ] = n
+		}
+	}
+	d.Processes = counts
+}
+
+// rolled reports whether the new release has all processes, or more when it was scaled up since. The
+// deployment also counts types that the new release does not have. All-at-once starts all of the new
+// release before it stops the old one, so there a lower count was set since too. The caller looks at
+// the old release.
+func (d *DeployJob) rolled() bool {
+	some := false
+	for typ := range d.newRelease.Processes {
+		n := d.newFormation.Processes[typ]
+		if n < d.Processes[typ] && d.Strategy != "all-at-once" {
+			return false
+		}
+		some = some || n > 0
+	}
+	return some
+}
+
+// omniRollUnfinished reports whether an earlier run ended before the last step of an omni roll,
+// which takes away the pins to the hosts that have their new job already.
+func (d *DeployJob) omniRollUnfinished() bool {
+	for typ, tags := range d.newFormation.Tags {
+		if _, pinned := tags[ct.FormationHostIDsTag]; pinned && d.processIsOmni(typ) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *DeployJob) scaleOldRelease(wait bool) error {

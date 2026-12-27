@@ -1,0 +1,230 @@
+package deployment
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/inconshreveable/log15"
+	ct "github.com/randy-girard/flynn/controller/types"
+)
+
+// que can run a deployment again after all or part of it was done: the worker died, or the
+// database did not answer at the end. The old release has fewer processes than it had, or none.
+
+type counts map[string]int
+
+// rerunFixture is an app that goes from old to new. The new release has no worker.
+func rerunFixture(strategy string, original, old, new counts) (*context, *outcomeClient, *fakeDeployStore, *[]string) {
+	c, client, store, ops := newOutcomeFixture(false)
+	client.releases["old"].Processes = map[string]ct.ProcessType{"web": {}, "clock": {}, "worker": {}}
+	client.releases["new"].Processes = map[string]ct.ProcessType{"web": {}, "clock": {}}
+	client.dep.Strategy = strategy
+	client.dep.Processes = original
+	one := 1
+	client.dep.DeployBatchSize = &one
+	client.formations["old"].Processes = old
+	if new != nil {
+		client.formations["new"] = &ct.Formation{AppID: "app", ReleaseID: "new", Processes: new}
+	}
+	return c, client, store, ops
+}
+
+// nonZero is the running types of a release.
+func nonZero(f *ct.Formation) counts {
+	out := counts{}
+	if f != nil {
+		for typ, n := range f.Processes {
+			if n != 0 {
+				out[typ] = n
+			}
+		}
+	}
+	return out
+}
+
+func TestDeploymentThatRunsAgain(t *testing.T) {
+	all := []string{"all-at-once", "one-by-one", "one-down-one-up", "in-batches"}
+	for _, tc := range []struct {
+		name               string
+		original, old, new counts
+		strategies         []string
+		want               counts
+	}{
+		{"done, a type is gone", counts{"web": 2, "worker": 1}, counts{"web": 0, "worker": 0}, counts{"web": 2}, all, counts{"web": 2}},
+		{"done, a type without processes is gone", counts{"web": 2, "worker": 0}, counts{"web": 0, "worker": 0}, counts{"web": 2}, all, counts{"web": 2}},
+		{"new release up, old one not down", counts{"web": 2, "worker": 1}, counts{"web": 2, "worker": 1}, counts{"web": 2}, all, counts{"web": 2}},
+		{"one type done", counts{"clock": 1, "web": 2}, counts{"clock": 0, "web": 2}, counts{"clock": 1}, all, counts{"clock": 1, "web": 2}},
+		{"half done", counts{"web": 2}, counts{"web": 1}, counts{"web": 1}, []string{"one-by-one", "one-down-one-up", "in-batches"}, counts{"web": 2}},
+		{"a failed deployment left something", counts{"web": 2, "clock": 0}, counts{"web": 2, "clock": 0}, counts{"clock": 1}, []string{"all-at-once"}, counts{"web": 2}},
+		{"first run", counts{"web": 2, "clock": 1, "worker": 1}, counts{"web": 2, "clock": 1, "worker": 1}, nil, all, counts{"web": 2, "clock": 1}},
+
+		{"done, then the new release was scaled up", counts{"web": 2, "worker": 1}, counts{"web": 0, "worker": 0}, counts{"web": 5}, all, counts{"web": 5}},
+		{"done, then the new release was scaled down", counts{"web": 2}, counts{"web": 0}, counts{"web": 1}, []string{"all-at-once"}, counts{"web": 1}},
+		// Until the end the old release is the release of the app, so flynn scale changes that one.
+		{"done, then the app was scaled", counts{"web": 2, "clock": 1}, counts{"web": 5, "clock": 0}, counts{"web": 2, "clock": 1}, all, counts{"web": 5, "clock": 1}},
+		{"scaled up before the first run", counts{"web": 2}, counts{"web": 5}, nil, all, counts{"web": 5}},
+		{"scaled down before the first run", counts{"web": 2}, counts{"web": 1}, nil, []string{"all-at-once"}, counts{"web": 1}},
+		{"scaled to 0 before the first run", counts{"web": 2}, counts{"web": 0}, nil, []string{"all-at-once"}, counts{}},
+	} {
+		for _, strategy := range tc.strategies {
+			copyOf := func(c counts) counts {
+				if c == nil {
+					return nil
+				}
+				out := counts{}
+				for k, v := range c {
+					out[k] = v
+				}
+				return out
+			}
+			c, client, _, ops := rerunFixture(strategy, copyOf(tc.original), copyOf(tc.old), copyOf(tc.new))
+			if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+				t.Errorf("%s, %s: %v", strategy, tc.name, err)
+			}
+			if got := nonZero(client.formations["new"]); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s, %s: the new release runs %v, want %v (ops %v)", strategy, tc.name, got, tc.want, *ops)
+			}
+			if got := nonZero(client.formations["old"]); len(got) != 0 {
+				t.Errorf("%s, %s: the old release still runs %v", strategy, tc.name, got)
+			}
+			if indexOf(*ops, "finish:complete") < 0 {
+				t.Errorf("%s, %s: ops %v", strategy, tc.name, *ops)
+			}
+			if tc.new == nil && indexOf(*ops, "scale:new") < 0 {
+				t.Errorf("%s, %s: a first run did nothing: ops %v", strategy, tc.name, *ops)
+			}
+			if len(nonZero(&ct.Formation{Processes: tc.old})) == 0 && indexOf(*ops, "scale:new") >= 0 && tc.new != nil {
+				t.Errorf("%s, %s: it scaled again although all is done: ops %v", strategy, tc.name, *ops)
+			}
+		}
+	}
+}
+
+// The old release has fewer processes, or none, when the deployment runs again, and this run fails.
+// The rollback starts what the app had before the deployment. Without an earlier run a lower count
+// is the user's.
+func TestRollbackOfADeploymentThatRunsAgain(t *testing.T) {
+	shortTransientBudgets(t)
+	original := counts{"web": 2, "worker": 1}
+	for _, tc := range []struct {
+		name, strategy string
+		old, new, want counts
+	}{
+		{"done", "all-at-once", counts{"web": 0, "worker": 0}, counts{"web": 2}, original},
+		{"done", "one-by-one", counts{"web": 0, "worker": 0}, counts{"web": 2}, original},
+		{"half done", "one-by-one", counts{"web": 1, "worker": 1}, counts{"web": 1}, original},
+		{"the old one stopped, no new one", "one-down-one-up", counts{"web": 2, "worker": 0}, nil, original},
+		{"scaled up since", "one-by-one", counts{"web": 5, "worker": 0}, counts{"web": 2}, counts{"web": 5, "worker": 1}},
+		{"first run, scaled down before", "all-at-once", counts{"web": 1, "worker": 0}, nil, counts{"web": 1}},
+		{"first run, scaled down before", "one-by-one", counts{"web": 1, "worker": 1}, nil, counts{"web": 1, "worker": 1}},
+		{"first run, the account was suspended", "one-by-one", counts{"web": 0, "worker": 0}, nil, counts{}},
+	} {
+		c, client, store, ops := rerunFixture(tc.strategy, counts{"web": 2, "worker": 1}, tc.old, tc.new)
+		client.onSetRelease = func() error {
+			return ct.ValidationError{Message: "refused"}
+		}
+		if tc.new != nil { // the pin of an omni roll
+			client.dep.Tags = map[string]map[string]string{"web": {"disk": "ssd"}}
+			client.formations["old"].Tags = map[string]map[string]string{"web": {ct.FormationHostIDsTag: "h2"}}
+		}
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Errorf("%s, %s: %v", tc.strategy, tc.name, err)
+		}
+		if got := nonZero(client.formations["old"]); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s, %s: after the rollback the old release runs %v, want %v (ops %v)", tc.strategy, tc.name, got, tc.want, *ops)
+		}
+		if tags := client.formations["old"].Tags["web"]; tc.new != nil && !reflect.DeepEqual(tags, client.dep.Tags["web"]) {
+			t.Errorf("%s, %s: after the rollback the old release has the tags %v", tc.strategy, tc.name, tags)
+		}
+		if store.lastEvent().Status != "failed" {
+			t.Errorf("%s, %s: %+v", tc.strategy, tc.name, store.lastEvent())
+		}
+	}
+
+	// It is not known what an earlier run did: nothing is stopped.
+	c, client, _, ops := rerunFixture("all-at-once", original, counts{"web": 0, "worker": 0}, counts{"web": 2})
+	client.callErr = func(call, releaseID string) error {
+		if call == "get_formation" && releaseID == "new" {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+	if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+		t.Error(err)
+	}
+	if got := nonZero(client.formations["new"]); !reflect.DeepEqual(got, counts{"web": 2}) {
+		t.Errorf("the new release runs %v (ops %v)", got, *ops)
+	}
+}
+
+// The last step of an omni roll takes the pins to the hosts away. A run that ended before that
+// is not done: the last host has no job.
+func TestOmniDeploymentThatRunsAgainFinishesTheRoll(t *testing.T) {
+	shortTransientBudgets(t)
+	for _, gone := range []bool{false, true} {
+		f := newControllerRoll()
+		dep := controllerDeployment("old", "new")
+		if gone {
+			dep.Processes["cron"] = 1
+		}
+		f.formations["old"].Processes = map[string]int{"scheduler": 0, "web": 0, "worker": 0}
+		f.formations["new"] = &ct.Formation{AppID: "controller", ReleaseID: "new", Processes: map[string]int{},
+			Tags: map[string]map[string]string{"scheduler": {ct.FormationHostIDsTag: "devnode1,devnode2"}}}
+		for typ, n := range dep.Processes {
+			if typ != "cron" {
+				f.formations["new"].Processes[typ] = n
+			}
+		}
+		runSuccessfulDeploy(t, f, dep)
+		if tags := f.formations["new"].Tags["scheduler"]; tags[ct.FormationHostIDsTag] != "" {
+			t.Errorf("a type is gone %v: the scheduler is still pinned: %v", gone, tags)
+		}
+	}
+}
+
+// The roll of the engines waits for as many as it replaces, so it does not take over a higher count.
+func TestScaledUpEnginesAreNotAdopted(t *testing.T) {
+	d := &DeployJob{
+		Deployment:   &ct.Deployment{Strategy: "sirenia", Processes: counts{"postgres": 3, "web": 2}},
+		logger:       log15.New(),
+		newRelease:   &ct.Release{Env: map[string]string{"SIRENIA_PROCESS": "postgres"}},
+		oldFormation: &ct.Formation{Processes: counts{"postgres": 5, "web": 4}},
+	}
+	d.adoptScale(d.logger)
+	if !reflect.DeepEqual(d.Processes, map[string]int{"postgres": 3, "web": 4}) {
+		t.Errorf("got %v", d.Processes)
+	}
+}
+
+// The databases: a deployment that is done does not move the engines again.
+func TestSireniaDeploymentThatRunsAgain(t *testing.T) {
+	for what, tc := range map[string]struct{ original, new counts }{
+		"done":                 {counts{"postgres": 3, "web": 2}, counts{"postgres": 3, "web": 2}},
+		"done, a type is gone": {counts{"postgres": 3, "web": 2, "worker": 1}, counts{"postgres": 3, "web": 2}},
+		"done, then scaled up": {counts{"postgres": 3, "web": 2}, counts{"postgres": 3, "web": 4}},
+	} {
+		f := newFakeFormationCluster("devnode1", "devnode2", "devnode3")
+		postgresReleases(f, relCurrent, relNew)
+		f.releases[relCurrent].Processes["worker"] = ct.ProcessType{}
+		f.formations[relCurrent] = &ct.Formation{AppID: "postgres", ReleaseID: relCurrent, Processes: map[string]int{"postgres": 0, "web": 0, "worker": 0}}
+		f.formations[relNew] = &ct.Formation{AppID: "postgres", ReleaseID: relNew, Processes: map[string]int{}}
+		for typ, n := range tc.new {
+			f.formations[relNew].Processes[typ] = n
+		}
+		f.appRelease = relCurrent
+		s := &fakeSireniaCluster{members: []string{relNew, relNew, relNew}}
+		s.install(t, f)
+		roll := sireniaRollHA
+		sireniaRollHA = func(d *DeployJob, processType string, proc ct.ProcessType, stopped *[]string, l log15.Logger) error {
+			t.Errorf("%s: the engines are moved again", what)
+			return errors.Join(roll(d, processType, proc, stopped, l))
+		}
+		low := watchCapacity(f)
+		runSuccessfulDeploy(t, f, postgresDeploy(tc.original))
+		assertEnginesOn(t, f, s, relNew, low)
+		if got := nonZero(f.formations[relNew]); !reflect.DeepEqual(got, tc.new) {
+			t.Errorf("%s: the new release runs %v, want %v", what, got, tc.new)
+		}
+	}
+}

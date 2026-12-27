@@ -4,13 +4,20 @@ func (d *DeployJob) deployAllAtOnce() error {
 	log := d.logger.New("fn", "deployAllAtOnce")
 	log.Info("starting all-at-once deployment")
 
-	d.newFormation.Processes = make(map[string]int, len(d.oldFormation.Processes))
+	// The counts are those of the old release now, not those of when the deployment was made: the
+	// app can have been scaled since.
+	counts := make(map[string]int, len(d.oldFormation.Processes))
 	for typ, count := range d.oldFormation.Processes {
 		// only scale new processes which still exist
-		if _, ok := d.newRelease.Processes[typ]; ok {
-			d.newFormation.Processes[typ] = count
+		if _, ok := d.newRelease.Processes[typ]; !ok {
+			continue
 		}
+		if moved := d.newFormation.Processes[typ]; count == 0 && moved > 0 && d.Processes[typ] > 0 {
+			count = moved // by an earlier run of this deployment
+		}
+		counts[typ] = count
 	}
+	d.newFormation.Processes = counts
 	log.Info("scaling up new formation", "release.id", d.NewReleaseID, "processes", d.newFormation.Processes)
 	if err := d.scaleNewRelease(); err != nil {
 		log.Error("error scaling up new formation", "release.id", d.NewReleaseID, "err", err)
