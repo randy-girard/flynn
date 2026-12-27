@@ -1880,7 +1880,7 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`CREATE INDEX core_audit_transfer_idx ON core_audit (app_id, id) WHERE action = 'app.transfer'`,
 	)
 	// The worker that runs a deployment, and when it last said so: see ClaimDeployment.
-	migrations.Add(118,
+	migrations.Add(119,
 		`ALTER TABLE deployments ADD COLUMN claimed_by text, ADD COLUMN claimed_at timestamptz`,
 	)
 }
