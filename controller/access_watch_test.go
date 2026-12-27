@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -15,9 +17,11 @@ import (
 	"github.com/jackc/pgx"
 	"github.com/randy-girard/flynn/controller/api"
 	"github.com/randy-girard/flynn/controller/authorizer"
+	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
 	logaggc "github.com/randy-girard/flynn/logaggregator/client"
+	"github.com/randy-girard/flynn/pkg/ctxhelper"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -37,10 +41,14 @@ func (c *controllerAPI) recheckOften() (restore func()) {
 
 // watchersEnd returns a check that no goroutine of watch is left but those that
 // run now: every handler has to stop its own.
-func watchersEnd(c *C) func() {
+func watchersEnd(c *C) func() { return goroutinesEnd(c, "watch") }
+
+// goroutinesEnd is watchersEnd for the goroutines that this method of the
+// controllerAPI starts.
+func goroutinesEnd(c *C, method string) func() {
 	count := func() int {
 		buf := make([]byte, 16<<20)
-		return strings.Count(string(buf[:runtime.Stack(buf, true)]), "created by github.com/randy-girard/flynn/controller.(*controllerAPI).watch in ")
+		return strings.Count(string(buf[:runtime.Stack(buf, true)]), "created by github.com/randy-girard/flynn/controller.(*controllerAPI)."+method+" in ")
 	}
 	before := count()
 	return func() {
@@ -51,7 +59,7 @@ func watchersEnd(c *C) func() {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		c.Errorf("%d streams are watched after their end", left)
+		c.Errorf("%d goroutines of %s are left", left, method)
 	}
 }
 
@@ -403,6 +411,51 @@ func (s *S) TestAccessCheckIsAboutTheOpenApp(c *C) {
 		}
 		time.Sleep(600 * time.Millisecond)
 		st.mustGoOn(c, tc.what)
+	}
+}
+
+// stalledClient reads nothing, and is gone after a while.
+type stalledClient struct {
+	*httptest.ResponseRecorder
+	gone chan struct{}
+}
+
+func (w stalledClient) Write([]byte) (int, error) {
+	<-w.gone
+	return 0, errors.New("the client is gone")
+}
+
+// The handler of a log ends when its client goes away while a line, or the end
+// of the log, waits to be sent. It waited for ever, and its access was checked
+// for ever (CORE-48-F1).
+func (s *S) TestLogOfAStalledClientEnds(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "core48-stalled"})
+	for lines := 1; lines <= 4; lines++ {
+		logs := make([]logaggc.Message, lines)
+		for i := range logs {
+			logs[i] = logaggc.Message{Msg: "line", Stream: "stdout"}
+		}
+		s.flac.setLogs(app.ID, logs)
+		end := goroutinesEnd(c, "AppLog")
+		ctx := context.WithValue(context.Background(), authz.TokenContextKey, &authorizer.Token{ClusterKey: true})
+		ctx = context.WithValue(ctxhelper.NewContextLogger(ctx, logger), "app", app)
+		req := httptest.NewRequest(http.MethodGet, "/apps/"+app.ID+"/log", nil)
+		req.Header.Set("Accept", "text/event-stream")
+		w := stalledClient{httptest.NewRecorder(), make(chan struct{})}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.api.AppLog(ctx, w, req)
+		}()
+		time.Sleep(100 * time.Millisecond) // everything waits for the client now
+		close(w.gone)
+		select {
+		case <-done:
+		case <-time.After(streamEndTimeout):
+			c.Errorf("%d lines: the handler did not end", lines)
+			continue
+		}
+		end()
 	}
 }
 

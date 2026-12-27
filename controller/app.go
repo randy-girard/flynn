@@ -218,7 +218,11 @@ func (c *controllerAPI) AppLog(ctx context.Context, w http.ResponseWriter, req *
 				}
 				return
 			}
-			msgc <- &m
+			select {
+			case msgc <- &m:
+			case <-ctx.Done(): // the handler has returned
+				return
+			}
 		}
 	}()
 
@@ -226,7 +230,10 @@ func (c *controllerAPI) AppLog(ctx context.Context, w http.ResponseWriter, req *
 		select {
 		case m := <-msgc:
 			if m == nil {
-				ch <- &ct.SSELogChunk{Event: "eof"}
+				select {
+				case ch <- &ct.SSELogChunk{Event: "eof"}:
+				case <-s.Done: // nobody reads ch any more
+				}
 				return
 			}
 			// write to sse
