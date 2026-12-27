@@ -83,6 +83,28 @@ func TestDeleteWithUnknownSummary(t *testing.T) {
 	}
 }
 
+func (f *fakeDeleteClient) DeleteRelease(_, id string) (*ct.ReleaseDeletion, error) {
+	f.deleted = append(f.deleted, id)
+	return &ct.ReleaseDeletion{AppID: "a1", ReleaseID: id, SummaryUnknown: f.res == nil}, f.err
+}
+
+// The same for a release, with an older controller (NEW-249).
+func TestDeleteReleaseWithUnknownSummary(t *testing.T) {
+	withApp(t, "app-a")
+	for _, tc := range []struct {
+		known *ct.AppDeletion
+		want  string
+	}{{nil, "Deleted release r1"}, {&ct.AppDeletion{}, "Deleted release r1 (deleted 0 files)"}} {
+		buf := captureLog(t)
+		if err := runReleaseDelete(parseDelete(t, "release:destroy", "-y", "r1"), &fakeDeleteClient{res: tc.known}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(buf.String()); got != tc.want {
+			t.Fatalf("output %q, want %q", got, tc.want)
+		}
+	}
+}
+
 // CORE-33-F1: a failed attempt is not final; the worker keeps retrying.
 func TestDeleteReportsARetryingAttempt(t *testing.T) {
 	withApp(t, "app-a")

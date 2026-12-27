@@ -399,7 +399,11 @@ func runReleaseDelete(args *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
-	if len(res.RemainingApps) > 0 {
+	if res.SummaryUnknown {
+		// This credential may not read the deletion event, so the counts
+		// are not known.
+		log.Printf("Deleted release %s", releaseID)
+	} else if len(res.RemainingApps) > 0 {
 		log.Printf("Release scaled down for app but not fully deleted (still associated with %d other apps)", len(res.RemainingApps))
 	} else {
 		log.Printf("Deleted release %s (deleted %d files)", releaseID, len(res.DeletedFiles))

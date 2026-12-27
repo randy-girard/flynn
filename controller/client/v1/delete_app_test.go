@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,5 +119,27 @@ func TestDeleteAppPollTreatsALostGrantAsDeleted(t *testing.T) {
 	res, err := deleteTestClient(srv).DeleteApp("app-a")
 	if err != nil || res == nil || !res.SummaryUnknown {
 		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+// The access of a user goes away with the app, so the stream can end before the event is
+// there. The app is gone all the same (NEW-249).
+func TestDeleteAppWhenTheStreamEndsWithTheAccess(t *testing.T) {
+	defer func(d time.Duration) { deletePollInterval = d }(deletePollInterval)
+	deletePollInterval = 10 * time.Millisecond
+	f := &fakeDeleteController{gone: func(int) bool { return true }, goneForbidden: true}
+	var opened atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/events" || opened.Swap(true) {
+			f.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("event: error\ndata: this stream ended because your access changed\n\n"))
+	}))
+	defer srv.Close()
+	res, err := deleteTestClient(srv).DeleteApp("app-a")
+	if err != nil || res == nil || !res.SummaryUnknown || f.deletes != 1 {
+		t.Fatalf("res %+v err %v, %d DELETEs", res, err, f.deletes)
 	}
 }

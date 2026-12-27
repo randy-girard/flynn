@@ -1368,8 +1368,8 @@ type AppDeletion struct {
 	DecommissionedVolumes []*Volume `json:"decommissioned_volumes,omitempty"`
 	KeptVolumes           []*Volume `json:"kept_volumes,omitempty"`
 	// SummaryUnknown is set by the client when it saw the app disappear but
-	// could not read the app_deletion event (a tenant token may not read
-	// events), so the lists above are empty rather than known to be empty.
+	// could not read the app_deletion event (no user may, with a controller
+	// from before NEW-249), so the lists above are empty rather than known to be empty.
 	SummaryUnknown bool `json:"-"`
 }
 
@@ -1414,6 +1414,9 @@ type ReleaseDeletion struct {
 	ReleaseID     string   `json:"release"`
 	RemainingApps []string `json:"remaining_apps"`
 	DeletedFiles  []string `json:"deleted_files"`
+	// SummaryUnknown is set by the client when it may not read the
+	// release_deletion event, so the lists above are not known to be empty.
+	SummaryUnknown bool `json:"-"`
 }
 
 type ReleaseDeletionEvent struct {

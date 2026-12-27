@@ -188,8 +188,8 @@ const deleteAppTimeout = 60 * time.Second
 
 // DeleteApp deletes an app and waits for the deletion worker. A failed
 // attempt is an *ct.AppDeletionRetryError: the worker keeps retrying. A
-// token that may not read the app's events (a tenant's login token) gets
-// a 403 on the event stream; DeleteApp then sends the DELETE anyway and
+// token that may not read the app's events (a tenant's login token, with a
+// controller from before NEW-249) gets a 403 on the event stream; DeleteApp then sends the DELETE anyway and
 // polls the app until it is gone, and the result has SummaryUnknown set.
 func (c *Client) DeleteApp(appID string) (*ct.AppDeletion, error) {
 	events := make(chan *ct.Event)
@@ -212,7 +212,12 @@ func (c *Client) DeleteApp(appID string) (*ct.AppDeletion, error) {
 	select {
 	case event, ok := <-events:
 		if !ok {
-			return nil, stream.Err()
+			// The access to the app goes away with the app, and the
+			// controller can notice that before it sends the event.
+			if err := stream.Err(); !eventsRefused(err) {
+				return nil, err
+			}
+			return c.waitAppGone(appID)
 		}
 		var e ct.AppDeletionEvent
 		if err := json.Unmarshal(event.Data, &e); err != nil {
@@ -227,8 +232,8 @@ func (c *Client) DeleteApp(appID string) (*ct.AppDeletion, error) {
 	}
 }
 
-// eventsRefused is a 401 or 403 from the event stream: this credential may
-// call DELETE /apps/:id but not read the app's events.
+// eventsRefused is a 401 or 403: this credential may do the work but not read
+// the events of it, or not read the state in another way.
 func eventsRefused(err error) bool {
 	var jsonErr httphelper.JSONError
 	if errors.As(err, &jsonErr) {
@@ -245,14 +250,18 @@ func (c *Client) deleteAppPolling(appRef string) (*ct.AppDeletion, error) {
 	if err := c.Delete(fmt.Sprintf("/apps/%s", appRef), nil); err != nil {
 		return nil, err
 	}
+	return c.waitAppGone(app.ID)
+}
+
+func (c *Client) waitAppGone(appID string) (*ct.AppDeletion, error) {
 	deadline := time.Now().Add(deleteAppTimeout)
 	for {
-		cur, err := c.GetApp(app.ID)
+		cur, err := c.GetApp(appID)
 		switch {
 		// A tenant's grant goes away with its app, so the controller
 		// answers a deleted app with 403 rather than 404.
 		case isNotFound(err), eventsRefused(err):
-			return &ct.AppDeletion{AppID: app.ID, SummaryUnknown: true}, nil
+			return &ct.AppDeletion{AppID: appID, SummaryUnknown: true}, nil
 		case err != nil:
 			return nil, err
 		}
@@ -409,6 +418,9 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 
 	var events chan *ct.Event
 	var stream stream.Stream
+	var refused bool
+	var before []*ct.Job
+	var beforeErr error
 	if !opts.NoWait {
 		events = make(chan *ct.Event)
 		var err error
@@ -419,10 +431,15 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 				ct.EventTypeScaleRequest,
 			},
 		}, events)
-		if err != nil {
+		switch {
+		case eventsRefused(err):
+			refused = true
+			before, beforeErr = c.JobList(appID)
+		case err != nil:
 			return err
+		default:
+			defer stream.Close()
 		}
-		defer stream.Close()
 	}
 
 	scaleReq := &ct.ScaleRequest{
@@ -446,6 +463,9 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 
 	if opts.NoWait {
 		return nil
+	}
+	if refused {
+		return c.pollScale(appID, releaseID, opts, before, beforeErr)
 	}
 
 	timeout := time.After(*opts.Timeout)
@@ -841,18 +861,26 @@ func (c *Client) DeployAppRelease(appID, releaseID string, stopWait <-chan struc
 		return nil
 	}
 
+	interval := deployWaitPollInterval
+	get := c.deploymentGetter(d)
 	events := make(chan *ct.DeploymentEvent)
 	stream, err := c.StreamDeployment(d, events)
-	if err != nil {
+	switch {
+	case eventsRefused(err):
+		// The deployment goes on, whoever may look at it.
+		if _, err := get(); eventsRefused(err) {
+			return errors.New("the deployment was started, but this credential may not read the deployments of the app, so it is not known when it is complete")
+		}
+		interval, stream = refusedPollInterval, nil
+	case err != nil:
 		return err
+	default:
+		defer stream.Close()
 	}
-	defer stream.Close()
 
 	err = deployWait{
 		events: events,
-		get: func() (*ct.Deployment, error) {
-			return c.GetDeployment(d.ID)
-		},
+		get:    get,
 		isCurrent: func(dep *ct.Deployment) (bool, error) {
 			rel, err := c.GetAppRelease(dep.AppID)
 			if err != nil {
@@ -864,11 +892,11 @@ func (c *Client) DeployAppRelease(appID, releaseID string, stopWait <-chan struc
 			return c.deploymentFailedMessage(d)
 		},
 		stopWait:   stopWait,
-		interval:   deployWaitPollInterval,
+		interval:   interval,
 		grace:      finishedWithoutOutcomeGrace,
 		onProgress: logDeployProgress,
 	}.run()
-	if err != nil && stream.Err() != nil {
+	if err != nil && stream != nil && stream.Err() != nil {
 		return fmt.Errorf("%w (event stream ended: %s)", err, stream.Err())
 	}
 	return err
@@ -1528,7 +1556,10 @@ func (c *Client) GetBackupMeta() (*ct.ClusterBackup, error) {
 	return b, c.Get("/backup", b)
 }
 
-// DeleteRelease deletes a release and any associated file artifacts.
+// DeleteRelease deletes a release and any associated file artifacts. The
+// controller answers the DELETE when the release is gone and removes the files
+// after that. A credential that may not read the event of it gets a result with
+// SummaryUnknown set.
 func (c *Client) DeleteRelease(appID, releaseID string) (*ct.ReleaseDeletion, error) {
 	events := make(chan *ct.Event)
 	stream, err := c.StreamEvents(ct.StreamEventsOptions{
@@ -1536,13 +1567,19 @@ func (c *Client) DeleteRelease(appID, releaseID string) (*ct.ReleaseDeletion, er
 		ObjectID:    releaseID,
 		ObjectTypes: []ct.EventType{ct.EventTypeReleaseDeletion},
 	}, events)
-	if err != nil {
+	refused := eventsRefused(err)
+	if err != nil && !refused {
 		return nil, err
 	}
-	defer stream.Close()
+	if !refused {
+		defer stream.Close()
+	}
 
 	if err := c.Delete(fmt.Sprintf("/apps/%s/releases/%s", appID, releaseID), nil); err != nil {
 		return nil, err
+	}
+	if refused {
+		return &ct.ReleaseDeletion{AppID: appID, ReleaseID: releaseID, SummaryUnknown: true}, nil
 	}
 
 	select {
