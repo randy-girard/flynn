@@ -15,3 +15,7 @@ func setTCPUserTimeout(time.Duration) func(network, address string, c syscall.Ra
 func setConnUserTimeout(net.Conn, time.Duration) error {
 	return nil
 }
+
+func watchPeer(net.Conn, time.Duration, func(time.Duration)) error {
+	return nil
+}

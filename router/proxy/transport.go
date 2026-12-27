@@ -47,23 +47,25 @@ var (
 // to another backend. Idle connections are covered by the keepalive above.
 const backendDeadPeerTimeout = 5 * time.Second
 
-// backendStreamDeadPeerTimeout replaces backendDeadPeerTimeout while a
-// request body, a TCP route or an upgraded connection is in flight. Linux
-// applies TCP_USER_TIMEOUT to a receive window that stays closed even when
-// the backend answers every zero-window probe, so this is also how long a
-// live backend may stop reading (tarreceive waiting for an upload slot, a
-// blobstore PUT waiting on its store, git indexing a pack). With 5 s such
-// uploads failed with a plain 503 (EDGE-100). It is longer than the backends'
-// own waits (tarreceive's 30 s slot wait, the 60 s upload idle timeout).
-var backendStreamDeadPeerTimeout = 2 * time.Minute
+// backendAckTimeout replaces backendDeadPeerTimeout for a request that can go
+// to another backend. It is about the acknowledgement of the backend's
+// kernel, not about how long the backend works on the request. Linux counts
+// from the first time that it sends again, so such a request waits about 1 s.
+const backendAckTimeout = 500 * time.Millisecond
 
-// backendUserTimeout is the TCP_USER_TIMEOUT for a backend connection that
-// carries req.
-func backendUserTimeout(req *http.Request) time.Duration {
-	if req.ContentLength != 0 || len(req.TransferEncoding) > 0 {
-		return backendStreamDeadPeerTimeout
-	}
-	return backendDeadPeerTimeout
+// backendStreamDeadPeerTimeout replaces backendDeadPeerTimeout while a
+// request body, a TCP route or an upgraded connection is in flight. There it
+// is not a TCP_USER_TIMEOUT: Linux applies that to a receive window that stays
+// closed even when the backend answers every zero-window probe, and cuts a
+// live backend that stops reading for a while (tarreceive waiting for an
+// upload slot, a blobstore PUT waiting on its store, git indexing a pack;
+// EDGE-100, EDGE-103). watchPeer looks for the missing answers instead. It is
+// the time after which keepalive ends an idle connection.
+var backendStreamDeadPeerTimeout = 20 * time.Second
+
+// hasBody reports whether req has a body for the backend.
+func hasBody(req *http.Request) bool {
+	return req.ContentLength != 0 || len(req.TransferEncoding) > 0
 }
 
 // maxBackendAttempts is the maximum number of backends to attempt to proxy
@@ -129,25 +131,39 @@ func (t *transport) trackRequestEnd(backend *router.Backend) {
 //
 // On each iteration, two random backends are picked and the one with the least
 // load is tried, thus implementing the "power of two random choices"
-// algorithm.
-func (t *transport) eachBackend(stickyBackend string, backends []*router.Backend, l log15.Logger, f func(*router.Backend) error) error {
+// algorithm. Backends that did not answer a moment ago are only picked when
+// there are no others.
+//
+// f is told whether another backend can be tried after this one.
+func (t *transport) eachBackend(stickyBackend string, backends []*router.Backend, l log15.Logger, f func(b *router.Backend, more bool) error) error {
 	// check we have some backends
 	if len(backends) == 0 {
 		return errNoBackends
 	}
 
 	attempt := 0
+	var gone map[string]bool // hosts that did not answer this request
 
 	// try tries calling f with the backend at the given index, returning
 	// the resulting error and whether or not the request can be retried
 	try := func(index int) (error, bool) {
 		backend := backends[index]
 		t.trackRequestStart(backend)
-		err := f(backend)
+		err := f(backend, len(backends) > 1 && attempt+1 < maxBackendAttempts)
 		if err == nil {
+			suspects.clear(backend.Addr)
 			return nil, false
 		}
 		t.trackRequestEnd(backend)
+		if noAnswer(err) {
+			suspects.add(backend.Addr)
+			if host := jobHost(backend); host != "" {
+				if gone == nil {
+					gone = make(map[string]bool)
+				}
+				gone[host] = true
+			}
+		}
 		switch err.(type) {
 		case dialErr:
 			l.Error("retriable dial error", "job.id", backend.JobID, "addr", backend.Addr, "err", err, "attempt", attempt)
@@ -185,10 +201,11 @@ func (t *transport) eachBackend(stickyBackend string, backends []*router.Backend
 		}
 
 		// pick two distinct random backends
-		n1 := random.Math.Intn(len(backends))
-		n2 := random.Math.Intn(len(backends))
+		n := likelyFirst(backends, gone)
+		n1 := random.Math.Intn(n)
+		n2 := random.Math.Intn(n)
 		if n2 == n1 {
-			n2 = (n2 + 1) % len(backends)
+			n2 = (n2 + 1) % n
 		}
 
 		// determine which one has the least number of in flight
@@ -215,6 +232,7 @@ func (t *transport) getOrderedBackends(stickyBackend string) []*router.Backend {
 	backends := t.getBackends()
 	shuffleBackends(backends)
 
+	likelyFirst(backends, nil)
 	if stickyBackend != "" {
 		swapToFront(backends, stickyBackend)
 	}
@@ -241,14 +259,24 @@ func (t *transport) setStickyBackend(res *http.Response, originalStickyBackend s
 func (t *transport) RoundTrip(req *http.Request, l log15.Logger) (*http.Response, *RequestTrace, error) {
 	// trace the request timings (do not use the trace before the request
 	// has been RoundTripped)
-	req, trace := traceRequest(req, backendUserTimeout(req), l)
+	more := false // another backend can be tried after the current one
+	req, trace := traceRequest(req, func(conn net.Conn, reused bool) error {
+		switch {
+		case hasBody(req):
+			return watchStream(conn, l)
+		case more && reused && replayable(req):
+			return setConnUserTimeout(conn, backendAckTimeout)
+		}
+		return setConnUserTimeout(conn, backendDeadPeerTimeout)
+	}, l)
 
 	rt := req.Context().Value(ctxKeyRequestTracker).(RequestTracker)
 	stickyBackend := t.getStickyBackend(req)
 	backends := t.getBackends()
 
 	var res *http.Response
-	err := t.eachBackend(stickyBackend, backends, l, func(backend *router.Backend) (err error) {
+	err := t.eachBackend(stickyBackend, backends, l, func(backend *router.Backend, another bool) (err error) {
+		more = another
 		req.URL.Host = backend.Addr
 		rt.TrackRequestStart(backend.Addr)
 		res, err = t.Transport.RoundTrip(req)
@@ -274,7 +302,7 @@ func (t *transport) RoundTrip(req *http.Request, l log15.Logger) (*http.Response
 func replayable(req *http.Request) bool {
 	switch req.Method {
 	case "GET", "HEAD", "OPTIONS", "TRACE":
-		return req.ContentLength == 0 && len(req.TransferEncoding) == 0
+		return !hasBody(req)
 	}
 	return false
 }
@@ -324,11 +352,15 @@ func dialTCP(ctx context.Context, l log15.Logger, backends []*router.Backend) (n
 		}
 		conn, err := dialer.Dial("tcp", backend.Addr)
 		if err == nil {
+			suspects.clear(backend.Addr)
 			// a stream: either side may stop reading for a while
-			if err := setConnUserTimeout(conn, backendStreamDeadPeerTimeout); err != nil {
-				l.Error("error setting backend TCP user timeout", "job.id", backend.JobID, "addr", backend.Addr, "err", err)
+			if err := watchStream(conn, l); err != nil {
+				l.Error("error watching backend connection", "job.id", backend.JobID, "addr", backend.Addr, "err", err)
 			}
 			return conn, backend, nil
+		}
+		if noAnswer(dialErr{err}) {
+			suspects.add(backend.Addr)
 		}
 		l.Error("retriable dial error", "job.id", backend.JobID, "addr", backend.Addr, "err", err, "attempt", i)
 	}
@@ -357,7 +389,8 @@ func BackendConnections() int64 {
 
 type countedConn struct {
 	*net.TCPConn
-	closed atomic.Bool
+	closed  atomic.Bool
+	watched atomic.Bool // by watchPeer, until it is closed
 }
 
 func (c *countedConn) Close() error {
@@ -365,6 +398,24 @@ func (c *countedConn) Close() error {
 		backendConns.Add(-1)
 	}
 	return c.TCPConn.Close()
+}
+
+// watchStream is for a connection that carries a stream from now on. The time that the
+// backend reads nothing has no limit, but a backend whose host does not answer has.
+func watchStream(conn net.Conn, l log15.Logger) error {
+	if err := setConnUserTimeout(conn, 0); err != nil {
+		return err
+	}
+	if c, ok := conn.(*countedConn); ok && !c.watched.CompareAndSwap(false, true) {
+		return nil // for an earlier request
+	}
+	limit := backendStreamDeadPeerTimeout
+	return watchPeer(conn, limit, func(since time.Duration) {
+		suspects.add(conn.RemoteAddr().String())
+		if since >= limit {
+			l.Error("closing the connection of a backend that does not answer", "addr", conn.RemoteAddr(), "since", since)
+		}
+	})
 }
 
 type dialErr struct {
@@ -376,6 +427,8 @@ type dialErr struct {
 type reusedConnErr struct {
 	error
 }
+
+func (e reusedConnErr) Unwrap() error { return e.error }
 
 func shuffleBackends(backends []*router.Backend) {
 	for i := len(backends) - 1; i > 0; i-- {
@@ -481,9 +534,9 @@ func (r *RequestTrace) reusedWithoutResponse() bool {
 }
 
 // traceRequest sets up request tracing and returns the modified
-// request. It also sets userTimeout as the TCP_USER_TIMEOUT of every backend
-// connection the request gets, new or pooled, before the request is written.
-func traceRequest(req *http.Request, userTimeout time.Duration, l log15.Logger) (*http.Request, *RequestTrace) {
+// request. It also calls setTimeout for every backend connection the request
+// gets, new or pooled, before the request is written.
+func traceRequest(req *http.Request, setTimeout func(conn net.Conn, reused bool) error, l log15.Logger) (*http.Request, *RequestTrace) {
 	trace := &RequestTrace{}
 	ct := &httptrace.ClientTrace{
 		GetConn: func(hostPort string) {
@@ -495,8 +548,8 @@ func traceRequest(req *http.Request, userTimeout time.Duration, l log15.Logger) 
 			trace.ConnectStart = time.Now()
 		},
 		GotConn: func(info httptrace.GotConnInfo) {
-			if err := setConnUserTimeout(info.Conn, userTimeout); err != nil {
-				l.Error("error setting backend TCP user timeout", "err", err)
+			if err := setTimeout(info.Conn, info.Reused); err != nil {
+				l.Error("error setting backend connection timeout", "err", err)
 			}
 			trace.mtx.Lock()
 			defer trace.mtx.Unlock()

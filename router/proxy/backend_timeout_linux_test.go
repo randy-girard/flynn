@@ -24,8 +24,12 @@ import (
 
 // slowBackendPause is how long the slow backends below read nothing. It is
 // longer than the 5 s dead-peer bound the router used to apply to every
-// backend connection (EDGE-100).
+// backend connection (EDGE-100), and than the one of slowBackendBound.
 const slowBackendPause = 10 * time.Second
+
+// slowBackendBound replaces backendStreamDeadPeerTimeout: a backend that
+// answers must be able to pause for longer than that (EDGE-103).
+const slowBackendBound = 3 * time.Second
 
 // slowBodySize is larger than the loopback socket buffers on both hops, so the
 // backend's receive window closes and the router's write blocks while the
@@ -55,6 +59,7 @@ func listenSmallRcvBuf(t *testing.T) net.Listener {
 // with a plain 503, because Linux applies TCP_USER_TIMEOUT to a window that
 // stays closed. The upload must complete.
 func TestSlowReadingBackendIsNotCutOff(t *testing.T) {
+	setStreamDeadPeerTimeout(t, slowBackendBound)
 	l := listenSmallRcvBuf(t)
 	defer l.Close()
 	go func() {
@@ -93,6 +98,7 @@ func TestSlowReadingBackendIsNotCutOff(t *testing.T) {
 // The same for a TCP route: a backend that pauses reading must not have its
 // connection cut while it is alive.
 func TestSlowReadingTCPBackendIsNotCutOff(t *testing.T) {
+	setStreamDeadPeerTimeout(t, slowBackendBound)
 	l := listenSmallRcvBuf(t)
 	defer l.Close()
 	go func() {
@@ -196,10 +202,11 @@ func connDeadPeerOpts(t *testing.T, c net.Conn) deadPeerOpts {
 
 // A backend whose host vanishes must still be given up on in bounded time
 // (a2b2f0aa0): within seconds for a request without a body, so a bodyless
-// request on a pooled connection fails over to another backend, and within
-// backendStreamDeadPeerTimeout while a request body or a TCP or upgraded
-// stream is in flight, which is long enough for a backend that only pauses
-// reading. Idle connections are covered by keepalive.
+// request on a pooled connection fails over to another backend. While a
+// request body or a TCP or upgraded stream is in flight the kernel has no
+// such limit, because it would count the time that a live backend reads
+// nothing: watchPeer looks for a backend that is gone. Idle connections are
+// covered by keepalive.
 func TestBackendConnectionsDetectDeadPeerInBoundedTime(t *testing.T) {
 	rec := &recordingDialer{backendDialer: dialer, conns: map[string]net.Conn{}}
 	dialer = rec
@@ -226,7 +233,7 @@ func TestBackendConnectionsDetectDeadPeerInBoundedTime(t *testing.T) {
 		max    time.Duration
 	}{
 		{method: "GET", min: time.Second, max: 10 * time.Second},
-		{method: "POST", body: "upload", min: 60 * time.Second, max: 5 * time.Minute},
+		{method: "POST", body: "upload"},
 		{method: "GET", min: time.Second, max: 10 * time.Second},
 	} {
 		req, _ := http.NewRequest(tc.method, srv.URL, nil)

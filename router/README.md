@@ -110,17 +110,29 @@ deleted too.
 Backend connections notice a backend whose host vanished without a RST (a
 power-off or network loss) in bounded time. An idle pooled connection is
 dropped by TCP keepalive (5 s idle, 3 probes 5 s apart, about 20 s). A request
-without a body fails when what it sent stays unacknowledged for 5 s
-(`TCP_USER_TIMEOUT`); a `GET`, `HEAD`, `OPTIONS` or `TRACE` that fails on a
-pooled connection before any response byte is then tried on another backend.
+without a body fails when what it sent stays unacknowledged for about 5 s
+(`TCP_USER_TIMEOUT`). A `GET`, `HEAD`, `OPTIONS` or `TRACE` that fails on a
+pooled connection before any response byte is then tried on another backend,
+and when there is another one, it waits only about 1 s. This is about the
+acknowledgement of the backend's kernel: a backend that works on a request for
+long is not affected. A new connection has 1 s, then any request goes to
+another backend.
+
+A backend that did not acknowledge or did not accept in that time is tried only
+after the others for the next 5 s, by all routes, so that not every request
+waits until discoverd drops it (about 10 s after a power-off). A sticky session
+still goes to its own backend first.
+
 While a request body, a TCP route or an upgraded (WebSocket) connection is in
-flight the limit is 2 minutes instead. Linux counts the time a backend's
-receive window stays closed against this limit even when the backend answers
-every probe, so it is also how long a live backend may stop reading: an upload
-to tarreceive waiting for a slot, a blobstore PUT waiting on its store, or a
-`git push` while git indexes the pack is not cut off. A backend that reads
-nothing for longer, or vanishes mid-upload, gets a plain 503 after about
-2 minutes (a request with a body is never sent to another backend). The
+flight there is no `TCP_USER_TIMEOUT`, because Linux also counts the time a
+backend's receive window stays closed. The router looks at the connection
+(`TCP_INFO`) and closes it when the backend's host has acknowledged nothing for
+20 s. A backend that is alive can stop reading for as long as it wants: an
+upload to tarreceive waiting for a slot, a blobstore PUT waiting on its store,
+or a `git push` while git indexes the pack is not cut off. A backend that
+vanishes mid-upload gets a plain 503 after about 20 s (a request with a body is
+never sent to another backend). If it had stopped reading before that, it takes
+longer, up to some minutes: Linux asks a closed window less and less often. The
 router's controller connections use the same keepalive and no user timeout
 (described above). A backend has 10 minutes to send its response headers. On the
 client side the router waits up to 1 minute for request headers and keeps an

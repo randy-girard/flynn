@@ -152,11 +152,10 @@ verdict ingress-one-node 0 "PASSED: 1 recovered, 0 skipped"
 verdict ingress-reboot 0 "PASSED: 1 recovered, 0 skipped"
 verdict ingress-reboot 0 "PASSED: 1 recovered, 0 skipped" "CHAOS_BUDGET=node-reboot:ingress=0 node-reboot:ingress-longest=0"
 
-# A powered-off node does not reset its connections: a router holding a
-# pooled connection to a backend there waits up to its 5 s dead-peer bound
-# before it retries another backend, so every node can miss a probe for a
-# few seconds. The default node-reboot budget allows that (measured: 0 and 1
-# failed seconds), not more.
+# A powered-off node does not reset its connections: a request to a backend
+# there waits before the router tries another one, so every node can miss a
+# probe for a few seconds. The default node-reboot budget allows that
+# (measured: 0 and 1 failed seconds), not more.
 { probes 100 119 controller 200 200 000; probes 120 124 controller 000 000 000; probes 125 220 controller 200 200 000; } |
   ingress_case ingress-reboot-blip "$(wround 1 node-reboot 100 220 "node=dev-node3 power off 60s")"
 verdict ingress-reboot-blip 0 "PASSED: 1 recovered, 0 skipped"

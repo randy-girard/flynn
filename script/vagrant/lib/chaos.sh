@@ -519,10 +519,10 @@ chaos_write_report() {
 # CHAOS_DEFAULT_BUDGET: killing one tenant job or a datastore replica must not
 # cost a single failed tenant ingress sample, and no fault may cost a second
 # in which no node serves a probed target (ingress.tsv, cluster level), except
-# node-reboot: a powered-off node does not reset its connections, so a router
-# holding a pooled connection to a backend there waits up to its 5 s
-# dead-peer bound (router/proxy/transport.go) before it retries another
-# backend. Measured on the 3-node dev cluster: 0 and 1 failed seconds per
+# node-reboot: a powered-off node does not reset its connections, so a request
+# to a backend there waits about 1 s before the router tries another one
+# (router/proxy/transport.go), and one that cannot be repeated fails. Measured
+# on the 3-node dev cluster when that wait was 5 s: 0 and 1 failed seconds per
 # node-reboot round, 0 for every other fault.
 CHAOS_DEFAULT_BUDGET="tenant-job:tenants=0 datastore-replica:tenants=0 system-job:ingress=0 plugin-job:ingress=0 datastore-primary:ingress=0 datastore-replica:ingress=0 tenant-job:ingress=0 host-restart:ingress=0 node-reboot:ingress=10 node-reboot:ingress-longest=5"
 

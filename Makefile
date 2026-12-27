@@ -56,6 +56,9 @@ test-unit-native: build ## Linux: go test -race (no ZFS volume tests)
 	exit $$status
 
 test-unit-root-native: test-unit-native ## Linux: unit tests plus sudo ZFS volume tests
+	@echo "==> router/proxy tests of a host that is powered off (CAP_NET_ADMIN)"
+	sudo -E env $(GO_ENV) GOFLAGS="-mod=vendor -buildvcs=false" PATH=${PWD}/build/bin:${PATH} \
+		go test $(GO_TEST_CHECKPTR) -race -run Vanished ./router/proxy
 	@echo "==> host/volume tests as root (ZFS)"
 	@mkdir -p $(COVERAGE_DIR)
 	set +e; \
