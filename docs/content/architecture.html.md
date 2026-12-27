@@ -254,13 +254,23 @@ releases stay where they are.
 
 A host that stops answering is first marked unhealthy, when its discoverd
 registration expires (about ten seconds after a power-off), and is no longer
-used for placement. Its jobs are marked down, and replaced elsewhere, when the
-host comes back without them or after ten failed status checks in a row
-(each up to the 10 s client timeout, one second apart). On the 3-node dev
-cluster that was about 75 s after a power-off, and about 90 s when the
-scheduler leader was on the powered-off host and discoverd first had to
-elect a new one. A process type that keeps a job on another host keeps
-serving during that time.
+used for placement. The scheduler then looks at it every few seconds. What
+happens to its jobs depends on what answers:
+
+- The machine does not answer at all, not even to refuse a connection: it is
+  off, or its network is. After 20 seconds of that, so about 35 seconds after a
+  power-off, jobs without a persistent volume are marked down and replaced
+  elsewhere. Jobs with one, omni jobs, builds and one-off jobs wait for the
+  next rule: a machine that only lost its network can still run its database.
+- `flynn-host` has not answered for 60 seconds, for whatever reason: all jobs
+  of the host are marked down. A `flynn-host` that restarts (about 10 seconds,
+  sometimes 30) keeps its jobs, which run on without it.
+- The host comes back: jobs that it no longer has are marked down at once.
+  When a job that was replaced still runs there, one of the two is stopped.
+
+When the scheduler leader was on the host that was powered off, discoverd first
+has to elect a new one, which can take another 20 seconds. A process type that
+keeps a job on another host keeps serving during that time.
 Placement onto other hosts continues. This is the same process on a hosted
 cluster and a self-hosted one. Writes back to the controller stay on a
 separate persistence loop. A write that is still failing after one minute is

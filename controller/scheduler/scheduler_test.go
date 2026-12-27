@@ -107,6 +107,7 @@ func newTestScheduler(c *C, cluster utils.ClusterClient, isLeader bool, processe
 	))
 
 	s := createTestScheduler(cluster, discoverd, processes, logger)
+	s.hostAnswers = func(utils.HostClient) bool { return true }
 	return &TestScheduler{s, c, events, discoverd}
 }
 
@@ -344,7 +345,7 @@ func (TestSuite) TestMultipleHosts(c *C) {
 	s.generateJobUUID = func() string {
 		return fmt.Sprintf("job%d", atomic.AddUint64(&jobID, 1))
 	}
-	s.maxHostChecks = 1
+	s.hostAwayTimeout = 0
 
 	go s.Run()
 	defer s.Stop()

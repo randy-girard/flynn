@@ -74,8 +74,9 @@ type volumeFetch struct {
 }
 
 type hostCheckResult struct {
-	id  string
-	err error
+	id     string
+	err    error
+	silent bool // not even the machine answered
 }
 
 type formationFetch struct {
@@ -1221,8 +1222,7 @@ func (s *Scheduler) beginAsyncHostChecks() {
 			wg.Add(1)
 			go func(i int, t hostRef) {
 				defer wg.Done()
-				_, err := t.client.GetStatus()
-				results[i] = hostCheckResult{id: t.id, err: err}
+				results[i] = s.lookAtHost(t.id, t.client)
 			}(i, t)
 		}
 		wg.Wait()
@@ -1241,12 +1241,10 @@ func (s *Scheduler) applyHostChecks(results []hostCheckResult) {
 		if host == nil || host.Healthy {
 			continue
 		}
-		hlog := log.New("host.id", res.id)
-		hlog.Info("getting status of unhealthy host")
-		if res.err == nil {
-			hlog.Info("host is now healthy")
-			host.Healthy = true
-			host.Checks = 0
+		if s.checkHost(host, res, time.Now()) {
+			allHealthy = false
+		}
+		if host.Healthy {
 			s.triggerRebalance()
 			// The host was excluded from the last sample. Refresh now so
 			// a reserving job does not wait out the rest of the 10s period
@@ -1254,15 +1252,7 @@ func (s *Scheduler) applyHostChecks(results []hostCheckResult) {
 			if s.loopActive && s.IsLeader() {
 				s.beginCapacityRefresh()
 			}
-			continue
 		}
-		host.Checks++
-		if host.Checks >= s.maxHostChecks {
-			hlog.Warn("host unhealthy for consecutive checks, unfollowing", "checks", s.maxHostChecks)
-			s.unfollowHost(host)
-			continue
-		}
-		allHealthy = false
 	}
 	for id, host := range s.hosts {
 		if _, ok := seen[id]; ok || host == nil || host.Healthy {

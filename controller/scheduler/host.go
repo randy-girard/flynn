@@ -23,6 +23,12 @@ type Host struct {
 	MemoryTotalBytes uint64            `json:"memory_total_bytes,omitempty"`
 	CPUMilli         int64             `json:"cpu_milli,omitempty"`
 
+	// awaySince is the first failed check of an outage. silentSince is the
+	// first of the last silentChecks, in which not even the machine answered.
+	awaySince    time.Time
+	silentSince  time.Time
+	silentChecks int
+
 	client   utils.HostClient
 	stop     chan struct{}
 	stopOnce sync.Once

@@ -33,8 +33,17 @@ import (
 )
 
 const (
-	eventBufferSize        = 1000
-	defaultMaxHostChecks   = 10
+	eventBufferSize = 1000
+	// defaultHostSilentTimeout is how long the machine of a host that discoverd
+	// lost (10 s) may not even refuse a connection. Then it is off, or cut off
+	// from here, and others take the place of its jobs that keep no data.
+	defaultHostSilentTimeout = 20 * time.Second
+	// defaultHostAwayTimeout is how long flynn-host may not answer until all
+	// jobs of the host count as stopped. They run on while flynn-host restarts
+	// (about 10 s, at times 30 s), and also when only the network is away: a
+	// database must not be replaced too soon.
+	defaultHostAwayTimeout = 60 * time.Second
+	hostDialTimeout        = 2 * time.Second
 	routerDrainTimeout     = 10 * time.Second
 	routerBackendUpTimeout = 10 * time.Second
 	// capacityRefreshTimeout bounds one leader GetStats. It matches the
@@ -77,7 +86,10 @@ type Scheduler struct {
 
 	logger log15.Logger
 
-	maxHostChecks int
+	hostSilentTimeout time.Duration
+	hostAwayTimeout   time.Duration
+	// hostAnswers reports whether the machine of a host answers at all, replaced in tests.
+	hostAnswers func(utils.HostClient) bool
 
 	// snapshotTimeout bounds one host, formation or volume stream connection:
 	// if nothing of the current list has arrived for that long the stream is
@@ -268,7 +280,9 @@ func NewScheduler(cluster utils.ClusterClient, cc utils.ControllerClient, disc D
 		ClusterClient:         cluster,
 		discoverd:             disc,
 		logger:                l,
-		maxHostChecks:         defaultMaxHostChecks,
+		hostSilentTimeout:     defaultHostSilentTimeout,
+		hostAwayTimeout:       defaultHostAwayTimeout,
+		hostAnswers:           hostAnswers,
 		snapshotTimeout:       defaultSnapshotTimeout,
 		snapshotGiveUp:        defaultSnapshotGiveUp,
 		exit:                  func() { shutdown.ExitWithCode(1) },
@@ -2642,24 +2656,10 @@ func (s *Scheduler) PerformHostChecks() {
 			continue
 		}
 
-		log := log.New("host.id", id)
-		log.Info("getting status of unhealthy host")
-		if _, err := host.client.GetStatus(); err == nil {
-			// assume the host is healthy if we can get its status
-			log.Info("host is now healthy")
-			host.Healthy = true
-			host.Checks = 0
-			continue
+		log.Info("getting status of unhealthy host", "host.id", id)
+		if s.checkHost(host, s.lookAtHost(id, host.client), time.Now()) {
+			allHealthy = false
 		}
-
-		host.Checks++
-		if host.Checks >= s.maxHostChecks {
-			log.Warn(fmt.Sprintf("host unhealthy for %d consecutive checks, unfollowing", s.maxHostChecks))
-			s.unfollowHost(host)
-			continue
-		}
-
-		allHealthy = false
 	}
 
 	if !allHealthy {
