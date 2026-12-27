@@ -499,8 +499,6 @@ func TestUnpackLchownDoesNotFollowSymlinks(t *testing.T) {
 	})
 }
 
-// The overlay whiteouts of Unpack (a character device and the opaque
-// xattr) are written inside dest too. Needs root (mknod, trusted xattrs).
 // EDGE-107: a hard link has the owner of its file already. To set it again takes
 // the setuid bit off the file, and nothing puts it back.
 func TestUnpackKeepsSetuidOfAFileWithAHardlink(t *testing.T) {
@@ -535,6 +533,8 @@ func TestUnpackKeepsSetuidOfAFileWithAHardlink(t *testing.T) {
 	})
 }
 
+// The overlay whiteouts of Unpack (a character device and the opaque
+// xattr) are written inside dest too. Needs root (mknod, trusted xattrs).
 func TestUnpackOverlayWhiteoutsStayInside(t *testing.T) {
 	if os.Getuid() != 0 || runtime.GOOS != "linux" {
 		t.Skip("needs root on linux")
