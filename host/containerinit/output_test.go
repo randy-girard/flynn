@@ -475,4 +475,14 @@ func TestAFlynnHostWithoutSignsOfLife(t *testing.T) {
 	if !c.connected() {
 		t.Error("it does not count as connected")
 	}
+
+	// It takes over from one that gives signs, while that one still follows.
+	newer := dial()
+	newer.StreamState()
+	time.Sleep(200 * time.Millisecond)
+	newer.Close()
+	time.Sleep(time.Second)
+	if !c.connected() {
+		t.Error("it does not count as connected after a newer one has gone")
+	}
 }

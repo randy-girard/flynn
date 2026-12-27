@@ -333,9 +333,7 @@ func (c *ContainerInit) StreamState(arg struct{}, stream rpcplus.Stream) error {
 		}()
 		c.streamsMtx.Lock()
 		delete(c.streams, ch)
-		if len(c.streams) == 0 {
-			c.lastAlive = time.Time{} // the next flynn-host may be an older one
-		}
+		c.lastAlive = time.Time{} // the flynn-host that goes on may be an older one
 		c.streamsMtx.Unlock()
 		close(ch)
 	}()
