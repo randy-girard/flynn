@@ -550,3 +550,34 @@ func TestAlreadyDeletedAppIsDone(t *testing.T) {
 		t.Fatalf("expected no calls, got %v", calls)
 	}
 }
+
+// CORE-37-F2: the worker refuses to delete a database that an app of the same account
+// still uses. Whoever asked for it must see that, and the retry goes through later.
+func TestARefusedDeletionIsVisible(t *testing.T) {
+	fx := newFixture(t)
+	user := &ct.App{Name: fx.app.Name + "-user"}
+	if err := fx.apps.Add(user); err != nil {
+		t.Fatal(err)
+	}
+	release := &ct.Release{AppID: user.ID, Env: map[string]string{"DATABASE_URL": "postgres://u:p@leader." + fx.app.Name + ".discoverd/db"}}
+	if err := data.NewReleaseRepo(fx.db, data.NewArtifactRepo(fx.db), que.NewClient(fx.db.ConnPool)).Add(release); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.apps.SetRelease(user, release.ID); err != nil {
+		t.Fatal(err)
+	}
+	fx.assertFailedVisibly(fx.run(), user.Name+" still references its data")
+	if fx.live().Meta[ct.AppMetaDeleting] != "" {
+		t.Errorf("a refused deletion marked the app: %v", fx.live().Meta)
+	}
+	if calls := fx.client.destructive(); len(calls) != 0 {
+		t.Errorf("a refused deletion did %v", calls)
+	}
+	if err := fx.db.Exec("app_delete", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.run(); err != nil {
+		t.Fatal(err)
+	}
+	fx.assertCompleted()
+}

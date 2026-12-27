@@ -61,7 +61,8 @@ func JobHandler(db *postgres.DB, client controller.Client, logger log15.Logger) 
 // A failed step leaves the later ones untouched: the app keeps its routes,
 // releases and current release while a provider or the blobstore is down.
 // Each step lists what is left, so a retry only does the remaining work.
-// Every failed attempt writes an app_deletion event with the error and puts
+// Every failed attempt, also one that is refused because an app still uses this
+// database, writes an app_deletion event with the error and puts
 // the error on the app (ct.AppMetaDeletionError, shown by `flynn apps:info`),
 // and que retries the job.
 func (c *context) HandleAppDeletion(job *que.Job) (err error) {
@@ -101,11 +102,6 @@ func (c *context) HandleAppDeletion(job *que.Job) (err error) {
 			name = strings.TrimSpace(got.Name)
 		}
 	}
-	if err := datastoreguard.RefuseIfReferenced(data.NewDatastoreRefSource(c.db), name); err != nil {
-		log.Error("refusing to delete referenced datastore", "err", err)
-		return err
-	}
-
 	a := ct.AppDeletion{AppID: app.ID}
 	defer func() {
 		if err != nil {
@@ -113,6 +109,11 @@ func (c *context) HandleAppDeletion(job *que.Job) (err error) {
 		}
 		c.createEvent(&a, err)
 	}()
+
+	if err := datastoreguard.RefuseIfReferenced(data.NewDatastoreRefSource(c.db), name); err != nil {
+		log.Error("refusing to delete referenced datastore", "err", err)
+		return err
+	}
 
 	// A plugin keeps the add-on of an old primary while an app needs its URL. This app
 	// does not need it any more, and the plugin sees that in the mark (NEW-222).
