@@ -408,9 +408,50 @@ func TestSireniaCaughtUp(t *testing.T) {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
+	moved := &state.State{Primary: peer(relNew, at("5/10000000")), Sync: peer(relNew, at("5/10000000")), Async: []*discoverd.Instance{primary}}
+	if caughtUpPeer(moved, relNew, sireniaclient.NewClient) {
+		t.Error("the new peers may go though one of them is the primary")
+	}
 	// Without a singleton's standby nobody has to catch up.
 	if !caughtUpPeer(&state.State{Primary: primary, Singleton: true}, relNew, sireniaclient.NewClient) {
 		t.Error("a singleton waits for a standby")
+	}
+}
+
+// The old primary is lost while the rollback waits: the new sync takes over, and the
+// rollback stopped it with the last writes.
+func TestSireniaRollbackMidRollWhenThePrimaryMovesMeanwhile(t *testing.T) {
+	for name, at := range map[string]int{"while the old peers join": 2, "while they catch up": 5, "at the end": 7} {
+		t.Run(name, func(t *testing.T) {
+			f, s, _ := newSireniaRollbackFixture(t)
+			s.failAt = "sync"
+			looks := 0
+			look := func() {
+				if looks++; looks == at {
+					s.members = append(append([]string{}, s.members[1:]...), s.members[0])
+				}
+			}
+			primary, members := sireniaPrimaryRelease, sireniaClusterReleases
+			sireniaPrimaryRelease = func(service string) (string, error) { look(); return primary(service) }
+			sireniaClusterReleases = func(service string) ([]string, error) { look(); return members(service) }
+			sireniaCaughtUp = func(string, string, func(string) *sireniaclient.Client) (bool, error) {
+				look()
+				return looks > 6, nil
+			}
+			_, rbErr := runFailedSireniaDeploy(t, f, postgresDeploy(map[string]int{"postgres": 3, "web": 2}))
+			if s.primary() != relNew {
+				t.Fatalf("the primary did not move: %v after %d looks", s.members, looks)
+			}
+			if s.primaryStopped {
+				t.Error("the rollback stopped the new primary")
+			}
+			if rbErr == nil || !strings.Contains(rbErr.Error(), "the sirenia primary runs from the new release") {
+				t.Errorf("rollback: %v", rbErr)
+			}
+			if n := formationCount(f, relNew, "postgres"); n != 2 {
+				t.Errorf("new release postgres=%d, want its 2 peers", n)
+			}
+		})
 	}
 }
 

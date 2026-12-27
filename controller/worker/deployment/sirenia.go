@@ -513,12 +513,12 @@ var sireniaCaughtUp = func(service, newRelease string, client func(addr string) 
 
 // caughtUpPeer is whether a standby of another release than newRelease has what the
 // primary has, so that it can be the sync at once. A peer is a member of the cluster from
-// before its base backup.
+// before its base backup. When the primary itself is of newRelease nobody can replace it.
 func caughtUpPeer(cluster *state.State, newRelease string, client func(addr string) *sireniaclient.Client) bool {
 	if cluster.Singleton {
 		return true
 	}
-	if cluster.Primary == nil {
+	if cluster.Primary == nil || instanceRelease(cluster.Primary) == newRelease {
 		return false
 	}
 	up, err := client(cluster.Primary.Addr).Status()

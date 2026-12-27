@@ -156,10 +156,22 @@ func (c *context) rollbackSireniaMidRoll(log log15.Logger, deployment *ct.Deploy
 	if err := c.restoreOriginalFormation(log, original, original.Processes, stop); err != nil {
 		return err
 	}
+	// The old primary can be lost meanwhile. Then the sync takes over, and that can be a new
+	// peer: to remove it would lose the last writes.
+	primaryMoved := func() bool {
+		primary, err := sireniaPrimaryRelease(service)
+		return err == nil && primary == deployment.NewReleaseID
+	}
+	moved := func() error {
+		return c.rollbackSireniaPrimaryMoved(log, deployment, original, newForm, processType, service, want, stop)
+	}
 	log.Info("waiting for the old release's sirenia peers to join before removing the new ones")
 	deadline := time.Now().Add(sireniaRollbackJoinTimeout)
 	others, total := 0, 0
 	for {
+		if primaryMoved() {
+			return moved()
+		}
 		members, err := sireniaClusterReleases(service)
 		if err == nil {
 			others, total = 0, len(members)
@@ -190,6 +202,9 @@ func (c *context) rollbackSireniaMidRoll(log log15.Logger, deployment *ct.Deploy
 	log.Info("the old release's sirenia peers joined, waiting until one of them has caught up", "members.other", others, "members", total)
 	for deadline := time.Now().Add(sireniaRollbackCatchUpTimeout); ; {
 		ok, err := sireniaCaughtUp(service, deployment.NewReleaseID, client)
+		if primaryMoved() { // asked last, so nothing waits between this and the removal
+			return moved()
+		}
 		if ok {
 			break
 		}
