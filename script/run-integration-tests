@@ -225,7 +225,7 @@ main() {
   local need_test_images=false
   if [[ ! -s "${test_image}" || ! -s "${test_apps_image}" ]]; then
     need_test_images=true
-  elif find "${ROOT}/test/apps" \( -name '*.go' -o -name '*.sh' \) -newer "${test_apps_image}" 2>/dev/null | grep -q .; then
+  elif [[ -n "$(find "${ROOT}/test/apps" \( -name '*.go' -o -name '*.sh' \) -newer "${test_apps_image}" 2>/dev/null)" ]]; then
     echo "===> test/apps is newer than ${test_apps_image}"
     need_test_images=true
   fi

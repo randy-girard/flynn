@@ -171,7 +171,7 @@ main() {
   if $install_ntp; then
     # Ubuntu 24.04+ ships systemd-timesyncd, which Conflicts: time-daemon with ntp/ntpsec.
     if systemctl is-active --quiet systemd-timesyncd 2>/dev/null \
-      || dpkg -l systemd-timesyncd 2>/dev/null | grep -q '^ii'; then
+      || grep -q '^ii' <<<"$(dpkg -l systemd-timesyncd 2>/dev/null)"; then
       info "systemd-timesyncd already present; skipping ntp package"
     else
       info "installing ntp (optional)..."
@@ -506,7 +506,7 @@ do_remove() {
       destroy_volume_state "$(dirname "${db}")"
     done
   fi
-  if zpool list 2>/dev/null | grep -q "flynn-default"; then
+  if grep -q "flynn-default" <<<"$(zpool list 2>/dev/null)"; then
     info "destroying zpool flynn-default (60s budget)"
     if ! timeout --signal=TERM --kill-after=15s 60 zpool destroy -f flynn-default; then
       warn "zpool destroy flynn-default did not finish; continuing cleanup"

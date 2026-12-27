@@ -88,14 +88,14 @@ main() {
   local need_bin_build=false
   if ! [[ -e "${flynn_host}" ]] || $force_bootstrap; then
     need_bin_build=true
-  elif command -v file >/dev/null 2>&1 && file "${flynn_host}" 2>/dev/null | grep -q 'Mach-O'; then
+  elif command -v file >/dev/null 2>&1 && grep -q 'Mach-O' <<<"$(file "${flynn_host}" 2>/dev/null)"; then
     # Host-mounted macOS binaries must be rebuilt inside Linux containers/CI.
     need_bin_build=true
   elif [[ -f "${ROOT}/build/manifests/bootstrap-manifest.json" ]] && [[ "${ROOT}/build/manifests/bootstrap-manifest.json" -nt "${flynn_host}" ]]; then
     need_bin_build=true
-  elif find "${ROOT}/bootstrap" \( -name '*.go' -o -name '*.json' \) -newer "${flynn_host}" 2>/dev/null | grep -q .; then
+  elif [[ -n "$(find "${ROOT}/bootstrap" \( -name '*.go' -o -name '*.json' \) -newer "${flynn_host}" 2>/dev/null)" ]]; then
     need_bin_build=true
-  elif find "${ROOT}/host" -name '*.go' -newer "${flynn_host}" 2>/dev/null | grep -q .; then
+  elif [[ -n "$(find "${ROOT}/host" -name '*.go' -newer "${flynn_host}" 2>/dev/null)" ]]; then
     # host/cleanup and containerinit ship inside flynn-host. A newer source
     # than the binary must rebuild; otherwise the next bootstrap keeps the
     # previous daemon.
@@ -106,7 +106,7 @@ main() {
     # symbol table") and go test then cannot boot discoverd.
     local discoverd_probe
     discoverd_probe="$("${ROOT}/build/bin/discoverd" -h 2>&1 || true)"
-    if echo "${discoverd_probe}" | grep -qE 'invalid runtime symbol table|fatal error:|Exec format error'; then
+    if grep -qE 'invalid runtime symbol table|fatal error:|Exec format error' <<<"${discoverd_probe}"; then
       info "existing discoverd is unusable; rebuilding host binaries"
       need_bin_build=true
     fi
@@ -245,9 +245,9 @@ EOF
     local flynn_test="${ROOT}/build/bin/flynn-test"
     local fts="${ROOT}/build/bin/flynn-test-file-server"
     if ! [[ -x "${flynn_test}" ]] \
-      || find "${ROOT}/test" -name '*.go' -newer "${flynn_test}" 2>/dev/null | grep -q . \
+      || [[ -n "$(find "${ROOT}/test" -name '*.go' -newer "${flynn_test}" 2>/dev/null)" ]] \
       || ! [[ -x "${fts}" ]] \
-      || find "${ROOT}/test/util/file-server" -name '*.go' -newer "${fts}" 2>/dev/null | grep -q .; then
+      || [[ -n "$(find "${ROOT}/test/util/file-server" -name '*.go' -newer "${fts}" 2>/dev/null)" ]]; then
       if ! command -v go &> /dev/null; then
         fail "Go is not installed. Please install Go 1.13 or later."
       fi
@@ -269,7 +269,7 @@ EOF
     local goarch cli_bin
     goarch="$(go env GOARCH)"
     cli_bin="${ROOT}/build/bin/flynn-linux-${goarch}"
-    if [[ -f "${cli_bin}" ]] && find "${ROOT}/cli" -name '*.go' -newer "${cli_bin}" 2>/dev/null | grep -q .; then
+    if [[ -f "${cli_bin}" ]] && [[ -n "$(find "${ROOT}/cli" -name '*.go' -newer "${cli_bin}" 2>/dev/null)" ]]; then
       info "building flynn CLI (cli sources newer than build artifact)"
       export GO111MODULE=on
       export GOFLAGS="-mod=vendor -buildvcs=false"

@@ -460,7 +460,7 @@ do_remove() {
       destroy_volume_state "$(dirname "${db}")"
     done
   fi
-  if zpool list 2>/dev/null | grep -q "flynn-default"; then
+  if grep -q "flynn-default" <<<"$(zpool list 2>/dev/null)"; then
     info "destroying zpool flynn-default (60s budget)"
     if ! timeout --signal=TERM --kill-after=15s 60 zpool destroy -f flynn-default; then
       warn "zpool destroy flynn-default did not finish; continuing cleanup"
