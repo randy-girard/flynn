@@ -85,7 +85,7 @@ func AttachedServices(resources []AttachedResource) (known, engines []string) {
 				if r.PlatformPostgres {
 					add(&known, name)
 				}
-			case resname.IsolatedService(name), isUUIDApplianceName(name), slices.Contains(ct.DatastoreKinds, name):
+			case resname.IsolatedService(name), resname.EndsInUUID(name), slices.Contains(ct.DatastoreKinds, name):
 				add(&known, name)
 			case pluginEngineName(name):
 				add(&engines, name)
