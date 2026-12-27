@@ -1289,8 +1289,11 @@ dumped into the archive or makes the export fail:
 | Any other plugin add-on (MongoDB, ClickHouse, Kafka, an older Postgres or MySQL plugin) | Not included. The export fails, names the resource and its provider, and prints the plugin command that backs it up (`flynn -a APPNAME pg:dump <name>` stores the dump in the cluster blobstore; `flynn -a APPNAME mysql:dump <name> --file <file>` writes a file) |
 
 The jobs that export and import an add-on run in the app and use the login that
-the app has for it. When that login cannot read something in the resource, the
-export fails and says what. A follower of such an add-on is not exported, because
+the app has for it. When that login cannot read something in the resource, or when
+a new resource could not load it, the export fails and says what. A MySQL server
+does not show a login the databases on which it has no right, so the export does not
+know about them. What is not in a database, such as its other users, is left out with
+a warning. A follower of such an add-on is not exported, because
 a copy of it would not follow anything: the export fails and names it. Add a
 follower to the new app after the import.
 
@@ -1336,8 +1339,12 @@ for the new app: a plugin Redis dump through the plugin's `redis:restore`,
 retried for up to five minutes while the new instance starts, and an `.export`
 once, through the plugin's `import`, which waits for the instance itself. It
 refuses a database that has something in it. When it fails, the new app has no
-release and the new resource can have a part of the data: delete both and import
-again. A new resource has the default runtime of its type. The import cannot read
+release and the new resource can have a part of the data. Delete the app with
+`flynn -a APPNAME apps:destroy`, which deletes the resource too, and import again.
+`--skip-databases` goes on without the data that does not load: the import warns,
+deletes the new resource, and the app has no connection env for it. When the
+installed plugins cannot restore a resource at all, the import says so before it
+makes the app. A new resource has the default runtime of its type. The import cannot read
 how much space its volume has, so data that does not fit fills the volume, and the
 database stops. The new app
 never gets the source app's database connection env: `DATABASE_URL`,
@@ -1356,7 +1363,7 @@ import.
 For an archive made before `resources.json` existed, the import drops every
 database connection variable (database URL schemes, `PG*`, `MYSQL_*`,
 `FLYNN_POSTGRES*` and the other add-on keys). A resource that was left out with
-`--skip-databases` has no copy in the new app; create one with
+`--skip-databases`, by the export or by the import, has no copy in the new app; create one with
 `flynn addons:create` and restore your own backup into it. Pass
 `--keep-database-env` only when the copy should share the source app's
 databases: the env is then copied as is and plugin dumps are not restored.

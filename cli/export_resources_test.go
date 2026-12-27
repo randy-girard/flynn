@@ -21,6 +21,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/dbruntime"
+	"github.com/randy-girard/flynn/pkg/httpclient"
 	"github.com/randy-girard/flynn/pkg/plugin"
 	router "github.com/randy-girard/flynn/router/types"
 )
@@ -444,8 +445,16 @@ type importClient struct {
 	newRes     *ct.Resource
 	queue      []*ct.Resource // the resources of the next provisions
 
+	deleted   []string
+	deleteErr error
+
 	owner                  string // of an app that names none
 	sentOwner, sentCreator string
+}
+
+func (c *importClient) DeleteResource(provider, id string) (*ct.Resource, error) {
+	c.deleted = append(c.deleted, provider+"/"+id)
+	return nil, c.deleteErr
 }
 
 func (c *importClient) CreateApp(app *ct.App) error {
@@ -1244,6 +1253,16 @@ func TestExportNeedsBothActions(t *testing.T) {
 		if dump != nil || !strings.Contains(hint, "flynn -a demo pg:dump "+e49PG) {
 			t.Errorf("without %s: %+v, %q", drop, dump, hint)
 		}
+		// An action of that name that streams nothing is another one.
+		cat = streamCatalog()
+		for i := range cat.Commands[0].Actions {
+			if a := &cat.Commands[0].Actions[i]; a.Name == drop {
+				a.StdoutFile, a.StdinFile = "", ""
+			}
+		}
+		if dump, _ := pluginDumpFor(cat, nil, pluginPGResource(), "postgres", "demo", e49PG); dump != nil {
+			t.Errorf("%s has no file: %+v", drop, dump)
+		}
 	}
 }
 
@@ -1290,25 +1309,8 @@ func TestExportCopiesAnInstanceOnce(t *testing.T) {
 }
 
 func TestImportRestoresPluginPostgresIntoNewResource(t *testing.T) {
-	prevApp := flagApp
-	t.Cleanup(func() { flagApp = prevApp })
-	const newName = "postgresql-ridge-11111"
-	const newURL = "postgres://n:new@leader.postgresql-ridge-11111.discoverd:5432/newdb"
-	entry := "resources/" + e49PG + ".export"
-	path := writeTestArchive(t,
-		jsonEntry(t, "app.json", sourceApp()),
-		jsonEntry(t, "release.json", &ct.Release{ID: "rel-1", Env: pgAppEnv()}),
-		jsonEntry(t, "resources.json", exportResourceManifest{Resources: []exportResource{{
-			Name: e49PG, Provider: "postgres", Data: entry, EnvKeys: []string{"DATABASE_URL", "FLYNN_POSTGRESQL_GREEN_URL", "FLYNN_POSTGRES_ROLE"},
-			Attachments: []string{"FLYNN_POSTGRESQL_GREEN_URL"}, ConventionalURL: "DATABASE_URL",
-		}}}),
-		tarEntry{entry, []byte("every database")},
-	)
-	newClient := func() *importClient {
-		return &importClient{newRes: &ct.Resource{ID: "new-res", ProviderID: "prov-postgres", Apps: []string{"new-app-id"}, Env: map[string]string{
-			"FLYNN_POSTGRES": newName, "FLYNN_POSTGRESQL_GREEN_URL": newURL,
-		}}}
-	}
+	path, newClient := pgArchive(t)
+	const newName, newURL = newPGName, newPGURL
 
 	withCatalog(t, streamCatalog())
 	client := newClient()
@@ -1374,7 +1376,7 @@ func TestExportLeavesOutAFollower(t *testing.T) {
 	env := pgAppEnv()
 	env["READ_URL"] = url
 	client := dbExportClient{env: env, resources: []*ct.Resource{pluginPGResource(), {ID: "res-ro", ProviderID: "prov-postgres", Env: map[string]string{
-		"FLYNN_POSTGRES": "postgresql-fern-33333", "READ_URL": url, "FLYNN_POSTGRES_ROLE": "follower", "FLYNN_POSTGRES_LEADER": e49PG,
+		"FLYNN_POSTGRES": "postgresql-fern-33333", "READ_URL": url, "FLYNN_POSTGRES_ROLE": "Follower", "FLYNN_POSTGRES_LEADER": e49PG,
 	}}}}
 	err := runExport(exportDBArgs(filepath.Join(t.TempDir(), "app.tar"), false), client)
 	if err == nil || !strings.Contains(err.Error(), "postgresql-fern-33333 (provider postgres): it is a follower") || strings.Contains(err.Error(), e49PG+" (") || len(*calls) != 0 {
@@ -1449,7 +1451,185 @@ func TestExportSkipsWhatAPluginCannotExport(t *testing.T) {
 	// Redis was never left out for a dump that failed.
 	withExportRunJob(t, func(runConfig) error { return RunExitError(1) })
 	redis := dbExportClient{env: redisAppEnv(), resources: []*ct.Resource{pluginRedisResource()}}
-	if err := runExport(exportDBArgs(filepath.Join(t.TempDir(), "app.tar"), true), redis); err == nil {
-		t.Error("a redis dump that fails is left out")
+	if err := runExport(exportDBArgs(filepath.Join(t.TempDir(), "app.tar"), true), redis); err == nil || strings.Contains(err.Error(), "--skip-databases") {
+		t.Errorf("a redis dump that fails: %v", err)
+	}
+}
+
+// What the plugin leaves out without failing is only in the output of its job.
+func TestExportAndImportShowTheWarningsOfThePlugin(t *testing.T) {
+	withExportApp(t, "demo")
+	withCatalog(t, streamCatalog())
+	withExportRunJob(t, func(c runConfig) error {
+		io.WriteString(c.Stdout, "every database")
+		io.WriteString(c.Stderr, "connecting\nWARNING: the users alice are not in it\n\nWARNING: nor is bob")
+		return nil
+	})
+	const want = "WARNING: %s: the users alice are not in it\nWARNING: %s: nor is bob\n"
+	path := filepath.Join(t.TempDir(), "app.tar")
+	for _, skip := range []bool{false, true} {
+		log := captureExportLog(t)
+		if err := runExport(exportDBArgs(path, skip), dbExportClient{env: pgAppEnv(), resources: []*ct.Resource{pluginPGResource()}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := log.String(); got != fmt.Sprintf(want, e49PG, e49PG) {
+			t.Errorf("--skip-databases %v: printed %q", skip, got)
+		}
+	}
+	archive, newClient := pgArchive(t)
+	log := captureExportLog(t)
+	if err := runImport(importArgs(archive, false), newClient()); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.String(); !strings.Contains(got, fmt.Sprintf(want, newPGName, newPGName)) || strings.Contains(got, "connecting") {
+		t.Errorf("printed %q", got)
+	}
+}
+
+// A database that does not load does not take the app with it.
+func TestImportWithoutWhatCannotBeLoaded(t *testing.T) {
+	withCatalog(t, streamCatalog())
+	withExportRunJob(t, func(c runConfig) error {
+		io.WriteString(c.Stderr, "type extensions.citext does not exist")
+		return RunExitError(1)
+	})
+	archive, newClient := pgArchive(t)
+	client := newClient()
+	err := runImport(importArgs(archive, false), client)
+	if err == nil || !strings.Contains(err.Error(), "citext") || !strings.Contains(err.Error(), "flynn -a e49-copy apps:destroy") || !strings.Contains(err.Error(), "--skip-databases") || len(client.deleted) != 0 {
+		t.Errorf("error %v, deleted %v", err, client.deleted)
+	}
+	if client.app.Meta[metaAddonAttachments] != "" {
+		t.Errorf("a failed copy is attached: %v", client.app.Meta)
+	}
+
+	args := importArgs(archive, false)
+	args.Bool["--skip-databases"] = true
+	for _, deleteErr := range []error{nil, errors.New("the provider is down")} {
+		client = newClient()
+		client.deleteErr = deleteErr
+		log := captureExportLog(t)
+		if err := runImport(args, client); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(client.deleted, ",") != "postgres/new-res" {
+			t.Errorf("the resource with a part of the data stays: %v", client.deleted)
+		}
+		if env := client.release.Env; env["DATABASE_URL"] != "" || env["FLYNN_POSTGRESQL_GREEN_URL"] != "" || env["PORT"] != "8080" || client.app.Meta[metaAddonAttachments] != "" {
+			t.Errorf("env %v, meta %v", env, client.app.Meta)
+		}
+		got := log.String()
+		if !strings.Contains(got, "WARNING: --skip-databases: e49-copy does not have the data of "+e49PG+" (provider postgres)") || !strings.Contains(got, "citext") {
+			t.Errorf("printed %q", got)
+		}
+		if strings.Contains(got, "addons:destroy "+newPGName) != (deleteErr != nil) {
+			t.Errorf("deleting it gives %v: printed %q", deleteErr, got)
+		}
+	}
+}
+
+// builtinImportClient cannot run the job that restores a built-in database.
+type builtinImportClient struct{ *importClient }
+
+func (c builtinImportClient) GetAppRelease(string) (*ct.Release, error) {
+	return &ct.Release{ID: "appliance-rel"}, nil
+}
+
+func (c builtinImportClient) GetRelease(string) (*ct.Release, error) {
+	return &ct.Release{ID: "appliance-rel"}, nil
+}
+
+func (c builtinImportClient) RunJobAttached(string, *ct.NewJob) (httpclient.ReadWriteCloser, error) {
+	return nil, errors.New("no host has room for the job")
+}
+
+func TestImportWithoutABuiltinDatabase(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"postgres": {"FLYNN_POSTGRES": "postgres", "PGHOST": "h", "PGUSER": "u", "PGPASSWORD": "p", "PGDATABASE": "d"},
+		"mysql":    {"FLYNN_MYSQL": "mariadb", "MYSQL_HOST": "h", "MYSQL_USER": "u", "MYSQL_PWD": "p", "MYSQL_DATABASE": "d"},
+	} {
+		archive := writeTestArchive(t,
+			jsonEntry(t, "app.json", sourceApp()),
+			jsonEntry(t, "release.json", &ct.Release{ID: "rel-1", Env: map[string]string{"PORT": "8080"}}),
+			tarEntry{name + ".dump", []byte("a dump")},
+		)
+		args := importArgs(archive, false)
+		args.String["--jobs"] = "1"
+		for _, skip := range []bool{false, true} {
+			args.Bool["--skip-databases"] = skip
+			client := builtinImportClient{&importClient{newRes: &ct.Resource{ID: "new-res", Env: env}}}
+			log := captureExportLog(t)
+			err := runImport(args, client)
+			if !skip {
+				if err == nil || !strings.Contains(err.Error(), "no host has room") || !strings.Contains(err.Error(), "--skip-databases") || len(client.deleted) != 0 {
+					t.Errorf("%s: error %v, deleted %v", name, err, client.deleted)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if len(client.release.Env) != 1 || strings.Join(client.deleted, ",") != name+"/new-res" || !strings.Contains(log.String(), "no host has room") {
+				t.Errorf("%s: env %v, deleted %v, printed %q", name, client.release.Env, client.deleted, log)
+			}
+		}
+	}
+}
+
+// What this cluster can never load is known before anything is made.
+func TestImportChecksThePluginsFirst(t *testing.T) {
+	archive, newClient := pgArchive(t)
+	withExportRunJob(t, func(runConfig) error { t.Error("a job ran"); return nil })
+	old := streamCatalog()
+	old.Commands[0].Actions = e49Catalog().Commands[0].Actions
+	for _, tc := range []struct {
+		cat  *plugin.Catalog
+		want string
+	}{{old, "plugin:update"}, {e49Catalog(), "no installed plugin"}} {
+		withCatalog(t, tc.cat)
+		client := newClient()
+		err := runImport(importArgs(archive, false), client)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "--skip-databases") || client.app != nil {
+			t.Errorf("error %v, app %+v", err, client.app)
+		}
+		args := importArgs(archive, false)
+		args.Bool["--skip-databases"] = true
+		log := captureExportLog(t)
+		if err := runImport(args, client); err != nil {
+			t.Error(err)
+		}
+		if len(client.provisions) != 0 || client.release == nil || client.release.Env["DATABASE_URL"] != "" || !strings.Contains(log.String(), tc.want) {
+			t.Errorf("%d resources, release %+v, printed %q", len(client.provisions), client.release, log)
+		}
+		// It keeps the databases of the source and restores nothing.
+		if err := runImport(importArgs(archive, true), newClient()); err != nil {
+			t.Errorf("--keep-database-env: %v", err)
+		}
+	}
+}
+
+const (
+	newPGName = "postgresql-ridge-11111"
+	newPGURL  = "postgres://n:new@leader.postgresql-ridge-11111.discoverd:5432/newdb"
+)
+
+// pgArchive is an export of an app with a plugin Postgres, and a cluster to import it.
+func pgArchive(t *testing.T) (string, func() *importClient) {
+	prevApp := flagApp
+	t.Cleanup(func() { flagApp = prevApp })
+	entry := "resources/" + e49PG + ".export"
+	path := writeTestArchive(t,
+		jsonEntry(t, "app.json", sourceApp()),
+		jsonEntry(t, "release.json", &ct.Release{ID: "rel-1", Env: pgAppEnv()}),
+		jsonEntry(t, "resources.json", exportResourceManifest{Resources: []exportResource{{
+			Name: e49PG, Provider: "postgres", Data: entry, EnvKeys: []string{"DATABASE_URL", "FLYNN_POSTGRESQL_GREEN_URL", "FLYNN_POSTGRES_ROLE"},
+			Attachments: []string{"FLYNN_POSTGRESQL_GREEN_URL"}, ConventionalURL: "DATABASE_URL",
+		}}}),
+		tarEntry{entry, []byte("every database")},
+	)
+	return path, func() *importClient {
+		return &importClient{newRes: &ct.Resource{ID: "new-res", ProviderID: "prov-postgres", Apps: []string{"new-app-id"}, Env: map[string]string{
+			"FLYNN_POSTGRES": newPGName, "FLYNN_POSTGRESQL_GREEN_URL": newPGURL,
+		}}}
 	}
 }

@@ -38,11 +38,14 @@ formation, and the data of its databases will be exported to a tar file.
 
 Every resource attached to the app must be in the export. A built-in Postgres
 or MySQL (FLYNN_POSTGRES / FLYNN_MYSQL) is dumped as before, and a plugin
-Redis is dumped with the plugin's redis:dump. Other plugin databases
-(Postgres, MySQL, MongoDB, ClickHouse, Kafka) cannot be put in the file: the
-export fails, names each one, and prints the plugin command that backs it up.
---skip-databases exports without them instead, prints a warning, and lists
-them as databases-skipped in the archive's resources.json.
+Redis is dumped with the plugin's redis:dump. An add-on whose plugin has the
+actions export and import (newer Postgres and MySQL plugins) is exported with
+every database in it. The export fails for one that a new resource could not
+load, and says why. Any other plugin database (MongoDB, ClickHouse, Kafka) and
+a follower cannot be put in the file: the export fails, names each one, and
+prints how to back it up. --skip-databases exports without them instead,
+prints a warning, and lists them as databases-skipped in the archive's
+resources.json.
 
 Plugin add-ons (flynn addons, such as scheduler and its jobs) cannot be put
 in the file either: the export fails and names them. --skip-addons exports
@@ -71,6 +74,10 @@ copied, so the new app never uses the source app's databases.
 --keep-database-env copies it anyway: the new app then shares those
 databases, and plugin dumps in the export are not restored.
 
+The import fails when the data of a database does not load, and the new app is
+then not complete. --skip-databases goes on without that data and prints a
+warning: the app has no resource and no connection env for it.
+
 The new app does not get the account and the creator of the source app. Like
 an app of apps:create, it belongs to --owner, else to the handle of flynn
 context, else to you; with the cluster key it then belongs to no account.
@@ -83,6 +90,7 @@ Options:
 	-r, --routes          import routes
 	-j, --jobs=<jobs>     number of pg_restore jobs to use [default: 4]
 	--keep-database-env   copy the source app's database connection env
+	--skip-databases      import without the data of databases that do not load
 `)
 }
 
@@ -587,6 +595,21 @@ func runImport(args *docopt.Args, client controller.Client) error {
 	if name := args.String["--name"]; name != "" {
 		app.Name = name
 	}
+	keepDatabaseEnv := args.Bool["--keep-database-env"]
+	onFailure := importFailure{client: client, app: app.Name, skip: args.Bool["--skip-databases"]}
+	var cannot map[string]error
+	if manifest != nil && release != nil && !keepDatabaseEnv {
+		cannot = checkRestores(manifest.Resources, resourceDumps)
+		if len(cannot) > 0 && !onFailure.skip {
+			var b strings.Builder
+			for _, r := range manifest.Resources {
+				if err := cannot[r.Data]; err != nil {
+					fmt.Fprintf(&b, "%s\n", err)
+				}
+			}
+			return fmt.Errorf("%sNothing was imported. --skip-databases imports the app without the data that cannot be restored.", b.String())
+		}
+	}
 	// The attachment records name the source app's resources.
 	delete(app.Meta, metaAddonAttachments)
 	// Nor are its account and its creator those of the new app.
@@ -614,7 +637,6 @@ func runImport(args *docopt.Args, client controller.Client) error {
 	// databases. A copy that kept it would read and write them, so those
 	// keys are dropped. The data the archive holds is restored below into
 	// new resources, which add their own env.
-	keepDatabaseEnv := args.Bool["--keep-database-env"]
 	legacyRedis := release != nil && release.Env["FLYNN_REDIS"] != ""
 	if release != nil && release.Env != nil {
 		if keepDatabaseEnv {
@@ -649,8 +671,6 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		if err != nil {
 			return fmt.Errorf("error provisioning postgres resource: %s", err)
 		}
-		numResources++
-
 		if release.Env == nil {
 			release.Env = make(map[string]string, len(res.Env))
 		}
@@ -668,7 +688,12 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		}
 		config.Exit = false
 		if err := pgRestore(client, config, jobs); err != nil {
-			return fmt.Errorf("error restoring postgres database: %s", err)
+			if err := onFailure.leaveOut("the postgres database", "postgres", res, fmt.Errorf("error restoring postgres database: %s", err)); err != nil {
+				return err
+			}
+			onFailure.dropEnv(release.Env, res)
+		} else {
+			numResources++
 		}
 	}
 
@@ -680,8 +705,6 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		if err != nil {
 			return fmt.Errorf("error provisioning mysql resource: %s", err)
 		}
-		numResources++
-
 		if release.Env == nil {
 			release.Env = make(map[string]string, len(res.Env))
 		}
@@ -699,7 +722,12 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		}
 		config.Exit = false
 		if err := mysqlRestore(client, config); err != nil {
-			return fmt.Errorf("error restoring mysql database: %s", err)
+			if err := onFailure.leaveOut("the mysql database", "mysql", res, fmt.Errorf("error restoring mysql database: %s", err)); err != nil {
+				return err
+			}
+			onFailure.dropEnv(release.Env, res)
+		} else {
+			numResources++
 		}
 	}
 
@@ -717,16 +745,22 @@ func runImport(args *docopt.Args, client controller.Client) error {
 					exportLogf("WARNING: --keep-database-env: not restoring %s; %s uses the source app's %s.", r.Data, app.Name, r.Name)
 					continue
 				}
-				dump, ok := resourceDumps[r.Data]
-				if !ok {
-					return fmt.Errorf("export lists %s for %s, but the archive does not contain it", r.Data, r.Name)
-				}
 				if release.Env == nil {
 					release.Env = map[string]string{}
 				}
-				env, err := restorePluginResource(client, app, release.Env, r, manifest.Resources, dump)
+				var (
+					env map[string]string
+					res *ct.Resource
+				)
+				err := cannot[r.Data]
+				if err == nil {
+					env, res, err = restorePluginResource(client, app, release.Env, r, manifest.Resources, resourceDumps[r.Data])
+				}
 				if err != nil {
-					return err
+					if err := onFailure.leaveOut(r.Name, r.Provider, res, err); err != nil {
+						return err
+					}
+					continue
 				}
 				for k, v := range env {
 					release.Env[k] = v

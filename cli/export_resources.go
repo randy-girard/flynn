@@ -97,6 +97,8 @@ const (
 	exportAction       = "export"
 	importAction       = "import"
 	exportStreamSuffix = ".export"
+	// pluginWarning starts a line on stderr that the user must see.
+	pluginWarning = "WARNING: "
 )
 
 // exportPluginDumpProviders are the providers without these actions whose dump
@@ -496,6 +498,7 @@ func takePluginDump(client controller.Client, d pluginResourceDump, bar backup.P
 	if err := exportRunJob(client, *config); err != nil {
 		return f, fmt.Errorf("error dumping %s with the %s action of flynn %s: %s%s", d.name, d.action.Name, d.spec.Command, err, stderrDetail(&stderr))
 	}
+	logPluginWarnings(d.name, &stderr)
 	size, err := f.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return f, fmt.Errorf("error getting size of the %s dump: %s", d.name, err)
@@ -534,6 +537,16 @@ func writePluginDump(client controller.Client, tw *backup.TarWriter, d pluginRes
 		return fmt.Errorf("error writing %s: %s", d.entry, err)
 	}
 	return nil
+}
+
+// logPluginWarnings shows what a job that worked says about the resource name: what
+// the plugin left out.
+func logPluginWarnings(name string, stderr *bytes.Buffer) {
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		if text, ok := strings.CutPrefix(strings.TrimSpace(line), pluginWarning); ok {
+			exportLogf("WARNING: %s: %s", name, text)
+		}
+	}
 }
 
 func stderrDetail(b *bytes.Buffer) string {
@@ -633,31 +646,106 @@ func restoredAttachments(engines resname.Engines, releaseEnv, resourceEnv map[st
 	return append(envs, engines.MergeAttachment(taken, resourceEnv, "", true))
 }
 
-// restorePluginResource provisions a new resource from the same provider on
-// the imported app and restores the archived dump into it. It returns the
-// attachment env for the new release.
-func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map[string]string, r exportResource, all []exportResource, dump *os.File) (map[string]string, error) {
-	cat, err := clusterPluginCatalog()
-	if err != nil {
-		return nil, fmt.Errorf("error reading the plugin catalog to restore %s: %s", r.Name, err)
+// cannotRestore says why this cluster can restore no resource like r, or is nil. It
+// is known before anything is made.
+func cannotRestore(cat *plugin.Catalog, catErr error, r exportResource) error {
+	if catErr != nil {
+		return fmt.Errorf("error reading the plugin catalog to restore %s: %s", r.Name, catErr)
 	}
 	addon := cat.AddonByProvider(r.Provider)
 	if addon == nil || addon.Backend != plugin.BackendResource {
-		return nil, fmt.Errorf("cannot restore %s: no installed plugin provisions %s resources", r.Name, r.Provider)
+		return fmt.Errorf("cannot restore %s: no installed plugin provisions %s resources", r.Name, r.Provider)
 	}
-	stream := strings.HasSuffix(r.Data, exportStreamSuffix)
-	noImport := fmt.Errorf("cannot restore %s: the installed %s plugin has no import for it. Import again after an operator has run flynn-host plugin:update %s", r.Name, r.Provider, r.Provider)
-	if stream && addon.App != "" {
-		// Before a resource is made that would stay empty.
-		for i := range cat.Commands {
-			if _, load := streamActions(&cat.Commands[i]); cat.Commands[i].App == addon.App && load == nil {
-				return nil, noImport
-			}
+	if !strings.HasSuffix(r.Data, exportStreamSuffix) || addon.App == "" {
+		return nil
+	}
+	for i := range cat.Commands {
+		if _, load := streamActions(&cat.Commands[i]); cat.Commands[i].App == addon.App && load == nil {
+			return noImport(r)
 		}
 	}
+	return nil
+}
+
+func noImport(r exportResource) error {
+	return fmt.Errorf("cannot restore %s: the installed %s plugin has no import for it. Import again after an operator has run flynn-host plugin:update %s", r.Name, r.Provider, r.Provider)
+}
+
+// checkRestores returns the resources of an archive that this cluster cannot
+// restore, by their data. dumps are the files of the archive.
+func checkRestores(resources []exportResource, dumps map[string]*os.File) map[string]error {
+	var (
+		cat    *plugin.Catalog
+		catErr error
+		failed map[string]error
+	)
+	for _, r := range resources {
+		if !strings.HasPrefix(r.Data, exportResourceDir) {
+			continue
+		}
+		if cat == nil && catErr == nil {
+			cat, catErr = clusterPluginCatalog()
+		}
+		err := cannotRestore(cat, catErr, r)
+		if dumps[r.Data] == nil {
+			err = fmt.Errorf("export lists %s for %s, but the archive does not contain it", r.Data, r.Name)
+		}
+		if err != nil {
+			if failed == nil {
+				failed = map[string]error{}
+			}
+			failed[r.Data] = err
+		}
+	}
+	return failed
+}
+
+// importFailure is what an import does about a database that did not load.
+type importFailure struct {
+	client controller.Client
+	app    string
+	// skip is --skip-databases.
+	skip bool
+}
+
+// leaveOut returns the error of the import, or nil when it goes on without the
+// data of name. res is the new resource, if one was made: it is deleted, because it
+// can have a part of the data.
+func (f importFailure) leaveOut(name, provider string, res *ct.Resource, err error) error {
+	if !f.skip {
+		return fmt.Errorf("%s\nThe new app %s is not complete. Delete it with flynn -a %s apps:destroy before you import again. --skip-databases imports the app without the data that does not load.", err, f.app, f.app)
+	}
+	exportLogf("WARNING: --skip-databases: %s does not have the data of %s (provider %s): %s", f.app, name, provider, err)
+	if res == nil {
+		return nil
+	}
+	if _, err := f.client.DeleteResource(provider, res.ID); err != nil {
+		newName := resourceDisplayName(res)
+		exportLogf("WARNING: %s, which can have a part of the data, could not be deleted: %s. Delete it with flynn -a %s addons:destroy %s", newName, err, f.app, newName)
+	}
+	return nil
+}
+
+// dropEnv removes the env that a deleted resource added to the release.
+func (f importFailure) dropEnv(env map[string]string, res *ct.Resource) {
+	for k := range res.Env {
+		delete(env, k)
+	}
+}
+
+// restorePluginResource provisions a new resource from the same provider on
+// the imported app and restores the archived dump into it. It returns the
+// resource, also with an error if one was made, and the attachment env for the
+// new release.
+func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map[string]string, r exportResource, all []exportResource, dump *os.File) (map[string]string, *ct.Resource, error) {
+	cat, err := clusterPluginCatalog()
+	if err := cannotRestore(cat, err, r); err != nil {
+		return nil, nil, err
+	}
+	addon := cat.AddonByProvider(r.Provider)
 	rtCat, err := databaseRuntimeCatalog(client)
 	if err != nil {
-		return nil, fmt.Errorf("error restoring %s: %w", r.Name, err)
+		return nil, nil, fmt.Errorf("error restoring %s: %w", r.Name, err)
 	}
 	var in plugin.CreateInput
 	if len(r.Attachments) > 0 {
@@ -665,14 +753,16 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 	}
 	raw, err := addon.ProvisionConfig(in, rtCat)
 	if err != nil {
-		return nil, fmt.Errorf("error building the %s config to restore %s: %s", addon.Type, r.Name, err)
+		return nil, nil, fmt.Errorf("error building the %s config to restore %s: %s", addon.Type, r.Name, err)
 	}
 	msg := json.RawMessage(raw)
 	res, err := client.ProvisionResource(&ct.ResourceReq{ProviderID: addon.Provider, Apps: []string{app.ID}, Config: &msg})
 	if err != nil {
-		return nil, fmt.Errorf("error provisioning a %s resource to restore %s: %s", addon.Type, r.Name, err)
+		return nil, nil, fmt.Errorf("error provisioning a %s resource to restore %s: %s", addon.Type, r.Name, err)
 	}
-	newName := resourceDisplayName(res)
+	if err := fillPluginResource(client, cat, addon, res, r, dump); err != nil {
+		return nil, res, err
+	}
 	merged := map[string]string{}
 	for _, env := range restoredAttachments(cat.Engines(), releaseEnv, res.Env, r, all) {
 		attach := make(map[string]*string, len(env))
@@ -681,35 +771,40 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 			attach[k] = &v
 		}
 		if err := recordAddonAttachment(client, addon, res, attach); err != nil {
-			return nil, fmt.Errorf("error recording the %s attachment: %s", newName, err)
+			return nil, res, fmt.Errorf("error recording the %s attachment: %s", resourceDisplayName(res), err)
 		}
 	}
+	return merged, res, nil
+}
 
+// fillPluginResource restores the dump into the new resource res.
+func fillPluginResource(client controller.Client, cat *plugin.Catalog, addon *plugin.AddonSpec, res *ct.Resource, r exportResource, dump *os.File) error {
+	newName := resourceDisplayName(res)
 	spec := pluginCLIForResource(cat, res)
-	if stream {
+	if strings.HasSuffix(r.Data, exportStreamSuffix) {
 		_, load := streamActions(spec)
 		if load == nil {
-			return nil, noImport
+			return noImport(r)
 		}
 		exportLogf("Restoring %s into the new %s resource %s when it has started.", r.Name, addon.Type, newName)
 		if err := runPluginRestore(client, spec, load, newName, dump); err != nil {
-			return nil, fmt.Errorf("error restoring %s into %s: %s", r.Name, newName, err)
+			return fmt.Errorf("error restoring %s into %s: %s", r.Name, newName, err)
 		}
-		return merged, nil
+		return nil
 	}
 	restore := pluginAction(spec, "restore")
 	if restore == nil || restore.StdinFile == "" {
-		return nil, fmt.Errorf("cannot restore %s into %s: the %s plugin has no restore command that reads a dump", r.Name, newName, r.Provider)
+		return fmt.Errorf("cannot restore %s into %s: the %s plugin has no restore command that reads a dump", r.Name, newName, r.Provider)
 	}
 	exportLogf("Restoring %s into the new %s resource %s.", r.Name, addon.Type, newName)
 	deadline := time.Now().Add(importRestoreTimeout)
 	for attempt := 1; ; attempt++ {
 		err := runPluginRestore(client, spec, restore, newName, dump)
 		if err == nil {
-			return merged, nil
+			return nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("error restoring %s into %s after %d attempts: %s", r.Name, newName, attempt, err)
+			return fmt.Errorf("error restoring %s into %s after %d attempts: %s", r.Name, newName, attempt, err)
 		}
 		if attempt == 1 {
 			exportLogf("Waiting for %s to start before restoring (%s).", newName, err)
@@ -736,5 +831,6 @@ func runPluginRestore(client controller.Client, spec *plugin.CLI, action *plugin
 	if err := exportRunJob(client, *config); err != nil {
 		return fmt.Errorf("%s%s", err, stderrDetail(&stderr))
 	}
+	logPluginWarnings(name, &stderr)
 	return nil
 }

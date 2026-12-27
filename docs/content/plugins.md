@@ -616,10 +616,14 @@ it has both:
 ```
 
 - `export` writes everything in the resource to stdout, or fails. Its stderr is the
-  reason that the user reads. Flynn does not run it for a follower (the variable
+  reason that the user reads. It must also fail for what `import` could not load
+  with the login of a new resource: the user finds that out when the source is gone.
+  Flynn does not run it for a follower (the variable
   `<resource_env>_ROLE` is `follower`).
 - `import` loads that from stdin into a new resource. It waits until the instance
   answers, and it runs once. It must refuse a resource that has data.
+- A line on stderr that starts with `WARNING: ` is shown to the user when the action
+  worked. Say there what is left out, such as the users of a database.
 - Use the login of the app, as above, and no route of the plugin's API: then the
   actions cannot read or write more than the app can.
 - `/tmp` of a job is small and in memory. With `"data": true` the job has a volume
