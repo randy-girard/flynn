@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -688,4 +689,79 @@ func (s *S) TestReleaseRunWaitsForNothingElse(c *C) {
 	starts("mine", "migrate")
 	unsettled("mine-03", "seed")
 	starts("deployment:04", "seed")
+}
+
+// A job can end while no scheduler leads. The controller then never gets a row of it, and
+// its host answers for it for good. Only a job that runs, or that ended well, is the next
+// deployment's.
+func (s *S) TestReleaseRunThatOnlyItsHostKnows(c *C) {
+	app, release, hc := s.runKeyFixture(c, "run-key-host-only")
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	zero, one, msg := 0, 1, "no such image"
+	const gets, runs, waits = "gets the job", "runs again", "waits"
+	n := 0
+	for _, t := range []struct {
+		name string
+		job  *host.ActiveJob // nil: the host does not have it
+		gone bool            // the cluster does not list the host
+		age  time.Duration   // of the claim
+		want string
+	}{
+		{"starting", &host.ActiveJob{Status: host.StatusStarting}, false, 20 * time.Hour, gets},
+		{"running", &host.ActiveJob{Status: host.StatusRunning}, false, 20 * time.Hour, gets},
+		{"ended well", &host.ActiveJob{Status: host.StatusDone, ExitStatus: &zero, EndedAt: ago(time.Second)}, false, 20 * time.Hour, gets},
+		{"failed", &host.ActiveJob{Status: host.StatusCrashed, ExitStatus: &one, EndedAt: ago(time.Second)}, false, time.Minute, runs},
+		{"did not start", &host.ActiveJob{Status: host.StatusFailed, Error: &msg, EndedAt: ago(time.Second)}, false, time.Minute, runs},
+		{"ended without a status now", &host.ActiveJob{Status: host.StatusFailed, EndedAt: ago(9 * time.Minute)}, false, 20 * time.Hour, waits},
+		{"ended without a status long ago", &host.ActiveJob{Status: host.StatusFailed, EndedAt: ago(11 * time.Minute)}, false, 20 * time.Hour, runs},
+		{"not on its host now", nil, false, time.Minute, waits},
+		{"not on its host", nil, false, 3 * time.Minute, runs},
+		{"host not listed now", nil, true, 9 * time.Minute, waits},
+		{"host not listed", nil, true, 11 * time.Minute, runs},
+	} {
+		for _, started := range []bool{true, false} {
+			n++
+			what := Commentf("%s, claim started: %v", t.name, started)
+			req := func(deployment string) *ct.NewJob {
+				return &ct.NewJob{ReleaseID: release.ID, Type: "release", Args: []string{t.name, fmt.Sprint(started)}, IdempotencyKey: fmt.Sprintf("deployment:%s-%d", deployment, n)}
+			}
+			hostID := hc.ID()
+			if t.gone {
+				hostID = "gone"
+			}
+			uuid := fmt.Sprintf("00000000-0000-0000-0002-%012d", n)
+			job := &ct.Job{ID: hostID + "-" + uuid, UUID: uuid, HostID: hostID, ReleaseID: release.ID, Type: "release", Args: req("a").Args}
+			key := req("a").IdempotencyKey
+			_, claimed, err := s.api.jobRunKeyRepo.Claim(app.ID, key, runKeyHash(c, req("a")), job)
+			c.Assert(err, IsNil, what)
+			c.Assert(claimed, Equals, true, what)
+			if started {
+				_, err := s.api.jobRunKeyRepo.MarkStarted(app.ID, key, job.ID)
+				c.Assert(err, IsNil, what)
+			}
+			c.Assert(s.hc.db.Exec("UPDATE job_run_keys SET created_at = now() - $1::text::interval WHERE run_key = $2", fmt.Sprintf("%d seconds", int(t.age.Seconds())), key), IsNil)
+			if t.job != nil {
+				active := *t.job
+				active.Job, active.HostID = &host.Job{ID: job.ID}, hostID
+				hc.Jobs[job.ID] = active
+			}
+
+			before := hostJobCount(hc)
+			status, je := s.runOnce(c, app.ID, req("b"))
+			got := fmt.Sprintf("%d, %d started", status, hostJobCount(hc)-before)
+			want := map[string]string{gets: "200, 0 started", runs: "200, 1 started", waits: "503, 0 started"}[t.want]
+			c.Assert(got, Equals, want, Commentf("%s: %s %s", what.CheckCommentString(), t.want, je.Message))
+
+			// the deployer waits for the row of the job that it gets
+			row, err := s.c.GetJob(app.ID, job.ID)
+			if t.job == nil || t.job.Status != host.StatusDone {
+				c.Assert(err, Equals, ct.ErrNotFound, what)
+				continue
+			}
+			c.Assert(err, IsNil, what)
+			c.Assert(row.State, Equals, ct.JobStateDown, what)
+			c.Assert(ct.ReleasePhaseCompleted([]*ct.Job{row}, release.ID), Equals, true, what)
+			c.Assert(row.Args, DeepEquals, job.Args, what)
+		}
+	}
 }

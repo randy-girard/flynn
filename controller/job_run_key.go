@@ -13,7 +13,10 @@ import (
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
+	host "github.com/randy-girard/flynn/host/types"
+	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/typeconv"
 )
 
 // A run request with an idempotency key claims the key before its job goes
@@ -128,8 +131,9 @@ func (c *controllerAPI) resolveJobRun(app *ct.App, key, requestHash string, prio
 	} else if err != data.ErrNotFound {
 		return nil, nil, err
 	}
-	there, giveUp, why := c.claimOnHost(prior)
-	if there {
+	// a job that has ended also counts: a repeat of its request must not run it again
+	onHost, giveUp, why := c.claimOnHost(prior)
+	if onHost != nil {
 		return started()
 	}
 	if prior.Age < giveUp {
@@ -138,20 +142,21 @@ func (c *controllerAPI) resolveJobRun(app *ct.App, key, requestHash string, prio
 	return nil, prior, nil
 }
 
-// claimOnHost asks the host of a claim for its job. Without the job, why is the host's
-// answer and giveUp the age at which the claim counts as dead.
-func (c *controllerAPI) claimOnHost(claim *data.JobRunKey) (there bool, giveUp time.Duration, why error) {
+// claimOnHost asks the host of a claim for its job, which may have ended long ago: a host
+// answers for those too. Without the job, why is the host's answer and giveUp the age at
+// which the claim counts as dead.
+func (c *controllerAPI) claimOnHost(claim *data.JobRunKey) (job *host.ActiveJob, giveUp time.Duration, why error) {
 	h, err := c.clusterClient.Host(claim.Job.HostID)
 	if err != nil {
-		return false, jobRunKeyAbandonAfter, err
+		return nil, jobRunKeyAbandonAfter, err
 	}
-	if _, err = h.GetJob(claim.Job.ID); err == nil {
-		return true, 0, nil
+	if job, err = h.GetJob(claim.Job.ID); err == nil {
+		return job, 0, nil
 	}
 	if httphelper.IsObjectNotFoundError(err) {
-		return false, jobRunKeyStartGrace, err
+		return nil, jobRunKeyStartGrace, err
 	}
-	return false, jobRunKeyAbandonAfter, err
+	return nil, jobRunKeyAbandonAfter, err
 }
 
 // earlierReleaseRun looks for the release command of an earlier deployment of the same
@@ -202,14 +207,18 @@ func (c *controllerAPI) releaseRunOf(app *ct.App, key, requestHash string) (*ct.
 	}
 	known, err := c.jobRepo.Get(job.ID)
 	if err == data.ErrNotFound {
-		there, giveUp, why := c.claimOnHost(claim)
-		if there {
+		onHost, giveUp, why := c.claimOnHost(claim)
+		switch {
+		case onHost == nil && claim.Age < giveUp:
+			return nil, jobRunKeyRetry("job %s of an earlier deployment (%s) is not known yet (host: %v); retry", job.ID, key, why)
+		case onHost == nil:
+			return nil, nil
+		case onHost.Status == host.StatusStarting || onHost.Status == host.StatusRunning:
 			return job, nil
 		}
-		if claim.Age < giveUp {
-			return nil, jobRunKeyRetry("job %s of an earlier deployment (%s) is not known yet (host: %v); retry", job.ID, key, why)
+		if known, err = c.endedJobRow(app, job, onHost); err != nil {
+			return nil, err
 		}
-		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
@@ -220,6 +229,30 @@ func (c *controllerAPI) releaseRunOf(app *ct.App, key, requestHash string) (*ct.
 		return nil, jobRunKeyRetry("job %s of an earlier deployment (%s) went down without an exit status less than %s ago, it may still run; retry", job.ID, key, jobRunKeyAbandonAfter)
 	}
 	return nil, nil
+}
+
+// endedJobRow is the row of a claimed job that ended and that only its host knows. The row
+// of a job that ended well is saved: the deployer waits for it, and nobody else writes it
+// when the job ended while no scheduler led.
+func (c *controllerAPI) endedJobRow(app *ct.App, job *ct.Job, onHost *host.ActiveJob) (*ct.Job, error) {
+	uuid, err := cluster.ExtractUUID(job.ID)
+	if err != nil {
+		return nil, err
+	}
+	row := *job
+	row.UUID, row.AppID, row.State = uuid, app.ID, ct.JobStateDown
+	row.HostError, row.UpdatedAt = onHost.Error, &onHost.EndedAt
+	if onHost.ExitStatus != nil {
+		row.ExitStatus = typeconv.Int32Ptr(int32(*onHost.ExitStatus))
+	}
+	if row.ExitStatus == nil || *row.ExitStatus != 0 {
+		return &row, nil
+	}
+	if err := c.jobRepo.Add(&row); err != nil {
+		return nil, err
+	}
+	c.maybeArchiveJobOutput(&row)
+	return &row, nil
 }
 
 // claimJobRunKey claims key for answer. A nil job means the claim is the
