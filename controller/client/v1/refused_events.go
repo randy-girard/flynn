@@ -3,6 +3,7 @@ package v1controller
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -58,7 +59,7 @@ func (c *Client) pollScale(appID, releaseID string, opts ct.ScaleOptions, before
 			return fmt.Errorf("timed out waiting for scale to complete (waited %.f seconds)", opts.Timeout.Seconds())
 		}
 		if !formationRefused {
-			formation, err := c.GetFormation(appID, releaseID)
+			formation, err = c.GetFormation(appID, releaseID)
 			if err != nil && !isNotFound(err) {
 				satisfied = 0
 				continue
@@ -111,7 +112,7 @@ func (c *Client) pollScale(appID, releaseID string, opts ct.ScaleOptions, before
 				return err
 			}
 		}
-		if scaleDone(jobs, procs, omni) {
+		if scaleDone(jobs, c.withoutHosts(procs, omni, formation), omni) {
 			satisfied++
 		} else {
 			satisfied = 0
@@ -121,6 +122,30 @@ func (c *Client) pollScale(appID, releaseID string, opts ct.ScaleOptions, before
 }
 
 var errScaleCancelled = errors.New("scale request cancelled")
+
+// withoutHosts is procs with 0 for each omni type whose tags match no host: the scheduler starts
+// none. The tags of a runtime profile are not known here.
+func (c *Client) withoutHosts(procs map[string]int, omni map[string]bool, formation *ct.Formation) map[string]int {
+	want := make(map[string]int, len(procs))
+	for typ, n := range procs {
+		want[typ] = n
+	}
+	for typ, n := range procs {
+		if !omni[typ] || n == 0 || formation == nil {
+			continue
+		}
+		hosts, err := c.HostList()
+		if err != nil || len(hosts) == 0 {
+			break // not known
+		}
+		if !slices.ContainsFunc(hosts, func(h *ct.HostInfo) bool {
+			return !h.Shutdown && ct.PlacementTagsMatchHost(formation.Tags[typ], h.ID, h.Tags)
+		}) {
+			want[typ] = 0
+		}
+	}
+	return want
+}
 
 // scaleDone reports whether exactly the wanted jobs are up, and none is on its way up or down.
 // An omni type has that number on each of its hosts.

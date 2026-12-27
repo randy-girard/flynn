@@ -26,9 +26,11 @@ type olderController struct {
 	noLists     bool
 	formations  []map[string]int // as jobs; web=2 when there is none
 	omni        bool             // web runs on each host
-	jobsFail    bool             // the list of the jobs answers 500
-	history     int              // requests for all jobs, also those from years ago
-	accessEnds  func() error     // what the deployments answer after the last one of the list
+	hosts       []*ct.HostInfo
+	tags        map[string]map[string]string // of the formation
+	jobsFail    bool                         // the list of the jobs answers 500
+	history     int                          // requests for all jobs, also those from years ago
+	accessEnds  func() error                 // what the deployments answer after the last one of the list
 }
 
 func (o *olderController) called(call string) (n int) {
@@ -66,7 +68,9 @@ func (o *olderController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if len(o.formations) > 1 {
 			o.formations = o.formations[1:]
 		}
-		httphelper.JSON(w, 200, &ct.Formation{AppID: "a1", ReleaseID: "r1", Processes: procs})
+		httphelper.JSON(w, 200, &ct.Formation{AppID: "a1", ReleaseID: "r1", Processes: procs, Tags: o.tags})
+	case "GET /hosts":
+		httphelper.JSON(w, 200, o.hosts)
 	case "GET /apps/a1/release":
 		httphelper.JSON(w, 200, &ct.Release{ID: "r1", Processes: map[string]ct.ProcessType{"web": {Omni: o.omni}, "worker": {}}})
 	case "POST /apps/a1/deploy":
@@ -254,6 +258,34 @@ func TestScaleWithoutTheEventsIsDone(t *testing.T) {
 		}
 		if o.history > 0 {
 			t.Errorf("%s: %d requests for the jobs of all time", tc.name, o.history)
+		}
+	}
+}
+
+// The scheduler starts nothing for an omni type whose tags match no host, and that is all then.
+func TestOmniScaleWithoutTheEventsAndWithoutAHost(t *testing.T) {
+	ssd := map[string]string{"disk": "ssd"}
+	for name, tc := range map[string]struct {
+		omni bool
+		host *ct.HostInfo
+		want string
+	}{
+		"no such host":              {true, &ct.HostInfo{ID: "h2", Tags: map[string]string{"disk": "hdd"}}, ""},
+		"no such host, not an omni": {false, &ct.HostInfo{ID: "h2"}, "timed out waiting for scale"}, // it waits for one
+		"the host is drained":       {true, &ct.HostInfo{ID: "h2", Tags: ssd, Shutdown: true}, ""},
+		"the host has no job yet":   {true, &ct.HostInfo{ID: "h2", Tags: ssd}, "timed out waiting for scale"},
+		"it is not known, no list":  {true, nil, "timed out waiting for scale"},
+	} {
+		o := &olderController{t: t, omni: tc.omni, jobs: [][]*ct.Job{{}}, formations: []map[string]int{{"web": 1}}, tags: map[string]map[string]string{"web": ssd}}
+		if tc.host != nil {
+			o.hosts = []*ct.HostInfo{{ID: "h1"}, tc.host}
+		}
+		timeout := 300 * time.Millisecond
+		err := o.run(func(c *Client) error {
+			return c.ScaleAppRelease("a1", "r1", ct.ScaleOptions{Processes: map[string]int{"web": 1}, Timeout: &timeout})
+		})
+		if err == nil != (tc.want == "") || !strings.Contains(errText(err), tc.want) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
