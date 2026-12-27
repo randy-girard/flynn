@@ -17,6 +17,7 @@ When you change behavior, **do not ship code alone**. In the same change (or an 
    - Component READMEs (`cli/`, `controller/`, `host/`, `router/`, `test/`, `script/`, …) if that component’s interface changed
    - [docs/README.md](docs/README.md) **and** [docs/docs-nav.json](docs/docs-nav.json) if you add or rename a guide
    - Plugin contract changes (manifest fields in `pkg/plugin`, install/update/uninstall flow, `official-plugins.json`, `flynn resource:expose` providers): [docs/content/plugins.md](docs/content/plugins.md), [docs/content/databases/](docs/content/databases/), and the sibling `../flynn-plugin-*/README.md` + `flynn-plugin.json` when that checkout exists
+   - A plugin's `cli.command` or `cli.subcommands`: [cli/testdata/plugin-commands.json](cli/testdata/plugin-commands.json) (names only) and [docs/content/cli.md](docs/content/cli.md). `FLYNN_PLUGINS_DIR=<folder of the flynn-plugin-* checkouts> go test ./cli -run PluginCommand` checks both
 2. **Links** — Use **relative file paths** that work on GitHub (`databases/clickhouse.md`, not `/docs/databases/clickhouse`). This fork does not host the old flynn.io docs site.
 3. **Tests** — Add or update coverage at the right layer:
    - Unit: `make test-unit` / `go test` next to the code

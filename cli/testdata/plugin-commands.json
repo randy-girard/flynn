@@ -1,0 +1,17 @@
+{
+  "autoscale": ["enable", "disable", "set", "info"],
+  "billing": ["processor", "plans", "catalog", "subscribe", "usage", "entitlements", "quota:sync"],
+  "blueprint": ["capture", "create", "slot", "datastore", "connect", "parameter", "plan", "provision", "remove", "destroy", "delete"],
+  "clickhouse": ["client", "databases", "dump", "backups", "restore", "scale", "maintenance"],
+  "enterprise": ["license", "sso", "roles", "audit", "policy", "support", "org", "team", "create", "info", "domain"],
+  "github": ["show", "connect", "disconnect", "deploy", "set"],
+  "kafka": ["topics", "consumer-groups", "dump", "backups", "restore", "info", "scale", "maintenance"],
+  "letsencrypt": ["enable", "disable", "status"],
+  "mongodb": ["mongo", "dump", "backups", "restore", "scale", "maintenance"],
+  "mysql": ["info", "follow", "wait", "promote", "unfollow", "maintenance", "console", "dump", "restore", "backups"],
+  "otel": [],
+  "pg": ["info", "create", "follow", "wait", "promote", "unfollow", "upgrade", "maintenance", "dump", "backups", "restore", "psql"],
+  "pipeline": ["create", "add", "remove", "info", "delete", "set", "promotions", "preview", "preview-destroy", "remote", "promote"],
+  "redis": ["info", "follow", "wait", "promote", "unfollow", "upgrade", "maintenance", "redis-cli", "dump", "restore", "backups"],
+  "scheduler": ["add", "remove", "enable", "disable", "info"]
+}
