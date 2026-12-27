@@ -134,8 +134,8 @@ func (s *S) TestATransferSharesNoServiceName(c *C) {
 	shop, second := &ct.App{Name: tag}, &ct.App{Name: tag + "-web"}
 	c.Assert(s.c.CreateApp(shop), IsNil)
 	c.Assert(s.c.CreateApp(second), IsNil)
-	c.Assert(transfer(shop, ownerB), ErrorMatches, ".*uses the same service name.*")
-	c.Assert(transfer(second, ownerB), ErrorMatches, ".*uses the same service name.*")
+	c.Assert(s.transferApp(shop, ownerB), ErrorMatches, ".*uses the same service name.*")
+	c.Assert(s.transferApp(second, ownerB), ErrorMatches, ".*uses the same service name.*")
 }
 
 // NEW-248: apps that share a name, or an add-on, go to another account in one request.
