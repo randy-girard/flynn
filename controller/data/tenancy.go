@@ -13,6 +13,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/host/resource"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/postgres"
 )
 
@@ -840,7 +841,7 @@ const (
 		WITH moved AS (
 			SELECT resource_id, COALESCE(owner_account, '') AS owner FROM resources WHERE deleted_at IS NULL AND `
 	moveResourcesTo = `
-			FOR UPDATE
+			ORDER BY resource_id FOR UPDATE
 		), kept AS (
 			UPDATE tenant_backup_dumps d SET owner_account = moved.owner FROM moved
 			WHERE d.resource_id = moved.resource_id AND d.owner_account IS NULL
@@ -857,7 +858,9 @@ func (r *TenancyRepo) TransferApp(appID, owner string) error {
 	return r.TransferApps([]string{appID}, owner)
 }
 
-// TransferApps gives all of the apps and their resources to the account owner, or none.
+// TransferApps gives all of the apps and their resources to the account owner, or none. It
+// locks all apps before the first resource, as holdApps does: an attach to the last app can
+// wait for a resource of the first one.
 func (r *TenancyRepo) TransferApps(appIDs []string, owner string) error {
 	appIDs = slices.Compact(slices.Sorted(slices.Values(appIDs))) // in one order, or two of these could wait for each other
 	tx, err := r.db.Begin()
@@ -877,15 +880,19 @@ func (r *TenancyRepo) TransferApps(appIDs []string, owner string) error {
 		if err := tx.Exec(`UPDATE apps SET owner_account=$2, updated_at=now() WHERE app_id=$1`, appID, owner); err != nil {
 			return err
 		}
-		if err := tx.Exec(moveResources+`resource_id IN (
-				SELECT resource_id FROM app_resources WHERE app_id=$1 AND deleted_at IS NULL
-			)`+moveResourcesTo, appID, owner); err != nil {
-			return err
-		}
 		if app.OwnerAccount != owner {
 			app.OwnerAccount = owner
 			moved = append(moved, app)
 		}
+	}
+	if err := tx.Exec(moveResources+`resource_id IN (
+			SELECT resource_id FROM app_resources WHERE app_id = ANY($1::text[]::uuid[]) AND deleted_at IS NULL
+		)`+moveResourcesTo, appIDs, owner); err != nil {
+		return err
+	}
+	// With the resources locked: whoever attaches one of them now waits, and sees the new owner.
+	if err := checkSharedResources(tx, appIDs, owner); err != nil {
+		return err
 	}
 	// The last thing before the commit: see serviceNamesLock.
 	if err := lockTransferredNames(tx, moved); err != nil {
@@ -894,11 +901,11 @@ func (r *TenancyRepo) TransferApps(appIDs []string, owner string) error {
 	return tx.Commit()
 }
 
-// SharedResourceBlocksTransfer is whether one of the apps has a resource with an app that
+// checkSharedResources refuses a transfer when one of the apps has a resource with an app that
 // is not one of them and stays in another account.
-func (r *TenancyRepo) SharedResourceBlocksTransfer(appIDs []string, newOwner string) (bool, error) {
+func checkSharedResources(tx *postgres.DBTx, appIDs []string, newOwner string) error {
 	var n int
-	err := r.db.QueryRow(`
+	err := tx.QueryRow(`
 		SELECT COUNT(*) FROM app_resources ar
 		JOIN resources res ON res.resource_id = ar.resource_id AND res.deleted_at IS NULL
 		WHERE ar.app_id = ANY($1::text[]::uuid[]) AND ar.deleted_at IS NULL
@@ -908,7 +915,10 @@ func (r *TenancyRepo) SharedResourceBlocksTransfer(appIDs []string, newOwner str
 			WHERE ar2.resource_id = res.resource_id AND ar2.deleted_at IS NULL AND ar2.app_id <> ALL($1::text[]::uuid[])
 			AND COALESCE(a2.owner_account, '') <> $2
 		)`, appIDs, newOwner).Scan(&n)
-	return n > 0, err
+	if err == nil && n > 0 {
+		err = httphelper.JSONError{Code: httphelper.ConflictErrorCode, Message: "detach resources shared with another account before transfer"}
+	}
+	return err
 }
 
 // AccountUsage is current consumption for quota checks.

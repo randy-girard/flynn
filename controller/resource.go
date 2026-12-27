@@ -661,7 +661,7 @@ func (c *controllerAPI) canAdminOwner(ctx context.Context, account string) bool 
 // ports are read, not every resource (CORE-34-F2).
 func (c *controllerAPI) addProvisionedResource(p *ct.Provider, addon *plugin.AddonSpec, res *ct.Resource) error {
 	if !providerStampsInstancePort(p, addon) {
-		return c.resourceRepo.Add(res)
+		return c.resourceRepo.AddProvisioned(res)
 	}
 	return c.resourceRepo.AddWithInstancePort(res, func(used map[int]string) (map[string]string, error) {
 		assigned, err := instanceport.AssignEnv(res.ExternalID, res.Env, used)

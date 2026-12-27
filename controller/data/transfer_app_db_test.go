@@ -6,6 +6,7 @@ import (
 	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/instanceport"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
 )
@@ -277,6 +278,215 @@ func TestTransferTakesAResourceThatIsBeingAttached(t *testing.T) {
 		list, err := resources.AppList(app.ID)
 		if err != nil || len(list) != 1 || list[0].OwnerAccount != "org:b" {
 			t.Errorf("%s: %+v %v", what, list, err)
+		}
+	}
+}
+
+// appsAndResource makes the apps low and high of org:a, in the order of their ids, and a resource of low.
+func appsAndResource(t *testing.T, db *postgres.DB) (low, high *ct.App, r *ct.Resource) {
+	t.Helper()
+	tag := "m3-" + random.String(6)
+	low = &ct.App{ID: "00000000" + random.UUID()[8:], Name: tag + "-low", OwnerAccount: "org:a"}
+	high = &ct.App{ID: "ffffffff" + random.UUID()[8:], Name: tag + "-high", OwnerAccount: "org:a"}
+	for _, app := range []*ct.App{low, high} {
+		if err := NewAppRepo(db, "", NewRouteRepo(db)).Add(app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider := &ct.Provider{Name: tag, URL: "http://" + tag + ".example"}
+	if err := NewProviderRepo(db).Add(provider); err != nil {
+		t.Fatal(err)
+	}
+	r = &ct.Resource{ProviderID: provider.ID, ExternalID: tag, Env: map[string]string{}, OwnerAccount: "org:a", Apps: []string{low.ID}}
+	if err := NewResourceRepo(db).Add(r); err != nil {
+		t.Fatal(err)
+	}
+	return low, high, r
+}
+
+func ownerOf(t *testing.T, db *postgres.DB, table, id string) string {
+	t.Helper()
+	var owner string
+	if err := db.QueryRow(`SELECT owner_account FROM `+table+`s WHERE `+table+`_id = $1::uuid`, id).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	return owner
+}
+
+// The resource of one app is attached to the other while both are transferred. The transfer had
+// the resource and waited for the second app, and the other way round.
+func TestTransferOfBothAppsAndAnAttach(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_d1")
+	low, high, r := appsAndResource(t, db)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("SELECT 1 FROM apps WHERE app_id = $1 FOR SHARE", high.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- NewTenancyRepo(db).TransferApps([]string{low.ID, high.ID}, "org:b") }()
+	waitForALock(t, db, done)
+	if _, err := NewResourceRepo(db).addApp(tx, r.ID, high.ID); err != nil {
+		t.Errorf("the attach: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Error(err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("the transfer: %v", err)
+	}
+	if got := ownerOf(t, db, "resource", r.ID); got != "org:b" {
+		t.Errorf("the resource is of %s", got)
+	}
+}
+
+// A resource for two apps takes them in the order in which a transfer of both does.
+func TestResourceTakesItsAppsInOneOrder(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_d2")
+	low, high, r := appsAndResource(t, db)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("SELECT 1 FROM apps WHERE app_id = $1 FOR NO KEY UPDATE", low.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- NewResourceRepo(db).Add(&ct.Resource{ProviderID: r.ProviderID, ExternalID: "both", Env: map[string]string{}, OwnerAccount: "org:a", Apps: []string{high.Name, low.ID}})
+	}()
+	waitForALock(t, db, done)
+	if err := tx.Exec("SELECT 1 FROM apps WHERE app_id = $1 FOR NO KEY UPDATE NOWAIT", high.ID); err != nil {
+		t.Errorf("it has the second app while it waits for the first: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// All new add-ons of the cluster wait for the lock of the ports. Nobody has it while they wait
+// for an app or for a provider.
+func TestInstancePortLockIsTheLastToWaitFor(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_d3")
+	low, _, r := appsAndResource(t, db)
+	for what, hold := range map[string][2]string{
+		"app":      {"SELECT 1 FROM apps WHERE app_id = $1 FOR NO KEY UPDATE", low.ID},
+		"provider": {"SELECT 1 FROM providers WHERE provider_id = $1 FOR UPDATE", r.ProviderID},
+	} {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := tx.Exec(hold[0], hold[1]); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- NewResourceRepo(db).AddWithInstancePort(&ct.Resource{ProviderID: r.ProviderID, ExternalID: what, OwnerAccount: "org:a", Apps: []string{low.ID}},
+				func(map[int]string) (map[string]string, error) { return map[string]string{}, nil })
+		}()
+		waitForALock(t, db, done)
+		var free bool
+		if err := tx.QueryRow("SELECT pg_try_advisory_xact_lock($1)", int64(instanceport.AllocLock)).Scan(&free); err != nil {
+			t.Fatal(err)
+		}
+		if !free {
+			t.Errorf("%s: it has the lock of the ports while it waits", what)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Whoever waited for a transfer sees the new owner, and a resource never ends on an app of
+// another account.
+func TestAttachAndTransferLeaveOneOwner(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_owner")
+	resources, tenancy := NewResourceRepo(db), NewTenancyRepo(db)
+	for what, tc := range map[string]struct {
+		first func(tx *postgres.DBTx, low, high *ct.App, r *ct.Resource) error
+		then  func(low, high *ct.App, r *ct.Resource) error
+		want  string
+	}{
+		"attach, after a transfer of the app": {
+			func(tx *postgres.DBTx, low, high *ct.App, r *ct.Resource) error {
+				return tx.Exec("UPDATE apps SET owner_account = 'org:b' WHERE app_id = $1", high.ID)
+			},
+			func(low, high *ct.App, r *ct.Resource) error { _, err := resources.AddApp(r.ID, high.ID); return err },
+			"same owner_account",
+		},
+		"attach, after a transfer of the resource": {
+			func(tx *postgres.DBTx, low, high *ct.App, r *ct.Resource) error {
+				return tx.Exec(moveResources+`resource_id=$1`+moveResourcesTo, r.ID, "org:b")
+			},
+			func(low, high *ct.App, r *ct.Resource) error { _, err := resources.AddApp(r.ID, high.ID); return err },
+			"same owner_account",
+		},
+		"new resource, after a transfer of its app": {
+			func(tx *postgres.DBTx, low, high *ct.App, r *ct.Resource) error {
+				return tx.Exec("UPDATE apps SET owner_account = 'org:b' WHERE app_id = $1", high.ID)
+			},
+			func(low, high *ct.App, r *ct.Resource) error {
+				return resources.AddProvisioned(&ct.Resource{ProviderID: r.ProviderID, ExternalID: "late", Env: map[string]string{}, OwnerAccount: "org:a", Apps: []string{high.ID}})
+			},
+			"same owner_account",
+		},
+		"new resource with a port, after a transfer of its app": {
+			func(tx *postgres.DBTx, low, high *ct.App, r *ct.Resource) error {
+				return tx.Exec("UPDATE apps SET owner_account = 'org:b' WHERE app_id = $1", high.ID)
+			},
+			func(low, high *ct.App, r *ct.Resource) error {
+				return resources.AddWithInstancePort(&ct.Resource{ProviderID: r.ProviderID, ExternalID: "late", OwnerAccount: "org:a", Apps: []string{high.ID}},
+					func(map[int]string) (map[string]string, error) { return map[string]string{}, nil })
+			},
+			"same owner_account",
+		},
+		"transfer, after an attach": {
+			func(tx *postgres.DBTx, low, high *ct.App, r *ct.Resource) error {
+				_, err := resources.addApp(tx, r.ID, high.ID)
+				return err
+			},
+			func(low, high *ct.App, r *ct.Resource) error { return tenancy.TransferApp(low.ID, "org:b") },
+			"shared with another account",
+		},
+	} {
+		low, high, r := appsAndResource(t, db)
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := tc.first(tx, low, high, r); err != nil {
+			t.Fatal(what, err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- tc.then(low, high, r) }()
+		waitForALock(t, db, done)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", what, err)
+		}
+		var mixed int
+		if err := db.QueryRow(`SELECT count(*)::int FROM app_resources ar JOIN apps a USING (app_id) JOIN resources r USING (resource_id)
+			WHERE ar.deleted_at IS NULL AND r.owner_account <> a.owner_account AND a.app_id IN ($1, $2)`, low.ID, high.ID).Scan(&mixed); err != nil {
+			t.Fatal(err)
+		}
+		if mixed != 0 && what != "attach, after a transfer of the resource" { // low stays there
+			t.Errorf("%s: %d resources with an app of another account", what, mixed)
 		}
 	}
 }

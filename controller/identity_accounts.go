@@ -692,15 +692,6 @@ func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, 
 			return
 		}
 	}
-	shared, err := c.tenancy.SharedResourceBlocksTransfer(ids, body.OwnerAccount)
-	if err != nil {
-		respondWithError(w, err)
-		return
-	}
-	if shared {
-		httphelper.ConflictError(w, "detach resources shared with another account before transfer")
-		return
-	}
 	if err := c.tenancy.TransferApps(ids, body.OwnerAccount); err != nil {
 		respondWithError(w, c.orUserDeleted(ctx, err))
 		return

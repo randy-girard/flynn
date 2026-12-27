@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/instanceport"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
@@ -32,6 +33,52 @@ func (rr *ResourceRepo) Add(r *ct.Resource) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// AddProvisioned adds a resource that a provider made for apps of r.OwnerAccount. It refuses
+// one whose app was transferred meanwhile.
+func (rr *ResourceRepo) AddProvisioned(r *ct.Resource) error {
+	tx, err := rr.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := holdForResource(tx, r); err != nil {
+		return err
+	}
+	if err := rr.add(tx, r); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// holdForResource takes what r needs, and checks that its apps are still of its account.
+func holdForResource(tx *postgres.DBTx, r *ct.Resource) error {
+	if err := holdProvider(tx, r.ProviderID); err != nil {
+		return err
+	}
+	if err := holdApps(tx, r.Apps...); err != nil {
+		return err
+	}
+	for _, ref := range r.Apps {
+		if err := checkResourceOwner(tx, r, ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkResourceOwner refuses an app of another account. The caller holds the app, and also r
+// when it is in the database: each of them can be transferred until then.
+func checkResourceOwner(tx *postgres.DBTx, r *ct.Resource, appRef string) error {
+	app, err := selectApp(tx, appRef, false)
+	if err != nil {
+		return err
+	}
+	if r.OwnerAccount != "" && app.OwnerAccount != r.OwnerAccount {
+		return httphelper.JSONError{Code: httphelper.ForbiddenErrorCode, Message: "a resource can only be attached to an app with the same owner_account"}
+	}
+	return nil
 }
 
 // add inserts r in tx. The caller rolls back on error.
@@ -145,8 +192,10 @@ func (rr *ResourceRepo) Update(r *ct.Resource) error {
 }
 
 // holdApps makes a transfer of one of the apps wait for tx, so it finds the resource that tx
-// attaches. It comes before the resource: a transfer takes both in this order.
+// attaches. It comes before the resource and before lockInstancePorts, and takes the apps in
+// the order of their ids: TransferApps takes all of its apps in this order, then the resources.
 func holdApps(tx *postgres.DBTx, refs ...string) error {
+	var ids []string
 	for _, ref := range refs {
 		app, err := selectApp(tx, ref, false)
 		if err == ErrNotFound {
@@ -155,7 +204,11 @@ func holdApps(tx *postgres.DBTx, refs ...string) error {
 		if err != nil {
 			return err
 		}
-		if err := tx.QueryRow("app_hold", app.ID).Scan(new(string)); err != nil {
+		ids = append(ids, app.ID)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if err := tx.QueryRow("app_hold", id).Scan(new(string)); err != nil {
 			return err
 		}
 	}
@@ -184,11 +237,17 @@ var errAppHasResource = errors.New("controller: the app has this resource alread
 
 // addApp attaches the resource in tx. The caller rolls back on error.
 func (rr *ResourceRepo) addApp(tx *postgres.DBTx, resourceID, appID string) (*ct.Resource, error) {
+	if err := holdApps(tx, appID); err != nil {
+		return nil, err
+	}
+	if err := tx.Exec("resource_hold", resourceID); err != nil {
+		return nil, err
+	}
 	r, err := scanResource(tx.QueryRow("resource_select", resourceID))
 	if err != nil {
 		return nil, err
 	}
-	if err := holdApps(tx, appID); err != nil {
+	if err := checkResourceOwner(tx, r, appID); err != nil {
 		return nil, err
 	}
 	r.Apps = append(r.Apps, appID)

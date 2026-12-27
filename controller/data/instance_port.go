@@ -64,10 +64,16 @@ func lockInstancePorts(tx *postgres.DBTx) error {
 // id) and returns the env to store. The allocation runs under a transaction
 // advisory lock that is held until the row commits, so two provisions, on
 // one controller or several, never get the same port. The unique index on
-// instance_port is the backstop for writes that skip the lock.
+// instance_port is the backstop for writes that skip the lock. All new add-ons
+// of the cluster wait for that lock, so what can take long comes before it: a
+// rename of an app with many routes holds the app for seconds.
 func (rr *ResourceRepo) AddWithInstancePort(r *ct.Resource, assign func(used map[int]string) (map[string]string, error)) error {
 	tx, err := rr.db.Begin()
 	if err != nil {
+		return err
+	}
+	if err := holdForResource(tx, r); err != nil {
+		tx.Rollback()
 		return err
 	}
 	if err := lockInstancePorts(tx); err != nil {

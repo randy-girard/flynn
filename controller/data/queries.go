@@ -130,6 +130,7 @@ var preparedStatements = map[string]string{
 	"provider_list_attached":                   providerListAttachedQuery,
 	"datastore_guard_app_refs":                 datastoreGuardAppRefsQuery,
 	"resource_select":                          resourceSelectQuery,
+	"resource_hold":                            resourceHoldQuery,
 	"resource_insert":                          resourceInsertQuery,
 	"resource_update":                          resourceUpdateQuery,
 	"resource_delete":                          resourceDeleteQuery,
@@ -1163,6 +1164,8 @@ RETURNING created_at`
 	resourceInstancePortListQuery = `
 SELECT instance_port, external_id FROM resources
 WHERE instance_port IS NOT NULL AND deleted_at IS NULL`
+	resourceHoldQuery = `
+SELECT 1 FROM resources WHERE resource_id = $1 FOR SHARE`
 	resourceInstancePortForUpdateQuery = `
 SELECT env->>'` + instanceport.EnvPort + `', instance_port FROM resources
 WHERE resource_id = $1 AND deleted_at IS NULL FOR UPDATE`

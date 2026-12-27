@@ -495,3 +495,31 @@ func (s *S) TestProvisionPlatformPostgresChecksEveryApp(c *C) {
 	c.Assert(err, IsNil)
 	c.Assert(list, HasLen, 0)
 }
+
+// A provider can take minutes. When the app goes to another account meanwhile, the resource of
+// the old account does not land on it, and the provider gets it back.
+func (s *S) TestProvisionWhileTheAppIsTransferred(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "m3-" + random.String(8), OwnerAccount: "org:m3a"})
+	deleted := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == "DELETE" {
+			deleted <- req.URL.Query().Get("id")
+			return
+		}
+		c.Check(s.api.tenancy.TransferApp(app.ID, "org:m3b"), IsNil)
+		w.Write([]byte(`{"id":"/things/late","env":{"foo":"baz"}}`))
+	}))
+	defer srv.Close()
+	p := s.createTestProvider(c, &ct.Provider{URL: "http://" + srv.Listener.Addr().String() + "/things", Name: "m3-" + random.String(8)})
+	_, err := s.c.ProvisionResource(&ct.ResourceReq{ProviderID: p.ID, Apps: []string{app.ID}})
+	c.Assert(err, ErrorMatches, ".*same owner_account.*")
+	select {
+	case id := <-deleted:
+		c.Assert(id, Equals, "/things/late")
+	default:
+		c.Fatal("the provider keeps the resource")
+	}
+	list, err := s.c.AppResourceList(app.ID)
+	c.Assert(err, IsNil)
+	c.Assert(list, HasLen, 0)
+}
