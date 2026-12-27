@@ -295,6 +295,20 @@ func waitWebJobs(c *C, s *TestScheduler, what string, ok func(map[string][]*Job)
 	}
 }
 
+// waitWebStarted waits until host has started n web jobs. The scheduler lists a
+// job with its host already when it is placed. Then it is pending and the host
+// may not have it yet, so it can neither be marked running nor crash (EDGE-114).
+func waitWebStarted(c *C, s *TestScheduler, host string, n int) map[string][]*Job {
+	return waitWebJobs(c, s, fmt.Sprintf("%d started web jobs on %s", n, host), func(m map[string][]*Job) bool {
+		for _, j := range m[host] {
+			if j.State != JobStateStarting {
+				return false
+			}
+		}
+		return len(m[host]) == n
+	})
+}
+
 // Replicas stacked while only one host was up (EDGE-112) are spread out once
 // another healthy host is there: a new job starts on the empty host first,
 // and only once it is running does one of the stacked jobs stop.
@@ -309,15 +323,14 @@ func (TestSuite) TestStackedReplicasRebalancedWhenHostReturns(c *C) {
 	go s.Run()
 	defer s.Stop()
 
-	waitWebJobs(c, s, "two web jobs on h1", func(m map[string][]*Job) bool { return len(m["h1"]) == 2 })
+	waitWebStarted(c, s, "h1", 2)
 	markWebRunning(s)
 	waitWebJobs(c, s, "both running", func(m map[string][]*Job) bool {
 		return len(m["h1"]) == 2 && m["h1"][0].State == JobStateRunning && m["h1"][1].State == JobStateRunning
 	})
 
 	cl.AddHost(h2)
-	got := waitWebJobs(c, s, "a new web job on h2", func(m map[string][]*Job) bool { return len(m["h2"]) == 1 })
-	c.Assert(got["h2"][0].State, Equals, JobStateStarting)
+	got := waitWebStarted(c, s, "h2", 1)
 	// The stacked jobs keep serving until the new one is up.
 	time.Sleep(200 * time.Millisecond)
 	got = webJobsByHost(s)
@@ -351,13 +364,13 @@ func (TestSuite) TestRebalanceCancelledWhenNewJobDies(c *C) {
 	go s.Run()
 	defer s.Stop()
 
-	waitWebJobs(c, s, "two web jobs on h1", func(m map[string][]*Job) bool { return len(m["h1"]) == 2 })
+	waitWebStarted(c, s, "h1", 2)
 	markWebRunning(s)
 	waitWebJobs(c, s, "both running", func(m map[string][]*Job) bool {
 		return len(m["h1"]) == 2 && m["h1"][0].State == JobStateRunning && m["h1"][1].State == JobStateRunning
 	})
 	cl.AddHost(h2)
-	got := waitWebJobs(c, s, "a new web job on h2", func(m map[string][]*Job) bool { return len(m["h2"]) == 1 })
+	got := waitWebStarted(c, s, "h2", 1)
 	c.Assert(h2.CrashJob(got["h2"][0].ID), IsNil)
 	waitWebJobs(c, s, "the new job gone", func(m map[string][]*Job) bool { return len(m["h2"]) == 0 })
 	time.Sleep(300 * time.Millisecond)
@@ -378,7 +391,7 @@ func (TestSuite) TestRebalanceLeavesStackOnSingleHost(c *C) {
 	go s.Run()
 	defer s.Stop()
 
-	waitWebJobs(c, s, "two web jobs on h1", func(m map[string][]*Job) bool { return len(m["h1"]) == 2 })
+	waitWebStarted(c, s, "h1", 2)
 	markWebRunning(s)
 	s.triggerSyncHosts()
 	time.Sleep(300 * time.Millisecond)
@@ -398,7 +411,7 @@ func (TestSuite) TestRebalanceSkipsTypeWithoutService(c *C) {
 	go s.Run()
 	defer s.Stop()
 
-	waitWebJobs(c, s, "two web jobs on h1", func(m map[string][]*Job) bool { return len(m["h1"]) == 2 })
+	waitWebStarted(c, s, "h1", 2)
 	markWebRunning(s)
 	cl.AddHost(h2)
 	deadline := time.Now().Add(10 * time.Second)
