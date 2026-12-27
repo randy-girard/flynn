@@ -203,7 +203,8 @@ command says so on standard error and exits with status 1. This happens when you
 login token expires and you have your role on the app only in the dashboard, when
 your access to the app changes, when the app is deleted, and when the controller
 or the log aggregator restarts. Run the command again to go on; it gets a new
-token by itself. With `-j` it exits with status 0 if that job has finished.
+token by itself. With `-j` it exits with status 0 when the log stops and that job has
+finished. The end of the job alone does not stop the log.
 
 ### Datastore export
 
