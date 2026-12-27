@@ -1299,6 +1299,17 @@ func TestExportCopiesAnInstanceOnce(t *testing.T) {
 	if got := slices.Sorted(slices.Values(r.Attachments)); strings.Join(got, ",") != "ANALYTICS_URL,FLYNN_POSTGRESQL_GREEN_URL" || r.ConventionalURL != "DATABASE_URL" {
 		t.Errorf("names %v, %s", got, r.ConventionalURL)
 	}
+	// DATABASE_URL can lead to the second one.
+	env["ANALYTICS_URL"] = strings.Replace(e49PGURL, "://", "://other", 1)
+	second.Env["ANALYTICS_URL"] = env["ANALYTICS_URL"]
+	client.resources = []*ct.Resource{second, pluginPGResource()}
+	if err := runExport(exportDBArgs(path, false), client); err != nil {
+		t.Fatal(err)
+	}
+	m = readExportManifest(t, tarFiles(t, path))
+	if len(m.Resources) != 1 || m.Resources[0].ConventionalURL != "DATABASE_URL" || len(m.Resources[0].Attachments) != 2 {
+		t.Errorf("resources %+v", m.Resources)
+	}
 	fails = true
 	if err := runExport(exportDBArgs(path, true), client); err != nil {
 		t.Fatal(err)
@@ -1605,6 +1616,19 @@ func TestImportChecksThePluginsFirst(t *testing.T) {
 		if err := runImport(importArgs(archive, true), newClient()); err != nil {
 			t.Errorf("--keep-database-env: %v", err)
 		}
+	}
+}
+
+func TestImportOfAnArchiveWithoutItsDump(t *testing.T) {
+	withCatalog(t, streamCatalog())
+	archive := writeTestArchive(t,
+		jsonEntry(t, "app.json", sourceApp()),
+		jsonEntry(t, "release.json", &ct.Release{ID: "rel-1"}),
+		jsonEntry(t, "resources.json", exportResourceManifest{Resources: []exportResource{{Name: e49PG, Provider: "postgres", Data: "resources/" + e49PG + ".export"}}}),
+	)
+	client := &importClient{}
+	if err := runImport(importArgs(archive, false), client); err == nil || !strings.Contains(err.Error(), "does not contain it") || client.app != nil {
+		t.Errorf("error %v, app %+v", err, client.app)
 	}
 }
 
