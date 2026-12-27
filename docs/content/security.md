@@ -714,15 +714,19 @@ Every engine has the discoverd key and can write any registration, also with the
 address of another job or over the registration of another engine. So flynn-host
 signs what it registers for an engine (address, app, whether it is the platform
 Postgres, client ports, and since when it has the address) with the host API key,
-which no engine has. The other hosts believe the newest signed registration of an
-address before any other. They ignore client ports without a valid signature. An
+which no engine has. The other hosts believe the newest signed registration that
+they see for an address before any other. They ignore client ports without a valid
+signature. An
 app without one still counts while no signed registration has the address, because a
 flynn-host from before the signature does not sign; flynn-host logs each such
 registration once (`is not signed by a flynn-host`). During a rolling
 `flynn-host update` this is normal. After it, an engine that is still in the log
 wrote over its registration, or its host has another host API key. Until a later
 release requires the signature, such an engine is still paired with the engines of
-the app that it names. flynn-host also keeps an address outside the overlay out of `flynn-net-data`, so an engine cannot
+the app that it names. A signature does not expire: discoverd has one registration for
+an address and port, so an engine that kept an old signed one can write it over the
+live one. It counts until the host of the address registers its engine again, which it
+does every few seconds. flynn-host also keeps an address outside the overlay out of `flynn-net-data`, so an engine cannot
 open a node. If a job of another class has an address in `flynn-net-data`, user jobs
 and engines cannot connect to it, and a user job still gets only client ports.
 
@@ -1103,7 +1107,10 @@ both requests run at the same time, one of them is refused. Who asked for the ad
 can ask again: the next instance has another name. An operator finds the route in
 `GET /routes` with the cluster key. Routes from before this rule stay, because Flynn
 cannot tell them from the ones that `flynn addons:expose` made for an admin. One that
-already leads to an instance goes on leading there until it is deleted. These checks run
+already leads to an instance goes on leading there until it is deleted. An upgrade or a
+switchover gives the name of an instance to another one, and back when it fails. A system
+app therefore keeps the names it had until it is deleted: no tenant gets one of them in
+between, and an exposed route goes on leading to the database. These checks run
 one after the other in the whole cluster, so what one release can ask for has limits: 500
 services, 63 characters after `$APP-` in a service name, and 16 MiB in all. They are for
 new releases. One that exists can still be scaled, deployed and rolled back to. System

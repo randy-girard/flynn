@@ -114,8 +114,14 @@ func TestAJobRegisteredAsAnEngineGetsNoPeerPorts(t *testing.T) {
 	} {
 		for _, src := range [][]string{{tc.class}, {tc.class, netpolicy.ServiceData}} {
 			for _, pairs := range [][]string{nil, {DataPeerSet}} {
-				if got := verdict(t, chain, packet{src: src, dst: engine, pairs: pairs, dstIP: "100.64.14.2", dport: tc.port}); got != tc.want {
+				p := packet{src: src, dst: engine, pairs: pairs, dstIP: "100.64.14.2", dport: tc.port}
+				if got := verdict(t, chain, p); got != tc.want {
 					t.Errorf("%v, pairs %v, to port %s: got %q want %q", src, pairs, tc.port, got, tc.want)
+				}
+				// The answer to an engine that opened the connection.
+				p.state = "ESTABLISHED"
+				if got := verdict(t, chain, p); got == "DROP" {
+					t.Errorf("%v, pairs %v, to port %s: an answer is dropped", src, pairs, tc.port)
 				}
 			}
 		}
