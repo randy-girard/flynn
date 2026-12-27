@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1669,7 +1671,7 @@ func (c *Container) watch(ready chan<- error, buffer host.LogBuffer) error {
 
 	readyErr(nil)
 
-	if !c.job.Config.DisableLog && !c.job.Config.TTY {
+	if c.followsLogs() {
 		if err := c.followLogs(log, buffer); err != nil {
 			return err
 		}
@@ -2354,15 +2356,47 @@ func (l *LibcontainerBackend) MarshalJobState(jobID string) ([]byte, error) {
 	return nil, nil
 }
 
+// openLogsTimeout is how long OpenLogs waits for the containers. One that answers later is
+// still followed then.
+var openLogsTimeout = 10 * time.Second
+
+// OpenLogs follows the logs of all containers. The init of a container that hangs does not
+// answer, or not for a long time. So it asks without containersMtx, which each new job needs,
+// and goes on without the container. The same goes for one that returns an error.
 func (l *LibcontainerBackend) OpenLogs(buffers host.LogBuffers) error {
 	l.containersMtx.RLock()
-	defer l.containersMtx.RUnlock()
-	for id, c := range l.containers {
-		if err := c.followLogs(l.Logger.New("fn", "OpenLogs", "job.id", id), buffers[id]); err != nil {
-			return err
+	containers := maps.Clone(l.containers)
+	l.containersMtx.RUnlock()
+
+	log := l.Logger.New("fn", "OpenLogs")
+	followed := make(chan string, len(containers))
+	waiting := make(map[string]struct{}, len(containers))
+	for id, c := range containers {
+		if !c.followsLogs() {
+			continue
+		}
+		waiting[id] = struct{}{}
+		go func() {
+			c.followLogs(log.New("job.id", id), buffers[id]) // logs its error
+			followed <- id
+		}()
+	}
+	timeout := time.After(openLogsTimeout)
+	for len(waiting) > 0 {
+		select {
+		case id := <-followed:
+			delete(waiting, id)
+		case <-timeout:
+			log.Error("some containers do not answer, going on without their logs", "job.ids", slices.Sorted(maps.Keys(waiting)))
+			return nil
 		}
 	}
 	return nil
+}
+
+// followsLogs is whether the output of the job goes to the logs from a pipe.
+func (c *Container) followsLogs() bool {
+	return !c.job.Config.DisableLog && !c.job.Config.TTY
 }
 
 func (l *LibcontainerBackend) CloseLogs() (host.LogBuffers, error) {
