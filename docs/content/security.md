@@ -387,19 +387,25 @@ with the controller key (the first one of `AUTH_KEY`), so whoever has only this
 table cannot find out which emails and addresses are in it. A new first key
 starts the counts again. Old rows are deleted. Only failed attempts
 count; a correct password gives its attempt back, also when the user may not
-sign in because their email is not verified. Three
+sign in because their email is not verified. Four
 budgets apply, each refilling at a steady rate, so a client that keeps
 failing is slowed down but never locked out for good:
 
 | Budget | Burst | Refill |
 | --- | --- | --- |
 | One account from one address | 5 failures | 1 per minute |
+| One account from one address that is not known | 9 failures | 1 per 10 minutes |
 | One account from all addresses | 20 failures | 1 per 2 minutes |
 | One address, all accounts | 30 failures | 1 per 20 seconds |
 
-An address that signed in to the account in about the last 24 hours skips the
-account-wide budget, so failures from other addresses cannot keep the
-owner out from where they usually sign in. Unknown emails are counted the
+An address is known when it signed in to the account in about the last 24 hours. It
+skips the second and the third budget, so failures from other addresses cannot
+keep the owner out from where they usually sign in. The second budget leaves
+something of the third one for the owner at a new address: one attacker's address
+cannot use it up, and up to four can do so only for the first hours. Someone
+with more addresses, or with two and in step with several controller processes, can
+still keep the owner out at a new address for as long as they go on. An IPv6
+address counts as its /64 network. Unknown emails are counted the
 same way as real ones, and the answer takes as long. Each controller process
 checks at most four passwords at once (fewer on a machine with fewer CPUs), so
 that many sign-ins together do not use up its memory; the others wait their

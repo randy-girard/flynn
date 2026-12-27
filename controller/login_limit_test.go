@@ -133,6 +133,11 @@ func TestLoginLimiterNoAddress(t *testing.T) {
 	if _, _, ok := l.reserve("svc@example.com", ""); ok {
 		t.Fatal("account without address was not throttled")
 	}
+	// All users of that caller are behind it, so it is not one unknown address.
+	for i := 0; i < lim.unknownBurst; i++ {
+		clk.add(lim.pairEvery)
+		failN(t, l, "svc@example.com", "", 1)
+	}
 	for i := 0; i < lim.ipBurst+5; i++ {
 		failN(t, l, fmt.Sprintf("x%d@example.com", i), "", 1)
 	}
@@ -172,6 +177,9 @@ func TestLoginClientIP(t *testing.T) {
 		{"10.0.0.5:4000", "", true, ""},
 		{"10.0.0.5:4000", "203.0.113.9", true, "203.0.113.9"},
 		{"10.0.0.5:4000", "garbage", false, "10.0.0.5"},
+		{"10.0.0.5:4000", "2001:db8:1:2:3:4:5:6", false, "2001:db8:1:2::"},
+		{"[2001:db8:1:2:3:4:5:6]:4000", "", false, "2001:db8:1:2::"},
+		{"10.0.0.5:4000", "::ffff:203.0.113.8", false, "203.0.113.8"},
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/oauth/token", nil)
 		r.RemoteAddr = tc.remote
@@ -251,6 +259,7 @@ func TestLoginLimiterWaitFromTheDatabase(t *testing.T) {
 	lim := defaultLoginLimits()
 	const account, ip = "a@example.com", "192.0.2.9"
 	pair, all, addr := loginPairKey(account, ip), loginAccountKey(account), loginAddressKey(ip)
+	unknown := loginUnknownKey(account, ip)
 	for _, tc := range []struct {
 		name  string
 		left  map[string]time.Duration
@@ -263,6 +272,8 @@ func TestLoginLimiterWaitFromTheDatabase(t *testing.T) {
 		{"a full bucket", map[string]time.Duration{pair: 5 * lim.pairEvery}, lim.pairEvery},
 		{"the account", map[string]time.Duration{all: 20 * lim.accountEvery}, lim.accountEvery},
 		{"the account, from a known address", map[string]time.Duration{all: 20 * lim.accountEvery, loginTrustedKey(account, ip): time.Hour}, 0},
+		{"nine failures from an unknown address", map[string]time.Duration{unknown: 9 * lim.unknownEvery}, lim.unknownEvery},
+		{"nine failures from a known address", map[string]time.Duration{unknown: 9 * lim.unknownEvery, loginTrustedKey(account, ip): time.Hour}, 0},
 		{"the address", map[string]time.Duration{addr: 30 * lim.ipEvery}, lim.ipEvery},
 		{"the longest", map[string]time.Duration{addr: 30 * lim.ipEvery, pair: 5 * lim.pairEvery}, lim.pairEvery},
 	} {

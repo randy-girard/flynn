@@ -95,6 +95,36 @@ func (s *S) TestLoginLimitsAreSharedAndSurviveARestart(c *C) {
 	}
 }
 
+// An address that is not known gets a part of the account's budget from all processes
+// together, and the owner gets in from another new address (CORE-82).
+func (s *S) TestOneAddressGetsAPartOfTheAccountBudget(c *C) {
+	const right, email = "core82-right", "core82@example.com"
+	s.createLoginUser(c, email, "core82", right, false)
+	lim := defaultLoginLimits()
+	other, done := s.otherController()
+	defer done()
+	web := []string{s.srv.URL, other}
+	for i := 0; i < lim.unknownBurst; i++ {
+		if i >= lim.pairBurst {
+			s.passLoginTime(c, lim.pairEvery.Seconds())
+		}
+		code, _, _ := passwordGrantStatus(c, web[i%2], "198.51.100.82", email, "wrong")
+		c.Assert(code, Equals, http.StatusUnauthorized, Commentf("attempt %d", i+1))
+	}
+	s.passLoginTime(c, lim.pairEvery.Seconds())
+	fresh, done := s.otherController()
+	defer done()
+	code, hdr, _ := passwordGrantStatus(c, fresh, "198.51.100.82", email, right)
+	c.Assert(code, Equals, http.StatusTooManyRequests)
+	retry, err := strconv.Atoi(hdr.Get("Retry-After"))
+	c.Assert(err, IsNil)
+	c.Assert(retry > 240 && retry <= 300, Equals, true, Commentf("Retry-After %d", retry))
+	for i, srv := range append(web, fresh) {
+		code, _, _ := passwordGrantStatus(c, srv, fmt.Sprintf("203.0.113.%d", i+1), email, right)
+		c.Assert(code, Equals, http.StatusOK, Commentf("process %d", i))
+	}
+}
+
 // Only failures count, and the table says nothing of who tried to sign in.
 func (s *S) TestLoginLimitsRecordOnlyFailures(c *C) {
 	const right, email = "core31f1-right", "core31f1-c@example.com"
@@ -124,7 +154,7 @@ func (s *S) TestLoginLimitsRecordOnlyFailures(c *C) {
 	code, _, _ = passwordGrantStatus(c, s.srv.URL, "198.51.100.41", email, "wrong")
 	c.Assert(code, Equals, http.StatusUnauthorized)
 	all := rows()
-	c.Assert(all, HasLen, 4)
+	c.Assert(all, HasLen, 5)
 	for _, row := range all {
 		c.Assert(row, Matches, `[0-9a-f]{64} .*`)
 	}

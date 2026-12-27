@@ -18,18 +18,25 @@ import (
 )
 
 // Password sign-in (POST /oauth/token grant_type=password and the form on
-// POST /oauth/authorize) is throttled by three token buckets. Each attempt
+// POST /oauth/authorize) is throttled by four token buckets. Each attempt
 // takes one token from every bucket that applies, before the password is
 // checked; a successful sign-in gives its tokens back, so only failures
 // count. An empty bucket answers 429 with Retry-After. Buckets refill at a
-// steady rate, so the result is a backoff, never a lock that an attacker
-// could hold against the owner.
+// steady rate, so the result is a backoff, and a few addresses cannot hold it
+// against the owner for good.
 //
 //   - account+address: the owner mistyping, or one address guessing one
 //     account. Small burst, quick refill.
 //   - account: many addresses guessing one account. An address that signed
 //     in to the account in the last trustTTL is exempt, so a distributed
 //     attack does not lock the owner out from where they usually sign in.
+//   - account+unknown address: what one address may take from the account
+//     bucket. It gets less than half of that burst, and a fifth of its refill,
+//     so the owner gets in from a new address too (CORE-82). With four
+//     processes that are kept in step, one address can take four times as
+//     much, which is still less than the refill. An attacker with five or more
+//     addresses, or with two and processes in step, can keep the account
+//     bucket empty.
 //   - address: one address trying many accounts. Generous enough for many
 //     users behind one NAT; CONTROLLER_LOGIN_IP_BURST raises it.
 //
@@ -42,6 +49,8 @@ import (
 type loginLimits struct {
 	pairBurst    int
 	pairEvery    time.Duration
+	unknownBurst int
+	unknownEvery time.Duration
 	accountBurst int
 	accountEvery time.Duration
 	ipBurst      int
@@ -55,6 +64,8 @@ func defaultLoginLimits() loginLimits {
 	return loginLimits{
 		pairBurst:    5,
 		pairEvery:    time.Minute,
+		unknownBurst: 9,
+		unknownEvery: 10 * time.Minute,
 		accountBurst: 20,
 		accountEvery: 2 * time.Minute,
 		ipBurst:      30,
@@ -165,6 +176,7 @@ func loginKey(secret []byte, key string) string {
 }
 
 func loginPairKey(account, ip string) string    { return "p\x00" + account + "\x00" + ip }
+func loginUnknownKey(account, ip string) string { return "u\x00" + account + "\x00" + ip }
 func loginAccountKey(account string) string     { return "a\x00" + account }
 func loginAddressKey(ip string) string          { return "i\x00" + ip }
 func loginTrustedKey(account, ip string) string { return "t\x00" + account + "\x00" + ip }
@@ -177,8 +189,9 @@ func normalizeLoginAccount(identifier string) string {
 // empty; then it returns how long until the next one. A nil limiter allows
 // everything.
 //
-// The buckets of this process are asked first. Only the bucket of the account
-// has to wait for the database, which may know the address from another process.
+// The buckets of this process are asked first. Only those that a known address
+// skips have to wait for the database, which may know the address from another
+// process.
 func (l *loginLimiter) reserve(identifier, ip string) (loginReservation, time.Duration, bool) {
 	if l == nil {
 		return loginReservation{}, 0, true
@@ -189,6 +202,9 @@ func (l *loginLimiter) reserve(identifier, ip string) (loginReservation, time.Du
 	if account != "" {
 		own = append(own, loginWant{loginPairKey(account, ip), l.limits.pairBurst, l.limits.pairEvery})
 		all = append(all, loginWant{loginAccountKey(account), l.limits.accountBurst, l.limits.accountEvery})
+		if ip != "" {
+			all = append(all, loginWant{loginUnknownKey(account, ip), l.limits.unknownBurst, l.limits.unknownEvery})
+		}
 	}
 	if ip != "" {
 		own = append(own, loginWant{loginAddressKey(ip), l.limits.ipBurst, l.limits.ipEvery})
@@ -439,6 +455,9 @@ func (l *loginLimiter) sweepAllLocked(now time.Time) {
 // dashboard signing a browser user in) may forward the user's address the
 // same way; when it does not, the result is "" and only the account buckets
 // apply, so one service address never throttles every user behind it.
+//
+// An IPv6 address counts as its /64: that is the smallest network a customer
+// gets, and its owner can use every address in it.
 func loginClientIP(r *http.Request, serviceCaller bool) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		last := xff
@@ -446,7 +465,7 @@ func loginClientIP(r *http.Request, serviceCaller bool) string {
 			last = xff[i+1:]
 		}
 		if ip := net.ParseIP(strings.TrimSpace(last)); ip != nil {
-			return ip.String()
+			return loginNetwork(ip)
 		}
 	}
 	if serviceCaller {
@@ -457,9 +476,16 @@ func loginClientIP(r *http.Request, serviceCaller bool) string {
 		host = r.RemoteAddr
 	}
 	if ip := net.ParseIP(strings.TrimSpace(host)); ip != nil {
-		return ip.String()
+		return loginNetwork(ip)
 	}
 	return strings.TrimSpace(host)
+}
+
+func loginNetwork(ip net.IP) string {
+	if ip.To4() == nil {
+		ip = ip.Mask(net.CIDRMask(64, 128))
+	}
+	return ip.String()
 }
 
 // loginServiceCaller reports whether the sign-in request carries the cluster

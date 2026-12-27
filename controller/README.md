@@ -62,7 +62,8 @@ a limit off on a self_hosted cluster only). See
 
 Password sign-in (`POST /oauth/token` `grant_type=password` and the `POST
 /oauth/authorize` form) has its own throttle on failed attempts: per account
-and address, per account, and per address, each a refilling bucket that
+and address (a second, slower one while the address is not known), per account,
+and per address, each a refilling bucket that
 answers 429 with `Retry-After` (`login_limit.go`; numbers in
 [security](../docs/content/security.md#sign-in-attempts-and-password-changes)).
 `CONTROLLER_LOGIN_IP_BURST` raises the per-address burst for users behind
