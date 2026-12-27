@@ -226,7 +226,7 @@ type backupEngine struct {
 	filter func([]*ct.Resource) []*ct.Resource
 }
 
-func addBackupLine(add func(Row), api API, now time.Time) {
+func addBackupLine(add func(Row), api API, blobstore *ct.Release, now time.Time) {
 	engines := []backupEngine{
 		{"postgres", "/providers/postgres/resources", "primaries", servedBackupResources("FLYNN_POSTGRES")},
 		{"mongodb", "/providers/mongodb/resources", "resources", idBackupResources},
@@ -309,7 +309,7 @@ func addBackupLine(add func(Row), api API, now time.Time) {
 		}
 		add(Row{
 			Status: "fail", Check: "backup", Detail: detail,
-			Action: backupMissAction(missedNames),
+			Action: backupMissAction(missedNames, blobsInPostgres(blobstore)),
 		})
 		return
 	}
@@ -320,7 +320,17 @@ func addBackupLine(add func(Row), api API, now time.Time) {
 	})
 }
 
-func backupMissAction(names []string) string {
+// blobsInPostgres reports whether the default backend of the blobstore is Postgres. The dump
+// commands of the plugins refuse then.
+func blobsInPostgres(release *ct.Release) bool {
+	if release == nil {
+		return false
+	}
+	name, backends, err := backendenv.BackendsFromEnv(backendenv.EnvMapToSlice(release.Env))
+	return err == nil && BlobstoreDefaultIsPostgres(name, backends)
+}
+
+func backupMissAction(names []string, noDumps bool) string {
 	var cmds []string
 	for _, name := range names {
 		switch name {
@@ -333,11 +343,15 @@ func backupMissAction(names []string) string {
 			cmds = append(cmds, "flynn "+name+" dump")
 		}
 	}
-	verb := "Run " + cmds[0]
+	run := "Run "
+	if noDumps {
+		run = "Move the blobstore to object storage first (flynn-host blobstore:set --migrate --delete): no database is dumped into Postgres. Then run "
+	}
+	verb := run + cmds[0]
 	if len(cmds) == 2 {
-		verb = "Run " + cmds[0] + " or " + cmds[1]
+		verb = run + cmds[0] + " or " + cmds[1]
 	} else if len(cmds) > 2 {
-		verb = "Run " + strings.Join(cmds[:len(cmds)-1], ", ") + ", or " + cmds[len(cmds)-1]
+		verb = run + strings.Join(cmds[:len(cmds)-1], ", ") + ", or " + cmds[len(cmds)-1]
 	}
 	return verb + ", or wait for the scheduled dump. This check does not dump. " + backupVolumeAction
 }

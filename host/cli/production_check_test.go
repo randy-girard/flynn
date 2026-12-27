@@ -1572,6 +1572,24 @@ func TestProductionCheckBackupLine(t *testing.T) {
 		mustCheck(t, got, "fail", "backup", "postgres primaries missing a current dump: 1")
 	})
 
+	// Every dump command refuses while the blobs are in Postgres (PLAT-43).
+	t.Run("no dump without object storage", func(t *testing.T) {
+		for _, env := range []map[string]string{{"DEFAULT_BACKEND": "postgres"}, {}} {
+			f := &productionFixture{tenancy: ct.TenancySettings{Mode: "self_hosted"}, env: env, resources: []*ct.Resource{primary}, now: now}
+			got, err := f.run(t)
+			assertFailed(t, err)
+			row := mustCheck(t, got, "fail", "backup", "postgres primaries missing a current dump: 1")
+			if !strings.HasPrefix(row.action, "Move the blobstore to object storage first (flynn-host blobstore:set --migrate --delete): ") || !strings.Contains(row.action, "Then run flynn pg dump, or wait") {
+				t.Fatal(row.action)
+			}
+		}
+		f := &productionFixture{env: s3, resources: []*ct.Resource{primary}, now: now}
+		got, _ := f.run(t)
+		if row := mustCheck(t, got, "fail", "backup", "postgres primaries missing a current dump: 1"); !strings.HasPrefix(row.action, "Run flynn pg dump, or wait") {
+			t.Fatal(row.action)
+		}
+	})
+
 	t.Run("other engine list error fails", func(t *testing.T) {
 		f := &productionFixture{
 			env:       s3,
