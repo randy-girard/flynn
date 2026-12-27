@@ -77,37 +77,57 @@ func (r *AppRepo) DefaultDomain() string {
 	return r.defaultDomain
 }
 
-func (r *AppRepo) newIncludedRoute(app *ct.App) *router.Route {
+func (r *AppRepo) newIncludedRoute(app *ct.App, domain string) *router.Route {
 	return (&router.HTTPRoute{
 		ParentRef:     ct.RouteParentRefPrefix + app.ID,
-		Domain:        IncludedHTTPRouteDomain(app.Name, r.defaultDomain),
+		Domain:        IncludedHTTPRouteDomain(app.Name, domain),
 		Service:       app.Name + "-web",
 		DrainBackends: true,
 	}).ToRoute()
 }
 
-// EnsureIncludedRoute creates the cluster hostname if it is missing, then marks
-// included routes. System apps and an empty DEFAULT_ROUTE_DOMAIN are skipped.
+// IsIncludedRoute is IsIncludedHTTPRoute for the domains of this cluster. An app from
+// before "flynn-host domain:apps" keeps its hostname under the cluster domain, which is
+// the included one until the app has one under the new domain (EDGE-59).
+func (r *AppRepo) IsIncludedRoute(app *ct.App, route *router.Route) (bool, error) {
+	domain := r.DefaultDomain()
+	if IsIncludedHTTPRoute(route, app, domain) {
+		return true, nil
+	}
+	if domain == r.defaultDomain || !IsIncludedHTTPRoute(route, app, r.defaultDomain) {
+		return false, nil
+	}
+	var newer bool
+	err := r.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM http_routes WHERE parent_ref = $1 AND lower(domain) = lower($2) AND path = '/' AND deleted_at IS NULL)`,
+		ct.RouteParentRefPrefix+app.ID, IncludedHTTPRouteDomain(app.Name, domain)).Scan(&newer)
+	return !newer, err
+}
+
+// EnsureIncludedRoute marks the included route in routes, all routes of app, and creates
+// it when it is missing. System apps and a cluster without a domain are skipped.
 func (r *AppRepo) EnsureIncludedRoute(app *ct.App, routes []*router.Route) ([]*router.Route, error) {
-	if app == nil || app.System() || r.defaultDomain == "" {
-		MarkIncludedRoutes(app, r.defaultDomain, routes...)
+	domain := r.DefaultDomain()
+	if app == nil || app.System() || domain == "" {
+		MarkIncludedRoutes(app, domain, routes...)
 		return routes, nil
 	}
-	for _, route := range routes {
-		if IsIncludedHTTPRoute(route, app, r.defaultDomain) {
-			MarkIncludedRoutes(app, r.defaultDomain, routes...)
-			return routes, nil
+	for _, d := range []string{domain, r.defaultDomain} {
+		for _, route := range routes {
+			if IsIncludedHTTPRoute(route, app, d) {
+				MarkIncludedRoutes(app, d, routes...)
+				return routes, nil
+			}
 		}
 	}
-	route := r.newIncludedRoute(app)
+	route := r.newIncludedRoute(app, domain)
 	if err := r.routes.AddOwned(route, app); err != nil {
 		if err == ErrRouteConflict || err == ErrRouteServiceTaken {
-			MarkIncludedRoutes(app, r.defaultDomain, routes...)
+			MarkIncludedRoutes(app, domain, routes...)
 			return routes, nil
 		}
 		return routes, err
 	}
 	routes = append(routes, route)
-	MarkIncludedRoutes(app, r.defaultDomain, routes...)
+	MarkIncludedRoutes(app, domain, routes...)
 	return routes, nil
 }

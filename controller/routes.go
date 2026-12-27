@@ -201,7 +201,10 @@ func (c *controllerAPI) GetRoute(ctx context.Context, w http.ResponseWriter, req
 		respondWithError(w, err)
 		return
 	}
-	data.MarkIncludedRoutes(c.getApp(ctx), c.appRepo.DefaultDomain(), route)
+	if route.Included, err = c.appRepo.IsIncludedRoute(c.getApp(ctx), route); err != nil {
+		respondWithError(w, err)
+		return
+	}
 	httphelper.JSON(w, 200, presentRoute(ctx, route))
 }
 
@@ -285,7 +288,12 @@ func (c *controllerAPI) UpdateRoute(ctx context.Context, w http.ResponseWriter, 
 		route = acmeIssueRouteUpdate(existing, &route)
 	}
 	app := c.getApp(ctx)
-	if data.IsIncludedHTTPRoute(existing, app, c.appRepo.DefaultDomain()) {
+	included, err := c.appRepo.IsIncludedRoute(app, existing)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	if included {
 		if incoming := strings.TrimSpace(route.Domain); incoming != "" && !strings.EqualFold(incoming, existing.Domain) {
 			httphelper.Error(w, httphelper.JSONError{
 				Code:    httphelper.ValidationErrorCode,
@@ -368,7 +376,10 @@ func (c *controllerAPI) UpdateRoute(ctx context.Context, w http.ResponseWriter, 
 		}
 		return
 	}
-	data.MarkIncludedRoutes(c.getApp(ctx), c.appRepo.DefaultDomain(), &route)
+	if route.Included, err = c.appRepo.IsIncludedRoute(app, &route); err != nil {
+		respondWithError(w, err)
+		return
+	}
 	httphelper.JSON(w, 200, presentRoute(ctx, &route))
 }
 
@@ -422,7 +433,12 @@ func (c *controllerAPI) DeleteRoute(ctx context.Context, w http.ResponseWriter, 
 	}
 
 	app := c.getApp(ctx)
-	if data.IsIncludedHTTPRoute(route, app, c.appRepo.DefaultDomain()) && req.URL.Query().Get("app_deletion") != "1" {
+	included, err := c.appRepo.IsIncludedRoute(app, route)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	if included && req.URL.Query().Get("app_deletion") != "1" {
 		httphelper.Forbidden(w, fmt.Sprintf("the included HTTP route %s cannot be removed", route.Domain))
 		return
 	}

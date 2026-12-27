@@ -169,6 +169,7 @@ func printApex(client controller.Client, domain string) error {
 	}
 	if info == nil || info.App == nil {
 		listRec(w, "APEX APP", "(none)")
+		w.Flush()
 		fmt.Fprintf(os.Stdout, "Assign with: flynn-host domain:apex <app>\n")
 		return nil
 	}

@@ -123,8 +123,8 @@ func (r *AppRepo) AddNamed(app *ct.App, ownerIsUser bool, names NameRule) error 
 		return err
 	}
 
-	if !app.System() && r.defaultDomain != "" {
-		if err := r.routes.AddOwned(r.newIncludedRoute(app), app); err != nil {
+	if domain := r.DefaultDomain(); !app.System() && domain != "" {
+		if err := r.routes.AddOwned(r.newIncludedRoute(app, domain), app); err != nil {
 			log.Printf("Error creating default route for %s: %s", app.Name, err)
 		}
 	}
