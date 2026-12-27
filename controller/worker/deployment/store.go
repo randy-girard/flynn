@@ -24,8 +24,11 @@ type deploymentStore interface {
 	// finished and nothing was written.
 	Finish(deploymentID, status, errMsg string) (bool, error)
 	// Claim makes worker the one that runs the deployment. false means that another worker
-	// runs it, or that it is finished.
-	Claim(deploymentID, worker string) (bool, error)
+	// runs it, or that it is finished. again says that a worker had it before.
+	Claim(deploymentID, worker string) (ok, again bool, err error)
+	// SetCounts writes the processes and the tags of the deployment. false means that another
+	// worker has the claim now.
+	SetCounts(d *ct.Deployment, worker string) (bool, error)
 	// KeepClaim refreshes the claim. false means that another worker has it now.
 	KeepClaim(deploymentID, worker string) (bool, error)
 	// ReleaseClaim lets another worker run the deployment at once.
@@ -72,10 +75,19 @@ func (s *pgDeploymentStore) StartNextQueued(appID string) error {
 	return data.StartNextQueuedDeployment(s.db, appID)
 }
 
-func (s *pgDeploymentStore) Claim(id, worker string) (ok bool, err error) {
+func (s *pgDeploymentStore) Claim(id, worker string) (ok, again bool, err error) {
 	err = execAttempts.Run(func() error {
 		var e error
-		ok, e = data.ClaimDeployment(s.db, id, worker, claimTakeoverAfter)
+		ok, again, e = data.ClaimDeployment(s.db, id, worker, claimTakeoverAfter)
+		return e
+	})
+	return
+}
+
+func (s *pgDeploymentStore) SetCounts(d *ct.Deployment, worker string) (ok bool, err error) {
+	err = execAttempts.Run(func() error {
+		var e error
+		ok, e = data.SetDeploymentCounts(s.db, d, worker)
 		return e
 	})
 	return

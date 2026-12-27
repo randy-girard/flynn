@@ -109,6 +109,9 @@ func (d *DeployJob) Perform() error {
 	}
 	d.newFormation.Processes = ct.WithoutReleaseProcessCounts(d.newFormation.Processes)
 	d.adoptScale(log)
+	if !someProcess(&ct.Formation{Processes: d.Processes}) && movesCounts(d.Strategy) {
+		deployFunc = d.deployAllAtOnce // there is nothing to roll, but the new release gets its formation
+	}
 
 	if (processesEqual(d.newFormation.Processes, d.Processes) || d.rolled()) && !d.omniRollUnfinished() {
 		if d.Strategy == "sirenia" && d.sireniaOldReleaseActive() {
@@ -178,7 +181,7 @@ func (d *DeployJob) rolled() bool {
 		if n < d.Processes[typ] && d.Strategy != "all-at-once" {
 			return false
 		}
-		some = some || n > 0
+		some = some || n > 0 && d.Processes[typ] > 0
 	}
 	return some
 }

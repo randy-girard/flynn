@@ -34,17 +34,37 @@ type fakeDeployStore struct {
 	finishCalls int
 	claimedBy   string
 	claimedAt   time.Time
+	counts      *ct.Formation // SetCounts
+	countsErr   error
+	onCounts    func() // with the lock
 	// onKeep runs (without the lock) before each refresh of the claim and can return its error.
 	onKeep func() error
 }
 
-func (s *fakeDeployStore) Claim(id, worker string) (bool, error) {
+func (s *fakeDeployStore) Claim(id, worker string) (ok, again bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.finishedAt != nil || s.claimedBy != "" && s.claimedBy != worker && time.Since(s.claimedAt) < claimTakeoverAfter {
+		return false, false, nil
+	}
+	again = !s.claimedAt.IsZero()
+	s.claimedBy, s.claimedAt = worker, time.Now()
+	return true, again, nil
+}
+
+func (s *fakeDeployStore) SetCounts(d *ct.Deployment, worker string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.onCounts != nil {
+		s.onCounts()
+	}
+	if s.countsErr != nil {
+		return false, s.countsErr
+	}
+	if s.claimedBy != worker {
 		return false, nil
 	}
-	s.claimedBy, s.claimedAt = worker, time.Now()
+	s.counts = copyFormation(&ct.Formation{Processes: d.Processes, Tags: d.Tags})
 	return true, nil
 }
 
@@ -156,6 +176,9 @@ func (s *fakeDeployStore) StartNextQueued(appID string) error {
 func (s *fakeDeployStore) view(d ct.Deployment) *ct.Deployment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.counts != nil {
+		d.Processes, d.Tags = s.counts.Processes, s.counts.Tags
+	}
 	d.Status = "pending"
 	if n := len(s.events); n > 0 {
 		d.Status = s.events[n-1].Status
@@ -201,8 +224,8 @@ func (c *outcomeClient) GetDeployment(id string) (*ct.Deployment, error) {
 }
 
 func (c *outcomeClient) GetRelease(id string) (*ct.Release, error) {
-	if id == c.dep.OldReleaseID {
-		// Perform starts by reading the old release.
+	if id == c.dep.NewReleaseID {
+		// Only Perform reads the new release. A rollback reads the old one too.
 		atomic.AddInt32(&c.performs, 1)
 	}
 	return c.fakeFormationCluster.GetRelease(id)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/inconshreveable/log15"
 	controller "github.com/randy-girard/flynn/controller/client"
@@ -63,21 +64,6 @@ func newFakeFormationCluster(hosts ...string) *fakeFormationCluster {
 		waitErr:    map[string]error{},
 		putErr:     map[string]error{},
 	}
-}
-
-func copyFormation(f *ct.Formation) *ct.Formation {
-	out := &ct.Formation{AppID: f.AppID, ReleaseID: f.ReleaseID, Processes: map[string]int{}, Tags: map[string]map[string]string{}}
-	for k, v := range f.Processes {
-		out.Processes[k] = v
-	}
-	for k, v := range f.Tags {
-		inner := map[string]string{}
-		for ik, iv := range v {
-			inner[ik] = iv
-		}
-		out.Tags[k] = inner
-	}
-	return out
 }
 
 func (f *fakeFormationCluster) GetRelease(id string) (*ct.Release, error) {
@@ -149,6 +135,8 @@ func (f *fakeFormationCluster) ScaleAppRelease(appID, releaseID string, opts ct.
 	for typ, tags := range opts.Tags {
 		form.Tags[typ] = tags
 	}
+	now := time.Now()
+	form.UpdatedAt = &now
 	waitErr := f.waitErr[releaseID]
 	if f.observe != nil {
 		f.observe(f)

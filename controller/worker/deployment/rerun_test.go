@@ -3,7 +3,9 @@ package deployment
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/inconshreveable/log15"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -124,6 +126,9 @@ func TestRollbackOfADeploymentThatRunsAgain(t *testing.T) {
 		client.onSetRelease = func() error {
 			return ct.ValidationError{Message: "refused"}
 		}
+		if !strings.HasPrefix(tc.name, "first run") {
+			store.claimedAt = time.Now().Add(-time.Minute)
+		}
 		if tc.new != nil { // the pin of an omni roll
 			client.dep.Tags = map[string]map[string]string{"web": {"disk": "ssd"}}
 			client.formations["old"].Tags = map[string]map[string]string{"web": {ct.FormationHostIDsTag: "h2"}}
@@ -155,6 +160,146 @@ func TestRollbackOfADeploymentThatRunsAgain(t *testing.T) {
 	}
 	if got := nonZero(client.formations["new"]); !reflect.DeepEqual(got, counts{"web": 2}) {
 		t.Errorf("the new release runs %v (ops %v)", got, *ops)
+	}
+}
+
+// The controller refuses the whole scale when the release does not have one of the types. A
+// deployment that was queued counts a type that the one before it took away.
+func TestRollbackWithoutATypeThatTheOldReleaseDoesNotHave(t *testing.T) {
+	shortTransientBudgets(t)
+	for _, tc := range []struct {
+		name, strategy string
+		old, new       counts
+		resumed        bool
+	}{
+		{name: "first run", strategy: "one-down-one-up", old: counts{"web": 2}},
+		{name: "again", strategy: "one-by-one", old: counts{"web": 1}, new: counts{"web": 1}},
+		{name: "again", strategy: "all-at-once", old: counts{"web": 0}, new: counts{"web": 2}},
+		{name: "the rollback is resumed", strategy: "one-by-one", old: counts{"web": 0}, new: counts{"web": 2}, resumed: true},
+	} {
+		c, client, store, _ := rerunFixture(tc.strategy, counts{"web": 2, "gone": 1}, tc.old, tc.new)
+		m := &modelCluster{fakeFormationCluster: client.fakeFormationCluster, store: store, dep: &client.dep, what: "fail", at: 1, written: true}
+		c.client = m
+		if tc.new != nil {
+			store.claimedAt = time.Now().Add(-time.Minute)
+			m.putErr = map[string]error{}
+		}
+		if tc.new != nil && nonZero(m.formations["old"])["web"] == 0 {
+			m.callErr = func(call, _ string) error { // all is done, and the last step is refused
+				if call == "set_release" {
+					return errModel
+				}
+				return nil
+			}
+			m.at = 0
+		}
+		store.rollingBack, store.rollbackAt = tc.resumed, time.Now().Add(-time.Hour)
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Errorf("%s, %s: %v", tc.strategy, tc.name, err)
+		}
+		if got := nonZero(m.formations["old"]); !reflect.DeepEqual(got, counts{"web": 2}) || m.formations["new"] != nil {
+			t.Errorf("%s, %s: after the rollback the old release runs %v, and the new one %v", tc.strategy, tc.name, got, nonZero(m.formations["new"]))
+		}
+	}
+}
+
+// The user scaled the app after the deployment was made and before it ran. That count is written
+// down before anything moves, so it survives a rollback and another run.
+func TestDeploymentTakesTheCountsOfItsStart(t *testing.T) {
+	shortTransientBudgets(t)
+	for _, strategy := range []string{"all-at-once", "one-by-one", "one-down-one-up", "in-batches"} {
+		// It fails: a type at 0 is not started again.
+		c, client, store, _ := rerunFixture(strategy, counts{"web": 2, "worker": 1}, counts{"web": 1, "worker": 0}, nil)
+		client.onSetRelease = func() error { return ct.ValidationError{Message: "refused"} }
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Errorf("%s: %v", strategy, err)
+		}
+		if got := nonZero(client.formations["old"]); !reflect.DeepEqual(got, counts{"web": 1}) {
+			t.Errorf("%s: after the rollback the old release runs %v", strategy, got)
+		}
+
+		// The worker goes away near the end, with 5 new processes up and an old one left.
+		c, client, store, ops := rerunFixture(strategy, counts{"web": 1}, counts{"web": 5}, nil)
+		store.counts = &ct.Formation{Processes: map[string]int{"web": 5}} // what the first run wrote
+		store.claimedAt = time.Now().Add(-time.Minute)
+		client.formations["old"].Processes, client.formations["new"] = counts{"web": 1}, &ct.Formation{AppID: "app", ReleaseID: "new", Processes: counts{"web": 5}}
+		if strategy == "all-at-once" {
+			client.formations["old"].Processes = counts{"web": 5}
+		}
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Errorf("%s: %v", strategy, err)
+		}
+		if got := nonZero(client.formations["new"]); !reflect.DeepEqual(got, counts{"web": 5}) {
+			t.Errorf("%s: the new release runs %v (ops %v)", strategy, got, *ops)
+		}
+
+		// Nothing moves before the counts are written.
+		c, client, store, ops = rerunFixture(strategy, counts{"web": 1}, counts{"web": 5}, nil)
+		store.countsErr = errors.New("connection refused")
+		if err := c.HandleDeployment(deployQueJob(t)); !errors.Is(err, errNoClaimAnswer) || len(*ops) != 0 {
+			t.Errorf("%s: %v, ops %v", strategy, err, *ops)
+		}
+		store.countsErr = nil
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil || store.counts == nil || store.counts.Processes["web"] != 5 {
+			t.Errorf("%s: %v, counts %v", strategy, err, store.counts)
+		}
+	}
+}
+
+// A failed deployment whose processes could not be removed is no earlier run of this one.
+func TestProcessesFromBeforeTheDeployment(t *testing.T) {
+	shortTransientBudgets(t)
+	made := time.Now()
+	for _, tc := range []struct {
+		changed time.Time
+		want    counts
+	}{
+		{made.Add(-time.Minute), counts{"web": 1}},             // the count of the user
+		{made.Add(time.Second), counts{"web": 2, "worker": 1}}, // an older controller moved them
+	} {
+		c, client, _, _ := rerunFixture("one-by-one", counts{"web": 2, "worker": 1}, counts{"web": 1, "worker": 0}, counts{"web": 1})
+		client.dep.CreatedAt, client.formations["new"].UpdatedAt = &made, &tc.changed
+		client.onSetRelease = func() error { return ct.ValidationError{Message: "refused"} }
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Error(err)
+		}
+		if got := nonZero(client.formations["old"]); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("after the rollback the old release runs %v, want %v", got, tc.want)
+		}
+	}
+
+	// An older controller stopped the last worker and was told to stop. Only que knows of that run.
+	c, client, _, _ := rerunFixture("one-down-one-up", counts{"web": 2, "worker": 1}, counts{"web": 2, "worker": 0}, nil)
+	client.onSetRelease = func() error { return ct.ValidationError{Message: "refused"} }
+	job := deployQueJob(t)
+	job.ErrorCount = 1
+	if err := c.HandleDeployment(job); err != nil {
+		t.Error(err)
+	}
+	if got := nonZero(client.formations["old"]); !reflect.DeepEqual(got, counts{"web": 2, "worker": 1}) {
+		t.Errorf("after the rollback the old release runs %v", got)
+	}
+
+	// The user scaled the app to 0. The new release has a formation nevertheless: the next
+	// deployment reads it.
+	for _, left := range []counts{nil, {"web": 1}} {
+		c, client, _, ops := rerunFixture("one-by-one", counts{"web": 2}, counts{"web": 0}, left)
+		if before := made.Add(-time.Minute); left != nil {
+			client.dep.CreatedAt, client.formations["new"].UpdatedAt = &made, &before
+		}
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Error(err)
+		}
+		if form := client.formations["new"]; form == nil || len(nonZero(form)) != 0 || indexOf(*ops, "finish:complete") < 0 {
+			t.Errorf("before %v: the new release has %+v (ops %v)", left, form, *ops)
+		}
+	}
+
+	// Another worker took the deployment before the counts were written.
+	c, _, store, ops := rerunFixture("one-by-one", counts{"web": 2}, counts{"web": 1}, nil)
+	store.onCounts = func() { store.claimedBy = "other" }
+	if err := c.HandleDeployment(deployQueJob(t)); err != errDeploymentClaimed || len(*ops) != 0 {
+		t.Errorf("got %v, ops %v", err, *ops)
 	}
 }
 

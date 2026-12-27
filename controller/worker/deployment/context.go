@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"sync"
@@ -206,7 +207,15 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 		log.Error("error getting new formation", "release_id", deployment.NewReleaseID, "err", err)
 		return err
 	}
-	f = formationToRestore(deployment, oldFormation, newFormation)
+	// A controller from before the claims leaves no trace of its run in the deployment.
+	again := claim.again || job.ErrorCount > 0 || startedSince(deployment, newFormation)
+	if movesCounts(deployment.Strategy) {
+		if err := c.takeCounts(log, deployment, oldFormation, !again, claim.worker); err != nil {
+			log.Error("error writing the counts of the deployment", "err", err)
+			return err
+		}
+	}
+	f = formationToRestore(deployment, oldFormation, again)
 
 	j := &DeployJob{
 		Deployment:   deployment,
@@ -273,28 +282,97 @@ func (c *context) finish(log log15.Logger, deployment *ct.Deployment, status, er
 	return nil
 }
 
-// formationToRestore is what a rollback starts again. old is the formation of the old release, and
-// new that of the new one or nil, both from before this run. When an earlier run has moved
-// processes already, old has fewer than the app had, or none, and the deployment knows how many.
-// Without such a run fewer processes are what the user wanted since.
-func formationToRestore(d *ct.Deployment, old, new *ct.Formation) *ct.Formation {
-	ran := false
-	if new != nil {
-		for _, n := range new.Processes {
-			ran = ran || n > 0
+// movesCounts says whether the strategy moves each type with the count that it has. The databases
+// and discoverd have their own rules.
+func movesCounts(strategy string) bool {
+	return strategy != "sirenia" && strategy != "discoverd-meta"
+}
+
+// startedSince says whether the new release got its processes after the deployment was made. Older
+// ones are those of a failed deployment that could not be removed.
+func startedSince(d *ct.Deployment, new *ct.Formation) bool {
+	return someProcess(new) && (d.CreatedAt == nil || new.UpdatedAt == nil || !new.UpdatedAt.Before(*d.CreatedAt))
+}
+
+func someProcess(f *ct.Formation) bool {
+	if f != nil {
+		for typ, n := range f.Processes {
+			if n > 0 && !ct.IsReleaseProcessType(typ) {
+				return true
+			}
 		}
 	}
-	out := *old
-	out.Processes = make(map[string]int, len(d.Processes))
+	return false
+}
+
+// takeCounts gives the deployment the counts and the tags that the app has when it starts: the user
+// can have changed them since it was made, or while it was queued. They are written down before
+// anything moves, so a later run and a rollback know them too. In a later run only a higher count is
+// the user's for sure. The deployment keeps its count of a type that the old release does not have:
+// the deployment before it took that type away.
+func (c *context) takeCounts(log log15.Logger, d *ct.Deployment, old *ct.Formation, first bool, worker string) error {
+	started := *d
+	if first {
+		started.Tags = copyFormation(old).Tags // an omni roll changes those of old
+	}
+	started.Processes = make(map[string]int, len(d.Processes))
+	for typ, n := range d.Processes {
+		started.Processes[typ] = n
+	}
 	for typ, n := range old.Processes {
+		if first || n > started.Processes[typ] {
+			started.Processes[typ] = n
+		}
+	}
+	if processesEqual(started.Processes, d.Processes) && (len(started.Tags) == 0 && len(d.Tags) == 0 || reflect.DeepEqual(started.Tags, d.Tags)) {
+		return nil
+	}
+	log.Info("the app has changed since the deployment was made", "from", d.Processes, "to", started.Processes)
+	ok, err := c.store.SetCounts(&started, worker)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errNoClaimAnswer, err) // nothing has moved: que tries again
+	}
+	if !ok {
+		return errDeploymentClaimed
+	}
+	d.Processes, d.Tags = started.Processes, started.Tags
+	return nil
+}
+
+// formationToRestore is what a rollback starts again. old is the formation of the old release before
+// this run. In a first run that is it. An earlier run can have moved processes, and pinned an omni
+// type to some hosts: the deployment knows what was there.
+func formationToRestore(d *ct.Deployment, old *ct.Formation, again bool) *ct.Formation {
+	if !again {
+		return old
+	}
+	out := copyFormation(old)
+	for typ, n := range d.Processes {
+		if n > old.Processes[typ] {
+			out.Processes[typ] = n
+		}
+	}
+	for typ, tags := range old.Tags {
+		if _, pinned := tags[ct.FormationHostIDsTag]; pinned {
+			out.Tags[typ] = d.Tags[typ]
+		}
+	}
+	return out
+}
+
+func copyFormation(f *ct.Formation) *ct.Formation {
+	out := *f
+	out.Processes = make(map[string]int, len(f.Processes))
+	for typ, n := range f.Processes {
 		out.Processes[typ] = n
 	}
-	for typ, n := range d.Processes {
-		// one-down-one-up can have stopped the last old job before the first new one started.
-		if have := old.Processes[typ]; have < n && (ran || have == 0 && d.Strategy == "one-down-one-up") {
-			out.Processes[typ] = n
-			out.Tags = d.Tags // the roll can have changed those of the formation
+	out.Tags = make(map[string]map[string]string, len(f.Tags))
+	for typ, tags := range f.Tags {
+		inner := make(map[string]string, len(tags))
+		for k, v := range tags {
+			inner[k] = v
 		}
+		out.Tags[typ] = inner
 	}
 	return &out
 }
@@ -357,6 +435,11 @@ func (c *context) rollback(l log15.Logger, deployment *ct.Deployment, original *
 // left with nothing running (the next successful deploy zeroes this release,
 // zeroFailedDeploymentFormations).
 func (c *context) restoreOriginalFormation(log log15.Logger, original *ct.Formation, processes map[string]int, stop chan struct{}) error {
+	processes, err := c.withoutUnknownTypes(log, original, processes, stop)
+	if err != nil {
+		log.Error("error getting the old release", "release.id", original.ReleaseID, "err", err)
+		return err
+	}
 	log.Info("restoring the original formation", "release.id", original.ReleaseID, "processes", processes)
 	timeout := 10 * time.Second
 	restoreWritten := false
@@ -378,7 +461,6 @@ func (c *context) restoreOriginalFormation(log log15.Logger, original *ct.Format
 	}
 	// Retry a restore that was not written because of a transient error
 	// (EDGE-65); once written, its outcome is handled below.
-	var err error
 	if rerr := retryAPICall("restore the original formation", apiRetryBudget, stop, log, func() error {
 		err = c.client.ScaleAppRelease(original.AppID, original.ReleaseID, opts)
 		if err == nil || restoreWritten {
@@ -399,6 +481,28 @@ func (c *context) restoreOriginalFormation(log log15.Logger, original *ct.Format
 		log.Warn("original formation restored but not confirmed in time, going on with the rollback", "err", err)
 	}
 	return nil
+}
+
+// withoutUnknownTypes is processes without the types that the old release does not have. A
+// deployment that was queued can have one: the deployment before it took it away. The controller
+// refuses the whole request for such a type.
+func (c *context) withoutUnknownTypes(log log15.Logger, original *ct.Formation, processes map[string]int, stop chan struct{}) (map[string]int, error) {
+	var release *ct.Release
+	if err := retryAPICall("get old release "+original.ReleaseID, apiRetryBudget, stop, log, func() (err error) {
+		release, err = c.client.GetRelease(original.ReleaseID)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	known := make(map[string]int, len(processes))
+	for typ, n := range processes {
+		if _, ok := release.Processes[typ]; ok {
+			known[typ] = n
+		} else {
+			log.Info("the old release does not have this type", "job.type", typ)
+		}
+	}
+	return known, nil
 }
 
 func (c *context) deleteNewFormation(log log15.Logger, deployment *ct.Deployment) error {

@@ -37,6 +37,7 @@ type claim struct {
 	log        log15.Logger
 	deployment string
 	worker     string
+	again      bool // a worker had the deployment before
 	done       chan struct{}
 	// stop is closed when the worker must stop, or when the claim is lost.
 	stop chan struct{}
@@ -63,13 +64,14 @@ func (c *context) claim(log log15.Logger, deploymentID string, stop chan struct{
 		every:      claimRefreshEvery,
 		within:     claimAnswerWithin,
 	}
-	ok, err := c.store.Claim(deploymentID, cl.worker)
+	ok, again, err := c.store.Claim(deploymentID, cl.worker)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, errDeploymentClaimed
 	}
+	cl.again = again
 	go cl.refresh()
 	go cl.passStop(stop)
 	return cl, nil

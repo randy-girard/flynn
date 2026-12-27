@@ -308,13 +308,19 @@ app's release, roll back or finish the deployment. One that is told to stop
 gives the claim back. When the database does not say in time who has the claim,
 the worker rolls nothing back: the deployment stays `running`, and the job is
 tried again after about 19 seconds. A deployment that runs again after all
-processes have moved only makes the new release current. If that run fails, the
-rollback starts as many processes as the app had before the deployment.
+processes have moved only makes the new release current.
 
-Until the new release is current, `flynn scale` changes the old one. A count
-that was raised since the deployment was made goes over to the new release. A
-lower count does so only with the `all-at-once` strategy, as long as no process
-has moved.
+A deployment moves the counts and tags that the app has when it starts, not
+those of when it was made or queued. The worker writes them to the deployment
+before it stops or starts anything. A rollback and a later run take them from
+there, also when an earlier run has moved some processes. A rollback leaves out
+a process type that the old release does not have. The databases (`sirenia`)
+and `discoverd-meta` keep the counts of when the deployment was made.
+
+Until the new release is current, `flynn scale` changes the old one. When a
+deployment runs again, a count that was raised meanwhile goes over to the new
+release. A lower one looks like a deployment that is half done, so the count of
+the start stays.
 
 `flynn-host update`, `flynn release deploy`, `git push` and the
 other deploy commands succeed only on `complete` and fail on `failed`. A
