@@ -254,7 +254,7 @@ func lockTenantName(tx *postgres.DBTx, app *ct.App) error {
 	if app.System() {
 		return nil
 	}
-	if err := lockNameRefusingRoutes(tx, app); err != nil {
+	if err := lockNamesRefusingRoutes(tx, app); err != nil {
 		return err
 	}
 	used, err := tenantNameInUse(tx, app)
@@ -273,42 +273,57 @@ func tenantNameInUse(tx *postgres.DBTx, app *ct.App) (used bool, err error) {
 	return used, err
 }
 
-// lockTransferredName is lockTenantName for an app that goes to another account. Its own
-// services can also have the name of an app that stays.
-func lockTransferredName(tx *postgres.DBTx, app *ct.App) error {
-	if app.System() {
+// lockTransferredNames is lockTenantName for apps that go to another account together. The
+// services of each can also have the name of an app that stays.
+func lockTransferredNames(tx *postgres.DBTx, apps []*ct.App) error {
+	apps = slices.DeleteFunc(slices.Clone(apps), (*ct.App).System)
+	if len(apps) == 0 {
 		return nil
 	}
-	if err := lockNameRefusingRoutes(tx, app); err != nil {
+	if err := lockNamesRefusingRoutes(tx, apps...); err != nil {
 		return err
 	}
-	used, err := tenantNameInUse(tx, app)
-	if err == nil && !used {
-		err = tx.QueryRow("app_uses_names_of_other_accounts", app.ID, app.OwnerAccount).Scan(&used)
+	for _, app := range apps {
+		used, err := tenantNameInUse(tx, app)
+		if err == nil && !used {
+			err = tx.QueryRow("app_uses_names_of_other_accounts", app.ID, app.OwnerAccount).Scan(&used)
+		}
+		if err != nil {
+			return err
+		}
+		if used {
+			return ct.ValidationError{Field: "owner_account", Message: fmt.Sprintf("cannot take over %q: an app that does not come with it uses the same service name. Transfer both together (flynn apps:transfer --with), or delete one of them; releases that are not current count too", app.Name)}
+		}
 	}
-	if err == nil && used {
-		err = ct.ValidationError{Field: "owner_account", Message: fmt.Sprintf("cannot take over %q: an app that does not come with it uses the same service name. Transfer both together (flynn apps:transfer --with), or delete one of them; releases that are not current count too", app.Name)}
-	}
-	return err
+	return nil
 }
 
-// lockNameRefusingRoutes takes the lock alone when no route of another account leads to app,
-// which has a new name or a new account. A route can wait for a service that nobody has yet.
-// From now on it would show this app, and the owner of the app cannot know (NEW-242). So it
+// lockNamesRefusingRoutes takes the lock alone when no route of another account leads to one of
+// apps, which have a new name or a new account. A route can wait for a service that nobody has yet.
+// From now on it would show the app, and the owner of the app cannot know (NEW-242). So it
 // leads to refusedService.
 //
-// Whoever changes a route has it and then waits for the lock. So the routes come first,
-// and one that was committed meanwhile is found under the lock, which is given back then.
-func lockNameRefusingRoutes(tx *postgres.DBTx, app *ct.App) error {
-	owners, err := ownersNamed(tx, []string{app.Name})
+// Whoever changes a route has it and then waits for the lock. So the routes of all apps come
+// first, and one that was committed meanwhile is found under the lock, which is given back then.
+func lockNamesRefusingRoutes(tx *postgres.DBTx, apps ...*ct.App) error {
+	names := make([]string, len(apps))
+	for i, app := range apps {
+		names[i] = app.Name
+	}
+	owners, err := ownersNamed(tx, names)
 	if err != nil {
 		return err
 	}
-	// The service with the name itself can be that of a database: see serviceOwners.of.
-	args := []interface{}{app.Name, app.OwnerAccount, owners.serving[app.Name] != nil}
+	args := make([][]interface{}, len(apps))
+	for i, app := range apps {
+		// The service with the name itself can be that of a database: see serviceOwners.of.
+		args[i] = []interface{}{app.Name, app.OwnerAccount, owners.serving[app.Name] != nil}
+	}
 	for i := 0; i < 20; i++ {
-		if err := refuseRoutes(tx, args); err != nil {
-			return err
+		for _, a := range args {
+			if err := refuseRoutes(tx, a); err != nil {
+				return err
+			}
 		}
 		if err := checkBeforeNames(tx); err != nil {
 			return err
@@ -319,9 +334,17 @@ func lockNameRefusingRoutes(tx *postgres.DBTx, app *ct.App) error {
 		if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", serviceNamesLock).Scan(new(string)); err != nil {
 			return err
 		}
-		var more bool
-		if err := tx.QueryRow("routes_of_others_to_name", args...).Scan(&more); err != nil || !more {
-			return err
+		more := false
+		for _, a := range args {
+			if err := tx.QueryRow("routes_of_others_to_name", a...).Scan(&more); err != nil {
+				return err
+			}
+			if more {
+				break
+			}
+		}
+		if !more {
+			return nil
 		}
 		if err := tx.Exec("ROLLBACK TO SAVEPOINT service_names"); err != nil {
 			return err

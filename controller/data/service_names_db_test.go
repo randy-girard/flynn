@@ -118,6 +118,21 @@ func TestServiceNamesLockIsTheLastOne(t *testing.T) {
 		{"transferred app", func(app *ct.App) (string, []interface{}, func() error) {
 			return lockApp, []interface{}{app.ID}, func() error { return NewTenancyRepo(db).TransferApp(app.ID, "org:n246") }
 		}},
+		{"the second of two transferred apps", func(app *ct.App) (string, []interface{}, func() error) {
+			first := &ct.App{ID: "00000000" + random.UUID()[8:], Name: app.Name + "x"}
+			stays := &ct.App{Name: app.Name + "y"}
+			for _, a := range []*ct.App{first, stays} {
+				if err := apps.Add(a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := routes.Add(domainRoute(stays, app.Name+"-48291")); err != nil {
+				t.Fatal(err)
+			}
+			return "SELECT 1 FROM http_routes WHERE service = $1 FOR UPDATE", []interface{}{app.Name + "-48291"}, func() error {
+				return NewTenancyRepo(db).TransferApps([]string{app.ID, first.ID}, "org:n248")
+			}
+		}},
 		{"new system app", func(app *ct.App) (string, []interface{}, func() error) {
 			return addName, []interface{}{app.Name + "-48291", random.UUID()}, func() error {
 				return apps.Add(&ct.App{Name: app.Name + "-48291", Meta: map[string]string{"flynn-system-app": "true"}})

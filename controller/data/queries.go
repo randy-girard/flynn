@@ -420,15 +420,17 @@ LIMIT $8::bigint
 	appSelectByNameQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
 FROM apps WHERE deleted_at IS NULL AND name = $1`
+	// An event of the app, and all else that refers to it, does not wait for this lock. What
+	// must wait takes appHoldQuery.
 	appSelectByNameForUpdateQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
-FROM apps WHERE deleted_at IS NULL AND name = $1 FOR UPDATE`
+FROM apps WHERE deleted_at IS NULL AND name = $1 FOR NO KEY UPDATE`
 	appSelectByNameOrIDQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
 FROM apps WHERE deleted_at IS NULL AND (app_id = $1 OR name = $2) ORDER BY (app_id = $1) DESC LIMIT 1`
 	appSelectByNameOrIDForUpdateQuery = `
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by
-FROM apps WHERE deleted_at IS NULL AND (app_id = $1 OR name = $2) ORDER BY (app_id = $1) DESC LIMIT 1 FOR UPDATE`
+FROM apps WHERE deleted_at IS NULL AND (app_id = $1 OR name = $2) ORDER BY (app_id = $1) DESC LIMIT 1 FOR NO KEY UPDATE`
 	appInsertQuery = `
 INSERT INTO apps (app_id, name, meta, strategy, deploy_timeout, owner_account, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at, updated_at`
 	appUpdateStrategyQuery = `
@@ -437,7 +439,7 @@ UPDATE apps SET strategy = $2, updated_at = now() WHERE app_id = $1`
 UPDATE apps SET name = $2, updated_at = now() WHERE app_id = $1`
 	// It waits for a rename and for nothing else.
 	appHoldQuery = `
-SELECT name FROM apps WHERE app_id = $1 FOR KEY SHARE`
+SELECT name FROM apps WHERE app_id = $1 FOR SHARE`
 	appUpdateMetaQuery = `
 UPDATE apps SET meta = $2, updated_at = now() WHERE app_id = $1`
 	appSetDeletingQuery = `

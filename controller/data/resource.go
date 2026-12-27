@@ -1,6 +1,7 @@
 package data
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -47,6 +48,9 @@ func (rr *ResourceRepo) add(tx *postgres.DBTx, r *ct.Resource) error {
 		ownerApp = &r.OwnerApp
 	}
 	if err := holdProvider(tx, r.ProviderID); err != nil {
+		return err
+	}
+	if err := holdApps(tx, r.Apps...); err != nil {
 		return err
 	}
 	port := envInstancePort(r.Env)
@@ -140,47 +144,71 @@ func (rr *ResourceRepo) Update(r *ct.Resource) error {
 	return tx.Commit()
 }
 
+// holdApps makes a transfer of one of the apps wait for tx, so it finds the resource that tx
+// attaches. It comes before the resource: a transfer takes both in this order.
+func holdApps(tx *postgres.DBTx, refs ...string) error {
+	for _, ref := range refs {
+		app, err := selectApp(tx, ref, false)
+		if err == ErrNotFound {
+			continue // the insert says so
+		}
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow("app_hold", app.ID).Scan(new(string)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (rr *ResourceRepo) AddApp(resourceID, appID string) (*ct.Resource, error) {
 	tx, err := rr.db.Begin()
 	if err != nil {
 		return nil, err
 	}
-
-	row := tx.QueryRow("resource_select", resourceID)
-	r, err := scanResource(row)
+	r, err := rr.addApp(tx, resourceID, appID)
 	if err != nil {
 		tx.Rollback()
-		return nil, err
-	}
-
-	r.Apps = append(r.Apps, appID)
-
-	{
-		var row postgres.Scanner
-		if idPattern.MatchString(appID) {
-			row = tx.QueryRow("app_resource_insert_app_by_name_or_id", appID, appID, r.ID)
-		} else {
-			row = tx.QueryRow("app_resource_insert_app_by_name", appID, r.ID)
+		// Attaching again (another --as name on an app that already has
+		// this resource) is not a second membership row.
+		if err == errAppHasResource {
+			return rr.Get(resourceID)
 		}
-		if err := row.Scan(&r.Apps[len(r.Apps)-1]); err != nil {
-			tx.Rollback()
-			// Attaching again (another --as name on an app that already has
-			// this resource) is not a second membership row.
-			if postgres.IsUniquenessError(err, "") {
-				return rr.Get(resourceID)
-			}
-			return nil, err
-		}
-	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
-		AppID:      appID,
-		ObjectID:   r.ID,
-		ObjectType: ct.EventTypeResource,
-	}, r); err != nil {
-		tx.Rollback()
 		return nil, err
 	}
 	return r, tx.Commit()
+}
+
+var errAppHasResource = errors.New("controller: the app has this resource already")
+
+// addApp attaches the resource in tx. The caller rolls back on error.
+func (rr *ResourceRepo) addApp(tx *postgres.DBTx, resourceID, appID string) (*ct.Resource, error) {
+	r, err := scanResource(tx.QueryRow("resource_select", resourceID))
+	if err != nil {
+		return nil, err
+	}
+	if err := holdApps(tx, appID); err != nil {
+		return nil, err
+	}
+	r.Apps = append(r.Apps, appID)
+	var row postgres.Scanner
+	if idPattern.MatchString(appID) {
+		row = tx.QueryRow("app_resource_insert_app_by_name_or_id", appID, appID, r.ID)
+	} else {
+		row = tx.QueryRow("app_resource_insert_app_by_name", appID, r.ID)
+	}
+	if err := row.Scan(&r.Apps[len(r.Apps)-1]); err != nil {
+		if postgres.IsUniquenessError(err, "") {
+			return nil, errAppHasResource
+		}
+		return nil, err
+	}
+	return r, CreateEvent(tx.Exec, &ct.Event{
+		AppID:      appID,
+		ObjectID:   r.ID,
+		ObjectType: ct.EventTypeResource,
+	}, r)
 }
 
 func (rr *ResourceRepo) RemoveApp(resourceID, appID string) (*ct.Resource, error) {

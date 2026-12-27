@@ -888,10 +888,8 @@ func (r *TenancyRepo) TransferApps(appIDs []string, owner string) error {
 		}
 	}
 	// The last thing before the commit: see serviceNamesLock.
-	for _, app := range moved {
-		if err := lockTransferredName(tx, app); err != nil {
-			return err
-		}
+	if err := lockTransferredNames(tx, moved); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

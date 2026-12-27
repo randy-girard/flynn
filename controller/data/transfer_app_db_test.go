@@ -3,7 +3,10 @@ package data
 import (
 	"strings"
 	"testing"
+	"time"
 
+	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/random"
 )
 
@@ -44,5 +47,236 @@ func TestTransferAppIsOneTransaction(t *testing.T) {
 	}
 	if got := owners(); got != "org:new org:new" {
 		t.Errorf("after a transfer: %s", got)
+	}
+}
+
+// waitForALock returns when a request waits for a lock, or fails when done has a result first.
+func waitForALock(t *testing.T, db *postgres.DB, done <-chan error) {
+	t.Helper()
+	for start, waiting := time.Now(), 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+		if err := db.QueryRow("SELECT count(*)::int FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("it did not wait: %v", err)
+		default:
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("nobody waits")
+		}
+	}
+}
+
+// NEW-248: what holds for one app holds for each of several, whichever comes first.
+func TestTransferAppsChecksEach(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_apps")
+	routes := NewRouteRepo(db)
+	apps, tenancy := NewAppRepo(db, "", routes), NewTenancyRepo(db)
+	add := func(prefix, name, owner string) *ct.App {
+		app := &ct.App{ID: prefix + random.UUID()[8:], Name: name, OwnerAccount: owner}
+		if err := apps.Add(app); err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+	const low, high = "00000000", "ffffffff"
+	for _, id := range [][2]string{{low, high}, {high, low}} {
+		// The account of theirs-web may not get theirs.
+		tag := "n248-" + random.String(6)
+		plain, theirs := add(id[0], tag+"-plain", "org:a"), add(id[1], tag+"-theirs", "org:a")
+		add("88888888", theirs.Name+"-web", "org:a")
+		err := tenancy.TransferApps([]string{plain.ID, theirs.ID}, "org:b")
+		if _, ok := err.(ct.ValidationError); !ok || !strings.Contains(err.Error(), theirs.Name+`"`) {
+			t.Errorf("%v: got %v", id, err)
+		}
+		for _, app := range []*ct.App{plain, theirs} {
+			if got, err := apps.Get(app.ID); err != nil || got.(*ct.App).OwnerAccount != "org:a" {
+				t.Errorf("%v: %s was transferred", id, app.Name)
+			}
+		}
+	}
+	// A route of an app that stays leads to neither afterwards.
+	one, two := add(low, "n248-"+random.String(6), "org:a"), add(high, "n248-"+random.String(6), "org:a")
+	stays := add("88888888", "n248-"+random.String(6), "org:a")
+	for _, app := range []*ct.App{one, two} {
+		if err := routes.Add(domainRoute(stays, app.Name+"-web")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tenancy.TransferApps([]string{one.ID, two.ID}, "org:b"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := routes.List(ct.RouteParentRefPrefix + stays.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range list {
+		if !strings.HasPrefix(r.Service, "refused.") {
+			t.Errorf("a route still leads to %s", r.Service)
+		}
+	}
+	if len(list) != 2 {
+		t.Errorf("%d routes", len(list))
+	}
+}
+
+// Two transfers of the same apps take them in the same order, or each waits for the other.
+func TestTransferAppsTakesTheAppsInOneOrder(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_order")
+	apps := NewAppRepo(db, "", NewRouteRepo(db))
+	low := &ct.App{ID: "00000000" + random.UUID()[8:], Name: "low", OwnerAccount: "org:a"}
+	high := &ct.App{ID: "ffffffff" + random.UUID()[8:], Name: "high", OwnerAccount: "org:a"}
+	for _, app := range []*ct.App{low, high} {
+		if err := apps.Add(app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("SELECT 1 FROM apps WHERE app_id = $1 FOR UPDATE", low.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- NewTenancyRepo(db).TransferApps([]string{high.ID, low.ID}, "org:b") }()
+	waitForALock(t, db, done)
+	if err := tx.Exec("SELECT 1 FROM apps WHERE app_id = $1 FOR UPDATE NOWAIT", high.ID); err != nil {
+		t.Errorf("it has the second app while it waits for the first: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A route that comes to one of the apps while the transfer waits for the lock of the names is
+// refused too.
+func TestTransferAppsFindsARouteToEach(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_late")
+	routes := NewRouteRepo(db)
+	apps := NewAppRepo(db, "", routes)
+	for _, late := range []int{0, 1} {
+		tag := "n248-" + random.String(6)
+		two := []*ct.App{{ID: "00000000" + random.UUID()[8:], Name: tag + "a"}, {ID: "ffffffff" + random.UUID()[8:], Name: tag + "b"}}
+		stays := &ct.App{Name: tag + "c", OwnerAccount: "org:c"}
+		for _, app := range append(two, stays) {
+			if err := apps.Add(app); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gate, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Rollback()
+		if err := gate.Exec("SELECT pg_advisory_xact_lock_shared($1)", serviceNamesLock); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- NewTenancyRepo(db).TransferApps([]string{two[0].ID, two[1].ID}, "org:b") }()
+		waitForALock(t, db, done)
+		route := domainRoute(stays, two[late].Name+"-web")
+		if err := routes.Add(route); err != nil {
+			t.Fatal(err)
+		}
+		if err := gate.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got, err := routes.Get("http", route.ID); err != nil || !strings.HasPrefix(got.Service, "refused.") {
+			t.Errorf("app %d: a route still leads to %+v %v", late, got, err)
+		}
+	}
+}
+
+// attachedResource makes an app of org:a, and a resource for it when attach is set.
+func attachedResource(t *testing.T, db *postgres.DB, attach bool) (*ct.App, *ct.Resource) {
+	t.Helper()
+	app := &ct.App{Name: "n248-" + random.String(6), OwnerAccount: "org:a"}
+	if err := NewAppRepo(db, "", NewRouteRepo(db)).Add(app); err != nil {
+		t.Fatal(err)
+	}
+	provider := &ct.Provider{Name: app.Name, URL: "http://" + app.Name + ".example"}
+	if err := NewProviderRepo(db).Add(provider); err != nil {
+		t.Fatal(err)
+	}
+	r := &ct.Resource{ProviderID: provider.ID, ExternalID: app.Name, Env: map[string]string{}, OwnerAccount: "org:a"}
+	if attach {
+		r.Apps = []string{app.ID}
+	}
+	if err := NewResourceRepo(db).Add(r); err != nil {
+		t.Fatal(err)
+	}
+	return app, r
+}
+
+// A resource that goes away writes an event of its app at the end. This must not wait for a
+// transfer of the app, which waits for the resource.
+func TestTransferAndRemovalOfAResource(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_removal")
+	app, r := attachedResource(t, db, true)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("SELECT 1 FROM resources WHERE resource_id = $1 FOR UPDATE", r.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- NewTenancyRepo(db).TransferApp(app.ID, "org:b") }()
+	waitForALock(t, db, done)
+	if err := CreateEvent(tx.Exec, &ct.Event{AppID: app.ID, ObjectID: r.ID, ObjectType: ct.EventTypeResourceDeletion}, r); err != nil {
+		t.Errorf("the removal: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Error(err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("the transfer: %v", err)
+	}
+}
+
+// A transfer waits for a resource that somebody attaches at the moment, and takes it along.
+func TestTransferTakesAResourceThatIsBeingAttached(t *testing.T) {
+	db := smallPoolDB(t, "controllertest_transfer_attach")
+	resources, tenancy := NewResourceRepo(db), NewTenancyRepo(db)
+	for what, attach := range map[string]func(app *ct.App, r *ct.Resource, tx *postgres.DBTx) error{
+		"new resource": func(app *ct.App, r *ct.Resource, tx *postgres.DBTx) error {
+			return resources.add(tx, &ct.Resource{ProviderID: r.ProviderID, ExternalID: "second", Env: map[string]string{}, OwnerAccount: "org:a", Apps: []string{app.ID}})
+		},
+		"attached resource": func(app *ct.App, r *ct.Resource, tx *postgres.DBTx) error {
+			_, err := resources.addApp(tx, r.ID, app.ID)
+			return err
+		},
+	} {
+		app, r := attachedResource(t, db, false)
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := attach(app, r, tx); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- tenancy.TransferApp(app.ID, "org:b") }()
+		waitForALock(t, db, done)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		list, err := resources.AppList(app.ID)
+		if err != nil || len(list) != 1 || list[0].OwnerAccount != "org:b" {
+			t.Errorf("%s: %+v %v", what, list, err)
+		}
 	}
 }
