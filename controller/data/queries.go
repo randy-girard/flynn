@@ -30,6 +30,7 @@ var preparedStatements = map[string]string{
 	"app_hold":                                 appHoldQuery,
 	"apps_declare_service":                     appsDeclareServiceQuery,
 	"app_update_meta":                          appUpdateMetaQuery,
+	"app_set_deleting":                         appSetDeletingQuery,
 	"app_set_deletion_error":                   appSetDeletionErrorQuery,
 	"app_update_release":                       appUpdateReleaseQuery,
 	"app_update_deploy_timeout":                appUpdateDeployTimeoutQuery,
@@ -436,6 +437,9 @@ UPDATE apps SET former_names = '{}' WHERE app_id = $1`
 SELECT name FROM apps WHERE app_id = $1 FOR KEY SHARE`
 	appUpdateMetaQuery = `
 UPDATE apps SET meta = $2, updated_at = now() WHERE app_id = $1`
+	appSetDeletingQuery = `
+UPDATE apps SET meta = COALESCE(meta, '{}'::jsonb) || jsonb_build_object('flynn-controller.deleting', COALESCE(meta->>'flynn-controller.deleting', $2::text)), updated_at = now()
+WHERE app_id = $1 AND deleted_at IS NULL`
 	appSetDeletionErrorQuery = `
 UPDATE apps SET meta = COALESCE(meta, '{}'::jsonb) || jsonb_build_object('flynn-controller.deletion-error', $2::text), updated_at = now()
 WHERE app_id = $1 AND deleted_at IS NULL`

@@ -89,6 +89,10 @@ behaviour (or with that key set) can be listed and removed with
 `flynn-host volume:gc --deleted-apps --dry-run` (see
 [CLI](cli.md#flynn-host)).
 
+Before the first step the worker marks the app with the metadata
+`flynn-controller.deleting`. A database plugin then lets go of an add-on that it
+otherwise keeps while an app uses it (see [Plugins](plugins.md)).
+
 The add-on and blobstore steps call other services and are the ones that can
 fail, so they come first. If a provider refuses or is down, or the blobstore
 does not answer within 30 seconds, the app keeps its routes, releases and

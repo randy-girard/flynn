@@ -56,6 +56,8 @@ func JobHandler(db *postgres.DB, client controller.Client, logger log15.Logger) 
 //     decommission the app's volumes (the scheduler destroys them once no
 //     job holds them; ct.AppMetaKeepVolumes keeps them)
 //
+// Before the first step the app gets the mark ct.AppMetaDeleting.
+//
 // A failed step leaves the later ones untouched: the app keeps its routes,
 // releases and current release while a provider or the blobstore is down.
 // Each step lists what is left, so a retry only does the remaining work.
@@ -112,6 +114,12 @@ func (c *context) HandleAppDeletion(job *que.Job) (err error) {
 		c.createEvent(&a, err)
 	}()
 
+	// A plugin keeps the add-on of an old primary while an app needs its URL. This app
+	// does not need it any more, and the plugin sees that in the mark (NEW-222).
+	if err := c.db.Exec("app_set_deleting", app.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		log.Error("error marking the app as deleting", "err", err)
+		return err
+	}
 	if err := c.deleteResources(log, &a); err != nil {
 		return err
 	}
