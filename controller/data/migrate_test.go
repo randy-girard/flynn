@@ -1323,7 +1323,9 @@ func (MigrateSuite) TestMigrateOwnersInLowerCase(c *C) {
 	c.Assert(before.Migrate(db), IsNil)
 	provider, resource, id := random.UUID(), random.UUID(), random.UUID()
 	upper, lower := "user:"+strings.ToUpper(id), "user:"+id
-	apps := map[string][2]string{random.UUID(): {upper, lower}, random.UUID(): {"org:Acme", "org:Acme"}, random.UUID(): {lower, lower}}
+	// The dashboard gives a person without a controller user an id of its own.
+	const own = "user:Zk9aQ-Bx7L2mN_pR4sT6vW8yA1cE3gI5kM7oQ9uS0wY"
+	apps := map[string][2]string{random.UUID(): {upper, lower}, random.UUID(): {"org:Acme", "org:Acme"}, random.UUID(): {lower, lower}, random.UUID(): {own, own}}
 	for app, owner := range apps {
 		c.Assert(db.Exec(`INSERT INTO apps (app_id, name, owner_account) VALUES ($1, $2, $3)`, app, "a"+app[:8], owner[0]), IsNil)
 	}

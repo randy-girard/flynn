@@ -1844,11 +1844,12 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`CREATE INDEX job_cache_active_keyset_idx ON job_cache (created_at DESC, job_id DESC) WHERE state IN ('pending', 'blocked', 'starting', 'up', 'stopping')`,
 	)
 	// An owner that a client wrote with its user id in upper case matched no user
-	// (CORE-81), and the routes of an app were found by reading all routes (CORE-80).
+	// (CORE-81). The ids that the dashboard gives are no UUIDs and keep their case.
+	// The routes of an app were found by reading all routes (CORE-80).
 	migrations.Add(115,
-		`UPDATE apps SET owner_account = lower(owner_account) WHERE owner_account LIKE 'user:%' AND owner_account <> lower(owner_account)`,
-		`UPDATE resources SET owner_account = lower(owner_account) WHERE owner_account LIKE 'user:%' AND owner_account <> lower(owner_account)`,
-		`UPDATE verified_domains SET owner_account = lower(owner_account) WHERE owner_account LIKE 'user:%' AND owner_account <> lower(owner_account)`,
+		`UPDATE apps SET owner_account = lower(owner_account) WHERE owner_account ~* '^user:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' AND owner_account <> lower(owner_account)`,
+		`UPDATE resources SET owner_account = lower(owner_account) WHERE owner_account ~* '^user:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' AND owner_account <> lower(owner_account)`,
+		`UPDATE verified_domains SET owner_account = lower(owner_account) WHERE owner_account ~* '^user:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' AND owner_account <> lower(owner_account)`,
 		`CREATE INDEX http_routes_parent_ref_idx ON http_routes (parent_ref) WHERE deleted_at IS NULL`,
 		`CREATE INDEX tcp_routes_parent_ref_idx ON tcp_routes (parent_ref) WHERE deleted_at IS NULL`,
 	)
