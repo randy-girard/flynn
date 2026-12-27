@@ -35,6 +35,8 @@ type previewRemoteInfo struct {
 type previewEnsureResult struct {
 	AppID   string `json:"app_id"`
 	AppName string `json:"app_name"`
+	// RouteError is why the preview has no route, or not all that the pipeline asks for.
+	RouteError string `json:"route_error"`
 }
 
 type previewLookup interface {
@@ -170,7 +172,7 @@ func (c *pipelinePreviewClient) do(method, path string, body any, out any) (int,
 	return res.StatusCode, json.Unmarshal(raw, out)
 }
 
-func runEnsurePreview(args []string) error {
+func runEnsurePreview(args []string, stdout, stderr io.Writer) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: gitreceived -ensure-preview <pipeline> <branch> [sha]")
 	}
@@ -183,7 +185,10 @@ func runEnsurePreview(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(out.AppName)
+	if reason := strings.Join(strings.Fields(out.RouteError), " "); reason != "" {
+		fmt.Fprintf(stderr, "-----> Route: %s\n", reason)
+	}
+	fmt.Fprintln(stdout, out.AppName)
 	return nil
 }
 

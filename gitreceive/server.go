@@ -61,7 +61,7 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "-ensure-preview" {
-		if err := runEnsurePreview(os.Args[2:]); err != nil {
+		if err := runEnsurePreview(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

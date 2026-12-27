@@ -692,3 +692,19 @@ func TestPreviewRemoteOfAnOlderPlugin(t *testing.T) {
 		})
 	}
 }
+
+// The hook takes the name of the app from stdout. What git shows is stderr.
+func TestEnsurePreviewShowsTheRouteError(t *testing.T) {
+	for answer, want := range map[string]string{
+		`{"app_name":"shop-x"}`: "",
+		`{"app_name":"shop-x","route_error":"login.example.com: the domain is\nrouted to another app"}`: "-----> Route: login.example.com: the domain is routed to another app\n",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, answer) }))
+		defer srv.Close()
+		t.Setenv("PIPELINE_URL", srv.URL)
+		var stdout, stderr strings.Builder
+		if err := runEnsurePreview([]string{shopID, "x", "abc"}, &stdout, &stderr); err != nil || stdout.String() != "shop-x\n" || stderr.String() != want {
+			t.Errorf("%v, stdout %q, stderr %q", err, stdout.String(), stderr.String())
+		}
+	}
+}
