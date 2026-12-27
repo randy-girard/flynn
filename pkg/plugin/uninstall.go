@@ -194,7 +194,7 @@ func (in *Installer) ensureProviderUnused(rec Installed, pluginAppID string, for
 		return nil
 	}
 	resources, err := api.ResourceList(provider)
-	if errors.Is(err, controller.ErrNotFound) {
+	if errors.Is(err, controller.ErrNotFound) && strings.TrimSpace(rec.Provider) != "" {
 		return nil // the install ended before it made the provider
 	}
 	if err != nil {

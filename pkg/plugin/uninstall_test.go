@@ -213,6 +213,24 @@ func uninstallProviderApp(t *testing.T) *ct.App {
 	return app
 }
 
+// A record without the name of the provider proves nothing: the plugin's name is only a guess.
+func TestUninstallWithAnUnknownProviderName(t *testing.T) {
+	app := uninstallProviderApp(t)
+	raw, err := json.Marshal(Installed{Name: "redis", Kind: KindResourceProvider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Meta[MetaPluginRecord] = string(raw)
+	stub := &uninstallStub{apps: []*ct.App{app}, resErr: fmt.Errorf("get: %w", ct.ErrNotFound)}
+	in := &Installer{Stdout: io.Discard, UninstallClient: stub}
+	if err := in.Uninstall(UninstallOptions{Name: "redis"}); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("%v, want a refusal that names --force", err)
+	}
+	if len(stub.deleted) != 0 {
+		t.Fatalf("deleted %v", stub.deleted)
+	}
+}
+
 func TestUninstallRefusesProviderWithUnattachedResource(t *testing.T) {
 	app := uninstallProviderApp(t)
 	stub := &uninstallStub{
