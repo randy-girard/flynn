@@ -182,6 +182,14 @@ func (m *Status) Heartbeat(resourceID, timestamp string, now time.Time) error {
 }
 
 func (m *Status) Finish(resourceID, timestamp, state, errMsg string, databases []string, owner string, now time.Time) error {
+	return m.finish(resourceID, timestamp, state, errMsg, databases, nil, owner, now)
+}
+
+func (m *Status) Succeed(resourceID, timestamp string, databases, notes []string, owner string, now time.Time) error {
+	return m.finish(resourceID, timestamp, "succeeded", "", databases, notes, owner, now)
+}
+
+func (m *Status) finish(resourceID, timestamp, state, errMsg string, databases, notes []string, owner string, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur, ok := m.rows[resourceID]
@@ -205,7 +213,7 @@ func (m *Status) Finish(resourceID, timestamp, state, errMsg string, databases [
 	if state == "succeeded" {
 		cur.LastSuccessAt = now
 		cur.LastSuccessTimestamp = timestamp
-		m.dumps[resourceID] = append(m.dumps[resourceID], tenantbackup.Dump{Timestamp: timestamp, Databases: append([]string(nil), databases...), Owner: &owner})
+		m.dumps[resourceID] = append(m.dumps[resourceID], tenantbackup.Dump{Timestamp: timestamp, Databases: append([]string(nil), databases...), Notes: slices.Clone(notes), Owner: &owner})
 	}
 	m.rows[resourceID] = cur
 	return nil
@@ -323,6 +331,7 @@ func (d *Dump) RestoreDatabase(_ context.Context, _, name string, r io.Reader) e
 
 var (
 	_ tenantbackup.BlobStore   = (*Blobs)(nil)
+	_ tenantbackup.NoteStore   = (*Status)(nil)
 	_ tenantbackup.StatusStore = (*Status)(nil)
 	_ tenantbackup.DumpClient  = (*Dump)(nil)
 )

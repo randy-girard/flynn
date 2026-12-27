@@ -174,7 +174,7 @@ func (r *TenantBackupRepo) Heartbeat(resourceID, timestamp string) (*ct.TenantBa
 // same transaction and sets last_success. Failure leaves last_success as it was.
 // owner is the account in the keys of the objects; nil (an older plugin) is
 // the one the resource has now.
-func (r *TenantBackupRepo) Finish(resourceID, timestamp, state, errMsg string, databases []string, owner *string) (*ct.TenantBackup, error) {
+func (r *TenantBackupRepo) Finish(resourceID, timestamp, state, errMsg string, databases, notes []string, owner *string) (*ct.TenantBackup, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, err
@@ -221,8 +221,8 @@ func (r *TenantBackupRepo) Finish(resourceID, timestamp, state, errMsg string, d
 		}
 		for _, db := range databases {
 			if err := tx.Exec(`
-				INSERT INTO tenant_backup_dumps (resource_id, dump_timestamp, database_name, owner_account)
-				SELECT resource_id, $2::text, $3::text, COALESCE($4::text, owner_account, '') FROM resources WHERE resource_id = $1`, resourceID, timestamp, db, owner); err != nil {
+				INSERT INTO tenant_backup_dumps (resource_id, dump_timestamp, database_name, owner_account, notes)
+				SELECT resource_id, $2::text, $3::text, COALESCE($4::text, owner_account, ''), $5::text[] FROM resources WHERE resource_id = $1`, resourceID, timestamp, db, owner, notes); err != nil {
 				return nil, err
 			}
 		}
@@ -329,7 +329,7 @@ func (r *TenantBackupRepo) List() ([]*ct.TenantBackup, error) {
 // ListDumps groups catalog rows for one resource, newest timestamp first.
 func (r *TenantBackupRepo) ListDumps(resourceID string) ([]ct.TenantBackupDump, error) {
 	rows, err := r.db.Query(`
-		SELECT dump_timestamp, database_name, owner_account
+		SELECT dump_timestamp, database_name, owner_account, notes
 		FROM tenant_backup_dumps
 		WHERE resource_id = $1
 		ORDER BY dump_timestamp DESC, database_name`, resourceID)
@@ -341,14 +341,15 @@ func (r *TenantBackupRepo) ListDumps(resourceID string) ([]ct.TenantBackupDump, 
 	for rows.Next() {
 		var ts, db string
 		var owner *string
-		if err := rows.Scan(&ts, &db, &owner); err != nil {
+		var notes []string
+		if err := rows.Scan(&ts, &db, &owner, &notes); err != nil {
 			return nil, err
 		}
 		if n := len(out); n > 0 && out[n-1].Timestamp == ts {
 			out[n-1].Databases = append(out[n-1].Databases, db)
 			continue
 		}
-		out = append(out, ct.TenantBackupDump{Timestamp: ts, Databases: []string{db}, OwnerAccount: owner})
+		out = append(out, ct.TenantBackupDump{Timestamp: ts, Databases: []string{db}, Notes: notes, OwnerAccount: owner})
 	}
 	return out, rows.Err()
 }

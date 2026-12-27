@@ -175,8 +175,17 @@ func (s *HTTPStatus) Heartbeat(resourceID, timestamp string, _ time.Time) error 
 }
 
 func (s *HTTPStatus) Finish(resourceID, timestamp, state, errMsg string, databases []string, owner string, _ time.Time) error {
+	return s.finish(resourceID, timestamp, state, errMsg, databases, nil, owner)
+}
+
+// Succeed is for a NoteStore. A controller from before the notes ignores them.
+func (s *HTTPStatus) Succeed(resourceID, timestamp string, databases, notes []string, owner string, _ time.Time) error {
+	return s.finish(resourceID, timestamp, "succeeded", "", databases, notes, owner)
+}
+
+func (s *HTTPStatus) finish(resourceID, timestamp, state, errMsg string, databases, notes []string, owner string) error {
 	code, err := s.do(http.MethodPost, "/tenant-backups/"+url.PathEscape(resourceID)+"/finish", map[string]any{
-		"state": state, "error": errMsg, "timestamp": timestamp, "databases": databases, "owner_account": owner,
+		"state": state, "error": errMsg, "timestamp": timestamp, "databases": databases, "notes": notes, "owner_account": owner,
 	}, nil)
 	if err != nil {
 		return err
@@ -283,7 +292,7 @@ func (s *HTTPStatus) ListDumps(resourceID string) ([]Dump, error) {
 	}
 	var out []Dump
 	for _, d := range raw {
-		out = append(out, Dump{Timestamp: d.Timestamp, Databases: d.Databases, Owner: d.OwnerAccount})
+		out = append(out, Dump{Timestamp: d.Timestamp, Databases: d.Databases, Notes: d.Notes, Owner: d.OwnerAccount})
 	}
 	return out, nil
 }

@@ -199,6 +199,8 @@ type Status struct {
 type Dump struct {
 	Timestamp string   `json:"timestamp"`
 	Databases []string `json:"databases"`
+	// Notes say what the backup does not have.
+	Notes []string `json:"notes,omitempty"`
 	// Owner is the account the objects were stored under. A transfer moves
 	// the resource, not its objects. Nil from a controller that does not
 	// record it. It is not for the app's users, who get this as JSON.
@@ -249,6 +251,12 @@ type StatusStore interface {
 	EndRestore(resourceID, token string) error
 }
 
+// NoteStore is a StatusStore that keeps Dump.Notes. Succeed is Finish for a backup that
+// succeeded.
+type NoteStore interface {
+	Succeed(resourceID, timestamp string, databases, notes []string, owner string, now time.Time) error
+}
+
 // DumpClient dumps and restores one segment. Implementations must not put a
 // password on a process argument list.
 type DumpClient interface {
@@ -271,6 +279,34 @@ type Input struct {
 	// as a failed attempt, so the schedule backs off instead of retrying it
 	// on every tick.
 	Prepare func(ctx context.Context) error
+	// Notes, when set, is read after the last dump: what the backup does not
+	// have. The catalog keeps it with the backup, for a user who reads the list
+	// later (DATA-119).
+	Notes func() []string
+}
+
+// What the catalog takes. A name in a note can be long, and a resource can have many
+// databases.
+const (
+	MaxNotes     = 100
+	MaxNoteBytes = 4 << 10
+)
+
+// notes is what of Notes fits into the catalog.
+func (in Input) notes() []string {
+	var out []string
+	all := in.Notes()
+	for i, note := range all {
+		if i == MaxNotes-1 && len(all) > MaxNotes {
+			return append(out, fmt.Sprintf("%d more notes are in the log of the plugin.", len(all)-i))
+		}
+		note = strings.ToValidUTF8(strings.ReplaceAll(note, "\x00", ""), "")
+		if len(note) > MaxNoteBytes {
+			note = strings.ToValidUTF8(note[:MaxNoteBytes-len("…")], "") + "…"
+		}
+		out = append(out, note)
+	}
+	return out
 }
 
 // Candidate is one resource the scheduler may admit.
@@ -751,7 +787,11 @@ func RunBackup(ctx context.Context, in Input) (Result, error) {
 	if retentionErr == nil {
 		retentionErr = deleteOld(ctx, in, ts, last)
 	}
-	err = in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, in.Target.OwnerAccount, now)
+	if store, ok := in.Status.(NoteStore); ok && in.Notes != nil {
+		err = store.Succeed(in.Target.ResourceID, ts, names, in.notes(), in.Target.OwnerAccount, now)
+	} else {
+		err = in.Status.Finish(in.Target.ResourceID, ts, "succeeded", "", names, in.Target.OwnerAccount, now)
+	}
 	if errors.Is(err, ErrLock) {
 		return failBackup(in, ts, written, err)
 	}

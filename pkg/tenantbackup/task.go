@@ -122,8 +122,35 @@ func (t Task) Create() error {
 	return nil
 }
 
-// List prints the timestamps of the backups, the newest first, and why the last
-// attempt failed.
+// Notes are those of the backups, the newest first. Backups of one resource mostly have the
+// same ones, so each is there once, with the newest backup that has it.
+func (v View) Notes() []string {
+	var notes []string
+	newest, older := map[string]string{}, map[string]int{}
+	for _, d := range v.Backups {
+		for _, note := range d.Notes {
+			if _, ok := newest[note]; ok {
+				older[note]++
+				continue
+			}
+			newest[note] = d.Timestamp
+			notes = append(notes, note)
+		}
+	}
+	for i, note := range notes {
+		notes[i] = newest[note] + ": " + note
+		switch n := older[note]; {
+		case n == 1:
+			notes[i] += " (1 older backup too)"
+		case n > 1:
+			notes[i] += fmt.Sprintf(" (%d older backups too)", n)
+		}
+	}
+	return notes
+}
+
+// List prints the timestamps of the backups, the newest first. What they do not have and
+// why the last attempt failed goes to Err, so that Out has the backups only.
 func (t Task) List() error {
 	var view View
 	if err := t.call(http.MethodGet, "/backups", nil, &view); err != nil {
@@ -138,6 +165,9 @@ func (t Task) List() error {
 		} else {
 			fmt.Fprintln(t.Out, d.Timestamp)
 		}
+	}
+	for _, note := range view.Notes() {
+		fmt.Fprintln(t.Err, note)
 	}
 	if view.Status.AttemptState == "failed" {
 		fmt.Fprintf(t.Err, "last attempt failed at %s: %s\n", view.Status.AttemptFinishedAt.UTC().Format(time.RFC3339), view.Status.AttemptError)

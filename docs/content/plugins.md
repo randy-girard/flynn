@@ -1522,6 +1522,12 @@ framing).
   - `ReadView` is the answer to `GET .../:id/backups`, and `Task` the client
     of `<plugin>:dump`, `:backups` and `:restore`. `:backups` prints "no
     backups" and why the last attempt failed.
+  - `Input.Notes` returns what a backup does not have, in sentences for the
+    app's users. The catalog keeps them with the backup (at most 100, of 4 KiB
+    each), also for a scheduled one, whose answer nobody reads. `:backups`
+    prints them on stderr and the page "Backup" lists them: each once, with the
+    newest backup that has it. A controller from before this ignores them. A
+    `StatusStore` that is not a `NoteStore` drops them.
 
 ## Production
 

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -138,6 +140,7 @@ func (c *controllerAPI) FinishTenantBackup(ctx context.Context, w http.ResponseW
 		Error     string   `json:"error"`
 		Timestamp string   `json:"timestamp"`
 		Databases []string `json:"databases"`
+		Notes     []string `json:"notes"`
 		// Owner is the account in the object keys.
 		Owner *string `json:"owner_account"`
 	}
@@ -181,7 +184,11 @@ func (c *controllerAPI) FinishTenantBackup(ctx context.Context, w http.ResponseW
 			return
 		}
 	}
-	st, err := c.tenantBackupRepo.Finish(id, body.Timestamp, body.State, body.Error, databases, body.Owner)
+	if len(body.Notes) > tenantbackup.MaxNotes || slices.ContainsFunc(body.Notes, func(note string) bool { return len(note) > tenantbackup.MaxNoteBytes }) {
+		respondWithError(w, ct.ValidationError{Field: "notes", Message: fmt.Sprintf("at most %d notes of %d bytes", tenantbackup.MaxNotes, tenantbackup.MaxNoteBytes)})
+		return
+	}
+	st, err := c.tenantBackupRepo.Finish(id, body.Timestamp, body.State, body.Error, databases, body.Notes, body.Owner)
 	if err == data.ErrTenantBackupLock {
 		httphelper.JSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return

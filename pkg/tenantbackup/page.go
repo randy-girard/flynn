@@ -73,6 +73,13 @@ func (p Page) HTML() string {
 		b.WriteString(`<p>No backups yet.</p></div>`)
 		return b.String()
 	}
+	if notes := p.View.Notes(); len(notes) > 0 {
+		b.WriteString(`<ul class="muted">`)
+		for _, note := range notes {
+			b.WriteString(`<li>` + html.EscapeString(note) + `</li>`)
+		}
+		b.WriteString(`</ul>`)
+	}
 	b.WriteString(`<form id="restore-form" class="form-stack" method="post" action="api/backups/restore" ` + pluginui.Confirm(p.Question) + `>
 <label for="timestamp">Backup</label>
 <select id="timestamp" name="timestamp">`)

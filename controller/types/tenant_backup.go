@@ -32,6 +32,8 @@ type TenantBackup struct {
 type TenantBackupDump struct {
 	Timestamp string   `json:"timestamp"`
 	Databases []string `json:"databases"`
+	// Notes say what the backup does not have, for the app's users.
+	Notes []string `json:"notes,omitempty"`
 	// OwnerAccount owned the resource when the dump was stored. It is part of
 	// the object keys, and a transfer does not move the objects. Nil is not
 	// recorded.

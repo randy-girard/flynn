@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	. "github.com/flynn/go-check"
@@ -151,6 +152,43 @@ func (s *S) TestTenantBackupCataloguedByAnOlderController(c *C) {
 	c.Check(tenantbackup.RunRestore(ctx, in, res.Timestamp), IsNil)
 	c.Check(tenantbackup.DeleteAll(ctx, in), IsNil)
 	c.Check(blobs.Keys(), HasLen, 0)
+}
+
+// DATA-119: nobody reads the answer of a scheduled backup, so the catalog keeps what the
+// backup does not have.
+func (s *S) TestTenantBackupKeepsItsNotes(c *C) {
+	in, _, _, cleanup := s.backupClient(c, "f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1")
+	defer cleanup()
+	want := []string{`no rows of "a, b" {x} (Set).`, "\"it's \\\\ d\" is detached"}
+	in.Notes = func() []string { return want }
+	_, err := tenantbackup.RunBackup(context.Background(), in)
+	c.Assert(err, IsNil)
+	view, err := tenantbackup.ReadView(in.Status, in.Target.ResourceID, in.Destination, time.Now())
+	c.Assert(err, IsNil)
+	c.Assert(view.Backups, HasLen, 1)
+	c.Check(view.Backups[0].Notes, DeepEquals, want)
+	c.Check(view.Backups[0].Databases, DeepEquals, []string{"appdb"})
+
+	// An older plugin sends none, and a bad one too much.
+	id := in.Target.ResourceID
+	const ts = "20261225T160000Z"
+	_, ok, err := in.Status.Begin(id, ts, in.Target.OwnerAccount, time.Now())
+	c.Assert(err, IsNil)
+	c.Assert(ok, Equals, true)
+	finish := func(notes string) int {
+		return s.backupJSON(c, "POST", "/tenant-backups/"+id+"/finish", `{"state":"succeeded","timestamp":"`+ts+`","databases":["appdb"]`+notes+`}`).Code
+	}
+	c.Check(finish(`,"notes":["`+strings.Repeat("x", tenantbackup.MaxNoteBytes+1)+`"]`), Equals, 400)
+	c.Check(finish(`,"notes":["x"`+strings.Repeat(`,"x"`, tenantbackup.MaxNotes)+`]`), Equals, 400)
+	c.Check(finish(""), Equals, 200)
+	dumps, err := in.Status.ListDumps(id)
+	c.Assert(err, IsNil)
+	c.Assert(dumps, HasLen, 2)
+	for _, d := range dumps {
+		if d.Timestamp == ts {
+			c.Check(d.Notes, HasLen, 0)
+		}
+	}
 }
 
 // An older plugin does not send the owner. A bad one is refused.

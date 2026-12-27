@@ -1888,6 +1888,10 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(120,
 		`ALTER TABLE deployments ADD COLUMN counted boolean NOT NULL DEFAULT false`,
 	)
+	// What a backup does not have (DATA-119). Every row of one timestamp has the same.
+	migrations.Add(121,
+		`ALTER TABLE tenant_backup_dumps ADD COLUMN notes text[] NOT NULL DEFAULT '{}'`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

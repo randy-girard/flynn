@@ -205,6 +205,8 @@ the SQL text and not a process argument. The result is not cut off at 512MiB.
 `flynn clickhouse:backups` lists timestamps. `flynn clickhouse:restore`
 restores the newest. `flynn clickhouse:restore <timestamp>` restores a listed
 timestamp. A path or object id is rejected.
+Under the list are the tables that a backup does not have, or has without
+their rows, also for the scheduled backups. The page "Backup" has them too.
 
 A restore replaces each database in the backup: the dump is checked first,
 then every table in the database is dropped and recreated from it, so rows
