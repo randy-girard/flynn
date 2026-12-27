@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -343,4 +344,86 @@ func sorted(s []string) []string {
 		return nil
 	}
 	return out
+}
+
+// EDGE-109: a backup from before the access-token keypair has it on no release. Such a
+// cluster could not mint or check build tokens and logins until 'flynn-host update'.
+func TestRestoreGeneratesMissingAccessTokenKeypair(t *testing.T) {
+	valid, validPriv, err := tokensigner.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		controller map[string]string
+		generated  bool
+	}{
+		"no key":            {map[string]string{"AUTH_KEY": restoreTestClusterKey}, true},
+		"an invalid key":    {map[string]string{"AUTH_KEY": restoreTestClusterKey, "ACCESS_TOKEN_KEY": restoreTestBadToken, "ACCESS_TOKEN_SIGNING_KEY": restoreTestBadToken}, true},
+		"a pair":            {map[string]string{"AUTH_KEY": restoreTestClusterKey, "ACCESS_TOKEN_KEY": valid, "ACCESS_TOKEN_SIGNING_KEY": validPriv}, false},
+		"only a public key": {map[string]string{"AUTH_KEY": restoreTestClusterKey, "ACCESS_TOKEN_KEY": valid}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := copyEnv(tc.controller)
+			var sql, out bytes.Buffer
+			generated, err := restoreControllerTokenKeys(env, &sql, &out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub, priv := env["ACCESS_TOKEN_KEY"], env["ACCESS_TOKEN_SIGNING_KEY"]
+			if !tc.generated {
+				if generated || !reflect.DeepEqual(env, tc.controller) || sql.Len()+out.Len() != 0 {
+					t.Fatalf("changed the controller's keys: %v, %d bytes of SQL", envNames(env), sql.Len())
+				}
+			} else if !generated || !tokensigner.KeyPairValid(pub, priv) || pub == valid ||
+				sql.String() != releaseEnvJSONSetSQL("controller", "ACCESS_TOKEN_KEY", pub)+releaseEnvJSONSetSQL("controller", "ACCESS_TOKEN_SIGNING_KEY", priv) {
+				t.Fatalf("no new pair in the release and the SQL (generated %v)", generated)
+			}
+			assertNoSecrets(t, out.String(), env)
+
+			src := restoreKeySourcesFrom(env)
+			src.NewTokenKeys = generated
+			own := map[string]string{"ACCESS_TOKEN_KEY": valid, "ACCESS_TOKEN_SIGNING_KEY": validPriv}
+			other, otherPriv, _ := tokensigner.GenerateKeyPair()
+			foreign := map[string]string{"ACCESS_TOKEN_KEY": other, "ACCESS_TOKEN_SIGNING_KEY": otherPriv}
+			for _, app := range []string{"gitreceive", "taffy", "blobstore", "tarreceive"} {
+				if !slices.Contains(restoreKeyApps, app) {
+					t.Errorf("the restore leaves out %s", app)
+				}
+				signs := app == "gitreceive" || app == "taffy"
+				for what, have := range map[string]map[string]string{"nothing": {}, "the pair": own, "another pair": foreign} {
+					if !signs {
+						have = copyEnv(have)
+						delete(have, "ACCESS_TOKEN_SIGNING_KEY")
+					}
+					got, res, err := fillRestoredKeys(app, have, src)
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertNoSecrets(t, strings.Join(res.Warnings, " "), env, got)
+					want := have
+					// A pair that the controller cannot check is of no use; a valid one stays.
+					if tc.generated || what == "nothing" {
+						want = map[string]string{"ACCESS_TOKEN_KEY": pub}
+						if signs {
+							want["ACCESS_TOKEN_SIGNING_KEY"] = priv
+						}
+					}
+					if signs && what == "nothing" && priv == "" {
+						want = have // nobody has the private half
+						if !strings.Contains(strings.Join(res.Warnings, " "), "flynn-host update") {
+							t.Errorf("%s: no warning: %v", app, res.Warnings)
+						}
+					}
+					for _, k := range []string{"ACCESS_TOKEN_KEY", "ACCESS_TOKEN_SIGNING_KEY"} {
+						if got[k] != want[k] {
+							t.Errorf("%s with %s: wrong %s (filled %v, replaced %v)", app, what, k, res.Filled, res.Replaced)
+						}
+					}
+					if again, res, err := fillRestoredKeys(app, got, src); err != nil || res.changed() || !reflect.DeepEqual(again, got) {
+						t.Errorf("%s with %s: a second fill changes %v %v", app, what, res.Filled, res.Replaced)
+					}
+				}
+			}
+		})
+	}
 }

@@ -1234,11 +1234,19 @@ the same way. Each change is a new release, and the restore prints the key
 names it filled, never the values. A key present in the backup is never
 replaced, except an `ACCESS_TOKEN_KEY` that does not parse (the app ignores or
 rejects it), which is replaced with the controller's and reported as a
-warning. When the controller release has no valid `ACCESS_TOKEN_KEY` either,
-the restore warns and keeps going (the cluster key still works; run
-`flynn-host update` to generate the keypair). When it has no cluster key to
-copy, the restore stops before starting the blobstore and names the missing
-key.
+warning.
+
+A backup from before July 2026 can have no access-token keypair at all. When
+the controller release has no valid `ACCESS_TOKEN_KEY`, the restore generates a
+new keypair before the controller starts. The controller, gitreceive, and taffy
+get both halves, and blobstore and tarreceive get the public one. Keys of
+another pair on these releases are replaced, because the controller could not
+check their tokens. When the controller has only the public key, and gitreceive
+or taffy has no valid pair, the restore warns and keeps going: run
+`flynn-host update` to repair the keypair.
+
+When the controller release has no cluster key to copy, the restore stops
+before starting the blobstore and names the missing key.
 
 Restoring a singleton backup onto `--min-hosts 3` keeps the backup's
 `SINGLETON` flag and process counts so the platform Postgres appliance can

@@ -345,6 +345,11 @@ func runBootstrapBackup(manifest []byte, backupFile string, ch chan *bootstrap.S
 		controllerApp.Release.Env["TELEMETRY_BOOTSTRAP_ID"] = telemetryClusterID
 	}
 
+	newTokenKeys, err := restoreControllerTokenKeys(controllerApp.Release.Env, sqlBuf, os.Stderr)
+	if err != nil {
+		return err
+	}
+
 	// update logaggregator args
 	sqlBuf.WriteString(`
 UPDATE releases SET processes = jsonb_set(processes, '{app,args}', '["/bin/logaggregator"]')
@@ -588,6 +593,7 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 	meta = bootstrap.StepMeta{ID: "restore-keys", Action: "fill-restored-keys"}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}
 	keySources := restoreKeySourcesFrom(controllerApp.Release.Env)
+	keySources.NewTokenKeys = newTokenKeys
 	for _, name := range restoreKeyApps {
 		if err := restoreFillAppKeys(client, name, keySources, os.Stderr); err != nil {
 			ch <- &bootstrap.StepInfo{StepMeta: meta, State: "error", Error: err.Error(), Err: err, Timestamp: time.Now().UTC()}
