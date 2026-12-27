@@ -149,11 +149,17 @@ var (
 	pluginPath = regexp.MustCompile(`^(/([A-Za-z0-9_-]+|\{instance\}))+$`)
 )
 
-// plain is one line of text. Characters that hide or reorder text are out.
+// plain is one line of text that a user can see. Characters that hide or reorder text are out.
 func plain(s string) bool {
-	return len(s) <= maxText && !strings.ContainsFunc(s, func(r rune) bool {
+	return len(s) <= maxText && strings.ContainsFunc(s, visible) && !strings.ContainsFunc(s, func(r rune) bool {
 		return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
 	})
+}
+
+// visible is false for spaces, for marks without a letter, and for the letters and the
+// sign that look like a space (Hangul fillers, the Braille blank).
+func visible(r rune) bool {
+	return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) && !strings.ContainsRune("\u115f\u1160\u2800\u3164\uffa0", r)
 }
 
 // shown is the name of a variable whose value stands on a page.
@@ -197,7 +203,7 @@ func (r *Resource) Check(n Names) error {
 	check := func(field, value string, required bool, ok func(string) bool, want string) {
 		around("dashboard.resource."+field, value, required, ok, want)
 	}
-	line := fmt.Sprintf("one line of at most %d bytes", maxText)
+	line := fmt.Sprintf("one line of at most %d bytes that can be seen", maxText)
 	text := func(field, value string, required bool) { check(field, value, required, plain, line) }
 	short := func(field string, n int) {
 		if err == nil && n > maxList {
