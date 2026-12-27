@@ -378,6 +378,10 @@ func (h *gitHandler) servePreview(w http.ResponseWriter, r *http.Request, tok *a
 		return
 	}
 
+	// The URL can have the id of the pipeline. Both share the cache and the lease (EDGE-108).
+	if utils.AppNamePattern.MatchString(info.Pipeline) {
+		pipeline = info.Pipeline
+	}
 	cacheKey := "preview-" + pipeline
 	env := gitEnv{Pipeline: pipeline, MaxBody: h.maxPushSize, MaxDrain: h.maxPushDrain, IdleTimeout: h.idleTimeout}
 	// EDGE-40: every branch pushed here shares the pipeline's repo cache,

@@ -572,3 +572,42 @@ func TestPipelineLeaseAgainstOldController(t *testing.T) {
 		t.Fatalf("refusal = %q, want prefix %q", refusal, want)
 	}
 }
+
+// EDGE-108: the id and the name of a pipeline lead to one cache and one lease.
+func TestPreviewRemoteByIDUsesTheNamedCache(t *testing.T) {
+	const id = "0b1f7f0e-5f0c-4a53-9f3e-0d7a5a1c2b3d"
+	r := newPreviewRig(t)
+	prepare, mu, keys := r.h.prepare, sync.Mutex{}, map[string]bool{}
+	r.h.prepare = func(key string) (string, error) {
+		mu.Lock()
+		keys[key] = true
+		mu.Unlock()
+		return prepare(key)
+	}
+	work := newWorkRepo(t)
+	commitFile(t, work, "a.txt", "a\n")
+	push := func(branch string) (string, error) {
+		out, err := gitCmd(work, "push", strings.Replace(r.remote, "/shop.git", "/"+id+".git", 1), "HEAD:refs/heads/"+branch).CombinedOutput()
+		return string(out), err
+	}
+	if out, err := push("feat-a"); err != nil {
+		t.Fatalf("%s\n%s", err, out)
+	}
+	if len(keys) != 1 || !keys["preview-shop"] {
+		t.Errorf("caches %v", keys)
+	}
+	if _, err := r.locks.AcquireKeyedBuildLock(shopLockKey, &ct.BuildLock{Holder: "by-name", TTLSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := push("feat-b"); err == nil || !strings.Contains(out, "Push refused: a git push to this pipeline") {
+		t.Errorf("next to a push by name: %v\n%s", err, out)
+	}
+	// An older plugin, or one that says something odd.
+	for _, name := range []string{"", "../x", "a/b"} {
+		r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, Pipeline: name}}
+		clear(keys)
+		if out, err := push("feat-c"); err != nil || len(keys) != 1 || !keys["preview-"+id] {
+			t.Errorf("%q: %v %v\n%s", name, keys, err, out)
+		}
+	}
+}
