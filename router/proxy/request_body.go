@@ -79,10 +79,10 @@ func (b *requestBody) Read(p []byte) (int, error) {
 func (b *requestBody) read(p []byte) (int, error) {
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
+	b.asked.Store(true) // before the check, so that stop knows of each read
 	if b.stopped.Load() {
 		return 0, errBodyStopped
 	}
-	b.asked.Store(true)
 	n, err := b.client.Read(p)
 	if err == io.EOF {
 		b.ended.Store(true)
