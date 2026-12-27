@@ -182,6 +182,15 @@ func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, new
 			return nil, movedRouteError(oldName, newName, next)
 		}
 	}
+	// "old-new-web" can become "old-new-new-web" while "old-web" becomes "old-new-web".
+	// The one that others move to goes first: the routes of one service must have the
+	// same settings at each step.
+	slices.SortStableFunc(moves, func(a, b move) int {
+		if len(newName) > len(oldName) {
+			a, b = b, a
+		}
+		return len(a.service) - len(b.service)
+	})
 	for _, m := range moves {
 		next, owned := renamed[m.service]
 		if !owned {
