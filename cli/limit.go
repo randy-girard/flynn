@@ -117,7 +117,7 @@ func runLimitSet(args *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
-	release, err := controller.HeadRelease(client, app.ID)
+	release, err := headReleaseToCopy(client, app)
 	if err == controller.ErrNotFound {
 		release = &ct.Release{}
 	} else if err != nil {
@@ -188,7 +188,7 @@ func runLimitProfile(args *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
-	release, err := controller.HeadRelease(client, app.ID)
+	release, err := headReleaseToCopy(client, app)
 	if err == controller.ErrNotFound {
 		release = &ct.Release{}
 	} else if err != nil {

@@ -234,6 +234,9 @@ func runReleaseUpdate(args *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseReleaseOfAnotherApp(app, release); err != nil {
+		return err
+	}
 
 	data, err := ioutil.ReadFile(args.String["<file>"])
 	if err != nil {

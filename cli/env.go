@@ -201,7 +201,7 @@ func setAppEnv(client controller.Client, appRef, proc string, env map[string]*st
 	if err != nil {
 		return "", err
 	}
-	release, err := controller.HeadRelease(client, app.ID)
+	release, err := headReleaseToCopy(client, app)
 	if err == controller.ErrNotFound {
 		release = &ct.Release{}
 		if proc != "" {
@@ -253,6 +253,26 @@ func setAppEnv(client controller.Client, appRef, proc string, env map[string]*st
 		}
 	}
 	return release.ID, nil
+}
+
+// headReleaseToCopy is the release that a change of the env or the limits of app starts
+// from. That of another app is refused: the copy would give app its image and env.
+func headReleaseToCopy(client controller.Client, app *ct.App) (*ct.Release, error) {
+	release, err := controller.HeadRelease(client, app.ID)
+	if err != nil {
+		return nil, err
+	}
+	return release, refuseReleaseOfAnotherApp(app, release)
+}
+
+// refuseReleaseOfAnotherApp is for an app that runs the release of another one since
+// before CORE-18. An older controller does not say whose release it is.
+func refuseReleaseOfAnotherApp(app *ct.App, release *ct.Release) error {
+	if release == nil || release.AppID == "" || release.AppID == app.ID {
+		return nil
+	}
+	return fmt.Errorf("release %s of %s belongs to another app, and this command would copy its image and env. Deploy a release of its own first: `flynn -a %s release:rollback -y <own-release-id>` (`flynn -a %s release` lists them), or push a new build. A cluster admin finds such apps with `flynn-host cross-app:check`",
+		release.ID, app.Name, app.Name, app.Name)
 }
 
 // rollOutEnvRelease makes release current. Env-only releases (no image/slug)

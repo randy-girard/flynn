@@ -1637,12 +1637,11 @@ flynn -a <app> release:rollback -y <own-release-id>
 
 Run these as a cluster admin: the tenant can no longer scale another app's
 release unless it is the app's current release. If the app has no release of
-its own, push a new build. Do not clear a `current_release` row with `env:set`,
-`release:update`, or `release:add`: those copy the current (other app's) env
-into a new release owned by the app. Treat the other app's env as exposed to
-the app's owner and rotate its credentials. Run the check before `flynn-host
-update --recycle-user-apps`, which redeploys a user app from its current
-release the same way.
+its own, push a new build. `env:set`, `release:update` and `limit:set` refuse such
+an app, because they would copy the other app's env into a new release owned by
+the app; an older CLI and the dashboard still do that. Treat the other app's env as
+exposed to the app's owner and rotate its credentials. `flynn-host update
+--recycle-user-apps` skips such an app.
 
 `flynn-host update --all-nodes` runs the same check after system apps are
 deployed and prints a `WARNING` line naming how many apps are affected. It

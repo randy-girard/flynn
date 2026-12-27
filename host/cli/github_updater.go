@@ -1665,7 +1665,14 @@ type errDeploySkipped struct {
 
 const skipReasonUserAppNotSlugrunner = "app not using slugrunner image"
 
+const skipReasonReleaseOfAnotherApp = "its release belongs to another app; see flynn-host cross-app:check"
+
 func deployOrRecycleUserApp(client controller.Client, app *ct.App, slugRunner *ct.Artifact, images map[string]*ct.Artifact, force bool, log log15.Logger) error {
+	// Both ways below copy the release. That of another app (made before CORE-18) would
+	// become this app's own, and cross-app:check would not find it any more (CORE-52-F1).
+	if release, err := client.GetAppRelease(app.ID); err == nil && release != nil && release.AppID != "" && release.AppID != app.ID {
+		return errDeploySkipped{skipReasonReleaseOfAnotherApp}
+	}
 	if slugRunner != nil {
 		err := deployApp(client, app, slugRunner, images, nil, force, log)
 		if err == nil {
