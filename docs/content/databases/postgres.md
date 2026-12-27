@@ -288,7 +288,9 @@ instance is the next step. **Upgrade** on the Followers page of the dashboard do
 same. The page shows the running upgrade, and why the last one failed. When it does not
 have the reason, the log of the instance does. A
 follower may use a different `--runtime` name; without one it gets the runtime of
-its primary.
+its primary, and the CPU and memory that its primary has at that time, also when
+`flynn -a <instance> limit:set` changed them. The same goes for the copy of an
+upgrade and for the replacement after a failover.
 
 `flynn pg:info` shows the role, who follows whom, auto-failover, replica
 pending, host, and lag. `flynn pg:create`

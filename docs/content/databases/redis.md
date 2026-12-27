@@ -138,8 +138,11 @@ flynn redis:unfollow <follower>
 flynn addons:create redis --follow <primary> --auto-failover
 ```
 
-A follower without `--runtime` gets the runtime of its primary. One with a smaller
-runtime still gets the memory and the disk of its primary.
+A follower without `--runtime` gets the runtime of its primary. It has the CPU
+and memory that its primary has at that time, also when
+`flynn -a <instance> limit:set` changed them. The same goes for the copy of an
+upgrade and for the replacement after a failover.
+A follower with a smaller runtime still gets the memory and the disk of its primary.
 
 `redis:wait` prints live copy progress (full resync, then streaming catch-up).
 The dashboard Followers tab has **Add follower**, the same progress, and

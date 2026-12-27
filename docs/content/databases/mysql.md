@@ -94,7 +94,10 @@ flynn mysql:promote [--force] <follower>
 flynn mysql:unfollow <follower>
 ```
 
-A follower without `--runtime` gets the runtime of its primary.
+A follower without `--runtime` gets the runtime of its primary. It has the CPU
+and memory that its primary has at that time, also when
+`flynn -a <instance> limit:set` changed them. The same goes for the copy of an
+upgrade and for the replacement after a failover.
 
 `mysql:wait` reads the follower itself. A follower still restoring its
 backup is not ready; it is ready when both replica threads run with no error,
