@@ -98,6 +98,7 @@ func OverlayInstanceMeta(job *host.Job) map[string]string {
 		if ports := DatastoreClientPorts(job); len(ports) > 0 {
 			meta[MetaDatastorePorts] = joinPorts(ports)
 		}
+		meta[MetaDatastoreServices] = strings.Join(DatastoreServices(job), ",")
 	}
 	return meta
 }

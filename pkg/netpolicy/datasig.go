@@ -33,11 +33,11 @@ const MetaDatastoreEnded = "flynn-datastore-ended"
 // signedMeta is what the signature says besides the address.
 var signedMeta = []string{MetaDatastoreApp, MetaDatastoreSystem, MetaDatastorePorts, MetaDatastoreSince}
 
-// SignedDatastoreMeta is the part of meta that flynn-host signed, and the signature. The
+// SignedDatastoreMeta is the part of meta that flynn-host signs, and the signatures. The
 // rest can be from anybody.
 func SignedDatastoreMeta(meta map[string]string) map[string]string {
 	signed := map[string]string{MetaDatastoreSig: meta[MetaDatastoreSig]}
-	for _, k := range signedMeta {
+	for _, k := range append([]string{MetaDatastoreServices, MetaDatastoreServicesSig}, signedMeta...) {
 		if v, ok := meta[k]; ok {
 			signed[k] = v
 		}
@@ -53,6 +53,7 @@ func SignDatastore(meta map[string]string, key string, ip net.IP, since time.Tim
 	}
 	meta[MetaDatastoreSince] = strconv.FormatInt(since.UnixMilli(), 10)
 	meta[MetaDatastoreSig] = datastoreSig(meta, key, ip)
+	meta[MetaDatastoreServicesSig] = datastoreServicesSig(meta, key, ip)
 }
 
 func datastoreSig(meta map[string]string, key string, ip net.IP) string {

@@ -86,6 +86,10 @@ type DatastorePeer struct {
 	// Ports are the TCP ports user jobs may open on it besides
 	// UserDatastoreTCPPorts.
 	Ports []int
+	// Services is what it serves (DatastoreServices). AllUsers is set when that is not
+	// known, because its flynn-host is from before MetaDatastoreServices.
+	Services []string
+	AllUsers bool
 }
 
 // BelievedPeers is one peer for each address in peers: the newest that a flynn-host

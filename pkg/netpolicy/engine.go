@@ -44,7 +44,10 @@ func builtinEngine(name string) bool {
 // pluginEngineName reports whether name can be the engine of a plugin: a DNS
 // label that is not a service of the platform. It does not say that there is
 // such an engine.
-func pluginEngineName(name string) bool {
+func pluginEngineName(name string) bool { return dnsLabel(name) && !SystemServiceName(name) }
+
+// dnsLabel reports whether name is a DNS label in lower case.
+func dnsLabel(name string) bool {
 	if name == "" || len(name) > 63 || name[0] == '-' || name[len(name)-1] == '-' {
 		return false
 	}
@@ -53,7 +56,7 @@ func pluginEngineName(name string) bool {
 			return false
 		}
 	}
-	return !SystemServiceName(name)
+	return true
 }
 
 // AttachedResource is what the controller knows of an add-on of an app.
