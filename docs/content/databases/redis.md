@@ -230,10 +230,24 @@ rejoin.
 
 A primary whose volume is lost can start again on another host with a new, empty volume.
 A follower with data does not copy from it, so it keeps the data. Its log and
-`flynn redis:wait` say so. `flynn redis:promote` is refused then, also with `--force`. Run
-`flynn redis:unfollow` to make the follower a primary of its own, and move your apps to it, or
-restore a backup on the empty primary: the follower copies that. A new follower is protected
+`flynn redis:wait` say so. Both have data then: the follower that from before, and the
+primary what it got since. Flynn does not know which one you need, so you decide:
+
+- `flynn redis:promote --force <follower>` puts the follower in the place of the primary. The
+  primary is stopped. What it got since stays on its volume until you destroy its resource,
+  but no app gets it. Without `--force` the command is refused, and says how many keys each of
+  them has.
+- `flynn redis:unfollow <follower>` makes the follower a primary of its own. Then move your
+  apps to it.
+- To go on with the data of the primary, or with a backup, restore a dump of it on the primary
+  (`flynn redis:dump` and `flynn redis:restore`): the follower copies that.
+
+`FLUSHALL` is no such case: it empties the followers too. A new follower is protected
 about a second after its first copy is complete.
+
+The replica that `system` makes has no resource, and cannot be unfollowed. Its name is in the
+`followers` of `flynn redis:info`. `flynn redis:promote --force` takes that name in the case
+above, and when Flynn does not promote the replica of a lost primary.
 
 When a host loses its power, Flynn lists its jobs as down after 15 to 131 seconds.
 The failover follows about 30 seconds later, and not before the follower has noticed
