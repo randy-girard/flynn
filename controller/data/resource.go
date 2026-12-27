@@ -3,6 +3,7 @@ package data
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx"
@@ -106,6 +107,15 @@ func (rr *ResourceRepo) Update(r *ct.Resource) error {
 		return ErrNotFound
 	} else if err != nil {
 		return err
+	}
+	if _, named := r.Env[instanceport.EnvPort]; held != nil && !named {
+		// The instance still listens there. An empty value gives the port free (CORE-39-F2).
+		env := make(map[string]string, len(r.Env)+1)
+		for k, v := range r.Env {
+			env[k] = v
+		}
+		env[instanceport.EnvPort] = strconv.Itoa(*held)
+		r.Env = env
 	}
 	port := envInstancePort(r.Env)
 	if held == nil && port != nil && oldEnvPort != nil {

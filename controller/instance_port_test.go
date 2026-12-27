@@ -180,6 +180,43 @@ func (s *S) TestDeletedResourceReleasesInstancePort(c *C) {
 // A PUT that gives a resource another live resource's port is refused, and
 // a PUT that keeps a resource's own port (password rotation by a plugin)
 // still works.
+// CORE-39-F2: a plugin that builds the env of a resource anew and forgets the port gave
+// it free while the instance still ran with it, and the next resource could get it.
+func (s *S) TestPutWithoutInstancePortKeepsAllocation(c *C) {
+	p, done := s.instancePortProvider(c, random.String(6))
+	defer done()
+	code, a, body := s.provisionAt(c, s.srv.URL, p.ID)
+	c.Assert(code, Equals, 200, Commentf(body))
+	resources := []*ct.Resource{a}
+	defer func() { s.deleteResources(c, resources) }()
+	port := a.Env[instanceport.EnvPort]
+	c.Assert(port, Not(Equals), "")
+
+	put := func(env map[string]string) *ct.Resource {
+		c.Assert(s.c.PutResource(&ct.Resource{ID: a.ID, ProviderID: p.ID, ExternalID: a.ExternalID, Env: env}), IsNil)
+		got, err := s.c.GetResource(p.ID, a.ID)
+		c.Assert(err, IsNil)
+		return got
+	}
+	for _, env := range []map[string]string{{"PASSWORD": "rotated"}, nil} {
+		got := put(env)
+		c.Assert(got.Env[instanceport.EnvPort], Equals, port)
+		c.Assert(got.Env["PASSWORD"], Equals, env["PASSWORD"])
+	}
+	code, b, body := s.provisionAt(c, s.srv.URL, p.ID)
+	c.Assert(code, Equals, 200, Commentf(body))
+	resources = append(resources, b)
+	c.Assert(b.Env[instanceport.EnvPort], Not(Equals), port)
+
+	// An empty value gives the port free on purpose.
+	got := put(map[string]string{instanceport.EnvPort: ""})
+	c.Assert(got.Env[instanceport.EnvPort], Equals, "")
+	code, d, body := s.provisionAt(c, s.srv.URL, p.ID)
+	c.Assert(code, Equals, 200, Commentf(body))
+	resources = append(resources, d)
+	c.Assert(d.Env[instanceport.EnvPort], Equals, port)
+}
+
 func (s *S) TestPutResourceRefusesAnotherResourcesInstancePort(c *C) {
 	p, done := s.instancePortProvider(c, random.String(6))
 	defer done()
