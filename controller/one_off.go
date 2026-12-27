@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -163,6 +164,59 @@ func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) 
 		delete(oneOffs.byID, jobUUID)
 		oneOffs.mu.Unlock()
 	}, nil
+}
+
+// stopIfSuspended stops the one-off jobID, which client has just taken, when the account
+// was suspended meanwhile. stopOneOffs cannot see it yet: the scheduler writes its row.
+func (c *controllerAPI) stopIfSuspended(app *ct.App, client utils.HostClient, jobID string) error {
+	if app == nil || app.System() {
+		return nil
+	}
+	err := c.rejectIfSuspended(app.OwnerAccount)
+	if err == nil {
+		return nil
+	}
+	if stopErr := stopSurplusJob(client, jobID); stopErr != nil {
+		return fmt.Errorf("%w; stopping job %s failed: %w", err, jobID, stopErr)
+	}
+	return err
+}
+
+// stopOneOffs stops the jobs of app that no formation holds: one-offs and builds. It
+// tries them all and returns the failures joined.
+func (c *controllerAPI) stopOneOffs(app *ct.App) error {
+	jobs, err := c.jobRepo.ListActiveForApp(app.ID)
+	if err != nil {
+		return fmt.Errorf("list jobs of app %s: %w", app.Name, err)
+	}
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+		// A job can need its whole stop timeout.
+		slots = make(chan struct{}, 10)
+	)
+	for _, job := range jobs {
+		if job.Meta[ct.JobMetaOneOffMemoryMB] == "" && !ct.IsBuilderProcessType(job.Type) {
+			continue
+		}
+		wg.Add(1)
+		slots <- struct{}{}
+		go func(job *ct.Job) {
+			defer func() { <-slots; wg.Done() }()
+			stop := c.stopPlacedJob
+			if job.HostID == "" {
+				stop = c.jobRepo.MarkUnplacedBuildDown
+			}
+			if err := stop(job); err != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				errs = append(errs, fmt.Errorf("stop job %s of app %s: %w", job.ID, app.Name, err))
+			}
+		}(job)
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // pickOneOffHost chooses a random host for a one-off among those that may

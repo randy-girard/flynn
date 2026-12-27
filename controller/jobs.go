@@ -169,30 +169,31 @@ func (c *controllerAPI) KillJob(ctx context.Context, w http.ResponseWriter, req 
 		}
 	}
 
-	client, err := c.clusterClient.Host(job.HostID)
-	if err != nil {
-		respondWithError(w, err)
-		return
-	}
-
-	if err = client.StopJobAndWait(job.ID); err != nil {
-		// The host has already finished this job, or never had it. Persist
-		// down so a stopping row does not stay active after DeleteJob.
-		if hostStopFinished(err) {
-			job.State = ct.JobStateDown
-			if err := c.jobRepo.Add(job); err != nil {
-				respondWithError(w, err)
-				return
-			}
-			c.maybeArchiveJobOutput(job)
-			w.WriteHeader(200)
-			return
-		}
+	if err := c.stopPlacedJob(job); err != nil {
 		respondWithError(w, err)
 		return
 	}
 	// HTTP 200 with an empty body (same as DeleteApp / DeleteRoute).
 	w.WriteHeader(200)
+}
+
+// stopPlacedJob stops a job on its host and waits for its end.
+func (c *controllerAPI) stopPlacedJob(job *ct.Job) error {
+	client, err := c.clusterClient.Host(job.HostID)
+	if err != nil {
+		return err
+	}
+	if err = client.StopJobAndWait(job.ID); err == nil || !hostStopFinished(err) {
+		return err
+	}
+	// The host has already finished this job, or never had it. Persist
+	// down so a stopping row does not stay active after DeleteJob.
+	job.State = ct.JobStateDown
+	if err := c.jobRepo.Add(job); err != nil {
+		return err
+	}
+	c.maybeArchiveJobOutput(job)
+	return nil
 }
 
 // hostStopFinished reports that a host stop failed because the job is already
@@ -568,6 +569,10 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	}
 	scheduled = true
 	started = true
+	if err := c.stopIfSuspended(app, client, job.ID); err != nil {
+		respondWithError(w, err)
+		return
+	}
 	if runKey != "" {
 		mine, err := c.jobRunKeyRepo.MarkStarted(app.ID, runKey, job.ID)
 		if err != nil {
@@ -744,6 +749,9 @@ func (c *controllerAPI) startDetachedJob(app *ct.App, newJob *ct.NewJob) (*ct.Jo
 		return nil, fmt.Errorf("schedule failed: %s", err.Error())
 	}
 	started = true
+	if err := c.stopIfSuspended(app, client, job.ID); err != nil {
+		return nil, err
+	}
 	return &ct.Job{
 		ID:        job.ID,
 		UUID:      uuid,

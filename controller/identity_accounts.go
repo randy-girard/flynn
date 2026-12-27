@@ -83,10 +83,10 @@ func (c *controllerAPI) setAccountUserSuspended(account string, suspended bool) 
 }
 
 // scaleAccountToZero asks for every process of every formation of the
-// account's own (non-system) apps to scale to zero. It tries every
-// formation and returns the failures joined, so one bad app does not leave
-// the others running and the caller still learns that the account is not
-// fully stopped.
+// account's own (non-system) apps to scale to zero, and stops their one-off
+// jobs and builds. It tries every one and returns the failures joined, so one
+// bad app does not leave the others running and the caller still learns that
+// the account is not fully stopped.
 func (c *controllerAPI) scaleAccountToZero(account string) error {
 	apps, err := c.appRepo.ListByOwner(account)
 	if err != nil {
@@ -125,6 +125,12 @@ func (c *controllerAPI) scaleAccountToZero(account string) error {
 			if _, err := c.formationRepo.AddScaleRequest(req, false); err != nil {
 				errs = append(errs, fmt.Errorf("scale app %s to zero: %w", app.Name, err))
 			}
+		}
+	}
+	// Last, because a job may need its whole stop timeout.
+	for _, app := range apps {
+		if !app.System() {
+			errs = append(errs, c.stopOneOffs(app))
 		}
 	}
 	return errors.Join(errs...)
