@@ -227,7 +227,10 @@ implicit inner table keeps its rows under the view's name, and they are
 inserted right after the view is created. A `TO` view's rows are its target
 table's, so the view has none of its own. A plain view has no rows. Tables
 with an engine that keeps no rows of its own (`Distributed`, `Merge`,
-`Buffer`, `Null`, external engines) are DDL only. A restore applies this
+`Buffer`, `Null`, external engines) are DDL only. A table with the engine
+`Set`, and one that calls a table function (`CREATE TABLE … AS file(…)`),
+is in the dump without its rows, and `flynn clickhouse:dump` names it. A
+restore applies this
 order to any dump, including one written before this change. So base,
 target and inner tables come back with the source's row counts. A dump with
 `POPULATE` in a materialized view is refused.

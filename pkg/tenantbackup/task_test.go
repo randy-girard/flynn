@@ -54,11 +54,11 @@ func TestBackupsTaskPrintsNoBackupsAndLastFailure(t *testing.T) {
 }
 
 func TestBackupTaskCreates(t *testing.T) {
-	task, out, errOut, calls := taskServer(t, http.StatusOK, `{"timestamp":"20261225T020000Z","databases":["a"],"skipped":["1x","b c"]}`)
+	task, out, errOut, calls := taskServer(t, http.StatusOK, `{"timestamp":"20261225T020000Z","databases":["a"],"skipped":["1x","b c"],"notes":["no rows of ext","no rows of ids"]}`)
 	if err := task.Create(); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "20261225T020000Z\n" || !strings.Contains(errOut.String(), "1x, b c") {
+	if out.String() != "20261225T020000Z\n" || !strings.Contains(errOut.String(), "1x, b c") || !strings.HasSuffix(errOut.String(), "\nno rows of ext\nno rows of ids\n") {
 		t.Errorf("out %q, err %q", out, errOut)
 	}
 	if got := strings.Join(*calls, ","); got != "POST /databases/res-1/backups {}" {

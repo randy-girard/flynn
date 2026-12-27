@@ -101,11 +101,13 @@ func (t Task) Run(args []string, restore func(args []string) (map[string]any, er
 	return errors.New(usage)
 }
 
-// Create takes a backup and prints its timestamp.
+// Create takes a backup and prints its timestamp. What the plugin says of it goes to
+// Err, so that Out has the timestamp only.
 func (t Task) Create() error {
 	var got struct {
 		Timestamp string   `json:"timestamp"`
 		Skipped   []string `json:"skipped"`
+		Notes     []string `json:"notes"`
 	}
 	if err := t.call(http.MethodPost, "/backups", struct{}{}, &got); err != nil {
 		return fmt.Errorf("backup: %w", err)
@@ -113,6 +115,9 @@ func (t Task) Create() error {
 	fmt.Fprintln(t.Out, got.Timestamp)
 	if len(got.Skipped) > 0 {
 		fmt.Fprintf(t.Err, "not backed up, because of the name (use letters, digits and underscores, and no digit first): %s\n", strings.Join(got.Skipped, ", "))
+	}
+	for _, note := range got.Notes {
+		fmt.Fprintln(t.Err, note)
 	}
 	return nil
 }
