@@ -213,3 +213,30 @@ func (s *S) TestSeveralAppsNeedRoomForAll(c *C) {
 	limit(2)
 	c.Assert(send(two.Name), IsNil)
 }
+
+// Who runs an organization may give it their app, and take one of its apps. Its members may
+// not, and neither may a collaborator.
+func (s *S) TestTransferToAnOrganization(c *C) {
+	tenant, owner, _ := s.tenantAndAdmin(c)
+	user := strings.TrimPrefix(owner, "user:")
+	send := func(app *ct.App, to string) error {
+		return tenant.(*v1controller.Client).Post("/apps/"+app.ID+"/transfer", &ct.TransferRequest{OwnerAccount: to}, nil)
+	}
+	for _, role := range []string{"owner", "admin", "member", "billing", ""} {
+		org := "org:" + random.UUID()
+		if role != "" {
+			c.Assert(s.api.tenancy.PutMembership(ct.Membership{UserID: user, Subject: org, Role: role}), IsNil)
+		} else {
+			c.Assert(s.hc.db.Exec(`INSERT INTO account_collaborators (account, user_id, role) VALUES ($1, $2, 'admin')`, org, user), IsNil)
+		}
+		app := &ct.App{Name: "n242o-" + random.String(8)}
+		c.Assert(tenant.CreateApp(app), IsNil)
+		err := send(app, org)
+		if role != "owner" && role != "admin" {
+			c.Assert(err, ErrorMatches, ".*transfer requires admin.*", Commentf("%q", role))
+			continue
+		}
+		c.Assert(err, IsNil, Commentf(role))
+		c.Assert(send(app, owner), IsNil, Commentf("back from an organization of an %s", role))
+	}
+}

@@ -643,7 +643,7 @@ func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, 
 		httphelper.ValidationError(w, "with", fmt.Sprintf("must have at most %d apps", maxTransferWith))
 		return
 	}
-	target := c.accessFor(ctx, &ct.App{OwnerAccount: body.OwnerAccount})
+	target := c.accessForAccount(ctx, body.OwnerAccount)
 	tok := authz.TokenFromContext(ctx)
 	admin := tok != nil && (tok.ClusterKey || tok.HasClusterAdmin())
 	const refused = "transfer requires admin on the source and target; collaborators cannot transfer apps"
