@@ -55,6 +55,24 @@ func (d DashScale) End(t testing.TB, instance, app string) map[string]any {
 	}
 }
 
+// Free waits until no lock is held, and fails when one is left behind. held is
+// Locks.Held. A scale gives its lock back a moment after its end is known.
+func Free(t testing.TB, held func() (map[string]bool, error)) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		locks, err := held()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(locks) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lock left behind: %v", locks)
+		}
+	}
+}
+
 func (d DashScale) scale(t testing.TB) (path, field string) {
 	t.Helper()
 	file := d.Manifest
