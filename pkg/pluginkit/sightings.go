@@ -121,6 +121,7 @@ type Sightings struct {
 	silent   map[string]time.Time // since when it gets no position
 	waits    map[string]waiting   // the primaries whose job waits for its next start
 	lists    map[string]time.Time // the primaries whose jobs are listed now, and since when
+	listed   map[string]*listing  // the last one of each primary that Jobs has not taken
 	watching map[string]bool      // the primaries that a sample reads now
 	reads    chan struct{}
 	listing  chan struct{}
@@ -281,13 +282,21 @@ func (s *Sightings) jobs(app string, list func() ([]*ct.Job, error)) (jobs []*ct
 		ended()
 		return nil, false
 	}
+	l := &listing{began: time.Now(), done: make(chan struct{})}
+	s.mu.Lock()
+	if s.listed == nil {
+		s.listed = map[string]*listing{}
+	}
+	s.listed[app] = l
+	s.mu.Unlock()
 	listed := make(chan []*ct.Job, 1)
 	go func() {
 		defer ended()
 		defer close(listed)
 		defer func() { <-slots }()
-		if jobs, err := list(); err == nil {
-			listed <- jobs
+		defer close(l.done)
+		if l.jobs, l.err = list(); l.err == nil {
+			listed <- l.jobs
 		}
 	}()
 	select {
@@ -295,6 +304,42 @@ func (s *Sightings) jobs(app string, list func() ([]*ct.Job, error)) (jobs []*ct
 	case <-timer.C:
 	}
 	return jobs, ok
+}
+
+// listing is what the controller answered a sample, once done is closed.
+type listing struct {
+	began time.Time
+	done  chan struct{}
+	jobs  []*ct.Job
+	err   error
+}
+
+// jobsShared is how old an answer may be that Jobs takes, and how long it waits for one.
+var jobsShared = time.Second
+
+// Jobs is the jobs of the primary app for the watch that decides on a failover. The
+// sampler of the same process has just asked for them, when both tick at the same time,
+// so Jobs takes that answer instead of asking once more (NEW-210). It takes each answer
+// once and no old one, and asks with list when there is none. The caller must not change
+// the jobs. Right before a primary is stopped ask the controller itself.
+func (s *Sightings) Jobs(app string, list func() ([]*ct.Job, error)) ([]*ct.Job, error) {
+	s.mu.Lock()
+	l := s.listed[app]
+	delete(s.listed, app)
+	s.mu.Unlock()
+	if l == nil || time.Since(l.began) > jobsShared {
+		return list()
+	}
+	timer := time.NewTimer(jobsShared)
+	defer timer.Stop()
+	select {
+	case <-l.done:
+		if l.err == nil {
+			return l.jobs, nil
+		}
+	case <-timer.C:
+	}
+	return list()
 }
 
 func (s *Sightings) slots() chan struct{} {
@@ -349,6 +394,9 @@ func (s *Sightings) SampleEvery(ctx context.Context, every time.Duration, primar
 // for example because the plugin's store waits for the controller, it takes those of
 // the last sample.
 func (s *Sightings) Sample(primaries func() []Primary, clock func() time.Time) error {
+	s.mu.Lock()
+	maps.DeleteFunc(s.listed, func(_ string, l *listing) bool { return time.Since(l.began) > jobsShared })
+	s.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, p := range s.primaries(primaries) {
 		s.mu.Lock()
