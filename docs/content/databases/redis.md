@@ -203,8 +203,9 @@ follower is promoted only when it has all that the primary had then. What the pr
 acknowledged later can be lost: normally the last seconds, at most the last 30. It can
 be up to about 4 minutes when the network of the host fails first and the host is lost
 later: your apps can still reach the primary in that time, and the plugin cannot. When
-nobody read the offset shortly before the end, the follower must have lost its link no
-more than 30 seconds before the primary job stopped. A follower that is behind, never
+nobody read the offset shortly before the end, for example because the primary hung, the
+follower must have lost its link no more than 30 seconds before the primary job stopped. A
+primary that is lost after it loaded its data for more than 30 seconds needs a forced promote. A follower that is behind, never
 finished its first sync or started again since is not promoted. The plugin logs why;
 `flynn redis:promote --force` is the way out.
 
