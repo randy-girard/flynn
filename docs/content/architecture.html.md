@@ -317,6 +317,11 @@ there, also when an earlier run has moved some processes. A rollback leaves out
 a process type that the old release does not have. The databases (`sirenia`)
 and `discoverd-meta` keep the counts of when the deployment was made.
 
+During an update of the cluster, the worker of an older controller can have run
+the deployment first. It does not set `counted`. The next worker then keeps the
+counts of the deployment when the new release has processes already, or when the
+old one has the counts that a run leaves before it starts the first new process.
+
 Until the new release is current, `flynn scale` changes the old one. When a
 deployment runs again, a count that was raised meanwhile goes over to the new
 release. A lower one looks like a deployment that is half done, so the count of

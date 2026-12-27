@@ -326,13 +326,26 @@ func TestTheCountThatAnOlderWorkerLeft(t *testing.T) {
 		{"it stopped the only one", "one-down-one-up", counts{"web": 1}, counts{"web": 0}, nil, after, counts{"web": 1}},
 		{"it stopped the first of two types", "one-down-one-up", counts{"clock": 2, "web": 3}, counts{"clock": 1, "web": 3}, nil, after, counts{"clock": 2, "web": 3}},
 		{"it pinned an omni type", "one-by-one", counts{"web": 1}, counts{"web": 1}, pin, after, counts{"web": 1}},
+		{"nothing, the user changed the tags", "one-by-one", counts{"web": 1}, counts{"web": 1}, map[string]map[string]string{"web": {"disk": "ssd"}}, after, counts{"web": 1}},
 		{"scaled before the start", "one-down-one-up", counts{"web": 2}, counts{"web": 1}, nil, before, counts{"web": 1}},
 		{"scaled the second type", "one-down-one-up", counts{"clock": 2, "web": 3}, counts{"clock": 2, "web": 2}, nil, after, counts{"clock": 2, "web": 2}},
 		{"scaled by two", "one-down-one-up", counts{"web": 3}, counts{"web": 1}, nil, after, counts{"web": 1}},
 		{"another strategy", "one-by-one", counts{"web": 2}, counts{"web": 1}, nil, after, counts{"web": 1}},
+		// The new release does not have these, so stopping them starts nothing.
+		{"it stopped a type that goes away, and the next", "one-down-one-up", counts{"admin": 1, "web": 1}, counts{"admin": 0, "web": 0}, nil, after, counts{"admin": 1, "web": 1}},
+		{"it stopped types that go away", "one-by-one", counts{"admin": 2, "agent": 3, "web": 1}, counts{"admin": 0, "agent": 1, "web": 1}, nil, after, counts{"admin": 2, "agent": 3, "web": 1}},
+		{"it stopped a batch of a type that goes away", "in-batches", counts{"admin": 3, "web": 1}, counts{"admin": 1, "web": 1}, nil, after, counts{"admin": 3, "web": 1}},
+		{"nothing but types that go away", "all-at-once", counts{"admin": 2, "agent": 1}, counts{"admin": 0, "agent": 0}, nil, after, counts{"admin": 2, "agent": 1}},
+		{"scaled the second that goes away", "one-by-one", counts{"admin": 1, "agent": 3, "web": 1}, counts{"admin": 1, "agent": 1, "web": 1}, nil, after, counts{"admin": 1, "agent": 1, "web": 1}},
+		{"scaled two that go away", "one-by-one", counts{"admin": 3, "agent": 2, "web": 1}, counts{"admin": 1, "agent": 1, "web": 1}, nil, after, counts{"admin": 1, "agent": 1, "web": 1}},
+		{"scaled one down and one up", "one-by-one", counts{"admin": 2, "agent": 1, "web": 1}, counts{"admin": 0, "agent": 3, "web": 1}, nil, after, counts{"agent": 3, "web": 1}},
+		{"scaled to 0", "all-at-once", counts{"web": 2}, counts{"web": 0}, nil, after, counts{}},
+		{"scaled to 1", "all-at-once", counts{"admin": 2}, counts{"admin": 1}, nil, after, counts{"admin": 1}},
+		{"scaled one that goes away", "all-at-once", counts{"admin": 2, "web": 1}, counts{"admin": 0, "web": 1}, nil, after, counts{"web": 1}},
 	} {
 		for _, fails := range []bool{false, true} {
 			c, client, store, ops := rerunFixture(tc.strategy, tc.original, counts{}, nil)
+			client.releases["old"].Processes["admin"], client.releases["old"].Processes["agent"] = ct.ProcessType{}, ct.ProcessType{}
 			client.formations["old"] = copyFormation(&ct.Formation{AppID: "app", ReleaseID: "old", Processes: tc.old, Tags: tc.tags, UpdatedAt: &tc.changed})
 			store.startedAt = start
 			release := "new"
@@ -343,10 +356,26 @@ func TestTheCountThatAnOlderWorkerLeft(t *testing.T) {
 			if err := c.HandleDeployment(deployQueJob(t)); err != nil {
 				t.Errorf("%s: %v", tc.name, err)
 			}
-			form := client.formations[release]
-			if got := nonZero(form); !reflect.DeepEqual(got, tc.want) || form.Tags["web"][ct.FormationHostIDsTag] != "" {
-				t.Errorf("%s, fails %v: the app runs %v %v, want %v (ops %v)", tc.name, fails, got, form.Tags, tc.want, *ops)
+			form, want := client.formations[release], counts{}
+			for typ, n := range tc.want {
+				if _, kept := client.releases["new"].Processes[typ]; fails || kept {
+					want[typ] = n
+				}
 			}
+			if got := nonZero(form); !reflect.DeepEqual(got, want) || form != nil && form.Tags["web"][ct.FormationHostIDsTag] != "" || form != nil && form.Tags["web"]["disk"] != tc.tags["web"]["disk"] {
+				t.Errorf("%s, fails %v: the app runs %v, want %v (ops %v)", tc.name, fails, got, want, *ops)
+			}
+		}
+	}
+}
+
+// A run stops all jobs of an omni type on its only host.
+func TestTheOmniCountThatAnOlderWorkerLeft(t *testing.T) {
+	d := &ct.Deployment{Strategy: "one-by-one", Processes: counts{"web": 3}}
+	release := &ct.Release{Processes: map[string]ct.ProcessType{"web": {Omni: true, HostNetwork: true}}}
+	for n, want := range []bool{true, false, false} {
+		if got := stoppedInOrder([]string{"web"}, d, &ct.Formation{Processes: counts{"web": n}}, release); got != want {
+			t.Errorf("%d of 3: a run left it: %v", n, got)
 		}
 	}
 }
@@ -398,6 +427,21 @@ func TestStrategiesThatDoNotTakeTheCounts(t *testing.T) {
 		}
 		if !reflect.DeepEqual(d.Processes, want) || !reflect.DeepEqual(store.counts.Processes, want) || len(d.Tags) != wantTags || len(store.counts.Tags) != wantTags {
 			t.Errorf("%s: the deployment has %v %v, written is %+v", strategy, d.Processes, d.Tags, store.counts)
+		}
+	}
+}
+
+// Their own rules say what is left to do when the new release is current already.
+func TestStrategiesThatAlwaysRunAgain(t *testing.T) {
+	for _, strategy := range []string{"sirenia", "discoverd-meta"} {
+		c, client, store, ops := rerunFixture(strategy, counts{"web": 1}, counts{"web": 0}, counts{"web": 1})
+		store.counts = &ct.Formation{Processes: client.dep.Processes}
+		client.appRelease = "new"
+		if err := c.HandleDeployment(deployQueJob(t)); err != nil {
+			t.Errorf("%s: %v", strategy, err)
+		}
+		if client.performs == 0 {
+			t.Errorf("%s: the deployment did not run (ops %v)", strategy, *ops)
 		}
 	}
 }

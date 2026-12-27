@@ -208,7 +208,13 @@ func (c *context) HandleDeployment(job *que.Job) (e error) {
 		return err
 	}
 	// The worker of a controller that does not write the counts can have been here too.
-	again := claim.Counted || startedSince(claim.StartedAt, newFormation) || stoppedOne(claim.StartedAt, deployment, oldFormation)
+	again := claim.Counted || startedSince(claim.StartedAt, newFormation)
+	if !again {
+		if again, err = c.stoppedOne(log, claim.StartedAt, deployment, oldFormation, claim.stop); err != nil {
+			log.Error("error getting the new release", "release_id", deployment.NewReleaseID, "err", err)
+			return err
+		}
+	}
 	if err := c.takeCounts(log, deployment, oldFormation, claim.Counted, !again, claim.worker); err != nil {
 		log.Error("error writing the counts of the deployment", "err", err)
 		return err
@@ -309,35 +315,74 @@ func changedSince(start time.Time, f *ct.Formation) bool {
 	return f.UpdatedAt == nil || !f.UpdatedAt.Before(start)
 }
 
-// stoppedOne says whether old is what the first step of a one-down-one-up leaves: one process less
-// of the first type, or an omni type that is pinned to the other hosts. Only a scale by the user
-// between the start and the first run looks the same.
-func stoppedOne(start time.Time, d *ct.Deployment, old *ct.Formation) bool {
+// stoppedOne says whether old is what a run leaves that has started nothing of the new release yet:
+// an omni type is pinned to the other hosts, or some types have less than d has. Only a scale by
+// the user between the start and the first run looks the same.
+func (c *context) stoppedOne(log log15.Logger, start time.Time, d *ct.Deployment, old *ct.Formation, stop <-chan struct{}) (bool, error) {
 	if !movesCounts(d.Strategy) || !changedSince(start, old) {
-		return false
+		return false, nil
 	}
 	for _, tags := range old.Tags {
 		if _, pinned := tags[ct.FormationHostIDsTag]; pinned {
-			return true
+			return true, nil
 		}
 	}
-	types := make([]string, 0, len(old.Processes))
-	for typ := range old.Processes {
+	var types []string
+	fewer := false
+	for typ, n := range old.Processes {
 		if d.Processes[typ] > 0 && !ct.IsReleaseProcessType(typ) {
 			types = append(types, typ)
+			fewer = fewer || n < d.Processes[typ]
 		}
+	}
+	if !fewer {
+		return false, nil
+	}
+	var release *ct.Release
+	if err := retryAPICall("get new release "+d.NewReleaseID, apiRetryBudget, stop, log, func() (err error) {
+		release, err = c.client.GetRelease(d.NewReleaseID)
+		return err
+	}); err != nil {
+		return false, err
 	}
 	sort.Strings(types)
-	for i, typ := range types {
-		want := d.Processes[typ]
-		if i == 0 {
-			want--
-		}
-		if old.Processes[typ] != want {
+	return stoppedInOrder(types, d, old, release), nil
+}
+
+// stoppedInOrder follows a run through the types. It goes on to the next one without a new process
+// only when the new release does not have the type. Of a type that it has, a run stops the old one
+// first in a one-down-one-up, and when an omni type needs the network of its only host. In batches
+// the new one is always first.
+func stoppedInOrder(types []string, d *ct.Deployment, old *ct.Formation, release *ct.Release) bool {
+	done := true // all types before this one are at 0
+	for _, typ := range types {
+		n, all := old.Processes[typ], d.Processes[typ]
+		p, kept := release.Processes[typ]
+		switch {
+		case d.Strategy == "all-at-once":
+			// The new ones of all types come first, and then all old ones go in one step.
+			if kept || n > 0 {
+				return false
+			}
+		case n == all:
+			done = false
+		case n > all || !done:
 			return false
+		case !kept:
+			done = n == 0
+		case p.Omni:
+			if d.Strategy == "in-batches" || !p.HostNetwork || n > 0 {
+				return false
+			}
+			done = false
+		default:
+			if d.Strategy != "one-down-one-up" || n != all-1 {
+				return false
+			}
+			done = false
 		}
 	}
-	return len(types) > 0 && d.Strategy == "one-down-one-up"
+	return true
 }
 
 // isCurrent says whether the app has the new release already.

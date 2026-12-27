@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inconshreveable/log15"
 	ct "github.com/randy-girard/flynn/controller/types"
+	worker "github.com/randy-girard/flynn/controller/worker/types"
 )
 
 // modelCluster refuses a scale of a type that the release does not have, as the controller does.
@@ -82,23 +82,50 @@ func (m *modelCluster) GetApp(id string) (*ct.App, error) { return &ct.App{ID: i
 
 func (m *modelCluster) ScheduleAppGarbageCollection(string) error { return nil }
 
-// firstMoved says whether now is original with one process less of the first type.
-func firstMoved(now, original map[string]int) bool {
-	types := make([]string, 0, len(now))
-	for typ := range now {
-		types = append(types, typ)
+// olderWorker runs dep as a controller from before the claims does, until step at. It writes
+// nothing about its run.
+func (m *modelCluster) olderWorker(what string, at int, written bool) error {
+	m.step, m.at, m.what, m.written, m.died = 0, at, what, written, make(chan struct{})
+	done := make(chan error, 1)
+	go func(d ct.Deployment) {
+		own := copyFormation(&ct.Formation{Processes: d.Processes, Tags: d.Tags})
+		d.Processes, d.Tags = own.Processes, own.Tags
+		_, err := performDeploy(m, &d)
+		done <- err
+	}(*m.dep)
+	select {
+	case err := <-done:
+		if err == worker.ErrStopped {
+			return nil
+		}
+		return err
+	case <-m.died:
+		return nil
 	}
-	sort.Strings(types)
-	missing := 1
-	for _, typ := range types {
-		if now[typ] != original[typ]-missing && original[typ] > 0 || original[typ] == 0 && now[typ] != 0 {
+}
+
+// olderWorkerLeaves says whether some step of an older worker leaves the counts now, and no
+// process of the new release. Then nobody can tell whether the user scaled the app. The number of
+// hosts is not part of the counts.
+func (m *modelCluster) olderWorkerLeaves(now map[string]int) bool {
+	return m.olderWorkerOnLeaves(now, "h1") || m.olderWorkerOnLeaves(now, m.hosts...)
+}
+
+func (m *modelCluster) olderWorkerOnLeaves(now map[string]int, hosts ...string) bool {
+	for at := 1; ; at++ {
+		f := newFakeFormationCluster(hosts...)
+		f.releases = m.releases
+		f.formations["old"] = copyFormation(&ct.Formation{AppID: "app", ReleaseID: "old", Processes: m.dep.Processes, Tags: m.dep.Tags})
+		delete(f.formations["old"].Processes, "gone")
+		other := &modelCluster{fakeFormationCluster: f, store: m.store, dep: m.dep}
+		other.olderWorker("stop", at, true)
+		if other.step < at || len(nonZero(f.formations["new"])) > 0 {
 			return false
 		}
-		if original[typ] > 0 {
-			missing = 0
+		if reflect.DeepEqual(nonZero(f.formations["old"]), nonZero(&ct.Formation{Processes: now})) {
+			return true
 		}
 	}
-	return missing == 0
 }
 
 // modelDeployment runs one deployment to its end, perhaps with a worker that goes away, and says
@@ -108,11 +135,18 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 	var said []string
 	say := func(format string, args ...interface{}) { said = append(said, fmt.Sprintf(format, args...)) }
 	strategy := []string{"all-at-once", "one-by-one", "one-down-one-up", "in-batches"}[r.Intn(4)]
-	f := newFakeFormationCluster("h1", "h2", "h3")
-	f.releases["old"] = &ct.Release{ID: "old", Processes: map[string]ct.ProcessType{"agent": {Omni: true}, "clock": {}, "web": {}, "worker": {}}}
-	f.releases["new"] = &ct.Release{ID: "new", Processes: map[string]ct.ProcessType{"agent": {Omni: true}, "clock": {}, "web": {}, "cron": {}}}
+	f := newFakeFormationCluster([]string{"h1", "h2", "h3"}[:1+2*r.Intn(2)]...)
+	agent := ct.ProcessType{Omni: true, HostNetwork: r.Intn(2) == 0} // with the network of the host the old one stops first
+	f.releases["old"] = &ct.Release{ID: "old", Processes: map[string]ct.ProcessType{"admin": {}, "agent": agent, "clock": {}, "web": {}, "worker": {}}}
+	f.releases["new"] = &ct.Release{ID: "new", Processes: map[string]ct.ProcessType{"admin": {}, "agent": agent, "clock": {}, "web": {}, "cron": {}}}
+	if r.Intn(2) == 0 {
+		delete(f.releases["new"].Processes, "admin") // the first type that is moved
+	}
 	f.appRelease = "old"
-	want := map[string]int{"agent": r.Intn(2), "clock": r.Intn(3), "web": 1 + r.Intn(4), "worker": r.Intn(3)}
+	want := map[string]int{"admin": r.Intn(3), "agent": r.Intn(2), "clock": r.Intn(3), "web": r.Intn(4), "worker": r.Intn(3)}
+	if want["admin"]+want["agent"]+want["clock"]+want["worker"] == 0 {
+		want["web"]++ // the controller makes no job for an app without processes
+	}
 	batch := 1 + r.Intn(3)
 	dep := &ct.Deployment{ID: "dep-1", AppID: "app", OldReleaseID: "old", NewReleaseID: "new", Strategy: strategy,
 		DeployTimeout: 10, DeployBatchSize: &batch, Processes: map[string]int{}, Tags: map[string]map[string]string{"web": {"disk": "ssd"}}}
@@ -122,49 +156,40 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 	if r.Intn(4) == 0 { // the deployment before this one took a type away, and this one was queued
 		dep.Processes["gone"] = 1
 	}
-	say("%s of %d %v", strategy, batch, dep.Processes)
+	say("%s of %d %v on %v, host network %v, the new release has %d types", strategy, batch, dep.Processes, f.hosts, agent.HostNetwork, len(f.releases["new"].Processes))
 	made := time.Now().Add(-time.Hour)
 	started, scaled := made.Add(time.Duration(r.Intn(2))*time.Minute), made.Add(-time.Minute)
 	dep.CreatedAt = &made
-	// The worker of a controller from before the claims writes nothing about its run.
-	older := r.Intn(6) == 0
+	older := r.Intn(4) == 0
 	if !older && r.Intn(2) == 0 {
-		typ := []string{"agent", "clock", "web", "worker"}[r.Intn(4)]
+		typ := []string{"admin", "agent", "clock", "web", "worker"}[r.Intn(5)]
 		if want[typ] = r.Intn(6); typ == "agent" {
 			want[typ] = r.Intn(2)
 		}
 		scaled = made.Add(time.Duration(1+r.Intn(3)) * 30 * time.Second)
-		after := !scaled.Before(started)
-		if strategy == "one-down-one-up" && after && firstMoved(want, dep.Processes) {
-			want[typ]++ // that is what an older worker leaves, see TestTheCountThatAnOlderWorkerLeft
-		}
-		say("scale %s=%d (after the start %v)", typ, want[typ], after)
 	}
-	f.formations["old"] = copyFormation(&ct.Formation{AppID: "app", ReleaseID: "old", Processes: want, Tags: dep.Tags, UpdatedAt: &scaled})
-
 	store := &fakeDeployStore{ops: &[]string{}, startedAt: started}
 	m := &modelCluster{fakeFormationCluster: f, store: store, dep: dep}
+	if !scaled.Before(started) && m.olderWorkerLeaves(want) {
+		scaled = started.Add(-time.Second)
+	}
+	if scaled.After(made) {
+		say("scaled to %v (after the start %v)", want, !scaled.Before(started))
+	}
+	f.formations["old"] = copyFormation(&ct.Formation{AppID: "app", ReleaseID: "old", Processes: want, Tags: dep.Tags, UpdatedAt: &scaled})
 	c := &context{client: m, logger: log15.New(), store: store}
 	c.logger.SetHandler(log15.DiscardHandler())
 	first = true
 	if older {
 		first = false
-		m.what, m.at, m.written, m.died = "die", 1+r.Intn(12), r.Intn(4) > 0, make(chan struct{})
-		done := make(chan error, 1)
-		go func(d ct.Deployment) {
-			own := copyFormation(&ct.Formation{Processes: d.Processes, Tags: d.Tags})
-			d.Processes, d.Tags = own.Processes, own.Tags
-			_, err := performDeploy(m, &d)
-			done <- err
-		}(*dep)
-		select {
-		case err := <-done:
-			if err != nil {
-				return strings.Join(said, ", "), first, "the older worker: " + err.Error()
-			}
-		case <-m.died:
+		err := m.olderWorker([]string{"die", "stop"}[r.Intn(2)], 1+r.Intn(12), r.Intn(4) > 0)
+		if IsSkipRollback(err) {
+			return strings.Join(said, ", "), first, "" // that ends the deployment
 		}
-		say("an older worker is gone at %d (written %v)", m.step, m.written)
+		if err != nil {
+			return strings.Join(said, ", "), first, "the older worker: " + err.Error()
+		}
+		say("an older worker is gone at %d (%s, written %v), old %v new %v", m.step, m.what, m.written, nonZero(f.formations["old"]), nonZero(f.formations["new"]))
 		m2 := *m
 		m = &m2
 		c = &context{client: m, logger: c.logger, store: store}
@@ -206,7 +231,7 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 		first = false
 		// A lower count than that of the start is not told apart from a deployment that is half done.
 		if !store.rollingBack && f.appRelease == "old" && r.Intn(3) == 0 {
-			if typ, n := []string{"clock", "web", "worker"}[r.Intn(3)], r.Intn(7); n > want[typ] {
+			if typ, n := []string{"admin", "clock", "web", "worker"}[r.Intn(4)], r.Intn(7); n > want[typ] {
 				want[typ] = n
 				say("scale %s=%d (old %v new %v)", typ, n, nonZero(f.formations["old"]), nonZero(f.formations["new"]))
 				f.formations["old"].Processes[typ] = n
@@ -217,6 +242,9 @@ func modelDeployment(t *testing.T, seed int64) (scenario string, first bool, wro
 			typ, n := []string{"clock", "web"}[r.Intn(2)], r.Intn(7)
 			want[typ] = n
 			say("scale %s=%d on the new release (%v)", typ, n, nonZero(f.formations["new"]))
+			if f.formations["new"] == nil { // every process was of a type that the new release lacks
+				f.formations["new"] = &ct.Formation{AppID: "app", ReleaseID: "new", Processes: counts{}}
+			}
 			f.formations["new"].Processes[typ] = n
 		}
 	}

@@ -197,12 +197,8 @@ func (r *DeploymentRepo) addExpanded(appID, releaseID string, retried bool) (*ct
 	}
 	ed.ID = d.ID
 	queue := head != nil && d.FinishedAt == nil
-	var startedAt *time.Time
-	if !queue && d.FinishedAt == nil {
-		now := time.Now()
-		startedAt = &now
-	}
-	if err := tx.QueryRow("deployment_insert", d.ID, d.AppID, oldReleaseID, d.NewReleaseID, string(releaseType), d.Strategy, d.Processes, d.Tags, d.DeployTimeout, d.DeployBatchSize, startedAt).Scan(&d.CreatedAt); err != nil {
+	starts := !queue && d.FinishedAt == nil // a run compares this time with those of the formations: the clock of the database
+	if err := tx.QueryRow("deployment_insert", d.ID, d.AppID, oldReleaseID, d.NewReleaseID, string(releaseType), d.Strategy, d.Processes, d.Tags, d.DeployTimeout, d.DeployBatchSize, starts).Scan(&d.CreatedAt); err != nil {
 		tx.Rollback()
 		if postgres.IsUniquenessError(err, "isolate_deploys") {
 			if !retried {
