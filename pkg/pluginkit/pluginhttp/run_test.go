@@ -13,6 +13,7 @@ import (
 
 func TestRunEndsOnSIGTERM(t *testing.T) {
 	pluginhttptest.MainEnds(t, func() {
+		defer os.Exit(3) // Run does not come back: no deferred call may hold up the stop.
 		pluginhttp.Run(":"+os.Getenv("PORT"), http.NotFoundHandler())
 	})
 }
