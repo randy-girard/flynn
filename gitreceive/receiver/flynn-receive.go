@@ -389,8 +389,23 @@ func parsePairs(args *docopt.Args, str string) (map[string]string, error) {
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatalln("ERROR:", err)
+		if msg := exitMessage(err); msg != "" {
+			log.Println(msg)
+		}
+		os.Exit(1)
 	}
+}
+
+// errNoArchive says that nothing was sent to build: the pre-receive hook refused the push
+// while it made the archive, and has printed why.
+var errNoArchive = errors.New("no archive to build")
+
+// exitMessage is what main prints before it exits, if anything.
+func exitMessage(err error) string {
+	if errors.Is(err, errNoArchive) {
+		return ""
+	}
+	return "ERROR: " + err.Error()
 }
 
 func controllerClient() (controller.Client, error) {

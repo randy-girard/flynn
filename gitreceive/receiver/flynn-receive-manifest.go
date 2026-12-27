@@ -60,6 +60,11 @@ func prepareReceiveManifest(app *ct.App, releaseEnv map[string]string, rev strin
 	if err != nil {
 		return err
 	}
+	if info, err := spooled.Stat(); err == nil && info.Size() == 0 {
+		spooled.Close()
+		os.Remove(spooled.Name())
+		return errNoArchive
+	}
 	manifest, hasBuildpacks, err := appmanifest.RootFiles(spooled)
 	if err != nil {
 		spooled.Close()
