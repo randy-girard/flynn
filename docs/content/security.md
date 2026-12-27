@@ -114,6 +114,10 @@ user's `cluster_admin` flag. The controller drops `cluster:admin` and `*` from
 the token and adds `cluster:admin` back when the user is an admin, so a
 demoted admin loses admin at once, before the login token expires. When the
 user is deleted, their tokens get `401` at once.
+The git server (`git push` and `git fetch`), tarreceive (`flynn docker:push`)
+and the blobstore ask the controller about the token of an admin on every
+request, so the same holds there. They answer `503` when the controller cannot
+say.
 The gRPC API (`StreamApps` and the other controller RPCs, including
 grpc-web) checks the user row the same way on every call: a demoted admin
 gets `PermissionDenied`, a disabled or suspended user or account gets

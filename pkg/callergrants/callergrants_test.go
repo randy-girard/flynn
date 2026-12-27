@@ -1,4 +1,4 @@
-package main
+package callergrants
 
 import (
 	"errors"
@@ -24,7 +24,7 @@ func TestControllerCallersForwardsCredential(t *testing.T) {
 		w.Write([]byte(`{"user_id":"u1","cluster_admin":false,"app_grants":[{"app_id":"a1","permissions":["app:deploy"]}]}`))
 	}))
 	defer srv.Close()
-	c := &controllerCallers{url: srv.URL, client: srv.Client()}
+	c := New(srv.URL)
 
 	req := httptest.NewRequest("GET", "/mine.git/info/refs", nil)
 	req.SetBasicAuth("Bearer", "tenant-token")
@@ -46,19 +46,19 @@ func TestControllerCallersForwardsCredential(t *testing.T) {
 		t.Fatalf("grants=%+v", g)
 	}
 
-	for code, want := range map[int]error{401: errCallerUnauthorized, 403: errCallerForbidden} {
+	for code, want := range map[int]error{401: ErrUnauthorized, 403: ErrForbidden} {
 		status = code
 		if _, err := c.CallerGrants(req); !errors.Is(err, want) {
 			t.Fatalf("status %d: err=%v, want %v", code, err, want)
 		}
 	}
 	status = 500
-	if _, err := c.CallerGrants(req); err == nil || errors.Is(err, errCallerUnauthorized) || errors.Is(err, errCallerForbidden) {
+	if _, err := c.CallerGrants(req); err == nil || errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
 		t.Fatalf("status 500: err=%v", err)
 	}
 
 	// No credential: nothing to ask.
-	if _, err := c.CallerGrants(httptest.NewRequest("GET", "/", nil)); !errors.Is(err, errCallerUnauthorized) {
+	if _, err := c.CallerGrants(httptest.NewRequest("GET", "/", nil)); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("no credential err=%v", err)
 	}
 }

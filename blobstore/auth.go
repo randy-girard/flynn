@@ -11,6 +11,7 @@ import (
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/pkg/blobstoreauth"
+	"github.com/randy-girard/flynn/pkg/callergrants"
 )
 
 // allowUnauthenticatedEnv names the explicit opt-in to serve objects with no
@@ -25,11 +26,12 @@ const allowUnauthenticatedEnv = "BLOBSTORE_ALLOW_UNAUTHENTICATED"
 // A scoped build token reaches only its own app's /slugs/apps/<app>/ and
 // /tarreceive/apps/<app>/ objects, and may not PUT over a content-addressed
 // layer or manifest that already exists (exists reports that; nil means the
-// store holds nothing).
+// store holds nothing). callers tells whether the user of a cluster:admin token
+// is still an admin; nil asks nobody.
 //
 // With no cluster key and no token key, protect fails closed: every object
 // request is 401 unless BLOBSTORE_ALLOW_UNAUTHENTICATED=1 (or true) is set.
-func protect(inner http.Handler, keys []string, tokens *authorizer.Authorizer, exists func(string) (bool, error)) http.Handler {
+func protect(inner http.Handler, keys []string, tokens *authorizer.Authorizer, callers callergrants.Lookup, exists func(string) (bool, error)) http.Handler {
 	if tokens == nil && len(keys) == 0 {
 		if allowUnauthenticated() {
 			log.Printf("warning: blobstore authentication disabled by %s=1; every object is readable, writable and deletable without credentials", allowUnauthenticatedEnv)
@@ -73,6 +75,15 @@ func protect(inner http.Handler, keys []string, tokens *authorizer.Authorizer, e
 		}
 		if tokens != nil {
 			tok, err := tokens.AuthorizeRequest(req)
+			if err == nil {
+				if tok, err = callergrants.Current(callers, req, tok); err != nil {
+					log.Printf("refused the credential for %q: %v", p, err)
+					if callergrants.Status(err) == http.StatusServiceUnavailable {
+						http.Error(w, "Service Unavailable: could not check the credential", http.StatusServiceUnavailable)
+						return
+					}
+				}
+			}
 			if err == nil && allowToken(tok, req.Method, p) {
 				if hasCopyFrom(req) && !tok.HasClusterAdmin() {
 					http.Error(w, "Forbidden: Blobstore-Copy-From requires the cluster key", http.StatusForbidden)

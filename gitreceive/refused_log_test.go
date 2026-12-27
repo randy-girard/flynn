@@ -14,6 +14,7 @@ import (
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/tokensigner"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/callergrants"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -62,7 +63,7 @@ func TestARefusedCredentialIsLoggedWithItsReason(t *testing.T) {
 	}
 	// The controller decides about a personal access token, and about the user
 	// of a login token.
-	h.callers = refusingCallers{errCallerUnauthorized}
+	h.callers = refusingCallers{callergrants.ErrUnauthorized}
 	if got := ask("flynn_pat_secret"); !strings.Contains(got, "refused") || strings.Contains(got, "flynn_pat_secret") {
 		t.Errorf("logged %q", got)
 	}

@@ -28,6 +28,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/archive"
 	"github.com/randy-girard/flynn/pkg/blobstoreauth"
+	"github.com/randy-girard/flynn/pkg/callergrants"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/squashfs"
 	"github.com/randy-girard/flynn/pkg/status"
@@ -60,6 +61,7 @@ func main() {
 	auth := authorizer.New([]string{authKey}, nil, tokenKey, tokenMaxValidity)
 
 	srv := newServer(auth, client)
+	srv.callers = callergrants.FromEnv()
 	if srv.maxLayerSize, err = uploadlimit.FromEnv("MAX_LAYER_SIZE", defaultMaxLayerSize); err != nil {
 		log.Fatalln("error parsing MAX_LAYER_SIZE:", err)
 	}
@@ -96,6 +98,8 @@ type server struct {
 	router *httprouter.Router
 	auth   *authorizer.Authorizer
 	client controller.Client
+	// callers tells what an admin may do now; nil asks nobody.
+	callers callergrants.Lookup
 	// fetchLayer reads the layer config stored for app (EDGE-35; "" is the
 	// shared store); ct.ErrNotFound when absent.
 	fetchLayer func(app, id string) (*ct.ImageLayer, error)
@@ -158,6 +162,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tok, err := s.auth.AuthorizeRequest(r)
 	if err != nil {
 		w.WriteHeader(401)
+		return
+	}
+	if tok, err = callergrants.Current(s.callers, r, tok); err != nil {
+		log.Printf("tarreceive: refused the credential for %q: %v", r.URL.Path, err)
+		w.WriteHeader(callergrants.Status(err))
 		return
 	}
 	// tarreceive proxies layer/artifact uploads to the controller/blobstore

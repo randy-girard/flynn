@@ -20,6 +20,7 @@ import (
 	"github.com/randy-girard/flynn/blobstore/data"
 	"github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/pkg/blobstoreauth"
+	"github.com/randy-girard/flynn/pkg/callergrants"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/shutdown"
 	"github.com/randy-girard/flynn/pkg/status"
@@ -258,7 +259,7 @@ func runServer(_ *docopt.Args) error {
 	} else {
 		log.Printf("layer GC: off (set LAYER_GC_INTERVAL to run it in the server; flynn-blobstore cleanup-layers runs it once)")
 	}
-	mux.Handle("/", protect(handler(repo, lim), keys, clusterAuthorizer(keys), repoExists(repo)))
+	mux.Handle("/", protect(handler(repo, lim), keys, clusterAuthorizer(keys), callergrants.FromEnv(), repoExists(repo)))
 	mux.Handle(status.Path, status.Handler(func() status.Status {
 		if err := db.Exec("SELECT 1"); err != nil {
 			return status.Unhealthy

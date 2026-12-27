@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	"github.com/randy-girard/flynn/controller/tokensigner"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/callergrants"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -737,6 +739,7 @@ func TestInitRepoAcceptsPushToCheckedOutBranch(t *testing.T) {
 type fakeCallers struct {
 	byCred  map[string]*ct.CallerGrants
 	blocked map[string]bool
+	broken  map[string]bool
 	calls   int
 }
 
@@ -748,13 +751,16 @@ func (f *fakeCallers) CallerGrants(r *http.Request) (*ct.CallerGrants, error) {
 	} else {
 		_, cred, _ = r.BasicAuth()
 	}
+	if f.broken[cred] {
+		return nil, errors.New("connection refused")
+	}
 	if f.blocked[cred] {
-		return nil, errCallerForbidden
+		return nil, callergrants.ErrForbidden
 	}
 	if g, ok := f.byCred[cred]; ok {
 		return g, nil
 	}
-	return nil, errCallerUnauthorized
+	return nil, callergrants.ErrUnauthorized
 }
 
 // TestGitHandlerTenantGrantsFromController: a tenant's login token names the
@@ -875,7 +881,8 @@ func TestGitHandlerTenantGrantsFromController(t *testing.T) {
 	}
 
 	// A token that already carries the grant, the cluster key, and a
-	// cluster:admin token are decided locally; the controller is not asked.
+	// cluster:admin token without a user are decided locally; the controller
+	// is not asked.
 	callers.calls = 0
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", push("theirs"), nil)
@@ -885,7 +892,7 @@ func TestGitHandlerTenantGrantsFromController(t *testing.T) {
 		t.Fatalf("cluster key push=%d", rec.Code)
 	}
 	now := time.Now()
-	adminJWT, err := sign.Sign(&api.AccessToken{UserId: "admin", IssueTime: timestamppb.New(now), ExpireTime: timestamppb.New(now.Add(time.Minute)), Scopes: []string{"cluster:admin"}})
+	adminJWT, err := sign.Sign(&api.AccessToken{IssueTime: timestamppb.New(now), ExpireTime: timestamppb.New(now.Add(time.Minute)), Scopes: []string{"cluster:admin"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,6 +908,31 @@ func TestGitHandlerTenantGrantsFromController(t *testing.T) {
 	}
 	if callers.calls != 0 {
 		t.Fatalf("controller asked %d times for locally decided credentials", callers.calls)
+	}
+
+	// The rights of an admin's login token are those that the user has now (CORE-77).
+	admins := map[string]string{}
+	for _, user := range []string{"admin", "demoted", "deleted", "suspended-admin", "unanswered"} {
+		if admins[user], err = sign.Sign(&api.AccessToken{UserId: user, IssueTime: timestamppb.New(now), ExpireTime: timestamppb.New(now.Add(time.Minute)), Scopes: []string{"cluster:admin"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	callers.byCred[admins["admin"]] = &ct.CallerGrants{UserID: "admin", ClusterAdmin: true}
+	callers.byCred[admins["demoted"]] = &ct.CallerGrants{UserID: "demoted", AppGrants: ownGrant}
+	callers.blocked[admins["suspended-admin"]] = true
+	callers.broken = map[string]bool{admins["unanswered"]: true, "flynn_pat_unanswered": true}
+	for _, tc := range []struct {
+		cred, app string
+		want      int
+	}{
+		{admins["admin"], "theirs", 200}, {admins["demoted"], "theirs", 403}, {admins["demoted"], "mine", 200},
+		{admins["deleted"], "theirs", 401}, {admins["suspended-admin"], "theirs", 403},
+		// git forgets a credential after a 401.
+		{admins["unanswered"], "theirs", 503}, {"flynn_pat_unanswered", "mine", 503},
+	} {
+		if got := do(push(tc.app), tc.cred, true); got != tc.want {
+			t.Errorf("push to %s = %d, want %d (%+v)", tc.app, got, tc.want, callers.byCred[tc.cred])
+		}
 	}
 }
 

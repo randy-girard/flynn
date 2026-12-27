@@ -1,76 +1,15 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
-	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/callergrants"
 )
-
-var (
-	errCallerUnauthorized = errors.New("controller did not accept the credential")
-	errCallerForbidden    = errors.New("controller refused the caller")
-)
-
-// callerLookup asks the controller for the grants of the credential on r.
-type callerLookup interface {
-	CallerGrants(r *http.Request) (*ct.CallerGrants, error)
-}
-
-// controllerCallers is callerLookup over GET /whoami/grants. It sends the
-// caller's own Authorization header and nothing else, so the controller
-// authenticates the caller (login token or personal access token) and
-// expands its grants exactly as it does for every other request.
-type controllerCallers struct {
-	url    string
-	client *http.Client
-}
-
-const callerGrantsTimeout = 15 * time.Second
-
-func newControllerCallers(controllerURL string) *controllerCallers {
-	return &controllerCallers{url: strings.TrimRight(controllerURL, "/"), client: &http.Client{Timeout: callerGrantsTimeout}}
-}
-
-func (c *controllerCallers) CallerGrants(r *http.Request) (*ct.CallerGrants, error) {
-	auth := r.Header.Get("Authorization")
-	if auth == "" {
-		return nil, errCallerUnauthorized
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, c.url+"/whoami/grants", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", auth)
-	req.Header.Set("Accept", "application/json")
-	res, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized:
-		return nil, errCallerUnauthorized
-	case http.StatusForbidden:
-		return nil, errCallerForbidden
-	default:
-		return nil, fmt.Errorf("GET /whoami/grants: unexpected status %d", res.StatusCode)
-	}
-	var g ct.CallerGrants
-	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&g); err != nil {
-		return nil, fmt.Errorf("GET /whoami/grants: %w", err)
-	}
-	return &g, nil
-}
 
 // presentsPAT reports whether the request carries a personal access token.
 // gitreceive cannot check one itself; only the controller holds the hashes.
@@ -85,8 +24,9 @@ func presentsPAT(r *http.Request) bool {
 }
 
 // authorizeCaller returns the principal for a git request. The cluster key,
-// a cluster:admin token, and an app-scoped token (dashboard, build) are
-// decided from the credential alone. A user's login token names the user and
+// a cluster:admin token without a user, and an app-scoped token (dashboard,
+// build) are decided from the credential alone. An admin's login token has the
+// rights that the user has now. Another user's login token names the user and
 // carries no grants: the controller derives them per request from the apps
 // the user's account can reach. gitreceive asks the controller for those
 // grants and checks the app by id, as the controller would. A personal access
@@ -99,25 +39,31 @@ func (h *gitHandler) authorizeCaller(r *http.Request) (*authorizer.Token, error)
 			if r.Header.Get("Authorization") != "" {
 				log.Printf("gitreceive: refused the credential for %q: %v", r.URL.Path, err)
 			}
-			return nil, errCallerUnauthorized
+			return nil, callergrants.ErrUnauthorized
 		}
 		g, err := h.callers.CallerGrants(r)
 		if err != nil {
 			return nil, callerError(r, err)
 		}
 		if g.UserID == "" {
-			return nil, errCallerUnauthorized
+			return nil, callergrants.ErrUnauthorized
 		}
 		pat := &authorizer.Token{UserID: g.UserID}
-		applyCallerGrants(pat, g)
+		callergrants.Apply(pat, g)
 		return pat, nil
 	}
-	if h.callers == nil || !authz.UserBound(tok) || tok.HasClusterAdmin() {
+	if h.callers == nil || !authz.UserBound(tok) {
+		return tok, nil
+	}
+	if tok.HasClusterAdmin() {
+		if tok, err = callergrants.Current(h.callers, r, tok); err != nil {
+			return nil, callerError(r, err)
+		}
 		return tok, nil
 	}
 	g, err := h.callers.CallerGrants(r)
 	if err != nil {
-		if errors.Is(err, errCallerForbidden) || errors.Is(err, errCallerUnauthorized) {
+		if errors.Is(err, callergrants.ErrForbidden) || errors.Is(err, callergrants.ErrUnauthorized) {
 			return nil, callerError(r, err)
 		}
 		// Controller unreachable: keep the token's own grants. That fails
@@ -129,29 +75,15 @@ func (h *gitHandler) authorizeCaller(r *http.Request) (*authorizer.Token, error)
 		log.Printf("gitreceive: caller grants answered for user %q, token names %q; ignoring", g.UserID, tok.UserID)
 		return tok, nil
 	}
-	applyCallerGrants(tok, g)
+	callergrants.Apply(tok, g)
 	return tok, nil
 }
 
 func callerError(r *http.Request, err error) error {
-	log.Printf("gitreceive: the controller refused the credential for %q: %v", r.URL.Path, err)
-	if errors.Is(err, errCallerForbidden) {
-		return err
+	if callergrants.Status(err) == http.StatusServiceUnavailable {
+		log.Printf("gitreceive: could not check the credential for %q: %v", r.URL.Path, err)
+	} else {
+		log.Printf("gitreceive: the controller refused the credential for %q: %v", r.URL.Path, err)
 	}
-	return errCallerUnauthorized
-}
-
-// applyCallerGrants adds the controller's grants to tok. They are keyed by
-// app id; the push and fetch checks match on app.ID only, so a grant keyed by
-// anything else never matches.
-func applyCallerGrants(tok *authorizer.Token, g *ct.CallerGrants) {
-	if g.ClusterAdmin {
-		tok.Scopes = append(tok.Scopes, "cluster:admin")
-	}
-	for _, ag := range g.AppGrants {
-		if ag.AppID == "" || len(ag.Permissions) == 0 {
-			continue
-		}
-		tok.AppGrants = append(tok.AppGrants, authorizer.AppGrant{AppID: ag.AppID, Permissions: append([]string(nil), ag.Permissions...)})
-	}
+	return err
 }

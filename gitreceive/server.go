@@ -38,6 +38,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/archiver"
 	"github.com/randy-girard/flynn/pkg/blobstoreauth"
 	"github.com/randy-girard/flynn/pkg/buildlock"
+	"github.com/randy-girard/flynn/pkg/callergrants"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/status"
@@ -143,7 +144,7 @@ type appLookup interface {
 
 type gitHandler struct {
 	controller appLookup
-	callers    callerLookup
+	callers    callergrants.Lookup
 	auth       *authorizer.Authorizer
 	signer     *tokensigner.Signer
 	preview    previewLookup
@@ -222,7 +223,7 @@ func newGitHandler(controller appLookup, auth *authorizer.Authorizer) *gitHandle
 	}
 	return &gitHandler{
 		controller: controller,
-		callers:    newControllerCallers(url),
+		callers:    callergrants.New(url),
 		auth:       auth,
 		preview:    newPipelinePreviewClient(),
 		webhookURL: strings.TrimRight(url, "/") + "/github/webhook",
@@ -251,10 +252,12 @@ func (h *gitHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tok, err := h.authorizeCaller(r)
-	if errors.Is(err, errCallerForbidden) {
-		http.Error(w, "Forbidden", 403)
+	switch code := callergrants.Status(err); {
+	case err == nil:
+	case code != http.StatusUnauthorized:
+		http.Error(w, http.StatusText(code), code)
 		return
-	} else if err != nil {
+	default:
 		w.Header().Set("WWW-Authenticate", "Basic")
 		http.Error(w, "Authentication required", 401)
 		return

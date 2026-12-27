@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -21,7 +22,9 @@ import (
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/tokensigner"
+	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/blobstoreauth"
+	"github.com/randy-girard/flynn/pkg/callergrants"
 	"github.com/randy-girard/flynn/pkg/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -41,7 +44,7 @@ func authServerWithObjects(t *testing.T, keys []string, tokens *authorizer.Autho
 		io.WriteString(w, "ok")
 	})
 	exists := func(p string) (bool, error) { return existing[p], nil }
-	return httptest.NewServer(protect(inner, keys, tokens, exists))
+	return httptest.NewServer(protect(inner, keys, tokens, nil, exists))
 }
 
 // buildTokenAuthorizer signs a build:artifacts token for appID the way
@@ -342,7 +345,7 @@ func TestProtectFailsClosedWithoutKeys(t *testing.T) {
 		calls++
 		w.WriteHeader(http.StatusOK)
 	})
-	srv := httptest.NewServer(protect(inner, nil, nil, nil))
+	srv := httptest.NewServer(protect(inner, nil, nil, nil, nil))
 	defer srv.Close()
 	do := func(method, p string, setup func(*http.Request)) int {
 		t.Helper()
@@ -407,7 +410,7 @@ func TestProtectAllowUnauthenticatedOverride(t *testing.T) {
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			t.Setenv(allowUnauthenticatedEnv, tc.value)
-			srv := httptest.NewServer(protect(inner, nil, nil, nil))
+			srv := httptest.NewServer(protect(inner, nil, nil, nil, nil))
 			defer srv.Close()
 			res, err := http.Get(srv.URL + "/file.txt")
 			if err != nil {
@@ -612,12 +615,57 @@ func TestProtectScopedPutFailsClosedOnLookupError(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 	exists := func(string) (bool, error) { return false, errors.New("db down") }
-	srv := httptest.NewServer(protect(inner, []string{"secret"}, tokens, exists))
+	srv := httptest.NewServer(protect(inner, []string{"secret"}, tokens, nil, exists))
 	defer srv.Close()
 	code, ran := statusWith(t, srv, http.MethodPut, "/slugs/apps/app-1/layers/abc.squashfs", func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	})
 	if code < 500 || ran {
 		t.Fatalf("lookup error = %d (inner ran %v), want 5xx", code, ran)
+	}
+}
+
+// CORE-77: an admin's login token has the rights that the user has now.
+func TestAnAdminTokenIsCheckedWithTheController(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	token, err := tokensigner.New(priv).Sign(&api.AccessToken{UserId: "u", Scopes: []string{"cluster:admin"},
+		IssueTime: timestamppb.New(now), ExpireTime: timestamppb.New(now.Add(10 * time.Minute))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status int
+	var answer ct.CallerGrants
+	asked := 0
+	ctrl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(answer)
+	}))
+	defer ctrl.Close()
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	h := protect(inner, []string{"secret"}, authorizer.New([]string{"secret"}, nil, &priv.PublicKey, time.Hour), callergrants.New(ctrl.URL), nil)
+	get := func(user, password string) int {
+		req := httptest.NewRequest("GET", "/slugs/apps/a/x", nil)
+		req.SetBasicAuth(user, password)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, tc := range []struct {
+		status, want int
+		admin        bool
+	}{{200, 200, true}, {200, 401, false}, {401, 401, false}, {403, 401, false}, {500, 503, false}} {
+		status, answer = tc.status, ct.CallerGrants{UserID: "u", ClusterAdmin: tc.admin}
+		if got := get("Bearer", token); got != tc.want {
+			t.Errorf("the controller answers %d, admin %v: status=%d, want %d", tc.status, tc.admin, got, tc.want)
+		}
+	}
+	asked = 0
+	if got := get("", "secret"); got != 200 || asked != 0 {
+		t.Errorf("cluster key: status=%d, asked %d times", got, asked)
 	}
 }
