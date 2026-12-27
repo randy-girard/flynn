@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -582,12 +584,21 @@ func TestPipelineLeaseAgainstOldController(t *testing.T) {
 func TestPreviewRemoteUsesTheIDOfThePlugin(t *testing.T) {
 	const otherID = "1c2b3d4e-5f0c-4a53-9f3e-0d7a5a1c2b3d"
 	r := newPreviewRig(t)
-	prepare, mu, keys := r.h.prepare, sync.Mutex{}, map[string]bool{}
+	plugin := &changingPreview{mu: r.mu}
+	r.h.preview = plugin
+	prepare, keys := r.h.prepare, map[string]bool{}
 	r.h.prepare = func(key string) (string, error) {
-		mu.Lock()
+		r.mu.Lock()
 		keys[key] = true
-		mu.Unlock()
+		r.mu.Unlock()
 		return prepare(key)
+	}
+	takeKeys := func() string {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		got := slices.Sorted(maps.Keys(keys))
+		clear(keys)
+		return strings.Join(got, ",")
 	}
 	work := newWorkRepo(t)
 	commitFile(t, work, "a.txt", "a\n")
@@ -597,15 +608,15 @@ func TestPreviewRemoteUsesTheIDOfThePlugin(t *testing.T) {
 	}
 	// The stub of -ensure-preview fails for another id than shopID.
 	for i, name := range []string{"shop", "", "../x", "a/b", otherID} {
-		r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: name}}
+		plugin.set(&previewRemoteInfo{Available: true, ID: shopID, Pipeline: name})
 		for _, ref := range []string{shopID, "shop", otherID} {
-			clear(keys)
-			if out, err := push(ref, fmt.Sprintf("feat-%d-%.1s", i, ref)); err != nil || len(keys) != 1 || !keys["pipeline-"+shopID] {
-				t.Errorf("%s, called %q: %v %v\n%s", ref, name, keys, err, out)
+			out, err := push(ref, fmt.Sprintf("feat-%d-%.1s", i, ref))
+			if keys := takeKeys(); err != nil || keys != "pipeline-"+shopID {
+				t.Errorf("%s, called %q: %q %v\n%s", ref, name, keys, err, out)
 			}
 		}
 	}
-	if _, err := r.locks.AcquireKeyedBuildLock(shopLockKey, &ct.BuildLock{Holder: "another", Description: "a git push", TTLSeconds: 60}); err != nil {
+	if _, err := r.h.keyLocks.AcquireKeyedBuildLock(shopLockKey, &ct.BuildLock{Holder: "another", Description: "a git push", TTLSeconds: 60}); err != nil {
 		t.Fatal(err)
 	}
 	for _, ref := range []string{shopID, "shop"} {
@@ -615,12 +626,32 @@ func TestPreviewRemoteUsesTheIDOfThePlugin(t *testing.T) {
 	}
 	// Without an id nothing says whose cache it is.
 	for _, id := range []string{"", "shop", "../" + shopID} {
-		r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: id, Pipeline: "shop"}}
-		clear(keys)
-		if out, err := push("shop", "none"); err == nil || len(keys) != 0 {
-			t.Errorf("id %q: %v %v\n%s", id, keys, err, out)
+		plugin.set(&previewRemoteInfo{Available: true, ID: id, Pipeline: "shop"})
+		takeKeys()
+		out, err := push("shop", "none")
+		if keys := takeKeys(); err == nil || keys != "" {
+			t.Errorf("id %q: %q %v\n%s", id, keys, err, out)
 		}
 	}
+}
+
+// changingPreview is a plugin whose answer changes between two pushes. Git is a process of
+// its own, so only the lock puts the change in front of the next request.
+type changingPreview struct {
+	fakePreview
+	mu *sync.Mutex
+}
+
+func (c *changingPreview) set(info *previewRemoteInfo) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.info = info
+}
+
+func (c *changingPreview) PreviewRemote(ref string) (*previewRemoteInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fakePreview.PreviewRemote(ref)
 }
 
 // A plugin from before the id says it another way. That way has to end at the pipeline
