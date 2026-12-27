@@ -110,7 +110,7 @@ need "${ROOT}/flannel/ping_test.go" 'TestPingLeasesHealthyOnPublicIPWhenOverlayD
   "flannel must test that PublicIP /ping keeps the cluster healthy when overlay ping fails"
 need "${ROOT}/host/state.go" 'resurrectAttempts' \
   "host restore must retry persistent discoverd/flannel when overlay mount races zvol"
-need "${ROOT}/host/state.go" 'err = backend.Run(newJob, nil, nil)' \
+need "${ROOT}/host/state.go" 'err = backend\.Run\(newJob' \
   "resurrect must check backend.Run so overlay ENOENT is retried locally without a scheduler"
 need "${ROOT}/pkg/updaterdeploy/host_infra_jobs.go" 'ReplaceHostInfraJobs' \
   "update must replace persistent flannel/discoverd jobs after image pull (host-daemon, not controller)"
