@@ -1480,6 +1480,15 @@ framing).
   to the app (`MaintenanceAllowed` for `POST /cluster/maintenance`). `PeekJSON`
   reads a small body and puts it back. `Do` is a task's call to that API, and
   `Maintenance` the `<plugin>:maintenance` task.
+- `pkg/pluginkit/pluginhttp`: the server of a plugin, with nothing but the standard
+  library behind it. `Run(addr, handler)` replaces `http.ListenAndServe`: it closes a
+  connection that sends no complete header or stays idle, and on `SIGTERM` it takes no
+  new request and gives the running ones 25 seconds to end (`flynn-host` kills the job
+  after 30). There is no limit for a whole request, because of event streams, dumps and
+  uploads. Work in the background does not get this time. `KeyMatches` compares a key in
+  constant time, and an empty key matches nothing. `pluginhttptest.MainEnds` tests that
+  the program of a plugin ends cleanly, and `MainRefuses` that it does not start
+  without its key.
 - `pkg/pluginkit/dashres`: Provision, Detach and Destroy of the plugin's
   dashboard, with the token of the user. For a new engine they take the names of
   the variables from the installed manifest (`addon.env`), so the plugin passes
