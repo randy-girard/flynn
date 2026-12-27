@@ -401,9 +401,14 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 				log.Error("error requesting ip", "job.id", container.job.ID, "err", err)
 			}
 			if l.netpol != nil {
-				if err := l.netpol.Track(container.job, container.IP); err != nil {
-					log.Error("error isolating running job", "job.id", container.job.ID, "err", err)
-				}
+				id := container.job.ID
+				l.netpol.trackRunning(container.job, container.IP, 5*time.Second, 12,
+					func() bool { return l.JobExists(id) },
+					func() {
+						if err := l.Stop(id); err != nil {
+							log.Error("error stopping a job that cannot be isolated", "job.id", id, "err", err)
+						}
+					})
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/inconshreveable/log15"
 	discoverd "github.com/randy-girard/flynn/discoverd/client"
@@ -87,6 +88,8 @@ func TestTrackFailsJobWhenIpsetAddFails(t *testing.T) {
 	}{
 		{"user", userJob("u1"), true},
 		{"build", &host.Job{ID: "b1", Metadata: map[string]string{"flynn-controller.type": "slugbuilder"}}, true},
+		{"engine", &host.Job{ID: "e1", Metadata: map[string]string{"flynn-system-app": "true", "flynn-controller.app_name": "redis-621e38ec-728c-4eb5-8c1d-a0d38924cbd8", "flynn-controller.type": "redis"}}, true},
+		{"platform postgres", &host.Job{ID: "p1", Partition: "system", Metadata: map[string]string{"flynn-system-app": "true", "flynn-controller.app_name": "postgres", "flynn-controller.type": "postgres"}}, false},
 		{"system", &host.Job{ID: "s1", Partition: "system", Metadata: map[string]string{"flynn-system-app": "true"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,6 +104,57 @@ func TestTrackFailsJobWhenIpsetAddFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// CORE-25-F2: a job that runs on over a restart of flynn-host, and whose IP does not get
+// back into its set, was only logged and kept running without isolation.
+func TestTrackRunningStopsAJobThatStaysUnisolated(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int
+		stopped  bool
+	}{
+		{"at once", 0, false},
+		{"after some tries", 3, false},
+		{"never", 1000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newNetPolicy(log15.New())
+			tries := 0
+			p.addSetIP = func(string, net.IP) error {
+				if tries++; tries <= tc.failures {
+					return errors.New("ipset: kernel error")
+				}
+				return nil
+			}
+			stopped := make(chan struct{})
+			done := p.trackRunning(userJob("u1"), net.ParseIP("100.64.0.7"), time.Millisecond, 5, func() bool { return true }, func() { close(stopped) })
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("it does not end")
+			}
+			select {
+			case <-stopped:
+				if !tc.stopped {
+					t.Error("the job was stopped")
+				}
+			default:
+				if tc.stopped {
+					t.Error("the job runs on without isolation")
+				}
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if _, ok := p.pending["u1"]; ok == tc.stopped {
+				t.Errorf("registered: %v", ok)
+			}
+		})
+	}
+	// A job that ended meanwhile is neither tracked nor stopped.
+	p := newNetPolicy(log15.New())
+	p.addSetIP = func(string, net.IP) error { return errors.New("ipset: kernel error") }
+	<-p.trackRunning(userJob("u2"), net.ParseIP("100.64.0.8"), time.Millisecond, 5, func() bool { return false }, func() { t.Error("stopped a job that is gone") })
 }
 
 func TestRegisterRetriesUntilRegistered(t *testing.T) {

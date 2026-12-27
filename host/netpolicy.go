@@ -212,7 +212,10 @@ func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
 	set := netpolicy.ServiceForClass(class)
 	if err := p.addSetIP(set, ip); err != nil {
 		p.log.Error("ipset add", "set", set, "ip", ip, "err", err)
-		if class == netpolicy.ClassUser || class == netpolicy.ClassBuild {
+		// An engine runs the SQL of a tenant: outside its set it reaches the host. The
+		// platform Postgres runs none, and the cluster needs it more than its isolation.
+		if class == netpolicy.ClassUser || class == netpolicy.ClassBuild ||
+			class == netpolicy.ClassDatastore && !netpolicy.DatastoreJobSystem(job) {
 			return fmt.Errorf("isolating job %s: %w", job.ID, err)
 		}
 	}
@@ -393,6 +396,38 @@ func (p *netPolicy) register(e pendingIP) {
 	p.local[job.ID] = hb
 	p.sent[job.ID] = inst.Meta
 	p.mu.Unlock()
+}
+
+// trackRunning is Track for a job that ran on while flynn-host was away. When it cannot be
+// isolated at once, it is tried again after each wait, and after so many tries the job is
+// stopped: until then it runs without isolation. The channel is closed at the end.
+func (p *netPolicy) trackRunning(job *host.Job, ip net.IP, wait time.Duration, tries int, running func() bool, stop func()) <-chan struct{} {
+	done := make(chan struct{})
+	if p.Track(job, ip) == nil {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		for i := 1; i < tries; i++ {
+			time.Sleep(wait)
+			if !running() {
+				return
+			}
+			if p.Track(job, ip) != nil {
+				continue
+			}
+			if !running() { // it ended in between
+				p.Untrack(job, ip)
+			}
+			return
+		}
+		if running() {
+			p.log.Error("stopping a running job that cannot be isolated", "job.id", job.ID, "ip", ip)
+			stop()
+		}
+	}()
+	return done
 }
 
 func (p *netPolicy) Untrack(job *host.Job, ip net.IP) {

@@ -718,6 +718,10 @@ jobs and other engines can open a port in this set. It has only the TCP ports th
 registers for the service with the name of its app, so an admin port under
 another service name stays closed. The six engines are never in it.
 
+A user, build or engine job whose IP cannot be added to its set does not start. A job
+that ran on while flynn-host was away is tried again for a minute and then stopped. The
+platform Postgres is only logged.
+
 Every engine has the discoverd key and can write any registration, also with the
 address of another job or over the registration of another engine. So flynn-host
 signs what it registers for an engine (address, app, whether it is the platform
