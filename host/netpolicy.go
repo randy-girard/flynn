@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/inconshreveable/log15"
@@ -62,6 +63,11 @@ type netPolicy struct {
 	// replaceSetIPs is iptables.ReplaceSetIPs for the platform Postgres
 	// set; tests replace it.
 	replaceSetIPs func(set string, ips []net.IP) error
+	// away has the engines of the hosts whose flynn-host is away. rechecking is
+	// whether engineEnded looks at them again.
+	away       awayEngines
+	rechecking atomic.Bool
+	now        func() time.Time
 	// replaceEnginePorts is iptables.ReplaceSetPorts for the client ports of
 	// the engines that Flynn has no port list for; tests replace it.
 	replaceEnginePorts func(set string, ports []netpolicy.EnginePort) error
@@ -76,6 +82,7 @@ func newNetPolicy(log log15.Logger) *netPolicy {
 		inflight: make(map[string]struct{}),
 		addSetIP: iptables.AddSetIP,
 		hostKey:  func() string { return "" },
+		now:      time.Now,
 
 		dataPeersChanged:   make(chan struct{}, 1),
 		replaceSetIPs:      iptables.ReplaceSetIPs,
@@ -123,9 +130,7 @@ func (p *netPolicy) Start(client *discoverd.Client) {
 // syncDatastorePeersLoop keeps iptables.DataPeerSet current: on every
 // nudge and every 15 seconds as a backstop.
 func (p *netPolicy) syncDatastorePeersLoop(client *discoverd.Client) {
-	lookup := func() ([]*discoverd.Instance, error) {
-		return client.Service(netpolicy.ServiceData).Instances()
-	}
+	lookup := func() ([]*discoverd.Instance, error) { return p.engines(client) }
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -505,6 +510,9 @@ func (p *netPolicy) watch(service string) {
 					}
 				}
 			case discoverd.EventKindDown:
+				if service == netpolicy.ServiceData && !p.engineEnded(client, ev.Instance) {
+					continue
+				}
 				if ip := overlayInstanceIP(ev.Instance); ip != nil && !p.isLocalIP(ip) {
 					_ = iptables.DelSetIP(service, ip)
 					if service == netpolicy.ServiceUser {
@@ -579,7 +587,11 @@ func (p *netPolicy) syncSet(client *discoverd.Client, service string) error {
 	if service == netpolicy.ServiceData && !p.hasOverlay() {
 		return nil // setOverlay syncs it
 	}
-	insts, err := client.Service(service).Instances()
+	lookup := client.Service(service).Instances
+	if service == netpolicy.ServiceData {
+		lookup = func() ([]*discoverd.Instance, error) { return p.engines(client) }
+	}
+	insts, err := lookup()
 	if err != nil {
 		if discoverd.IsNotFound(err) {
 			if service == netpolicy.ServiceUser {

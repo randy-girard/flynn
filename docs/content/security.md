@@ -742,6 +742,14 @@ jobs and other engines can open a port in this set. It has only the TCP ports th
 registers for the service with the name of its app, so an admin port under
 another service name stays closed. The six engines are never in it.
 
+While the flynn-host of a node is stopped, starts again or hangs, its engines run on, and
+no follower is promoted for that. Their registrations end after 10 seconds, but the other
+hosts keep them in `flynn-net-data`, `flynn-net-data-peer` and `flynn-net-data-port` until
+30 seconds after that flynn-host is back, for 24 hours at most. So user jobs on other
+nodes can still open connections to these databases. A flynn-host that itself starts while
+the other one is away does not know them, and drops new connections to them until the
+other one is back. Registrations without a valid signature are not kept.
+
 A user, build or engine job whose IP cannot be added to its set does not start. A job
 that ran on while flynn-host was away is tried again for a minute and then stopped; if
 that fails, both are tried again until the job is isolated or gone. The platform Postgres
