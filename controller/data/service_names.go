@@ -287,7 +287,7 @@ func lockTransferredName(tx *postgres.DBTx, app *ct.App) error {
 		err = tx.QueryRow("app_uses_names_of_other_accounts", app.ID, app.OwnerAccount).Scan(&used)
 	}
 	if err == nil && used {
-		err = ct.ValidationError{Field: "owner_account", Message: fmt.Sprintf("cannot take over %q: an app that does not come with it uses the same service name. Releases that are not current count too: delete those with the name, or one of the two apps", app.Name)}
+		err = ct.ValidationError{Field: "owner_account", Message: fmt.Sprintf("cannot take over %q: an app that does not come with it uses the same service name. Transfer both together (flynn apps:transfer --with), or delete one of them; releases that are not current count too", app.Name)}
 	}
 	return err
 }

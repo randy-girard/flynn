@@ -1161,7 +1161,9 @@ account's app, rename one to it, or transfer one so that two accounts share it: 
 nor `shop-admin-web`, and never `shop-web`, which is where the route leads that `shop`
 gets by itself. The error says only that the name is in use. The apps of one account are
 not checked, and an app without an owner counts as one of another account. So two apps
-that share a name cannot go to another account one after the other. A release that is not
+that share a name cannot go to another account one after the other:
+`flynn apps:transfer shop ada --with shop-web` transfers both or none, and needs the
+rights for each. The same goes for apps that share an add-on. A release that is not
 current counts too: delete the releases that declare the name first. Pairs from before
 this rule stay; `flynn-host tenancy:check` lists them. A system
 app, such as the instance of an add-on, cannot be created with a name, or get one,

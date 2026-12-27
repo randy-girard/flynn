@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -853,6 +854,12 @@ func (r *TenancyRepo) SetResourceOwner(resourceID, owner string) error {
 
 // TransferApp gives the app and its resources to the account owner.
 func (r *TenancyRepo) TransferApp(appID, owner string) error {
+	return r.TransferApps([]string{appID}, owner)
+}
+
+// TransferApps gives all of the apps and their resources to the account owner, or none.
+func (r *TenancyRepo) TransferApps(appIDs []string, owner string) error {
+	appIDs = slices.Compact(slices.Sorted(slices.Values(appIDs))) // in one order, or two of these could wait for each other
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
@@ -861,21 +868,27 @@ func (r *TenancyRepo) TransferApp(appID, owner string) error {
 	if err := lockAppOwner(tx, owner); err != nil {
 		return err
 	}
-	app, err := selectApp(tx, appID, true)
-	if err != nil {
-		return err
-	}
-	if err := tx.Exec(`UPDATE apps SET owner_account=$2, updated_at=now() WHERE app_id=$1`, appID, owner); err != nil {
-		return err
-	}
-	if err := tx.Exec(moveResources+`resource_id IN (
+	var moved []*ct.App
+	for _, appID := range appIDs {
+		app, err := selectApp(tx, appID, true)
+		if err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE apps SET owner_account=$2, updated_at=now() WHERE app_id=$1`, appID, owner); err != nil {
+			return err
+		}
+		if err := tx.Exec(moveResources+`resource_id IN (
 				SELECT resource_id FROM app_resources WHERE app_id=$1 AND deleted_at IS NULL
 			)`+moveResourcesTo, appID, owner); err != nil {
-		return err
+			return err
+		}
+		if app.OwnerAccount != owner {
+			app.OwnerAccount = owner
+			moved = append(moved, app)
+		}
 	}
 	// The last thing before the commit: see serviceNamesLock.
-	if app.OwnerAccount != owner {
-		app.OwnerAccount = owner
+	for _, app := range moved {
 		if err := lockTransferredName(tx, app); err != nil {
 			return err
 		}
@@ -883,18 +896,20 @@ func (r *TenancyRepo) TransferApp(appID, owner string) error {
 	return tx.Commit()
 }
 
-func (r *TenancyRepo) SharedResourceBlocksTransfer(appID, newOwner string) (bool, error) {
+// SharedResourceBlocksTransfer is whether one of the apps has a resource with an app that
+// is not one of them and stays in another account.
+func (r *TenancyRepo) SharedResourceBlocksTransfer(appIDs []string, newOwner string) (bool, error) {
 	var n int
 	err := r.db.QueryRow(`
 		SELECT COUNT(*) FROM app_resources ar
 		JOIN resources res ON res.resource_id = ar.resource_id AND res.deleted_at IS NULL
-		WHERE ar.app_id = $1 AND ar.deleted_at IS NULL
+		WHERE ar.app_id = ANY($1::text[]::uuid[]) AND ar.deleted_at IS NULL
 		AND EXISTS (
 			SELECT 1 FROM app_resources ar2
 			JOIN apps a2 ON a2.app_id = ar2.app_id
-			WHERE ar2.resource_id = res.resource_id AND ar2.deleted_at IS NULL AND ar2.app_id <> $1
+			WHERE ar2.resource_id = res.resource_id AND ar2.deleted_at IS NULL AND ar2.app_id <> ALL($1::text[]::uuid[])
 			AND COALESCE(a2.owner_account, '') <> $2
-		)`, appID, newOwner).Scan(&n)
+		)`, appIDs, newOwner).Scan(&n)
 	return n > 0, err
 }
 

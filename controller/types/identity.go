@@ -223,6 +223,10 @@ type CollaboratorCreate struct {
 // TransferRequest is POST /apps/:app/transfer.
 type TransferRequest struct {
 	OwnerAccount string `json:"owner_account"`
+	// With is the ID or name of each other app that goes along: apps that use the same
+	// service name or the same add-on cannot go one after the other. A controller from
+	// before NEW-248 ignores it.
+	With []string `json:"with,omitempty"`
 }
 
 // DomainVerification is a TXT challenge for a custom hostname.

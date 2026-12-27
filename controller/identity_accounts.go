@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -623,6 +624,9 @@ func (c *controllerAPI) canReadApp(ctx context.Context, w http.ResponseWriter, a
 	return false
 }
 
+// maxTransferWith bounds the apps of one transfer: each keeps a lock until its end.
+const maxTransferWith = 50
+
 func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	app := c.getApp(ctx)
 	var body ct.TransferRequest
@@ -635,13 +639,43 @@ func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, 
 		httphelper.ValidationError(w, "owner_account", "is required")
 		return
 	}
-	source := c.accessFor(ctx, app)
+	if len(body.With) > maxTransferWith {
+		httphelper.ValidationError(w, "with", fmt.Sprintf("must have at most %d apps", maxTransferWith))
+		return
+	}
 	target := c.accessFor(ctx, &ct.App{OwnerAccount: body.OwnerAccount})
 	tok := authz.TokenFromContext(ctx)
-	allowed := tok != nil && (tok.ClusterKey || tok.HasClusterAdmin()) || access.CanTransfer(source, target)
-	if !allowed {
-		httphelper.Forbidden(w, "transfer requires admin on the source and target; collaborators cannot transfer apps")
-		return
+	admin := tok != nil && (tok.ClusterKey || tok.HasClusterAdmin())
+	const refused = "transfer requires admin on the source and target; collaborators cannot transfer apps"
+	apps := []*ct.App{app}
+	for _, ref := range body.With {
+		other, err := c.appRepo.Get(strings.TrimSpace(ref))
+		if err == data.ErrNotFound {
+			if admin {
+				httphelper.ValidationError(w, "with", fmt.Sprintf("there is no app %s", ref))
+			} else {
+				httphelper.Forbidden(w, refused) // as for an app that is there
+			}
+			return
+		}
+		if err != nil {
+			respondWithError(w, err)
+			return
+		}
+		apps = append(apps, other.(*ct.App))
+	}
+	var ids []string
+	moving := 0
+	for _, a := range apps {
+		if !admin && !access.CanTransfer(c.accessFor(ctx, a), target) {
+			httphelper.Forbidden(w, refused)
+			return
+		}
+		if !slices.Contains(ids, a.ID) {
+			if ids = append(ids, a.ID); a.OwnerAccount != body.OwnerAccount {
+				moving++
+			}
+		}
 	}
 	if err := c.rejectIfSuspended(body.OwnerAccount); err != nil {
 		respondWithError(w, err)
@@ -652,13 +686,13 @@ func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, 
 		respondWithError(w, err)
 		return
 	}
-	if app.OwnerAccount != body.OwnerAccount {
-		if err := c.quotaAllows(body.OwnerAccount, n+1, 0, 0, 0, 0); err != nil {
+	if moving > 0 {
+		if err := c.quotaAllows(body.OwnerAccount, n+moving, 0, 0, 0, 0); err != nil {
 			respondWithError(w, err)
 			return
 		}
 	}
-	shared, err := c.tenancy.SharedResourceBlocksTransfer(app.ID, body.OwnerAccount)
+	shared, err := c.tenancy.SharedResourceBlocksTransfer(ids, body.OwnerAccount)
 	if err != nil {
 		respondWithError(w, err)
 		return
@@ -667,15 +701,19 @@ func (c *controllerAPI) TransferApp(ctx context.Context, w http.ResponseWriter, 
 		httphelper.ConflictError(w, "detach resources shared with another account before transfer")
 		return
 	}
-	from := app.OwnerAccount
-	if err := c.tenancy.TransferApp(app.ID, body.OwnerAccount); err != nil {
+	if err := c.tenancy.TransferApps(ids, body.OwnerAccount); err != nil {
 		respondWithError(w, c.orUserDeleted(ctx, err))
 		return
 	}
 	cutover := time.Now().UTC().Format(time.RFC3339)
-	_ = c.tenancy.Audit(c.actor(ctx), "app.transfer", body.OwnerAccount, app.ID, map[string]string{
-		"from": from, "to": body.OwnerAccount, "cutover": cutover,
-	})
+	for i, a := range apps {
+		if slices.ContainsFunc(apps[:i], func(b *ct.App) bool { return b.ID == a.ID }) {
+			continue
+		}
+		_ = c.tenancy.Audit(c.actor(ctx), "app.transfer", body.OwnerAccount, a.ID, map[string]string{
+			"from": a.OwnerAccount, "to": body.OwnerAccount, "cutover": cutover,
+		})
+	}
 	app.OwnerAccount = body.OwnerAccount
 	httphelper.JSON(w, 200, app)
 }

@@ -137,3 +137,79 @@ func (s *S) TestATransferSharesNoServiceName(c *C) {
 	c.Assert(transfer(shop, ownerB), ErrorMatches, ".*uses the same service name.*")
 	c.Assert(transfer(second, ownerB), ErrorMatches, ".*uses the same service name.*")
 }
+
+// NEW-248: apps that share a name, or an add-on, go to another account in one request.
+func (s *S) TestSeveralAppsGoToAnotherAccountTogether(c *C) {
+	a, ownerA, _ := s.tenantAndAdmin(c)
+	b, ownerB, _ := s.tenantAndAdmin(c)
+	send := func(as controller.Client, app *ct.App, with ...string) error {
+		return as.(*v1controller.Client).Post("/apps/"+app.ID+"/transfer", &ct.TransferRequest{OwnerAccount: ownerB, With: with}, nil)
+	}
+	owners := func(want string, apps ...*ct.App) {
+		for _, app := range apps {
+			got, err := s.c.GetApp(app.ID)
+			c.Assert(err, IsNil)
+			c.Assert(got.OwnerAccount, Equals, want, Commentf(app.Name))
+		}
+	}
+	tag := "n248-" + random.String(6)
+	shop, web, db := &ct.App{Name: tag}, &ct.App{Name: tag + "-web"}, &ct.App{Name: tag + "-db"}
+	c.Assert(a.CreateApp(shop), IsNil)
+	c.Assert(a.CreateRelease(shop.ID, serviceRelease(shop, tag+"-db")), IsNil)
+	c.Assert(a.CreateApp(web), IsNil)
+	c.Assert(a.CreateApp(db), IsNil)
+	theirs := &ct.App{Name: tag + "x"}
+	c.Assert(b.CreateApp(theirs), IsNil)
+	resource := random.UUID()
+	provider := &ct.Provider{URL: "http://n248.example", Name: tag}
+	c.Assert(s.c.CreateProvider(provider), IsNil)
+	c.Assert(s.hc.db.Exec(`INSERT INTO resources (resource_id, provider_id, external_id, env, owner_account) VALUES ($1, $2, 'n248', '{}', $3)`, resource, provider.ID, ownerA), IsNil)
+	for _, app := range []*ct.App{shop, db} {
+		c.Assert(s.hc.db.Exec(`INSERT INTO app_resources (app_id, resource_id) VALUES ($1, $2)`, app.ID, resource), IsNil)
+	}
+
+	// The names and the add-on of an app that stays.
+	c.Assert(send(s.c, shop, web.Name), ErrorMatches, ".*detach resources shared with another account.*")
+	c.Assert(s.hc.db.Exec(`UPDATE app_resources SET deleted_at = now() WHERE app_id = $1`, db.ID), IsNil)
+	c.Assert(send(s.c, shop, web.Name), ErrorMatches, ".*uses the same service name.*")
+	c.Assert(s.hc.db.Exec(`UPDATE app_resources SET deleted_at = NULL WHERE app_id = $1`, db.ID), IsNil)
+	owners(ownerA, shop, web, db)
+
+	// The caller needs the right for each, and learns nothing about the others.
+	c.Assert(send(a, shop, web.Name, db.Name), ErrorMatches, ".*transfer requires admin.*")
+	none, other := send(s.c, shop, tag+"-none"), send(b, theirs, web.Name)
+	c.Assert(none, ErrorMatches, ".*there is no app .*-none.*")
+	c.Assert(other, NotNil)
+	c.Assert(send(b, theirs, tag+"-none").Error(), Equals, other.Error())
+	owners(ownerA, shop, web, db)
+
+	c.Assert(send(s.c, shop, web.Name, db.ID, shop.Name, web.ID), IsNil)
+	owners(ownerB, shop, web, db)
+	var got string
+	c.Assert(s.hc.db.QueryRow(`SELECT owner_account FROM resources WHERE resource_id = $1`, resource).Scan(&got), IsNil)
+	c.Assert(got, Equals, ownerB)
+	var n int
+	c.Assert(s.hc.db.QueryRow(`SELECT count(*) FROM core_audit WHERE action = 'app.transfer' AND app_id::text = ANY($1::text[])`, []string{shop.ID, web.ID, db.ID}).Scan(&n), IsNil)
+	c.Assert(n, Equals, 3)
+}
+
+// The quota of the account counts all of them.
+func (s *S) TestSeveralAppsNeedRoomForAll(c *C) {
+	a, _, _ := s.tenantAndAdmin(c)
+	_, ownerB, _ := s.tenantAndAdmin(c)
+	tag := "n248q-" + random.String(6)
+	one, two := &ct.App{Name: tag}, &ct.App{Name: tag + "-web"}
+	c.Assert(a.CreateApp(one), IsNil)
+	c.Assert(a.CreateApp(two), IsNil)
+	send := func(with ...string) error {
+		return s.c.(*v1controller.Client).Post("/apps/"+one.ID+"/transfer", &ct.TransferRequest{OwnerAccount: ownerB, With: with}, nil)
+	}
+	limit := func(apps int) {
+		c.Assert(s.hc.db.Exec(`DELETE FROM account_quotas WHERE account = $1`, ownerB), IsNil)
+		c.Assert(s.hc.db.Exec(`INSERT INTO account_quotas (account, max_apps) VALUES ($1, $2)`, ownerB, apps), IsNil)
+	}
+	limit(1)
+	c.Assert(send(two.Name), ErrorMatches, ".*(quota|limit).*")
+	limit(2)
+	c.Assert(send(two.Name), IsNil)
+}

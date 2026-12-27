@@ -85,9 +85,14 @@ Examples:
 	$ flynn context:use ada
 `)
 	register("apps:transfer", runAppsTransfer, `
-usage: flynn apps:transfer <app> <handle>
+usage: flynn apps:transfer <app> <handle> [--with=<other>]...
 
 Transfer <app> to the account named by <handle>. Requires admin on both sides.
+
+Options:
+	--with=<other>  another app that goes along, for apps that use the same
+	                service name (shop and shop-web) or the same add-on.
+	                All of them are transferred, or none.
 `)
 	register("collaborator", runCollabList, `
 usage: flynn collaborator
@@ -341,8 +346,22 @@ func runAppsTransfer(args *docopt.Args, c controller.Client) error {
 	if err != nil {
 		return err
 	}
+	with, _ := args.All["--with"].([]string)
+	if len(with) == 0 {
+		with = nil
+	}
 	var app ct.App
-	return v.Post("/apps/"+url.PathEscape(args.String["<app>"])+"/transfer", ct.TransferRequest{OwnerAccount: account}, &app)
+	if err := v.Post("/apps/"+url.PathEscape(args.String["<app>"])+"/transfer", ct.TransferRequest{OwnerAccount: account, With: with}, &app); err != nil {
+		return err
+	}
+	for _, name := range with {
+		// An older controller ignores the others. After the transfer the caller may not
+		// be allowed to read them any more.
+		if other, err := c.GetApp(name); err == nil && other.OwnerAccount != account {
+			return fmt.Errorf("%s was not transferred: this cluster transfers one app at a time", name)
+		}
+	}
+	return nil
 }
 
 func collabBase(c controller.Client) (string, error) {
