@@ -106,7 +106,8 @@ switchover. It pauses writes on the primary, waits until the follower has
 the paused primary's replication offset (refused, and nothing changes,
 otherwise), restarts the follower as a primary and checks it takes a write,
 then stops the old primary and marks it deposed (it never takes writes
-again). For a plain follower the old primary's apps are rewritten to the
+again). A primary whose data has reached `maxmemory` can be replaced too: the check
+is then a `DEL`, because it refuses a `SET`. For a plain follower the old primary's apps are rewritten to the
 promoted host and password and deployed (their URLs to any other redis are left
 alone); the result's `Rewritten` lists
 them. If a step fails after the old primary is stopped, the promote says what is
