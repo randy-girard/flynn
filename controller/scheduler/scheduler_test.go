@@ -502,9 +502,7 @@ func (TestSuite) TestMultipleHosts(c *C) {
 
 	// resume the scheduler and check it moves the job back to host2
 	s.Resume()
-	s.waitJobStart()
-	s.waitJobStart()
-	assertJobs(hostJobs{
+	waitJobs(hostJobs{
 		host1: {
 			{Type: "web", State: JobStateStarting},
 			{Type: "omni", State: JobStateStarting},
