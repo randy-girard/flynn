@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"testing"
@@ -41,5 +44,40 @@ func TestRelayLogEndsWithoutAReader(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// CORE-48-F1: the stream of the log aggregator stayed open after the client had gone, until
+// the app wrote a line.
+func TestAClosedLogOfAQuietAppIsReleased(t *testing.T) {
+	released := make(chan struct{}, 1)
+	aggregator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		released <- struct{}{}
+	}))
+	defer aggregator.Close()
+	secrets := []string{"a-long-secret"}
+	for name, filter := range map[string]func(io.ReadCloser) io.ReadCloser{
+		"internal": filterInternalProcessLogs,
+		"secrets":  func(r io.ReadCloser) io.ReadCloser { return redactLogSecrets(r, secrets) },
+		"both":     func(r io.ReadCloser) io.ReadCloser { return redactLogSecrets(filterInternalProcessLogs(r), secrets) },
+	} {
+		res, err := http.Get(aggregator.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := filter(res.Body)
+		time.Sleep(20 * time.Millisecond) // the filter waits for a line
+		if err := log.Close(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		select {
+		case <-released:
+		case <-time.After(time.Second):
+			t.Errorf("%s: the log of the aggregator is still open", name)
+			res.Body.Close()
+			<-released
+		}
 	}
 }

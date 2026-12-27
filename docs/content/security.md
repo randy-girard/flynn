@@ -397,7 +397,7 @@ owner out from where they usually sign in. Unknown emails are counted the
 same way as real ones, and the answer takes as long. Each controller process
 checks at most four passwords at once (fewer on a machine with fewer CPUs), so
 that many sign-ins together do not use up its memory; the others wait their
-turn. A request over a budget is HTTP 429 with
+turn. A sign-in form of more than 64 KiB is refused. A request over a budget is HTTP 429 with
 `Retry-After`; the token endpoint answers `{"error":"too_many_attempts"}`
 and the authorize form shows the wait. The address is the last
 `X-Forwarded-For` entry (the one the router appends) or the TCP peer. The

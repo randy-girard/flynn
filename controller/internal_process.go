@@ -621,21 +621,43 @@ func redactLogLine(line []byte, secrets []string) []byte {
 }
 
 // redactLogSecrets filters an NDJSON log stream. The replacer is built once
-// for the request; each line is copied so the scanner buffer can be reused.
+// for the request.
 func redactLogSecrets(r io.ReadCloser, secrets []string) io.ReadCloser {
 	rep := logSecretReplacer(secrets)
 	if rep == nil {
 		return r
 	}
+	return filterLogLines(r, func(line []byte) []byte { return []byte(rep.Replace(string(line))) })
+}
+
+// filteredLog is a log behind filterLogLines. Close also closes the log itself: its
+// next line, which ends the filter, may never come.
+type filteredLog struct {
+	*io.PipeReader
+	source io.Closer
+}
+
+func (l *filteredLog) Close() error {
+	l.PipeReader.Close()
+	return l.source.Close()
+}
+
+// filterLogLines gives what line returns for each line of r. Nil drops the line.
+func filterLogLines(r io.ReadCloser, line func([]byte) []byte) io.ReadCloser {
 	pr, pw := io.Pipe()
 	go func() {
 		defer r.Close()
+		// NDJSON (one object per line). A streaming json.Decoder can block
+		// forever on a follow stream that has not closed a token.
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		var err error
 		for sc.Scan() {
-			line := rep.Replace(sc.Text())
-			if _, err = pw.Write([]byte(line)); err != nil {
+			out := line(sc.Bytes())
+			if out == nil {
+				continue
+			}
+			if _, err = pw.Write(out); err != nil {
 				break
 			}
 			if _, err = pw.Write([]byte("\n")); err != nil {
@@ -647,7 +669,7 @@ func redactLogSecrets(r io.ReadCloser, secrets []string) io.ReadCloser {
 		}
 		pw.CloseWithError(err)
 	}()
-	return pr
+	return &filteredLog{pr, r}
 }
 
 func logLineInternalProcess(raw []byte) bool {
@@ -661,32 +683,12 @@ func logLineInternalProcess(raw []byte) bool {
 }
 
 func filterInternalProcessLogs(r io.ReadCloser) io.ReadCloser {
-	pr, pw := io.Pipe()
-	go func() {
-		defer r.Close()
-		// NDJSON (one object per line). A streaming json.Decoder can block
-		// forever on a follow stream that has not closed a token.
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		var err error
-		for sc.Scan() {
-			raw := sc.Bytes()
-			if logLineInternalProcess(raw) {
-				continue
-			}
-			if _, err = pw.Write(raw); err != nil {
-				break
-			}
-			if _, err = pw.Write([]byte("\n")); err != nil {
-				break
-			}
+	return filterLogLines(r, func(line []byte) []byte {
+		if logLineInternalProcess(line) {
+			return nil
 		}
-		if err == nil {
-			err = sc.Err()
-		}
-		pw.CloseWithError(err)
-	}()
-	return pr
+		return line
+	})
 }
 
 func dropInternalEvent(e *ct.Event) bool {

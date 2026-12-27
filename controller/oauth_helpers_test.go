@@ -106,3 +106,30 @@ func TestOAuthUnsupportedGrant(t *testing.T) {
 		t.Fatalf("%v", body)
 	}
 }
+
+// CORE-31-F1: the form is read before a failed attempt is counted, so long ones filled the
+// memory of the controller.
+func TestALongSignInFormIsNotRead(t *testing.T) {
+	c := &controllerAPI{}
+	long := "grant_type=password&username=u&password=" + strings.Repeat("x", 1<<20)
+	for path, handle := range map[string]func(http.ResponseWriter, *http.Request){
+		"/oauth/token":     func(w http.ResponseWriter, r *http.Request) { c.OAuthToken(context.Background(), w, r) },
+		"/oauth/authorize": func(w http.ResponseWriter, r *http.Request) { c.OAuthAuthorize(context.Background(), w, r) },
+	} {
+		body := strings.NewReader(long)
+		req := httptest.NewRequest(http.MethodPost, path, body)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("%s: went on to the check of the password", path)
+				}
+			}()
+			handle(rec, req)
+		}()
+		if read := len(long) - body.Len(); rec.Code != http.StatusBadRequest || read > 200<<10 {
+			t.Errorf("%s: status %d after %d bytes", path, rec.Code, read)
+		}
+	}
+}

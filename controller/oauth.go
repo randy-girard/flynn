@@ -118,6 +118,10 @@ func (c *controllerAPI) OAuthAudiences(_ context.Context, w http.ResponseWriter,
 	})
 }
 
+// maxOAuthForm is the longest form of a sign-in. Anybody can send one, and it is read
+// before the failed attempts are counted.
+const maxOAuthForm = 64 << 10
+
 func (c *controllerAPI) OAuthAuthorize(_ context.Context, w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodPost {
 		c.oauthAuthorizeLogin(w, req)
@@ -145,6 +149,7 @@ func (c *controllerAPI) OAuthAuthorize(_ context.Context, w http.ResponseWriter,
 }
 
 func (c *controllerAPI) oauthAuthorizeLogin(w http.ResponseWriter, req *http.Request) {
+	req.Body = http.MaxBytesReader(w, req.Body, maxOAuthForm)
 	if err := req.ParseForm(); err != nil {
 		httphelper.ValidationError(w, "oauth", "invalid form")
 		return
@@ -328,6 +333,7 @@ func (c *controllerAPI) writeAuthorizeLoginForm(w http.ResponseWriter, q url.Val
 }
 
 func (c *controllerAPI) OAuthToken(_ context.Context, w http.ResponseWriter, req *http.Request) {
+	req.Body = http.MaxBytesReader(w, req.Body, maxOAuthForm)
 	if err := req.ParseForm(); err != nil {
 		oauthTokenError(w, http.StatusBadRequest, "invalid_request", "invalid form")
 		return
