@@ -780,7 +780,7 @@ compiled-in list.
   `tenantbackup.Page` is the page "Backup" of a plugin whose backups are in the object
   storage. `pluginui.DumpForms` are the two forms of a plugin whose dump is a file. The
   dashboard sends the file of a form with `enctype="multipart/form-data"`, and saves an
-  answer that is an attachment.
+  answer of `api/dump` or `api/restore` that is an attachment.
 - `CheckButtons` also checks the forms of the page, because a browser says nothing
   about these faults. Each submit button is in a form or names one with the attribute
   `form`. Each field with a name belongs to a form. No form is inside of another one:
