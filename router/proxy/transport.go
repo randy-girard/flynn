@@ -57,11 +57,6 @@ const backendDeadPeerTimeout = 5 * time.Second
 // own waits (tarreceive's 30 s slot wait, the 60 s upload idle timeout).
 var backendStreamDeadPeerTimeout = 2 * time.Minute
 
-// earlyAnswerWait is how long a client may send nothing of the rest of its body after the
-// backend answered without it (a refused upload). Then the client gets the answer and its
-// connection is closed (EDGE-105).
-var earlyAnswerWait = 5 * time.Second
-
 // backendUserTimeout is the TCP_USER_TIMEOUT for a backend connection that
 // carries req.
 func backendUserTimeout(req *http.Request) time.Duration {
@@ -242,17 +237,8 @@ func (t *transport) setStickyBackend(res *http.Response, originalStickyBackend s
 	}
 }
 
-// RoundTrip gives req to a backend. rw is where its answer goes: the caller must close the
-// body of the answer.
-func (t *transport) RoundTrip(rw http.ResponseWriter, req *http.Request, l log15.Logger) (*http.Response, *RequestTrace, error) {
-	body := &requestBody{ReadCloser: req.Body, answered: make(chan struct{})}
-	req = body.keepAnswer(req)
-	if req.ContentLength == 0 && len(req.TransferEncoding) == 0 {
-		body.ended.Store(true)
-	}
-	req.Body = body
-	defer body.stop(rw)
-
+// RoundTrip gives req to a backend. The caller must close the body of the answer.
+func (t *transport) RoundTrip(req *http.Request, l log15.Logger) (*http.Response, *RequestTrace, error) {
 	// trace the request timings (do not use the trace before the request
 	// has been RoundTripped)
 	req, trace := traceRequest(req, backendUserTimeout(req), l)
@@ -278,10 +264,8 @@ func (t *transport) RoundTrip(rw http.ResponseWriter, req *http.Request, l log15
 		return
 	})
 	if err == nil {
-		res.Body = &answerBody{ReadCloser: res.Body, body: body}
 		return res, trace, nil
 	}
-	body.release()
 	return nil, nil, err
 }
 
@@ -391,87 +375,6 @@ type dialErr struct {
 // response arrived, for a request that is safe to replay.
 type reusedConnErr struct {
 	error
-}
-
-// requestBody is the client's body for http.Transport.
-type requestBody struct {
-	io.ReadCloser
-	ended    atomic.Bool // the client has sent all of it
-	stopped  atomic.Bool
-	cut      atomic.Bool // it has not, and nobody waits for the rest
-	answered chan struct{}
-	cancel   context.CancelFunc
-	once     sync.Once
-}
-
-// keepAnswer gives req a context that ends with the client, but not with the limit of stop:
-// net/http takes a client that it cannot read for one that is gone, and the answer would end.
-func (b *requestBody) keepAnswer(req *http.Request) *http.Request {
-	client := req.Context()
-	ctx, cancel := context.WithCancel(context.WithoutCancel(client))
-	unhook := context.AfterFunc(client, func() {
-		if !b.cut.Load() {
-			cancel()
-		}
-	})
-	b.cancel = func() { unhook(); cancel() }
-	return req.WithContext(ctx)
-}
-
-func (b *requestBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	switch {
-	case err == io.EOF:
-		b.ended.Store(true)
-	case err != nil && b.stopped.Load():
-		// http.Transport closes the backend's connection when the body fails, and the
-		// answer can still be on it.
-		<-b.answered
-	}
-	return n, err
-}
-
-// Close does nothing: http.Transport closes the body on a failed dial, issue #875.
-func (b *requestBody) Close() error {
-	return nil
-}
-
-// stop ends the copy of the body to the backend. It waits for the read that runs, and
-// drops a rest that is small, so that the client's connection can be used again.
-func (b *requestBody) stop(rw http.ResponseWriter) {
-	b.stopped.Store(true)
-	if b.ReadCloser == nil {
-		return
-	}
-	if b.ended.Load() {
-		b.ReadCloser.Close()
-		return
-	}
-	// net/http reads the client for the whole time of an answer, so the limit goes again.
-	client := http.NewResponseController(rw)
-	b.cut.Store(true)
-	client.SetReadDeadline(time.Now().Add(earlyAnswerWait))
-	b.ReadCloser.Close()
-	client.SetReadDeadline(time.Time{})
-	b.cut.Store(!b.ended.Load())
-}
-
-// release ends the request: http.Transport can see that the body was cut.
-func (b *requestBody) release() {
-	b.once.Do(func() {
-		close(b.answered)
-		b.cancel()
-	})
-}
-
-type answerBody struct {
-	io.ReadCloser
-	body *requestBody
-}
-
-func (a *answerBody) Close() error {
-	defer a.body.release()
-	return a.ReadCloser.Close()
 }
 
 func shuffleBackends(backends []*router.Backend) {

@@ -127,9 +127,13 @@ client side the router waits up to 1 minute for request headers and keeps an
 idle keep-alive connection for 5 minutes; it sets no user timeout or write
 timeout there, so a client that downloads slowly is not cut off.
 
-A backend can answer before it has the whole body (a refused upload). The client gets
-that answer when it sends the rest, or after 5 s without any of it (`earlyAnswerWait`);
-then its connection is closed.
+A backend can answer before it has the whole body (a refused upload). An HTTP/2 client
+gets that answer at once. An HTTP/1 client gets it when it has sent the rest, when that is
+more than 256 KiB, or 5 s after the answer at the latest (`earlyAnswerWait`), also when it
+is still sending; in the last two cases its connection is closed after the answer. When
+the client goes away before the end of the answer, the request to the backend ends too
+(when the client sent only a part of a body with `Expect: 100-continue`, with the next
+byte of the answer).
 
 ### Benefits over HAProxy/nginx
 

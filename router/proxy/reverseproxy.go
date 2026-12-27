@@ -131,7 +131,11 @@ func (p *ReverseProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	start := time.Now()
 	req = req.WithContext(context.WithValue(req.Context(), ctxKeyRequestTracker, p.RequestTracker))
 
-	res, trace, err := transport.RoundTrip(rw, prepareRequest(req), l)
+	body, out := newRequestBody(rw, req, prepareRequest(req))
+	defer body.end()
+
+	res, trace, err := transport.RoundTrip(out, l)
+	body.stop()
 	if err != nil {
 		status := p.errResponse(err, rw)
 		Observe(p.Service, time.Since(start), status)
