@@ -280,7 +280,7 @@ func (s *S) TestTokensWithoutAUserRowStillWork(c *C) {
 	code, _ = s.scopedStatus(c, http.MethodGet, receive, "/apps/"+app.ID, "")
 	c.Assert(code, Equals, http.StatusOK)
 
-	events := s.signLogin(c, gone, []string{"events:read"}, &api.AppGrant{AppId: app.ID, Permissions: []string{"events:read"}})
+	events := s.signLogin(c, "events:"+app.ID, []string{"events:read"}, &api.AppGrant{AppId: app.ID, Permissions: []string{"events:read"}})
 	code, _ = s.scopedStatus(c, http.MethodGet, events, "/events?app_id="+app.ID, "")
 	c.Assert(code, Equals, http.StatusOK)
 }

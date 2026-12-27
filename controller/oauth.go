@@ -31,6 +31,8 @@ const (
 	oauthSessionTTL     = 12 * time.Hour
 	oauthAccessTokenTTL = 55 * time.Minute
 	oauthClientID       = "flynn-cli"
+	// oauthDashboardClientID is what the dashboard sends with a password.
+	oauthDashboardClientID = "flynn-dashboard"
 )
 
 func oauthPublicPath(method, path string) bool {
@@ -444,6 +446,13 @@ func (c *controllerAPI) oauthTokenRefresh(w http.ResponseWriter, req *http.Reque
 }
 
 func (c *controllerAPI) oauthTokenPassword(w http.ResponseWriter, req *http.Request) {
+	// An old client may send none. This comes before the password, so the answer says
+	// nothing about it.
+	cid := firstNonEmpty(req.FormValue("client_id"), oauthClientID)
+	if cid != oauthClientID && cid != oauthDashboardClientID {
+		oauthTokenError(w, http.StatusBadRequest, "invalid_client", "unknown client_id")
+		return
+	}
 	identifier := firstNonEmpty(req.FormValue("username"), req.FormValue("login"), req.FormValue("email"))
 	res, retry, ok := c.reserveLogin(req, identifier)
 	if !ok {
@@ -459,7 +468,6 @@ func (c *controllerAPI) oauthTokenPassword(w http.ResponseWriter, req *http.Requ
 		}
 		return
 	}
-	cid := firstNonEmpty(req.FormValue("client_id"), oauthClientID)
 	c.writeOAuthTokens(w, req, u, cid, "", "")
 }
 

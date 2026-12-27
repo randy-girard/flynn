@@ -94,8 +94,10 @@ func expandTokenFrom(users *data.TenancyRepo, tok *authorizer.Token) error {
 	// A compile credential carries the owner only as a rate-limit identity.
 	// Expanding it would hand a build the owner's other apps, cluster:admin
 	// for an admin owner, and PAT minting. It, and the token of one app's
-	// events, keep the one grant they were minted with.
-	if tok == nil || tok.ClusterKey || !authz.UserBound(tok) {
+	// events, keep the one grant they were minted with. The events token of a
+	// user ends with the user all the same (CORE-78).
+	eventsOnly := authz.EventsOfUser(tok)
+	if tok == nil || tok.ClusterKey || !authz.UserBound(tok) && !eventsOnly {
 		return nil
 	}
 	user, err := users.GetUser(tok.UserID)
@@ -131,6 +133,9 @@ func expandTokenFrom(users *data.TenancyRepo, tok *authorizer.Token) error {
 		tok.Blocked = true
 		tok.AppGrants = nil
 		tok.Scopes = nil
+		return nil
+	}
+	if eventsOnly {
 		return nil
 	}
 	// Admin comes from the user row only. A personal access token row or a

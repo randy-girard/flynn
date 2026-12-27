@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/randy-girard/flynn/controller/authorizer"
@@ -100,4 +101,15 @@ func sameAccount(userID, owner string) bool {
 	userID = strings.TrimPrefix(strings.TrimSpace(userID), "user:")
 	owner = strings.TrimPrefix(strings.TrimSpace(owner), "user:")
 	return userID != "" && userID == owner
+}
+
+// userIDPattern is an id of the users table. controller/utils.AppIDPattern takes the same ones,
+// but uses this package.
+var userIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}$`)
+
+// EventsOfUser reports whether tok is an event stream credential that names a user, not
+// only an app ("events:<app>"). It never gets the rights of the user, but it ends with
+// the user.
+func EventsOfUser(tok *authorizer.Token) bool {
+	return hasScope(tok, ScopeEventsRead) && !IsBuildCredential(tok) && !IsServiceCredential(tok) && userIDPattern.MatchString(tok.UserID)
 }

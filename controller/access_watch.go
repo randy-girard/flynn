@@ -39,14 +39,14 @@ type accessCheck func() error
 
 // tokenCheck is the accessCheck of a login token. signed is the token before
 // expandToken. It is nil for a credential that speaks for no user (the cluster
-// key, service, compile and event tokens): no user row can take its access
-// away.
+// key, service and compile tokens, the event token of an app): no user row can
+// take its access away.
 //
 // The scopes and grants that were signed into the token count until it expires,
 // as for a new request. After that the stream goes on only with the access that
 // the user has in the controller.
 func (c *controllerAPI) tokenCheck(signed *authorizer.Token, allowed func(*authorizer.Token) bool) accessCheck {
-	if c == nil || c.tenancy == nil || !authz.UserBound(signed) {
+	if c == nil || c.tenancy == nil || !authz.UserBound(signed) && !authz.EventsOfUser(signed) {
 		return nil
 	}
 	signed = signed.Clone()

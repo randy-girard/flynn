@@ -113,7 +113,10 @@ session token, or a personal access token), admin comes only from that
 user's `cluster_admin` flag. The controller drops `cluster:admin` and `*` from
 the token and adds `cluster:admin` back when the user is an admin, so a
 demoted admin loses admin at once, before the login token expires. When the
-user is deleted, their tokens get `401` at once. When the controller cannot read
+user is deleted, their tokens get `401` at once. That does not hold for a person
+who signs in to the dashboard with SSO and has no user in the controller: the
+controller does not know them, so a token that the dashboard gave them is good
+until it expires, for up to 55 minutes. When the controller cannot read
 its database, it answers `503`: the credential may be valid, so try again.
 The git server (`git push` and `git fetch`), tarreceive (`flynn docker:push`)
 and the blobstore ask the controller about the token of an admin on every
@@ -364,6 +367,9 @@ refresh token cannot be used again. A request with no `client_id` is still
 accepted so older clients keep working; `flynn login` sends
 `client_id=flynn-cli` at every step. A refresh token from a dashboard that did
 not record its client yet is bound to the client that uses it next.
+`grant_type=password` on the controller takes only `flynn-cli` and
+`flynn-dashboard` as `client_id`; no `client_id` means `flynn-cli`. Any other one
+is HTTP 400 `invalid_client`, whatever the password is.
 
 ## Sign-in attempts and password changes
 
@@ -910,8 +916,10 @@ cluster-key flag, and it does not expand to `app:env:read`, so release,
 `app_release`, `resource`, and `resource_deletion` events for that app arrive
 with release, per-process, and resource env stripped. `GET /events` and
 `GET /events/:id` without a granted `app_id` are denied. A token whose
-user id is an account must match the app owner; a watcher id
-`events:<app id>` is bound only by the grant. The dashboard opens at most
+user id is an account must match the app owner, and ends with that user: it is
+refused, and its open streams end, when the user is deleted, disabled or
+suspended or changes the password. A watcher id `events:<app id>` is bound only
+by the grant. The dashboard opens at most
 one stream per subscribed app and does not open an unfiltered stream.
 When the signing key is unset, the dashboard still uses the cluster key
 so local Compose keeps working. A controller that has not learned
