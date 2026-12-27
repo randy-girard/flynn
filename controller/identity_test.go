@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	. "github.com/flynn/go-check"
@@ -241,8 +242,11 @@ func (s *S) TestExpandTokenRefusesDeletedUserLoginToken(c *C) {
 	adminTok := s.signLogin(c, admin.ID, []string{"cluster:admin"})
 	grantTok := s.signLogin(c, tenant.ID, nil, &api.AppGrant{AppId: app.ID, Permissions: []string{"app:read"}})
 	appPath := "/apps/" + app.ID
+	// Postgres takes a UUID in upper case for the same user.
+	upperTok := s.signLogin(c, strings.ToUpper(admin.ID), []string{"cluster:admin"})
+	paths := map[string]string{adminTok: "/cluster/audit", grantTok: appPath, upperTok: "/cluster/audit"}
 
-	for tok, path := range map[string]string{adminTok: "/cluster/audit", grantTok: appPath} {
+	for tok, path := range paths {
 		code, _ := s.scopedStatus(c, http.MethodGet, tok, path, "")
 		c.Assert(code, Equals, http.StatusOK, Commentf(path))
 	}
@@ -250,7 +254,7 @@ func (s *S) TestExpandTokenRefusesDeletedUserLoginToken(c *C) {
 		code, body := s.deleteUserStatus(c, u.ID)
 		c.Assert(code, Equals, http.StatusOK, Commentf(body))
 	}
-	for tok, path := range map[string]string{adminTok: "/cluster/audit", grantTok: appPath} {
+	for tok, path := range paths {
 		code, _ := s.scopedStatus(c, http.MethodGet, tok, path, "")
 		c.Assert(code, Equals, http.StatusUnauthorized, Commentf(path))
 	}
