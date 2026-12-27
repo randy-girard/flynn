@@ -2,8 +2,12 @@ package tenantbackup
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,5 +80,35 @@ func TestListShowsTheNotes(t *testing.T) {
 	page.View.Backups[0].Notes = nil
 	if got := page.HTML(); strings.Contains(got, "<ul") {
 		t.Error(got)
+	}
+}
+
+// Both directions of the catalog's HTTP client.
+func TestNotesGoOverHTTP(t *testing.T) {
+	var sent struct {
+		State string   `json:"state"`
+		Notes []string `json:"notes"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || r.URL.Path != "/tenant-backups/res-1/finish" {
+				t.Errorf("%s: %v", r.URL.Path, err)
+			}
+			return
+		}
+		io.WriteString(w, `[{"timestamp":"b","databases":["x"],"notes":["no rows of a"]},{"timestamp":"a","databases":["x"]}]`)
+	}))
+	defer srv.Close()
+	t.Setenv("CONTROLLER_URL", srv.URL)
+	var store NoteStore = NewHTTPStatus()
+	if err := store.Succeed("res-1", "b", []string{"x"}, []string{"no rows of a"}, "user:shop", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if sent.State != "succeeded" || !slices.Equal(sent.Notes, []string{"no rows of a"}) {
+		t.Errorf("sent %+v", sent)
+	}
+	dumps, err := NewHTTPStatus().ListDumps("res-1")
+	if err != nil || len(dumps) != 2 || !slices.Equal(dumps[0].Notes, []string{"no rows of a"}) || len(dumps[1].Notes) != 0 {
+		t.Errorf("%+v %v", dumps, err)
 	}
 }
