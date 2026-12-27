@@ -154,7 +154,8 @@ func (p *Process) watchStandbyProgress() {
 // reseedStalledStandby replaces the data directory of a standby the watchdog
 // found stuck. It runs under p.mtx and gives up if sirenia reconfigured the
 // peer or postgres restarted since the samples were taken. The primary is
-// never touched; pullBasebackup keeps the old data until the copy succeeds.
+// never touched; pullBasebackup keeps the old data until the copy succeeds, if the
+// volume has room for both.
 func (p *Process) reseedStalledStandby(cfg *state.Config, gen uint64, receiver, lsn string) {
 	p.mtx.Lock()
 	defer p.mtx.Unlock()
@@ -171,6 +172,7 @@ func (p *Process) reseedStalledStandby(cfg *state.Config, gen uint64, receiver, 
 		"wal_receiver", receiver, "replay_lsn", lsn, "budget", p.stallTimeout)
 	if err := p.reseedStandbyFromUpstream(log, cfg.Upstream); err != nil {
 		log.Error("reseed of stalled standby failed", "err", err)
+		p.retryCopy()
 		return
 	}
 	p.setNeedsReseed(false)

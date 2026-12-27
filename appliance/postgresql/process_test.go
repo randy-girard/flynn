@@ -19,6 +19,7 @@ import (
 	"github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/pkg/attempt"
 	"github.com/randy-girard/flynn/pkg/sirenia/state"
+	"golang.org/x/sys/unix"
 )
 
 // Hook gocheck up to the "go test" runner
@@ -703,6 +704,43 @@ func (PostgresSuite) TestAssumeStandbyResumesStreamingOnReuse(c *C) {
 
 	// A streaming reused standby must pass the health check, or
 	// verifyOrReseedStandby replaces it with a full pg_basebackup.
+	healthy, err := standby.standbyReplicationHealthy()
+	c.Assert(err, IsNil)
+	c.Assert(healthy, Equals, true)
+}
+
+// NEW-251: an async whose WAL is gone and whose volume has no room for a second copy.
+func (PostgresSuite) TestAnAsyncWithoutRoomGetsItsCopy(c *C) {
+	primary, standby := NewTestProcess(c, 17), NewTestProcess(c, 18)
+	c.Assert(primary.Reconfigure(pgConfig(state.RolePrimary, nil, standby)), IsNil)
+	c.Assert(primary.Start(), IsNil)
+	defer primary.Stop()
+	c.Assert(standby.Reconfigure(pgConfig(state.RoleAsync, primary, nil)), IsNil)
+	c.Assert(standby.Start(), IsNil)
+	defer standby.Stop()
+
+	old := filepath.Join(standby.dataDir, "old")
+	c.Assert(os.WriteFile(old, []byte("old"), 0644), IsNil)
+	chownPostgresPath(c, old)
+	size, err := standby.upstreamDatabaseSize(instance(primary))
+	c.Assert(err, IsNil)
+	c.Assert(size > 10<<20, Equals, true, Commentf("%d", size))
+	standby.statfs = func(_ string, fs *unix.Statfs_t) error {
+		fs.Bsize, fs.Blocks, fs.Bavail = 1, uint64(size+copyWALRoom), uint64(copyWALRoom)
+		return nil
+	}
+	asked := false
+	standby.databaseSize = func(up *discoverd.Instance) (int64, error) {
+		_, err := os.Stat(old)
+		asked = err == nil
+		return standby.upstreamDatabaseSize(up)
+	}
+	standby.setNeedsReseed(true)
+	standby.reseedAfterWALRecycle()
+	c.Assert(asked, Equals, true)
+	c.Assert(standby.needsReseed(), Equals, false)
+	_, err = os.Stat(old)
+	c.Assert(os.IsNotExist(err), Equals, true)
 	healthy, err := standby.standbyReplicationHealthy()
 	c.Assert(err, IsNil)
 	c.Assert(healthy, Equals, true)

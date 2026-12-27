@@ -26,6 +26,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/sirenia/client"
 	"github.com/randy-girard/flynn/pkg/sirenia/state"
 	"github.com/randy-girard/flynn/pkg/sirenia/xlog"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -151,6 +152,12 @@ type Process struct {
 	// upstreamStatus fetches an upstream peer's sirenia /status. Tests
 	// replace it; the test processes do not serve the sirenia HTTP API.
 	upstreamStatus func(addr string) (*client.Status, error)
+	// databaseSize and statfs are for makeRoomForCopy. Tests replace them.
+	databaseSize func(upstream *discoverd.Instance) (int64, error)
+	statfs       func(path string, buf *unix.Statfs_t) error
+	// applying is the role of the last configuration, also of one that failed or
+	// is still being applied. It needs mtx.
+	applying state.Role
 	// stalledVal is set by watchStandbyProgress while this standby is stuck
 	// (see stalled_standby.go) and reported in /status as standby_stalled.
 	stalledVal           atomic.Bool
@@ -193,6 +200,8 @@ func NewProcess(c Config) *Process {
 		stallTimeout:       standbyStallTimeout,
 		stallCheckInterval: standbyStallCheckInterval,
 	}
+	p.databaseSize = p.upstreamDatabaseSize
+	p.statfs = unix.Statfs
 	p.setRunning(false)
 	p.setConfig(nil)
 	p.setSyncedDownstream(nil)
@@ -467,6 +476,11 @@ func standbyPromotionSkipsRestart(prev, next *state.Config) bool {
 
 func (p *Process) reconfigure(config *state.Config) (err error) {
 	log := p.log.New("fn", "reconfigure")
+	if config != nil {
+		p.applying = config.Role
+	} else if c := p.config(); c != nil {
+		p.applying = c.Role // Start
+	}
 
 	defer func() {
 		if err == nil {
@@ -759,11 +773,15 @@ func (p *Process) assumeStandby(upstream, downstream *discoverd.Instance) error 
 // pullBasebackup copies the upstream into a staging directory and only
 // replaces the data directory once pg_basebackup succeeds. Clearing first
 // destroyed every standby's only copy when a rolling deploy stopped the
-// upstream mid-reseed.
+// upstream mid-reseed. An async without room for both copies is the exception.
 func (p *Process) pullBasebackup(log log15.Logger, upstream *discoverd.Instance) error {
 	staging := p.basebackupStagingDir()
 	if err := os.RemoveAll(staging); err != nil {
 		log.Error("error removing stale basebackup staging directory", "path", staging, "err", err)
+		return err
+	}
+	if err := p.makeRoomForCopy(log, upstream); err != nil {
+		log.Error("error making room for the basebackup", "err", err)
 		return err
 	}
 	if err := p.mkBasebackupStagingDir(staging); err != nil {
@@ -893,7 +911,8 @@ func (p *Process) reseedStandbyFromUpstream(log log15.Logger, upstream *discover
 		return err
 	}
 	if err := p.pullBasebackup(log, upstream); err != nil {
-		// pullBasebackup leaves the existing datadir untouched on failure.
+		// pullBasebackup leaves the existing datadir untouched on failure,
+		// unless the volume had no room for both (makeRoomForCopy).
 		// Restart on it so a sync can still take over when its upstream is
 		// the peer that just went away. A superseded pull skips this: the
 		// Reconfigure waiting on p.mtx applies the new role and starts it.
@@ -946,6 +965,7 @@ func (p *Process) reseedAfterWALRecycle() {
 	}
 	if err := p.reseedStandbyFromUpstream(log, cfg.Upstream); err != nil {
 		log.Error("reseed after WAL recycle failed", "err", err)
+		p.retryCopy()
 		return
 	}
 	p.setNeedsReseed(false)
