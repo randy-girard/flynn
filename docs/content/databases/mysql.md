@@ -246,6 +246,11 @@ that one can have the only copy: start or remove it, and try again. To use the c
 primary and run `flynn mysql:promote <follower> --force`. To give it up, remove the follower
 and add a new one.
 
+When an upgrade fails, Flynn deletes the copy that it made, also when that copy does not
+start, if the primary still has the data that it had when the copy began. When Flynn cannot
+tell, the copy stays, and the answer names it. It is no add-on, so only a cluster admin can
+remove it, with `flynn -a <copy> apps:destroy`.
+
 The dashboard Followers tab can remove a follower while it is
 still replicating. Remove needs Admin on the app that owns the follower and the name
 of the follower typed to confirm, as a destroy does. It stops replication and

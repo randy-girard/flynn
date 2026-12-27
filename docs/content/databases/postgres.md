@@ -288,8 +288,11 @@ write, then recreates followers. It is refused, and nothing is changed, when the
 primary came back with an empty or older volume and a follower can have the only copy
 of the data, and while the primary or a follower cannot be read. To use the data of
 the follower, run `flynn pg:promote --force <follower>`. If the switch fails, the old
-primary serves again; the copy is deleted only after that. Otherwise the old primary stays
-stopped as `<name>-retired1` for 7 days and is then deleted, but only while the
+primary serves again; the copy is deleted only after that. A copy that does not start is
+deleted too, if the primary still has the data that it had when the copy began. When Flynn
+cannot tell, the copy stays, and the answer names it. It is no add-on, so only a cluster
+admin can remove it, with `flynn -a <copy> apps:destroy`. After the switch the old primary
+stays stopped as `<name>-retired1` for 7 days and is then deleted, but only while the
 new primary accepts writes and has the same data; destroying the resource deletes it too. A
 replacement follower takes the old follower's name and is scaled back up to its
 original process count; a failed switch restores both apps. An old follower that
