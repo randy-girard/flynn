@@ -6,6 +6,7 @@ import (
 	"time"
 
 	hh "github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/random"
 	"github.com/randy-girard/flynn/pkg/stream"
 )
 
@@ -200,6 +201,11 @@ type ServiceMeta struct {
 	// set only succeeds if the index is the same. A zero index means the meta
 	// does not currently exist.
 	Index uint64 `json:"index"`
+
+	// WriteID names one call of SetMeta. The server knows by it a write that the
+	// client sends again because a leader change left the first answer open. It
+	// is not returned.
+	WriteID string `json:"write_id,omitempty"`
 }
 
 func (s *service) GetMeta() (*ServiceMeta, error) {
@@ -208,7 +214,9 @@ func (s *service) GetMeta() (*ServiceMeta, error) {
 }
 
 func (s *service) SetMeta(m *ServiceMeta) error {
-	return s.client.Put(fmt.Sprintf("/services/%s/meta", s.name), m, m)
+	write := *m
+	write.WriteID = random.UUID()
+	return s.client.Put(fmt.Sprintf("/services/%s/meta", s.name), &write, m)
 }
 
 func (s *service) SetLeader(id string) error {

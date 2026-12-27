@@ -54,6 +54,14 @@ var (
 	// it is not the current cluster leader.
 	ErrNotLeader = errors.New("discoverd: not leader")
 
+	// ErrUnsettled is returned when the leader changed, or stopped, during a
+	// write: it can still be applied later. Clients send it again.
+	ErrUnsettled error = hh.JSONError{
+		Code:    hh.ServiceUnavailableErrorCode,
+		Message: "discoverd: the leader changed during the write",
+		Retry:   true,
+	}
+
 	// ErrNoKnownLeader is returned when there is not a current know cluster leader.
 	ErrNoKnownLeader = errors.New("discoverd: no known leader")
 
@@ -600,6 +608,7 @@ func (s *Store) applyRemoveServiceCommand(cmd []byte) error {
 
 	// Delete service meta
 	delete(s.data.Metas, c.Service)
+	delete(s.data.MetaWrites, c.Service)
 
 	// Broadcast EventKindDown for all instances on the service.
 	// Instance records stay until the purge entry that RemoveService
@@ -845,11 +854,24 @@ func (s *Store) SetServiceMeta(service string, meta *discoverd.ServiceMeta) erro
 
 	index, err := s.raftApply(setServiceMetaCommandType, cmd)
 	if err != nil {
+		var done writeDone
+		if errors.As(err, &done) {
+			meta.Index = done.index
+			return nil
+		}
 		return err
 	}
 	meta.Index = index
 
 	return nil
+}
+
+// writeDone is the answer to a metadata write that was applied before, with
+// the index that it got then.
+type writeDone struct{ index uint64 }
+
+func (w writeDone) Error() string {
+	return fmt.Sprintf("the write was applied at index %d", w.index)
 }
 
 func (s *Store) applySetServiceMetaCommand(cmd []byte, index uint64) error {
@@ -864,8 +886,14 @@ func (s *Store) applySetServiceMetaCommand(cmd []byte, index uint64) error {
 		return NotFoundError{Service: c.Service}
 	}
 
-	// If no index is provided then the meta should not be set.
 	curr := s.data.Metas[c.Service]
+	writeID := c.Meta.WriteID
+	c.Meta.WriteID = ""
+	if curr != nil && writeID != "" && s.data.MetaWrites[c.Service] == writeID {
+		return writeDone{curr.Index}
+	}
+
+	// If no index is provided then the meta should not be set.
 	if c.Meta.Index == 0 {
 		if curr != nil {
 			return hh.ObjectExistsErr(fmt.Sprintf("Service metadata for %q already exists, use index=n to set", c.Service))
@@ -884,6 +912,14 @@ func (s *Store) applySetServiceMetaCommand(cmd []byte, index uint64) error {
 	// Update the meta and set the index.
 	c.Meta.Index = index
 	s.data.Metas[c.Service] = c.Meta
+	if writeID == "" {
+		delete(s.data.MetaWrites, c.Service)
+	} else {
+		if s.data.MetaWrites == nil { // from the snapshot of an older version
+			s.data.MetaWrites = make(map[string]string)
+		}
+		s.data.MetaWrites[c.Service] = writeID
+	}
 
 	if leaderID != "" {
 		// If a new leader was included in the meta update, apply it
@@ -1250,6 +1286,8 @@ func (s *Store) raftApply(typ byte, cmd []byte) (uint64, error) {
 	f := s.raft.Apply(buf, 30*time.Second)
 	if err := f.Error(); err == raft.ErrNotLeader {
 		return 0, ErrNotLeader // hide underlying implementation error
+	} else if err == raft.ErrLeadershipLost || err == raft.ErrEnqueueTimeout || err == raft.ErrRaftShutdown {
+		return 0, ErrUnsettled
 	} else if err != nil {
 		return f.Index(), err
 	} else if err, ok := f.Response().(error); ok {
@@ -1606,10 +1644,12 @@ type expireInstance struct {
 
 // raftData represents the root data structure for the raft store.
 type raftData struct {
-	Services  map[string]*discoverd.ServiceConfig       `json:"services,omitempty"`
-	Metas     map[string]*discoverd.ServiceMeta         `json:"metas,omitempty"`
-	Leaders   map[string]string                         `json:"leaders,omitempty"`
-	Instances map[string]map[string]*discoverd.Instance `json:"instances,omitempty"`
+	Services map[string]*discoverd.ServiceConfig `json:"services,omitempty"`
+	Metas    map[string]*discoverd.ServiceMeta   `json:"metas,omitempty"`
+	// MetaWrites is the ServiceMeta.WriteID of the last write of each meta.
+	MetaWrites map[string]string                         `json:"meta_writes,omitempty"`
+	Leaders    map[string]string                         `json:"leaders,omitempty"`
+	Instances  map[string]map[string]*discoverd.Instance `json:"instances,omitempty"`
 }
 
 func newRaftData() *raftData {

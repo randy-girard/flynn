@@ -271,12 +271,18 @@ func (h *Handler) servePutServiceMeta(w http.ResponseWriter, r *http.Request, pa
 	} else if IsNotFound(err) {
 		hh.ObjectNotFoundError(w, err.Error())
 		return
+	} else if hh.IsRetryableError(err) && meta.WriteID == "" {
+		// This client does not name its writes. If it sent this one again, it
+		// could take it for somebody else's.
+		hh.Error(w, hh.JSONError{Code: hh.ServiceUnavailableErrorCode, Message: err.Error()})
+		return
 	} else if err != nil {
 		hh.Error(w, err)
 		return
 	}
 
 	// Write meta back to response.
+	meta.WriteID = ""
 	hh.JSON(w, 200, meta)
 }
 
