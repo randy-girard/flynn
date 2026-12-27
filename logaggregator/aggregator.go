@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"sync"
 	"time"
 
@@ -155,6 +156,31 @@ func (a *Aggregator) dropApp(id string, now time.Time) {
 		delete(a.buffers, id)
 	}
 	a.deleted[id] = now
+}
+
+// dropBuffer removes the buffer and ends its followers. A new line makes a new one.
+func (a *Aggregator) dropBuffer(id string) {
+	a.bmu.Lock()
+	defer a.bmu.Unlock()
+	if buf, ok := a.buffers[id]; ok {
+		buf.Close()
+		delete(a.buffers, id)
+	}
+}
+
+var appIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// appIDs returns the ids that have a buffer and can be the id of an app.
+func (a *Aggregator) appIDs() []string {
+	a.bmu.Lock()
+	defer a.bmu.Unlock()
+	var ids []string
+	for id := range a.buffers {
+		if appIDPattern.MatchString(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // BufferCount returns the number of app buffers held.

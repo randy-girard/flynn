@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/inconshreveable/log15"
@@ -10,13 +11,14 @@ import (
 )
 
 // appDeletionCatchUp is how many past app deletions each (re)connect replays,
-// so deletions made while this instance was starting or disconnected, or
-// carried in from the leader's snapshot, are still dropped.
+// so the late lines of apps deleted while this instance was starting or
+// disconnected are refused. Rings of older deletions: see dropAppsNotListed.
 const appDeletionCatchUp = 1000
 
 // appEventSource is the part of the controller client the watcher uses.
 type appEventSource interface {
 	StreamEvents(opts ct.StreamEventsOptions, output chan *ct.Event) (stream.Stream, error)
+	AppList() ([]*ct.App, error)
 }
 
 // watchAppDeletions drops the buffer of every app the controller reports
@@ -32,14 +34,58 @@ func watchAppDeletions(agg *Aggregator, src appEventSource, stop <-chan struct{}
 		}, events)
 		if err != nil {
 			log15.Info("app deletion stream unavailable, retrying", "err", err)
-		} else if !drainAppDeletions(agg, events, stop) {
-			s.Close()
-			return
-		} else if err := s.Err(); err != nil {
-			log15.Info("app deletion stream ended, reconnecting", "err", err)
+		} else {
+			ended := make(chan struct{})
+			go dropAppsNotListed(agg, src, ended, retry)
+			goOn := drainAppDeletions(agg, events, stop)
+			close(ended)
+			if !goOn {
+				s.Close()
+				return
+			}
+			if err := s.Err(); err != nil {
+				log15.Info("app deletion stream ended, reconnecting", "err", err)
+			}
 		}
 		select {
 		case <-stop:
+			return
+		case <-time.After(retry):
+		}
+	}
+}
+
+// dropAppsNotListed drops the buffers of apps that the controller does not have. The snapshot of
+// another instance brings those of apps that were deleted before the events that a connect
+// replays (EDGE-88). It runs once for each connect, because the stream reports what comes after.
+func dropAppsNotListed(agg *Aggregator, src appEventSource, ended <-chan struct{}, retry time.Duration) {
+	for {
+		// Before the list: a new app that logs meanwhile is not in it.
+		ids := agg.appIDs()
+		apps, err := src.AppList()
+		if err == nil && len(apps) == 0 {
+			err = errors.New("the controller lists no apps") // it always has its own
+		}
+		if err == nil {
+			listed := make(map[string]struct{}, len(apps))
+			for _, app := range apps {
+				listed[app.ID] = struct{}{}
+			}
+			dropped := 0
+			for _, id := range ids {
+				if _, ok := listed[id]; !ok {
+					agg.dropBuffer(id)
+					dropped++
+				}
+			}
+			if dropped > 0 {
+				log15.Info("dropped the buffers of apps that the controller does not have", "count", dropped)
+			}
+			return
+		}
+		log15.Info("cannot compare the buffers with the apps of the controller, retrying", "err", err)
+		select {
+		case <-ended:
 			return
 		case <-time.After(retry):
 		}

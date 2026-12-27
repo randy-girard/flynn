@@ -18,6 +18,21 @@ type fakeEventSource struct {
 	batches [][]*ct.Event
 	opts    []ct.StreamEventsOptions
 	calls   int
+	open    bool // the stream does not end after its batch
+	// appLists are the answers of AppList, one after the other. Then it fails.
+	appLists []func() ([]*ct.App, error)
+}
+
+func (f *fakeEventSource) AppList() ([]*ct.App, error) {
+	f.mu.Lock()
+	if len(f.appLists) == 0 {
+		f.mu.Unlock()
+		return nil, errors.New("controller unavailable")
+	}
+	list := f.appLists[0]
+	f.appLists = f.appLists[1:]
+	f.mu.Unlock()
+	return list()
 }
 
 type fakeStream struct{}
@@ -41,7 +56,9 @@ func (f *fakeEventSource) StreamEvents(opts ct.StreamEventsOptions, ch chan *ct.
 		for _, e := range batch {
 			ch <- e
 		}
-		close(ch)
+		if !f.open {
+			close(ch)
+		}
 	}()
 	return &fakeStream{}, nil
 }
@@ -124,4 +141,56 @@ func (s *LogAggregatorTestSuite) TestParseBufferTTL(c *C) {
 	c.Assert(parseBufferTTL("nonsense"), Equals, DefaultBufferTTL)
 	c.Assert(parseBufferTTL("-1h"), Equals, DefaultBufferTTL)
 	c.Assert(parseBufferTTL("0s"), Equals, DefaultBufferTTL)
+}
+
+// EDGE-88: a new instance gets the rings of apps that were deleted long ago with the snapshot.
+// The events do not go back that far.
+func (s *LogAggregatorTestSuite) TestConnectDropsAppsTheControllerDoesNotHave(c *C) {
+	const (
+		known   = "11111111-1111-1111-1111-111111111111"
+		gone    = "22222222-2222-2222-2222-222222222222"
+		created = "33333333-3333-3333-3333-333333333333"
+	)
+	aggr := NewAggregator()
+	defer aggr.Shutdown()
+	lines := func(ids ...string) {
+		for _, id := range ids {
+			aggr.feed(newMessageForApp(id, "web.1", "line"))
+		}
+	}
+	has := func(id string) bool { return len(aggr.Read(id)) > 0 }
+	lines(known, gone, "flynn-host")
+
+	app := []*ct.App{{ID: known}}
+	src := &fakeEventSource{batches: [][]*ct.Event{{}}, open: true}
+	src.appLists = []func() ([]*ct.App, error){
+		func() ([]*ct.App, error) { return nil, errors.New("controller unavailable") },
+		// A controller always has apps. This one has just lost its database.
+		func() ([]*ct.App, error) { return nil, nil },
+		func() ([]*ct.App, error) {
+			c.Check(has(gone), Equals, true)
+			lines(created) // after the controller made the list
+			return app, nil
+		},
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		watchAppDeletions(aggr, src, stop, time.Millisecond)
+		close(done)
+	}()
+	for start := time.Now(); has(gone); time.Sleep(time.Millisecond) {
+		c.Assert(time.Since(start) < 5*time.Second, Equals, true)
+	}
+	for _, id := range []string{known, created, "flynn-host"} {
+		c.Check(has(id), Equals, true, Commentf(id))
+	}
+	// If the list was wrong, the app must be able to log again.
+	lines(gone)
+	c.Check(has(gone), Equals, true)
+	close(stop)
+	<-done
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	c.Check(src.calls, Equals, 1)
 }

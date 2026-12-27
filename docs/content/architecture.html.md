@@ -633,6 +633,9 @@ has logged or that someone follows with `flynn log -f`; reading an app that
 has none does not create one. The aggregator follows the controller's
 `app_deletion` events (replaying the last 1,000 on every connect) and drops
 a deleted app's ring at once, refusing its late lines for `LOG_BUFFER_TTL`.
+On every connect it also compares its rings with the controller's list of
+apps and drops the rings of apps that are not in it, so a ring that came with
+the snapshot of another instance goes too, however old the deletion is.
 A ring that has had no line for `LOG_BUFFER_TTL` (a Go duration in the
 logaggregator release env, default `168h`) and has no follower is dropped
 too. A new aggregator instance loads the leader's snapshot, which leaves out
