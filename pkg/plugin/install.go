@@ -383,31 +383,25 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 	}
 
 	// While the old release is still up, a failure goes back to it.
-	oldProviderURL := func() {}
 	failed := func(err error) error {
 		if dep != nil && dep.retireAfterReady {
 			in.restorePreviousRelease(app, dep)
-			oldProviderURL()
 		}
 		return err
-	}
-	if m.Kind == KindResourceProvider {
-		if oldProviderURL, err = in.ensureProvider(in.Client, app.ID, m.Provider); err != nil {
-			return failed(err)
-		}
 	}
 
 	if err := in.ensureRoutes(app, m, cluster, opts.AutoTLS); err != nil {
 		return failed(err)
 	}
 
-	if ping := m.PingURL(); ping != "" {
+	ping := m.PingURL()
+	var jobs *releaseJobs
+	if ping != "" {
 		waitFor := pingTimeout
 		if dep != nil && dep.timeout > waitFor {
 			waitFor = dep.timeout
 		}
 		in.logf("waiting for %s (timeout %s; discoverd has no service until the web job starts)", ping, waitFor)
-		var jobs *releaseJobs
 		var err error
 		if service := discoverdService(ping); service != "" && dep != nil && dep.retireAfterReady {
 			jobs = &releaseJobs{in: in, service: service, release: dep.newID}
@@ -417,7 +411,6 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 		}
 		if err != nil {
 			in.restorePreviousRelease(app, dep)
-			oldProviderURL()
 			return fmt.Errorf("plugin %s did not become ready: %w", m.Name, err)
 		}
 		if dep != nil && dep.retireAfterReady {
@@ -426,9 +419,22 @@ func (in *Installer) deploy(root string, m *Manifest, resolved *Resolved, opts I
 			if err := in.Client.SetAppRelease(app.ID, dep.newID); err != nil {
 				return failed(fmt.Errorf("set release: %w", err))
 			}
-			in.retirePreviousRelease(app, dep)
-			dep.retireAfterReady = false
 		}
+	}
+
+	// The provider follows the release that serves it. An update that failed or was
+	// interrupted before has changed nothing here, and one that fails here goes back
+	// to the old release, which still has the old URL.
+	if m.Kind == KindResourceProvider {
+		if err := in.ensureProvider(in.Client, app.ID, m.Provider); err != nil {
+			return failed(err)
+		}
+	}
+	if dep != nil && dep.retireAfterReady {
+		in.retirePreviousRelease(app, dep)
+		dep.retireAfterReady = false
+	}
+	if ping != "" {
 		in.startClusterUpgrades(m, jobs)
 	}
 
@@ -1712,13 +1718,11 @@ func (in *Installer) startClusterUpgrades(m *Manifest, jobs *releaseJobs) {
 }
 
 // ensureProvider makes the provider row of the plugin app with the id appID follow
-// its manifest. undo gives the row its old URL again, for a failed update that goes
-// back to the old release.
-func (in *Installer) ensureProvider(client providerClient, appID string, want *Provider) (undo func(), err error) {
-	undo = func() {}
+// its manifest.
+func (in *Installer) ensureProvider(client providerClient, appID string, want *Provider) error {
 	providers, err := client.ProviderList()
 	if err != nil {
-		return undo, fmt.Errorf("list providers: %w", err)
+		return fmt.Errorf("list providers: %w", err)
 	}
 	for _, p := range providers {
 		if p.Name != want.Name {
@@ -1729,20 +1733,20 @@ func (in *Installer) ensureProvider(client providerClient, appID string, want *P
 			// The controller sends the credentials of the add-ons to this URL.
 			apps, err := client.AppList()
 			if err != nil {
-				return undo, fmt.Errorf("list the installed plugins: %w", err)
+				return fmt.Errorf("list the installed plugins: %w", err)
 			}
-			if user := providerUser(apps, p.URL, appID); user != "" {
-				in.logf("warning: the provider %s keeps its URL %s, which belongs to %s", p.Name, p.URL, user)
+			if user := providerUser(apps, p, appID); user != "" {
+				in.logf("warning: the provider %s keeps its URL %s, because it belongs to %s", p.Name, p.URL, user)
 			} else {
 				next.URL = want.URL
 			}
 		}
 		if next.URL == p.URL && next.TenantSafe == p.TenantSafe {
-			return undo, nil
+			return nil
 		}
 		sent := next
 		if err := client.UpdateProvider(&sent); err != nil {
-			return undo, fmt.Errorf("update provider %s url=%s tenant_safe=%t: %w", p.Name, next.URL, next.TenantSafe, err)
+			return fmt.Errorf("update provider %s url=%s tenant_safe=%t: %w", p.Name, next.URL, next.TenantSafe, err)
 		}
 		switch {
 		case next.URL == p.URL:
@@ -1750,29 +1754,29 @@ func (in *Installer) ensureProvider(client providerClient, appID string, want *P
 			in.logf("warning: the provider %s keeps its URL %s: an older controller cannot change it. Run flynn-host update, then update the plugin", p.Name, p.URL)
 		default:
 			in.logf("changed the URL of the provider %s from %s to %s", p.Name, p.URL, next.URL)
-			undo = func() {
-				old := *p
-				if err := client.UpdateProvider(&old); err != nil {
-					in.logf("restore the URL %s of the provider %s failed: %s", p.URL, p.Name, err)
-				}
-			}
 		}
-		return undo, nil
+		return nil
 	}
 	if err := client.CreateProvider(&ct.Provider{Name: want.Name, URL: want.URL, TenantSafe: want.TenantSafe}); err != nil {
-		return undo, fmt.Errorf("create provider %s: %w", want.Name, err)
+		return fmt.Errorf("create provider %s: %w", want.Name, err)
 	}
-	return undo, nil
+	return nil
 }
 
-// providerUser is who else has the URL of a provider: the platform, or an app of
-// the system other than appID whose service it leads to. That is another plugin, or
-// an appliance from before the plugins.
-func providerUser(apps []*ct.App, providerURL, appID string) string {
-	if pgappliance.IsPlatformApplianceURL(providerURL) {
+// providerUser is who else a provider belongs to: the platform, an app of the
+// system other than appID whose service it leads to, or another plugin that has the
+// provider in its record. Its service can have another name than its app. The app of
+// the system is a plugin too, or an appliance from before the plugins.
+func providerUser(apps []*ct.App, p *ct.Provider, appID string) string {
+	if pgappliance.IsPlatformApplianceURL(p.URL) {
 		return "the platform"
 	}
-	service := discoverdService(providerURL)
+	for _, app := range apps {
+		if app != nil && app.Plugin() && app.ID != appID && RecordFromApp(app).provider() == p.Name {
+			return "the app " + app.Name
+		}
+	}
+	service := discoverdService(p.URL)
 	if service == "" {
 		return ""
 	}

@@ -349,10 +349,11 @@ ignored:
 The controller stores it on the provider. Install creates the provider with
 the flag, and every later install or update sets the stored flag and the stored
 URL to the manifest's values (`PUT /providers/:id`, cluster key only), so a change
-in a new plugin release takes effect on update. If the update fails and the old
-release runs again, the old URL comes back. The stored URL stays, with a warning,
-when it leads to another system app or to the platform database, and when the
-controller is older than this rule. In `hosted` tenancy
+in a new plugin release takes effect on update. That happens when the new release is
+ready and has become the current one, so an update that fails or is interrupted before
+leaves the old URL with the old release. The stored URL stays, with a warning, when
+another plugin has the same provider, when it leads to another system app or to the
+platform database, and when the controller is older than this rule. In `hosted` tenancy
 mode, a non-operator can provision only providers with `tenant_safe` true,
 and `GET /plugin-catalog` leaves the others out of that user's catalog.
 `self_hosted` ignores the flag. Leave it false until the provider has

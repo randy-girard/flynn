@@ -549,8 +549,7 @@ func (s *providerStub) UpdateProvider(p *ct.Provider) error {
 func (s *providerStub) AppList() ([]*ct.App, error) { return s.apps, s.appErr }
 
 func ensureProvider(client providerClient, name, url string, tenantSafe bool) error {
-	_, err := (&Installer{}).ensureProvider(client, "own", &Provider{Name: name, URL: url, TenantSafe: tenantSafe})
-	return err
+	return (&Installer{}).ensureProvider(client, "own", &Provider{Name: name, URL: url, TenantSafe: tenantSafe})
 }
 
 // NEW-191: a plugin that is installed or updated can have another URL than the
@@ -559,6 +558,13 @@ func TestEnsureProviderUpdatesTheURL(t *testing.T) {
 	const next = "http://frobdb-plugin.discoverd/v2"
 	system := func(id, name string) *ct.App {
 		return &ct.App{ID: id, Name: name, Meta: map[string]string{"flynn-system-app": "true"}}
+	}
+	// Its service does not have the name of its app.
+	plugin := func(id, name, provider string) *ct.App {
+		app := system(id, name)
+		app.Meta["flynn-plugin"], app.Meta[MetaPluginKind] = "true", KindResourceProvider
+		app.Meta[MetaPluginRecord] = `{"provider": "` + provider + `"}`
+		return app
 	}
 	for what, tc := range map[string]struct {
 		url    string // of the row
@@ -574,6 +580,8 @@ func TestEnsureProviderUpdatesTheURL(t *testing.T) {
 		"the name of a tenant's app":   {"http://frob-plugin.discoverd/v1", []*ct.App{{ID: "t", Name: "frob-plugin"}, {ID: "u", Name: "frob"}}, nil, false, next, "", false},
 		"another server":               {"https://frob.example.com/", nil, nil, false, next, "", false},
 		"another plugin":               {"http://frobdb-ha-plugin.discoverd/v1", []*ct.App{system("own", "frobdb-plugin"), system("ha", "frobdb-ha-plugin")}, nil, false, "", "frobdb-ha-plugin", false},
+		"another plugin's record":      {"http://frobdb.discoverd/v1", []*ct.App{plugin("own", "frobdb-plugin", "frobdb"), plugin("ha", "frobdb-ha-plugin", "frobdb")}, nil, false, "", "frobdb-ha-plugin", false},
+		"plugins of other providers":   {"http://frobdb.discoverd/v1", []*ct.App{plugin("own", "frobdb-plugin", "frobdb"), plugin("x", "demo-plugin", "demo")}, nil, false, next, "", false},
 		"an appliance of older Flynns": {"http://frobdb-api.discoverd:80/v1", []*ct.App{system("own", "frobdb-plugin"), system("x", "frobdb")}, nil, false, "", "frobdb", false},
 		"the database of the platform": {"http://postgres-api.discoverd/databases", nil, nil, false, "", "platform", false},
 		"an older controller":          {"http://frobdb-plugin.discoverd/v1", nil, nil, true, next, "older", false},
@@ -583,7 +591,7 @@ func TestEnsureProviderUpdatesTheURL(t *testing.T) {
 			for _, safe := range []bool{false, true} {
 				stub := &providerStub{list: []*ct.Provider{{ID: "p1", Name: "frobdb", URL: tc.url}}, apps: tc.apps, appErr: tc.appErr, oldController: tc.old}
 				var log strings.Builder
-				undo, err := (&Installer{Stdout: &log}).ensureProvider(stub, "own", &Provider{Name: "frobdb", URL: next, TenantSafe: safe})
+				err := (&Installer{Stdout: &log}).ensureProvider(stub, "own", &Provider{Name: "frobdb", URL: next, TenantSafe: safe})
 				if (err != nil) != tc.fails {
 					t.Fatal(err)
 				}
@@ -609,12 +617,6 @@ func TestEnsureProviderUpdatesTheURL(t *testing.T) {
 				}
 				if !strings.Contains(log.String(), tc.log) {
 					t.Errorf("log %q, want %q", log.String(), tc.log)
-				}
-				// A failed update starts the old release again.
-				stub.updated = nil
-				undo()
-				if back := tc.want != "" && !tc.old; back != (len(stub.updated) == 1) || back && (stub.updated[0].URL != tc.url || stub.updated[0].TenantSafe) {
-					t.Errorf("went back with %+v", stub.updated)
 				}
 			}
 		})

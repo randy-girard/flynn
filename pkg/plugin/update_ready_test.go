@@ -32,7 +32,11 @@ type rollFakeClient struct {
 }
 
 func (f *rollFakeClient) UpdateProvider(p *ct.Provider) error {
+	if err := f.fail["provider"]; err != nil {
+		return err
+	}
 	f.provider = *p
+	f.step("provider " + p.URL)
 	return nil
 }
 
@@ -215,7 +219,7 @@ func TestUpdateIsNotReadyWithoutDiscoverd(t *testing.T) {
 }
 
 func TestFailedUpdateGoesBack(t *testing.T) {
-	for _, call := range []string{"providers", "set rel-new"} {
+	for _, call := range []string{"providers", "provider", "set rel-new"} {
 		t.Run(call, func(t *testing.T) {
 			in, fc, m, root, addNew := newRoll(t)
 			addNew(answer(http.StatusOK))
@@ -235,7 +239,8 @@ func TestFailedUpdateGoesBack(t *testing.T) {
 }
 
 // flynn-host can be killed while it waits. The next update must not take the
-// release of that update for the one that worked.
+// release of that update for the one that worked, or the URL of that update for the
+// one that the old release serves.
 func TestUpdateAfterAnInterruptedOne(t *testing.T) {
 	in, fc, m, root, addNew := newRoll(t)
 	var once sync.Once
@@ -253,14 +258,21 @@ func TestUpdateAfterAnInterruptedOne(t *testing.T) {
 		defer func() { _ = recover() }()
 		_ = fc.update(in, root, m)
 	}()
+	const oldURL = "http://demo-plugin.discoverd/v0"
+	if fc.provider.URL != oldURL {
+		t.Fatalf("after the kill the provider leads to %s", fc.provider.URL)
+	}
 	if err := fc.update(in, root, m); err == nil || !strings.HasPrefix(fc.running(), "rel-old* ") || !strings.HasSuffix(fc.running(), " rel-old") {
 		t.Fatalf("err %v, running %s", err, fc.running())
+	}
+	if fc.provider.URL != oldURL {
+		t.Fatalf("after the failed update the provider leads to %s", fc.provider.URL)
 	}
 	fc.created = 0
 	fc.formations["rel-2"], fc.types["rel-2"] = map[string]int{"web": 2}, "web"
 	addNew(answer(http.StatusOK))
-	if err := fc.update(in, root, m); err != nil || fc.running() != "rel-new* rel-new" {
-		t.Fatalf("err %v, running %s", err, fc.running())
+	if err := fc.update(in, root, m); err != nil || fc.running() != "rel-new* rel-new" || fc.provider.URL != m.Provider.URL {
+		t.Fatalf("err %v, running %s, provider %s", err, fc.running(), fc.provider.URL)
 	}
 }
 
@@ -313,7 +325,7 @@ func TestUpdateRetiresTheOldReleaseWhenANewJobServes(t *testing.T) {
 	if err := fc.update(in, root, m); err != nil {
 		t.Fatalf("%v, steps %v", err, fc.steps)
 	}
-	if got, want := strings.Join(fc.steps, ", "), "start rel-new, new GET /ping, set rel-new, stop rel-old, new POST /cluster/upgrades"; got != want {
+	if got, want := strings.Join(fc.steps, ", "), "start rel-new, new GET /ping, set rel-new, provider "+m.Provider.URL+", stop rel-old, new POST /cluster/upgrades"; got != want {
 		t.Fatalf("steps %s, want %s", got, want)
 	}
 }

@@ -132,13 +132,7 @@ func (in *Installer) deleteProvider(api uninstallAPI, rec Installed) {
 		stays(err)
 		return
 	}
-	user := providerUser(apps, p.URL, rec.AppID)
-	for _, app := range apps {
-		if app != nil && app.Plugin() && app.ID != rec.AppID && RecordFromApp(app).provider() == p.Name {
-			user = "the app " + app.Name
-		}
-	}
-	if user != "" {
+	if user := providerUser(apps, p, rec.AppID); user != "" {
 		stays("it belongs to " + user)
 		return
 	}

@@ -45,6 +45,9 @@ func (s *S) TestUpdateProviderURL(c *C) {
 	check(p.ID, tag, url("b"), false)
 
 	c.Assert(s.c.UpdateProvider(&ct.Provider{ID: p.ID, URL: other.URL}), ErrorMatches, ".*url.*another provider.*")
+	for _, bad := range []string{"//" + tag + ".discoverd/things", "http:///things", "http://%zz"} {
+		c.Assert(s.c.UpdateProvider(&ct.Provider{ID: p.ID, URL: bad}), ErrorMatches, ".*url.*must be the full URL.*", Commentf("%s", bad))
+	}
 	platform := s.platformProvider(c)
 	c.Assert(s.c.UpdateProvider(&ct.Provider{ID: platform.ID, URL: url("c")}), ErrorMatches, ".*url.*platform.*")
 	c.Assert(s.c.UpdateProvider(&ct.Provider{ID: p.ID, URL: "http://postgres-api.discoverd:80/databases"}), ErrorMatches, ".*url.*platform.*")
@@ -117,10 +120,16 @@ func (s *S) TestDeleteProviderAndNewResourceAtTheSameTime(c *C) {
 	c.Assert(s.hc.db.Exec(fmt.Sprintf(`CREATE FUNCTION n191_gate() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_advisory_xact_lock(%d); RETURN NEW; END $$ LANGUAGE plpgsql`, gateLock)), IsNil)
 	defer s.hc.db.Exec("DROP FUNCTION n191_gate() CASCADE")
 	c.Assert(s.hc.db.Exec(`CREATE TRIGGER n191_gate BEFORE INSERT ON events FOR EACH ROW WHEN (NEW.object_type IN ('resource', 'provider_deletion')) EXECUTE PROCEDURE n191_gate()`), IsNil)
-	for _, resourceFirst := range []bool{true, false} {
+	for i := 0; i < 4; i++ {
+		resourceFirst, byName := i%2 == 0, i > 1
 		tag := "n191r-" + random.String(6)
 		p := s.createTestProvider(c, &ct.Provider{URL: "http://" + tag + ".discoverd/things", Name: tag})
-		remove := func() error { return s.c.DeleteProvider(p.ID) }
+		remove := func() error {
+			if byName {
+				return s.c.DeleteProvider(p.Name)
+			}
+			return s.c.DeleteProvider(p.ID)
+		}
 		add := func() error {
 			return s.c.PutResource(&ct.Resource{ID: random.UUID(), ProviderID: p.ID, ExternalID: "/things/1", Env: map[string]string{"A": "b"}})
 		}
@@ -145,14 +154,15 @@ func (s *S) TestDeleteProviderAndNewResourceAtTheSameTime(c *C) {
 				}
 				select {
 				case err := <-done:
-					c.Fatalf("resource first %v: request %d did not wait: %v", resourceFirst, i+1, err)
+					c.Fatalf("resource first %v, by name %v: request %d did not wait: %v", resourceFirst, byName, i+1, err)
 				default:
 				}
 				c.Assert(time.Since(start) < 20*time.Second, Equals, true, Commentf("%d requests wait", waiting))
 			}
 		}
 		c.Assert(gate.Rollback(), IsNil)
-		c.Assert(<-results[0], IsNil, Commentf("resource first: %v", resourceFirst))
-		c.Assert(<-results[1], ErrorMatches, want, Commentf("resource first: %v", resourceFirst))
+		comment := Commentf("resource first: %v, by name: %v", resourceFirst, byName)
+		c.Assert(<-results[0], IsNil, comment)
+		c.Assert(<-results[1], ErrorMatches, want, comment)
 	}
 }
