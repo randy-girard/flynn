@@ -8,6 +8,7 @@ import (
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	worker "github.com/randy-girard/flynn/controller/worker/types"
+	sireniaclient "github.com/randy-girard/flynn/pkg/sirenia/client"
 )
 
 // rollbackSirenia rolls back a failed sirenia deploy without stopping the
@@ -32,8 +33,10 @@ import (
 //   - The primary is on another release (mid-roll: some asyncs or the sync
 //     are new peers): the old formation is restored, and the new peers are
 //     removed only once at least the deploy's count of members run from other
-//     releases, so the cluster never drops below its size. If they do not
-//     join in time the new peers are kept and the error says so.
+//     releases, so the cluster never drops below its size, and a standby
+//     among these has caught up (EDGE-77): the sync can be a new peer, and
+//     without a standby that has the data no write is acknowledged. If that
+//     takes too long the new peers are kept and the error says so.
 //   - The primary cannot be read: the old formation is restored and the new
 //     release's engines are kept.
 //
@@ -88,7 +91,8 @@ func (c *context) rollbackSirenia(l log15.Logger, deployment *ct.Deployment, ori
 	case perr == nil && primary == deployment.NewReleaseID:
 		return true, c.rollbackSireniaPrimaryMoved(log, deployment, original, newForm, processType, service, want, stop)
 	case perr == nil && primary != "":
-		return true, c.rollbackSireniaMidRoll(log, deployment, original, newForm, processType, service, want, stop)
+		keys := &DeployJob{newRelease: newRelease, oldRelease: oldRelease}
+		return true, c.rollbackSireniaMidRoll(log, deployment, original, newForm, processType, service, want, keys.sireniaClient, stop)
 	default:
 		log.Error("could not tell which release runs the sirenia primary; restoring the old formation and keeping the new release's engines", "err", perr)
 		if err := c.restoreOriginalFormation(log, original, original.Processes, stop); err != nil {
@@ -148,7 +152,7 @@ func (c *context) rollbackSireniaPrimaryMoved(log log15.Logger, deployment *ct.D
 		deployment.NewReleaseID, processType, newEngines, detail, deployment.OldReleaseID)
 }
 
-func (c *context) rollbackSireniaMidRoll(log log15.Logger, deployment *ct.Deployment, original, newForm *ct.Formation, processType, service string, want int, stop chan struct{}) error {
+func (c *context) rollbackSireniaMidRoll(log log15.Logger, deployment *ct.Deployment, original, newForm *ct.Formation, processType, service string, want int, client func(addr string) *sireniaclient.Client, stop chan struct{}) error {
 	if err := c.restoreOriginalFormation(log, original, original.Processes, stop); err != nil {
 		return err
 	}
@@ -183,7 +187,25 @@ func (c *context) rollbackSireniaMidRoll(log log15.Logger, deployment *ct.Deploy
 		case <-time.After(sireniaRollbackPoll):
 		}
 	}
-	log.Info("the old release's sirenia peers joined", "members.other", others, "members", total)
+	log.Info("the old release's sirenia peers joined, waiting until one of them has caught up", "members.other", others, "members", total)
+	for deadline := time.Now().Add(sireniaRollbackCatchUpTimeout); ; {
+		ok, err := sireniaCaughtUp(service, deployment.NewReleaseID, client)
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			log.Error("no sirenia peer of the old release has caught up in time; keeping the new release's engines", "err", err)
+			c.zeroNonSireniaTypes(log, newForm, processType)
+			return fmt.Errorf("rolled back to %s but kept the new release %s's %d %s engines: %d sirenia members run from other releases, but none of them has caught up with the primary after %s, and without the new peers no write is acknowledged until one has; the next deploy's orphan repair removes them",
+				deployment.OldReleaseID, deployment.NewReleaseID, newForm.Processes[processType], processType, others, sireniaRollbackCatchUpTimeout)
+		}
+		select {
+		case <-stop:
+			c.zeroNonSireniaTypes(log, newForm, processType)
+			return worker.ErrStopped
+		case <-time.After(sireniaRollbackPoll):
+		}
+	}
 	return c.deleteNewFormation(log, deployment)
 }
 

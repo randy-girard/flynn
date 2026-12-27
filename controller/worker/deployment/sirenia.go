@@ -450,33 +450,9 @@ func (d *DeployJob) putFormation(form *ct.Formation, log log15.Logger) error {
 	})
 }
 
-// sireniaPrimaryRelease returns FLYNN_RELEASE_ID of the sirenia primary that
-// discoverd publishes for service ("" when there is none). Tests replace it.
-var sireniaPrimaryRelease = func(service string) (string, error) {
-	meta, err := discoverd.NewService(service).GetMeta()
-	if err != nil {
-		if discoverd.IsNotFound(err) {
-			return "", nil
-		}
-		return "", err
-	}
-	if meta == nil || len(meta.Data) == 0 {
-		return "", nil
-	}
-	var cluster state.State
-	if err := json.Unmarshal(meta.Data, &cluster); err != nil {
-		return "", err
-	}
-	if cluster.Primary == nil || cluster.Primary.Meta == nil {
-		return "", nil
-	}
-	return cluster.Primary.Meta["FLYNN_RELEASE_ID"], nil
-}
-
-// sireniaClusterReleases returns FLYNN_RELEASE_ID of every member of the
-// sirenia cluster that discoverd publishes for service: the primary first,
-// then the sync, then the asyncs. Tests replace it.
-var sireniaClusterReleases = func(service string) ([]string, error) {
+// sireniaState is the cluster state that discoverd publishes for service, nil when there
+// is none.
+func sireniaState(service string) (*state.State, error) {
 	meta, err := discoverd.NewService(service).GetMeta()
 	if err != nil {
 		if discoverd.IsNotFound(err) {
@@ -487,35 +463,87 @@ var sireniaClusterReleases = func(service string) ([]string, error) {
 	if meta == nil || len(meta.Data) == 0 {
 		return nil, nil
 	}
-	var cluster state.State
-	if err := json.Unmarshal(meta.Data, &cluster); err != nil {
+	cluster := &state.State{}
+	return cluster, json.Unmarshal(meta.Data, cluster)
+}
+
+func instanceRelease(inst *discoverd.Instance) string {
+	if inst == nil {
+		return ""
+	}
+	return inst.Meta["FLYNN_RELEASE_ID"]
+}
+
+// sireniaPrimaryRelease returns FLYNN_RELEASE_ID of the sirenia primary that
+// discoverd publishes for service ("" when there is none). Tests replace it.
+var sireniaPrimaryRelease = func(service string) (string, error) {
+	cluster, err := sireniaState(service)
+	if err != nil || cluster == nil {
+		return "", err
+	}
+	return instanceRelease(cluster.Primary), nil
+}
+
+// sireniaClusterReleases returns FLYNN_RELEASE_ID of every member of the
+// sirenia cluster that discoverd publishes for service: the primary first,
+// then the sync, then the asyncs. Tests replace it.
+var sireniaClusterReleases = func(service string) ([]string, error) {
+	cluster, err := sireniaState(service)
+	if err != nil || cluster == nil {
 		return nil, err
 	}
 	var out []string
-	add := func(inst *discoverd.Instance) {
-		if inst == nil {
-			return
+	for _, inst := range append([]*discoverd.Instance{cluster.Primary, cluster.Sync}, cluster.Async...) {
+		if inst != nil {
+			out = append(out, instanceRelease(inst))
 		}
-		rel := ""
-		if inst.Meta != nil {
-			rel = inst.Meta["FLYNN_RELEASE_ID"]
-		}
-		out = append(out, rel)
-	}
-	add(cluster.Primary)
-	add(cluster.Sync)
-	for _, a := range cluster.Async {
-		add(a)
 	}
 	return out, nil
 }
 
+// sireniaCaughtUp is caughtUpPeer for the cluster that discoverd publishes for service.
+// Tests replace it.
+var sireniaCaughtUp = func(service, newRelease string, client func(addr string) *sireniaclient.Client) (bool, error) {
+	cluster, err := sireniaState(service)
+	if err != nil || cluster == nil {
+		return false, err
+	}
+	return caughtUpPeer(cluster, newRelease, client), nil
+}
+
+// caughtUpPeer is whether a standby of another release than newRelease has what the
+// primary has, so that it can be the sync at once. A peer is a member of the cluster from
+// before its base backup.
+func caughtUpPeer(cluster *state.State, newRelease string, client func(addr string) *sireniaclient.Client) bool {
+	if cluster.Singleton {
+		return true
+	}
+	if cluster.Primary == nil {
+		return false
+	}
+	up, err := client(cluster.Primary.Addr).Status()
+	if err != nil {
+		return false
+	}
+	for _, inst := range append([]*discoverd.Instance{cluster.Sync}, cluster.Async...) {
+		if inst == nil || instanceRelease(inst) == newRelease {
+			continue
+		}
+		if down, err := client(inst.Addr).Status(); err == nil && sireniaclient.CaughtUp(up, down) {
+			return true
+		}
+	}
+	return false
+}
+
 // sireniaRollbackJoinTimeout bounds how long a sirenia rollback waits for the
 // old release's peers to join the cluster before it removes the new
-// release's peers; sireniaRollbackPoll is how often it looks.
+// release's peers; sireniaRollbackCatchUpTimeout is how long one of them may take for
+// its base backup after that, and sireniaRollbackPoll is how often it looks.
 var (
-	sireniaRollbackJoinTimeout = 2 * time.Minute
-	sireniaRollbackPoll        = time.Second
+	sireniaRollbackJoinTimeout    = 2 * time.Minute
+	sireniaRollbackCatchUpTimeout = 15 * time.Minute
+	sireniaRollbackPoll           = time.Second
 )
 
 // errSireniaSingletonState is returned by the HA roll when discoverd says the

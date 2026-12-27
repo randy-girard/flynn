@@ -354,6 +354,18 @@ func SyncReplaceTopologyReady(oldSync, firstAsync, newPeer *discoverd.Instance, 
 // segment, because a busy upstream writes on while it is asked.
 const maxReplayLag = 16 << 20
 
+// CaughtUp is whether down, a standby of up, runs and has replayed what up has. An engine
+// without WAL positions has to have the same position.
+func CaughtUp(up, down *Status) bool {
+	if up == nil || up.Database == nil || !up.Database.Running || down == nil || down.Database == nil || !down.Database.Running || down.Database.StandbyStalled {
+		return false
+	}
+	if lag, ok := LagBytes(up.Database.XLog, down.Database.XLog); ok {
+		return lag <= maxReplayLag
+	}
+	return up.Database.XLog != "" && up.Database.XLog == down.Database.XLog
+}
+
 // replSyncCaughtUp reports whether upstream names expected as its synced
 // replica and that peer is actually running. An upstream can report
 // SyncedDownstream from a stale pg_stat_replication row while the replacement

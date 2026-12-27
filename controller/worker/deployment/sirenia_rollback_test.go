@@ -8,6 +8,9 @@ import (
 
 	"github.com/inconshreveable/log15"
 	ct "github.com/randy-girard/flynn/controller/types"
+	discoverd "github.com/randy-girard/flynn/discoverd/client"
+	sireniaclient "github.com/randy-girard/flynn/pkg/sirenia/client"
+	"github.com/randy-girard/flynn/pkg/sirenia/state"
 )
 
 // sireniaFollower makes a fakeSireniaCluster follow the formations, as the
@@ -31,6 +34,9 @@ type sireniaFollower struct {
 	// sync were replaced (the primary is still on the old release),
 	// "read-write" once the primary moved to the new release.
 	failAt string
+	// catchUpAfter is how many looks an old peer needs to catch up after the roll.
+	catchUpAfter int
+	removedEarly bool
 }
 
 func (s *sireniaFollower) countOf(list []string, rel string) int {
@@ -78,6 +84,9 @@ func (s *sireniaFollower) follow(f *fakeFormationCluster) {
 			if i == 0 {
 				s.primaryStopped = true
 			}
+			if !s.rolling && rel == relNew && s.catchUpAfter > 0 {
+				s.removedEarly = true
+			}
 			s.members = append(s.members[:i], s.members[i+1:]...)
 			s.noteLow()
 		}
@@ -120,6 +129,12 @@ func (s *sireniaFollower) installFollowing(t *testing.T, f *fakeFormationCluster
 		sireniaClusterReleases, sireniaRollbackJoinTimeout, sireniaRollbackPoll = origMembers, origWait, origPoll
 	})
 	sireniaRollbackJoinTimeout, sireniaRollbackPoll = 2*time.Second, time.Millisecond
+	origCaughtUp, origCatchUp := sireniaCaughtUp, sireniaRollbackCatchUpTimeout
+	t.Cleanup(func() { sireniaCaughtUp, sireniaRollbackCatchUpTimeout = origCaughtUp, origCatchUp })
+	sireniaCaughtUp = func(string, string, func(string) *sireniaclient.Client) (bool, error) {
+		s.catchUpAfter--
+		return s.catchUpAfter < 0, nil
+	}
 	sireniaPrimaryRelease = func(string) (string, error) {
 		s.join()
 		return s.primary(), nil
@@ -330,6 +345,72 @@ func TestSireniaRollbackMidRollKeepsNewPeersWhenTheOldOnesDoNotJoin(t *testing.T
 	}
 	if s.lowMembers < 3 {
 		t.Errorf("sirenia members dropped to %d, want never below 3", s.lowMembers)
+	}
+}
+
+// EDGE-77: an old peer registers before its base backup, which takes minutes. The new sync
+// went then, and no write was acknowledged until the copy was done.
+func TestSireniaRollbackMidRollWaitsForACaughtUpPeer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		after, kept int
+		err         string
+	}{
+		"in time": {after: 5},
+		"never":   {after: 1 << 30, kept: 2, err: "none of them has caught up"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, s, _ := newSireniaRollbackFixture(t)
+			s.failAt = "sync"
+			s.catchUpAfter = tc.after
+			sireniaRollbackCatchUpTimeout = 100 * time.Millisecond
+			_, rbErr := runFailedSireniaDeploy(t, f, postgresDeploy(map[string]int{"postgres": 3, "web": 2}))
+			if (tc.err == "") != (rbErr == nil) || rbErr != nil && !strings.Contains(rbErr.Error(), tc.err) {
+				t.Errorf("rollback: %v, want %q", rbErr, tc.err)
+			}
+			if n := formationCount(f, relNew, "postgres"); n != tc.kept {
+				t.Errorf("new release postgres=%d, want %d", n, tc.kept)
+			}
+			if s.removedEarly {
+				t.Error("the new peers went before an old one had caught up")
+			}
+		})
+	}
+}
+
+func TestSireniaCaughtUp(t *testing.T) {
+	peer := func(release string, db sireniaclient.DatabaseInfo) *discoverd.Instance {
+		addr := fakeSireniaPeer(t, func() *sireniaclient.Status { return &sireniaclient.Status{Database: &db} })
+		return &discoverd.Instance{Addr: addr, Meta: map[string]string{"FLYNN_RELEASE_ID": release}}
+	}
+	at := func(xlog string) sireniaclient.DatabaseInfo {
+		return sireniaclient.DatabaseInfo{Running: true, XLog: xlog}
+	}
+	primary := peer(relCurrent, at("5/10000000"))
+	stalled := at("5/10000000")
+	stalled.StandbyStalled = true
+	for name, tc := range map[string]struct {
+		sync, async *discoverd.Instance
+		want        bool
+	}{
+		"only the new sync":       {peer(relNew, at("5/10000000")), nil, false},
+		"it copies":               {peer(relNew, at("5/10000000")), peer(relCurrent, sireniaclient.DatabaseInfo{}), false},
+		"it is a GB behind":       {peer(relNew, at("5/10000000")), peer(relCurrent, at("4/D0000000")), false},
+		"it is stalled":           {peer(relNew, at("5/10000000")), peer(relCurrent, stalled), false},
+		"it does not answer":      {peer(relNew, at("5/10000000")), &discoverd.Instance{Addr: "127.0.0.1:1", Meta: map[string]string{"FLYNN_RELEASE_ID": relCurrent}}, false},
+		"it is a few pages back":  {peer(relNew, at("5/10000000")), peer(relCurrent, at("5/0FFF0000")), true},
+		"the old one is the sync": {peer(relCurrent, at("5/10000000")), nil, true},
+	} {
+		s := &state.State{Primary: primary, Sync: tc.sync}
+		if tc.async != nil {
+			s.Async = []*discoverd.Instance{tc.async}
+		}
+		if got := caughtUpPeer(s, relNew, sireniaclient.NewClient); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	// Without a singleton's standby nobody has to catch up.
+	if !caughtUpPeer(&state.State{Primary: primary, Singleton: true}, relNew, sireniaclient.NewClient) {
+		t.Error("a singleton waits for a standby")
 	}
 }
 
