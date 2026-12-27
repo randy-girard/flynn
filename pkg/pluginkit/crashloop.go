@@ -78,7 +78,8 @@ type waiting struct {
 // and what it took in later runs that were too short for a sample.
 //
 // No process may have got a position for two minutes, and this one must have asked for that
-// long. So a primary that gives one in each of its short runs is not failed over. Neither is
+// long. So a primary that gives one in each of its short runs is failed over only when the
+// scheduler waits for over two minutes between them, after about ten restarts. Never is
 // one that took writes in a later run and did not say its position, for example because the
 // tenants used every connection.
 //

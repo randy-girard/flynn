@@ -295,9 +295,12 @@ disk. So Flynn keeps that volume until the new primary has run for five minutes,
 it up, and the old primary becomes a follower with a new volume. In those minutes the
 database has no follower.
 
-Flynn does not promote for a primary that gives its position in each of its short runs, for
-one that answered in a later run and did not say its position, and for one whose job stays up
-and does not answer. `flynn redis:promote --force` is the way out.
+A primary that gives its position in each of its short runs is replaced later: the pause
+before its next start grows with each restart, and after about ten of them it is longer
+than the two minutes. With runs of one minute that takes about 15 minutes.
+
+Flynn does not promote for one that answered in a later run and did not say its position, or
+for one whose job stays up and does not answer. `flynn redis:promote --force` is the way out.
 
 Promotion restarts the follower's job
 as a writable primary and the fenced old primary rejoins as its follower.

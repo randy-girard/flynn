@@ -495,6 +495,45 @@ func TestCrashLoopsOfManyKinds(t *testing.T) {
 	}
 }
 
+// NEW-197: a primary that is killed every minute gives its position in each run. The pauses
+// between its runs grow, and the first one of over two minutes is long enough. One planned
+// restart is no crash loop.
+func TestAPrimaryThatAnswersInEachShortRun(t *testing.T) {
+	for _, jitter := range []float64{0.5, 1} {
+		c := &crashes{r: rand.New(rand.NewSource(1)), base: noon, jobs: []*ct.Job{upJob("job0")}, ends: 60, last: -never}
+		s := &Sightings{Store: (&pluginkittest.Discoverd{}).Meta("failover"), Later: laterNumber}
+		promoted := 0
+		for n := 0; n < 3600 && promoted == 0; n += 5 {
+			for i := range 5 {
+				before := len(c.jobs)
+				c.step(n + i)
+				if len(c.jobs) > before { // the scheduler's pause: backoffDuration
+					wait := 0.0
+					if c.restarts > 5 {
+						wait = jitter * float64(min(10<<(c.restarts-6), 300))
+					}
+					c.starts = n + i + int(wait)
+				}
+				if c.present().State == ct.JobStateUp {
+					c.ready, c.ends = c.starts+5, c.starts+60
+				}
+			}
+			now, jobs := c.at(n, 0), c.listed[n]
+			s.Look("db", "x:1", jobs, now, c.reads(n, 0))
+			if !CrashLoops(jobs) {
+				continue
+			}
+			if _, err := s.CrashLoop("db", jobs, now, 30*time.Second); err == nil {
+				promoted = n
+			}
+		}
+		if promoted == 0 || promoted > 25*60 {
+			t.Errorf("jitter %v: promoted after %d s", jitter, promoted)
+		}
+		t.Logf("jitter %v: after %d s and %d restarts", jitter, promoted, c.restarts)
+	}
+}
+
 // The API processes can end too, for example in an update of the plugin. What the primary
 // wrote meanwhile in a run that nobody asked is not in the position from before.
 func TestARunBeforeACrashLoopThatNobodyWatched(t *testing.T) {

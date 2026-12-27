@@ -215,9 +215,12 @@ A new primary that crashes too likely has the same cause, for example a setting 
 full disk, so look at `flynn -a <name> log`. The line `crash_loop` of `flynn mysql:info`
 shows how often the instance was restarted, and until when there is no other failover.
 
-Flynn does not promote for a primary that gives its position in each of its short runs,
-for one that took writes in a later run but had no connection left for the plugin, and
-for one whose job stays up and does not answer. `flynn mysql:promote --force` is the way out.
+A primary that gives its position in each of its short runs is replaced later: the pause
+before its next start grows with each restart, and after about ten of them it is longer
+than the two minutes. With runs of one minute that takes about 15 minutes.
+
+Flynn does not promote for one that took writes in a later run but had no connection left
+for the plugin, or for one whose job stays up and does not answer. `flynn mysql:promote --force` is the way out.
 
 The promote is the verified `mysql:promote` sequence: the old primary is stopped
 and stamped `deposed` (it refuses to start) before the follower restarts as
