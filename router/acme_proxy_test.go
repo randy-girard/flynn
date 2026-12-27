@@ -6,13 +6,17 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/flynn/go-check"
 	discoverd "github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/pkg/netpolicy"
 	"github.com/randy-girard/flynn/pkg/stream"
+	router "github.com/randy-girard/flynn/router/types"
 )
 
 func acmeStatus(c *C, url string) (int, string) {
@@ -331,4 +335,61 @@ func (s *S) TestACMEChallengeStalledWatchIsShared(c *C) {
 	wg.Wait()
 	c.Assert(d.count(), Equals, 1)
 	close(stall)
+}
+
+// EDGE-54: an app proves its own domain when the cluster's responder has no such token.
+func (s *S) TestACMEChallengeFallsThroughToRouteWithoutResponder(c *C) {
+	d := &acmeWatchDiscoverd{DiscoverdClient: s.discoverd}
+	d.set(errors.New("service unavailable"), nil)
+	l, url := s.startACMEListener(c, d, func(l *HTTPListener) {
+		l.acmeRetryDelay = 100 * time.Millisecond
+		l.acmeTimeout = 2 * time.Second
+	})
+	defer l.Close()
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != acmeChallengePath+"token" {
+			w.WriteHeader(404)
+		}
+		io.WriteString(w, "app "+req.Method)
+	}))
+	defer app.Close()
+	s.addRoute(c, l, router.HTTPRoute{Domain: "example.com", Service: "test"}.ToRoute())
+	defer discoverdRegister(c, s.discoverd, l.services["test"].sc, "test", app.Listener.Addr().String())()
+
+	ask := func(method, host string) string {
+		req, _ := http.NewRequest(method, url, nil)
+		req.Host = host
+		res, err := acmeTestClient.Do(req)
+		c.Assert(err, IsNil)
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return strconv.Itoa(res.StatusCode) + " " + strings.TrimSpace(string(body))
+	}
+	const own = "200 app GET"
+	c.Assert(ask("GET", "example.com"), Equals, own) // the watch cannot start
+	c.Assert(ask("GET", "other.com"), Equals, "503 Service Unavailable")
+	d.set(nil, nil)
+	time.Sleep(200 * time.Millisecond)
+	c.Assert(ask("GET", "example.com"), Equals, own) // there is no responder
+	c.Assert(ask("POST", "example.com"), Equals, "200 app POST")
+	c.Assert(ask("POST", "other.com"), Equals, "405 Method Not Allowed")
+
+	var status atomic.Int32
+	status.Store(404)
+	responder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(int(status.Load()))
+		io.WriteString(w, "cluster")
+	}))
+	defer responder.Close()
+	_, err := s.discoverd.AddServiceAndRegister(acmeChallengeService, responder.Listener.Addr().String())
+	c.Assert(err, IsNil)
+	waitACMEInstances(c, l, url, 1)
+	c.Assert(ask("GET", "example.com"), Equals, own)
+	c.Assert(ask("GET", "other.com"), Equals, "404 cluster")
+	status.Store(200) // it has the token
+	c.Assert(ask("GET", "example.com"), Equals, "200 cluster")
+	responder.CloseClientConnections()
+	responder.Listener.Close() // it is dead
+	c.Assert(ask("GET", "example.com"), Equals, own)
+	c.Assert(ask("GET", "other.com"), Equals, "502 Bad Gateway")
 }

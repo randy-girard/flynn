@@ -608,6 +608,13 @@ and token, so each owner must publish the TXT record and run `check` again
 before adding new routes under it. Existing routes are not removed. Route
 checks also ignore any stored verified row that fails the claim rule above.
 
+An app can pass an ACME HTTP-01 check, and so get a certificate of its own, for the hosts
+of its own routes: the router sends `/.well-known/acme-challenge/` to the app when the
+cluster's responder has no such token. The app serves those hosts anyway. A tenant cannot
+get that path of another app's host, since only a cluster administrator can create a route
+with a path. Certificates for hosts under the cluster's domain count toward the CA's limit
+for that domain, whoever asks for them.
+
 ## Applications
 
 Applications run in their own network namespace on the overlay. User jobs

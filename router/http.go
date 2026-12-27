@@ -558,17 +558,15 @@ func (s *HTTPListener) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 	ctx = ctxhelper.NewContextStartTime(ctx, time.Now())
 
-	// Intercept ACME challenge requests and proxy them to the ACME service
-	if strings.HasPrefix(req.URL.Path, acmeChallengePath) {
-		s.serveACMEChallenge(w, req)
-		return
-	}
-
 	host := req.Host
 	// fwdProtoHandler pushes the "real" port onto the end of X-Forwarded-Port
 	ports := strings.Split(req.Header["X-Forwarded-Port"][0], ", ")
 	port, _ := strconv.Atoi(ports[len(ports)-1])
 	r := s.findRoute(host, port, req.URL.Path)
+	// The cluster's own ACME responder comes first, on every host
+	if strings.HasPrefix(req.URL.Path, acmeChallengePath) && s.serveACMEChallenge(w, req, r != nil) {
+		return
+	}
 	if r == nil {
 		fail(w, 404)
 		return

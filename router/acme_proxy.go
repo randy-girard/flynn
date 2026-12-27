@@ -236,47 +236,53 @@ func (s *HTTPListener) fetchACMEChallenge(ctx context.Context, inst *discoverd.I
 // serveACMEChallenge asks each allowed acme-challenge instance in turn and
 // returns the first 200. A token lives in one responder's memory, so with
 // two responders (a deploy's old and new worker) the other one says 404.
-// With no 200 the first responder answer is returned, or 502 when none
-// answered.
-func (s *HTTPListener) serveACMEChallenge(w http.ResponseWriter, req *http.Request) {
+// With no 200 the request is for the app of the host's route, which can prove its own
+// domain (EDGE-54), and the result is false. A host without a route gets the
+// first responder answer, or 502 when none answered.
+func (s *HTTPListener) serveACMEChallenge(w http.ResponseWriter, req *http.Request, hasRoute bool) bool {
+	fail := func(w http.ResponseWriter, code int) bool {
+		if !hasRoute {
+			fail(w, code)
+		}
+		return !hasRoute
+	}
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		fail(w, http.StatusMethodNotAllowed)
-		return
+		if !hasRoute {
+			w.Header().Set("Allow", "GET, HEAD")
+		}
+		return fail(w, http.StatusMethodNotAllowed)
 	}
 	ctx := req.Context()
 	acme, deny, err := s.acmeCaches(ctx)
 	if err != nil {
-		fail(w, 503)
-		return
+		return fail(w, 503)
 	}
 	instances := acmeInstances(acme.Instances(), deny)
 	if len(instances) == 0 {
-		fail(w, 503)
-		return
+		return fail(w, 503)
 	}
 	var first *acmeAnswer
 	for _, inst := range instances {
 		ans, err := s.fetchACMEChallenge(ctx, inst, req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return true
 			}
 			continue
 		}
 		if ans.status == http.StatusOK {
 			writeACMEAnswer(w, req, ans)
-			return
+			return true
 		}
 		if first == nil {
 			first = ans
 		}
 	}
-	if first == nil {
-		fail(w, 502)
-		return
+	if first == nil || hasRoute {
+		return fail(w, 502)
 	}
 	writeACMEAnswer(w, req, first)
+	return true
 }
 
 func writeACMEAnswer(w http.ResponseWriter, req *http.Request, ans *acmeAnswer) {

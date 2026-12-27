@@ -695,7 +695,7 @@ At the cap the router writes `503` with `Retry-After: 1` and the body
 does not dial a backend. A normal response, a server-sent stream, and an
 upgraded connection each hold one slot until they finish. Idle keep-alive
 connections do not. TCP routes, unmatched hosts, and ACME HTTP-01 challenges
-are not counted. This does not cap every connection or every file descriptor.
+that the cluster answers are not counted. This does not cap every connection or every file descriptor.
 
 A create that omits `max_concurrent_requests` copies the value already stored
 on that app's HTTP routes, or 512 when the app has none. An update that omits
@@ -926,15 +926,21 @@ on every error.
 configured before requesting a certificate. Let's Encrypt validates domain
 ownership using HTTP-01 challenges.
 
-Every router answers `/.well-known/acme-challenge/` itself on every host, over HTTP and
-HTTPS, before route lookup, so an app cannot serve that path. It asks each
-`acme-challenge` instance in turn (skipping tenant and build job IPs) and
-returns the first `200`. If no instance has the token it returns the first
-instance's answer (usually `404`), and `502` if none answered. Each attempt has
-a 5 second limit, so a stuck instance delays the answer and does not hold it.
-Only `GET` and `HEAD` are accepted (`405` otherwise). With no usable instance,
-or while the router cannot start its discoverd watch, the answer is `503`. A
-failed watch start is retried after 5 seconds, not on every request.
+Every router looks at `/.well-known/acme-challenge/` itself on every host, over HTTP and
+HTTPS. It asks each `acme-challenge` instance in turn (skipping tenant and build job
+IPs) and returns the first `200`. Each attempt has a 5 second limit, so a stuck instance
+delays the answer and does not hold it. A failed start of the discoverd watch is retried
+after 5 seconds, not on every request.
+
+If no instance has the token (or there is none, as on a cluster without the Let's Encrypt
+plugin), the request goes to the app of the host's route like any other. So an app can
+run its own ACME client, or answer the check of a CDN, for its own hosts. It needs no
+setting. Do not use both for one host: the app would have to serve the certificate itself,
+and the router ends TLS.
+
+A host without a route gets the first instance's answer (usually `404`), `502` if none
+answered, `503` with no usable instance, and `405` for methods other than `GET` and
+`HEAD`.
 
 ### Service Discovery
 
