@@ -227,6 +227,100 @@ func TestStoreRemembersARegistrationThatExpired(t *testing.T) {
 	}
 }
 
+// Every engine can register any address with anything in it. What stays after that is only what
+// DNS needs, and no more than maxLastBytes.
+func TestStoreRemembersLittleOfARegistration(t *testing.T) {
+	defer func(n int) { maxLastBytes = n }(maxLastBytes)
+	maxLastBytes = 20 << 10
+	s := newFSMStore(t)
+	for _, service := range netPolicyServices {
+		s.addService(t, service)
+	}
+	expire := func(service, id string) {
+		s.apply(t, expireInstancesCommandType, &expireInstancesCommand{Instances: []expireInstance{{Service: service, InstanceID: id}}})
+	}
+	job := netUserInst("u1", "100.100.0.1", "redis-a")
+	job.Meta["junk"] = strings.Repeat("x", 1<<10)
+	s.addInstance(t, netpolicy.ServiceUser, job)
+	for i := range 100 {
+		made := netUserInst("made", fmt.Sprintf("fd00::%x", i/2+1), strings.Repeat("x", 1<<10))
+		s.addInstance(t, netpolicy.ServiceUser, made)
+		expire(netpolicy.ServiceUser, "made")
+		n := 0
+		for _, l := range s.netIdx.last {
+			n += l.size()
+		}
+		if n > maxLastBytes || n != s.netIdx.lastBytes {
+			t.Fatalf("%d bytes are kept, counted %d", n, s.netIdx.lastBytes)
+		}
+	}
+	// The job is still registered. It is remembered when that ends.
+	expire(netpolicy.ServiceUser, "u1")
+	last, ok := s.LastNetInstance(net.ParseIP("100.100.0.1"))
+	if !ok || last.inst.Meta[netpolicy.MetaDiscoverdAllow] != "redis-a" || last.inst.Meta["class"] != job.Meta["class"] {
+		t.Fatalf("the job: %v %+v", ok, last)
+	}
+	if !last.at.IsZero() {
+		t.Fatal("it counts as newer than what flynn-host said since")
+	}
+	if last.inst.Meta["junk"] != "" {
+		t.Fatal("everything in the registration is kept")
+	}
+	huge := netUserInst("huge", "100.100.0.2", strings.Repeat("x", maxLastBytes))
+	s.addInstance(t, netpolicy.ServiceUser, huge)
+	if _, ok := s.LastNetInstance(net.ParseIP("100.100.0.2")); ok {
+		t.Fatal("more than the limit is kept")
+	}
+	if _, ok := s.LastNetInstance(net.ParseIP("100.100.0.1")); !ok {
+		t.Fatal("it pushed the others out")
+	}
+}
+
+// The end of one registration says nothing about another one of the same address.
+func TestStoreForgetsOnlyTheJobThatEnded(t *testing.T) {
+	s := newFSMStore(t)
+	for _, service := range netPolicyServices {
+		s.addService(t, service)
+	}
+	ip := net.ParseIP("100.100.0.1")
+	s.addInstance(t, netpolicy.ServiceUser, netUserInst("u1", "100.100.0.1", "redis-a"))
+	s.addInstance(t, netpolicy.ServiceUser, netUserInst("u2", "100.100.0.1", "redis-b"))
+	s.addInstance(t, netpolicy.ServiceSys, &discoverd.Instance{ID: "u1", Addr: "100.100.0.1:0", Proto: "tcp"})
+	for _, ended := range [][2]string{{netpolicy.ServiceUser, "u2"}, {netpolicy.ServiceSys, "u1"}} {
+		s.removeInstance(t, ended[0], ended[1])
+		if last, ok := s.LastNetInstance(ip); !ok || last.service != netpolicy.ServiceUser || last.inst.ID != "u1" {
+			t.Fatalf("%v ended, u1 still runs: %v %+v", ended, ok, last)
+		}
+	}
+}
+
+// A discoverd that was behind gets a snapshot. It does not say what happened to an address before
+// that: a user job can have the one of a system job.
+func TestStoreForgetsWithASnapshot(t *testing.T) {
+	leader, behind := newFSMStore(t), newFSMStore(t)
+	for _, s := range []*fsmStore{leader, behind} {
+		for _, service := range netPolicyServices {
+			s.addService(t, service)
+		}
+		s.addInstance(t, netpolicy.ServiceSys, &discoverd.Instance{ID: "s1", Addr: "100.100.0.1:0", Proto: "tcp"})
+	}
+	leader.removeInstance(t, netpolicy.ServiceSys, "s1")
+	leader.addInstance(t, netpolicy.ServiceUser, netUserInst("u2", "100.100.0.2", "redis-a"))
+	snap, err := leader.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := behind.Restore(io.NopCloser(bytes.NewReader(snap.(*raftSnapshot).data))); err != nil {
+		t.Fatal(err)
+	}
+	if last, ok := behind.LastNetInstance(net.ParseIP("100.100.0.1")); ok {
+		t.Fatalf("it still remembers %+v", last)
+	}
+	if last, ok := behind.LastNetInstance(net.ParseIP("100.100.0.2")); !ok || last.inst.ID != "u2" {
+		t.Fatalf("what the snapshot has: %v %+v", ok, last)
+	}
+}
+
 // CORE-25-F1-F2: a proxy-mode discoverd answers netpolicy lookups from event
 // streams, and lists services over HTTP only until those are current.
 func TestProxyStoreNetInstanceFollowsStreams(t *testing.T) {

@@ -204,7 +204,7 @@ func (s *DNSSuite) TestAnEngineOfAPluginResolvesWhileItsFlynnHostIsStopped(c *C)
 // The index keeps the newest registration of an address after it expired, not after
 // flynn-host took it back, and not for every address that somebody makes up.
 func (s *DNSSuite) TestNetIndexRemembersTheLastRegistration(c *C) {
-	defer func(n int) { maxLastClients = n }(maxLastClients)
+	defer func(n int) { maxLastBytes = n }(maxLastBytes)
 	x := newNetIndex()
 	at := func(id, ip string) *discoverd.Instance { return &discoverd.Instance{ID: id, Addr: ip + ":1"} }
 	last := func(ip string) string {
@@ -240,12 +240,12 @@ func (s *DNSSuite) TestNetIndexRemembersTheLastRegistration(c *C) {
 		netpolicy.ServiceUser: {"d": at("d", "100.64.1.6")},
 		netpolicy.ServiceSys:  {"c": at("c", "100.64.1.6")},
 	}}
-	x = rebuildNetIndex(d, x)
-	c.Assert(last("100.64.1.5"), Equals, netpolicy.ServiceUser+" b")
+	x = rebuildNetIndex(d)
+	c.Assert(last("100.64.1.5"), Equals, "")
 	c.Assert(last("100.64.1.6"), Equals, netpolicy.ServiceUser+" d")
 
-	maxLastClients = 2
+	maxLastBytes = x.lastBytes
 	x.put(netpolicy.ServiceUser, at("e", "100.64.1.7"))
 	c.Assert(last("100.64.1.7"), Equals, netpolicy.ServiceUser+" e")
-	c.Assert(last("100.64.1.5"), Equals, "")
+	c.Assert(last("100.64.1.6"), Equals, "")
 }

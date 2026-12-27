@@ -1364,7 +1364,7 @@ func (s *Store) Restore(r io.ReadCloser) error {
 		return err
 	}
 	s.data = data
-	s.netIdx = rebuildNetIndex(data, s.netIdx)
+	s.netIdx = rebuildNetIndex(data)
 	// The snapshot has no clock. A leader that restored must wait 2×TTL
 	// again so the install cannot expire every instance.
 	s.heartbeats.clear()

@@ -38,16 +38,27 @@ type NetPolicyIndex interface {
 	LastNetInstance(ip net.IP) (last netClient, ok bool)
 }
 
-// netClient is a registration in a netpolicy service, and when it came in.
+// netClient is a registration in a netpolicy service, and when it came in. When that is not
+// known any more, at is the zero time.
 type netClient struct {
 	service string
 	inst    *discoverd.Instance
 	at      time.Time
 }
 
-// maxLastClients is how many addresses netIndex remembers. A /16 of jobs fits. Every engine
-// can register any address, so when there are more it forgets them all. Tests lower it.
-var maxLastClients = 1 << 16
+// maxLastBytes is about how much memory the registrations take that netIndex remembers. A /16 of
+// jobs fits. Every engine can register any address, so with more than that it forgets them all.
+// Tests lower it.
+var maxLastBytes = 64 << 20
+
+// size is about the memory that c takes.
+func (c netClient) size() int {
+	n := 512 + len(c.inst.ID)
+	for _, v := range c.inst.Meta {
+		n += len(v)
+	}
+	return n
+}
 
 // netIndex maps the instance addresses of the netpolicy services to their
 // instances. It is not safe for concurrent use.
@@ -58,7 +69,8 @@ type netIndex struct {
 	ipOf map[string]map[string]string
 	// last is the newest registration of each IP. It stays when that expires, because the
 	// job can run on without its flynn-host (NEW-256).
-	last map[string]netClient
+	last      map[string]netClient
+	lastBytes int
 }
 
 func newNetIndex() *netIndex {
@@ -107,13 +119,35 @@ func (x *netIndex) put(service string, inst *discoverd.Instance) {
 		x.ipOf[service] = make(map[string]string)
 	}
 	x.ipOf[service][inst.ID] = ip
+	x.remember(ip, time.Now())
+}
 
-	if _, ok := x.last[ip]; !ok && len(x.last) >= maxLastClients {
-		x.last = make(map[string]netClient)
+// remember keeps what a DNS answer needs of the registration of ip.
+func (x *netIndex) remember(ip string, at time.Time) {
+	service, inst := x.first(net.ParseIP(ip))
+	l := netClient{service: service, at: at, inst: &discoverd.Instance{ID: inst.ID, Meta: map[string]string{}}}
+	for _, k := range []string{"class", netpolicy.MetaDiscoverdAllow, netpolicy.MetaDatastoreSystem} {
+		if v, ok := inst.Meta[k]; ok {
+			l.inst.Meta[k] = v
+		}
 	}
-	l := netClient{at: time.Now()}
-	l.service, l.inst = x.first(net.ParseIP(ip))
+	x.forget(ip)
+	size := l.size()
+	if size > maxLastBytes {
+		return
+	}
+	if x.lastBytes+size > maxLastBytes {
+		x.last, x.lastBytes = make(map[string]netClient), 0
+	}
 	x.last[ip] = l
+	x.lastBytes += size
+}
+
+func (x *netIndex) forget(ip string) {
+	if l, ok := x.last[ip]; ok {
+		x.lastBytes -= l.size()
+		delete(x.last, ip)
+	}
 }
 
 // first is the first netpolicy service that lists ip, and its instance.
@@ -136,8 +170,8 @@ func (x *netIndex) lastOf(ip net.IP) (netClient, bool) {
 func (x *netIndex) deregister(service, id string) {
 	ip, ok := x.ipOf[service][id]
 	x.remove(service, id)
-	if l := x.last[ip]; ok && l.service == service && l.inst.ID == id {
-		delete(x.last, ip)
+	if l, known := x.last[ip]; ok && known && l.service == service && l.inst.ID == id {
+		x.forget(ip)
 	}
 }
 
@@ -146,6 +180,9 @@ func (x *netIndex) remove(service, id string) {
 	ip, ok := x.ipOf[service][id]
 	if !ok {
 		return
+	}
+	if _, known := x.last[ip]; !known {
+		x.remember(ip, time.Time{}) // there was no room for it
 	}
 	delete(x.ipOf[service], id)
 	ids := x.byIP[service][ip]
@@ -174,10 +211,10 @@ func (x *netIndex) lookup(service string, ip net.IP) *discoverd.Instance {
 	return found
 }
 
-// rebuildNetIndex indexes the netpolicy services of d. What old remembers stays.
-func rebuildNetIndex(d *raftData, old *netIndex) *netIndex {
+// rebuildNetIndex indexes the netpolicy services of d. It remembers nothing from before: a job
+// can have ended, and another one can have its address, without this discoverd knowing.
+func rebuildNetIndex(d *raftData) *netIndex {
 	x := newNetIndex()
-	x.last = old.last
 	for _, service := range netPolicyServices {
 		for _, inst := range d.Instances[service] {
 			x.put(service, inst)
