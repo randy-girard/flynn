@@ -86,3 +86,40 @@ func TestTasksHaveALimit(t *testing.T) {
 		t.Error("the last one never ran")
 	}
 }
+
+// Works that share an instance, also over a third one, are one work in the order of the
+// list. Two tasks that want the same instance in each tick would keep the second one out
+// for good.
+func TestTogetherJoinsWorksThatShareAName(t *testing.T) {
+	var ran []string
+	work := func(what string, names ...string) Work {
+		return Work{Names: names, Do: func() { ran = append(ran, what) }}
+	}
+	got := Together([]Work{
+		work("settle a", "a", "old-a"),
+		work("settle b", "b", "old-b"),
+		work("c", "c", "c1"),
+		work("fail over a", "a", "a1"),
+		work("d", "d"),
+		work("fail over b1", "b1", "a1"),
+		work("fail over b", "b", "b1"),
+	})
+	want := []struct{ names, ran []string }{
+		{[]string{"a", "a1", "b", "b1", "old-a", "old-b"}, []string{"settle a", "settle b", "fail over a", "fail over b1", "fail over b"}},
+		{[]string{"c", "c1"}, []string{"c"}},
+		{[]string{"d"}, []string{"d"}},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d works, want %d", len(got), len(want))
+	}
+	for i, w := range got {
+		ran = nil
+		w.Do()
+		if names := slices.Sorted(slices.Values(w.Names)); !slices.Equal(names, want[i].names) || !slices.Equal(ran, want[i].ran) {
+			t.Errorf("work %d on %v runs %v, want %v on %v", i, names, ran, want[i].ran, want[i].names)
+		}
+	}
+	if Together(nil) != nil {
+		t.Error("work out of nothing")
+	}
+}

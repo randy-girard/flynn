@@ -1334,7 +1334,9 @@ framing).
     Tests use `pluginkittest.Discoverd`.
   - Work next to a watch (`Tasks`): one task at a time for each instance, so that a
     failover that takes minutes does not delay the look at another primary. It knows
-    nothing of the other jobs: a task that changes an instance takes its lock. Redis
+    nothing of the other jobs: a task that changes an instance takes its lock. A tick
+    that has more than one thing to do on an instance joins them first (`Together`):
+    of two tasks with the same instance the second one is left out, in each tick. Redis
     and MySQL use it.
   - Failover evidence (`Sightings`): how far each primary was when an API process read it
     last, in memory and in discoverd for the other processes. `Last` is for a primary
