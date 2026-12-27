@@ -116,6 +116,9 @@ func (s *Scheduler) noteGivenUp(h *Host, now time.Time) {
 // starts and no router has it, neither of them serves. A job from long after the outage has
 // nothing to do with it: then the last one stops, as at any scale-down.
 func (s *Scheduler) tookThePlaceOf(job, back *Job) bool {
+	if h := s.hosts[job.HostID]; h == nil || !h.Healthy {
+		return false // its host is lost now
+	}
 	return (job.State == JobStateRunning || s.routerBackends[job.JobID] != nil) &&
 		job.StartedAt.Before(s.hostGivenUp[back.HostID].Add(5*time.Minute))
 }

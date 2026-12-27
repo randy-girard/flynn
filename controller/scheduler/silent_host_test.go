@@ -243,6 +243,7 @@ func TestWhichJobStopsWhenALostHostComesBack(t *testing.T) {
 		routers []string // the jobs that a router has
 		newJob  bool     // the job on h2 is one from after the outage
 		later   bool     // the other one started long after the outage
+		dead    bool     // the host of the other one does not answer now
 		want    string
 	}{
 		"only the other serves":               {outage: 24 * time.Second, routers: []string{there}, want: back},
@@ -254,7 +255,10 @@ func TestWhichJobStopsWhenALostHostComesBack(t *testing.T) {
 		"only the one that is back serves":    {outage: 24 * time.Second, routers: []string{back}, want: there},
 		"the other still starts":              {outage: 24 * time.Second, state: JobStateStarting, want: there},
 		"the other waits for the last router": {outage: 24 * time.Second, state: JobStateStarting, routers: []string{there}, want: back},
-		"a database":                          {outage: 63 * time.Second, typ: "data", want: there},
+		// Without its host the other one serves nobody any more.
+		"the host of the other is lost":   {outage: 24 * time.Second, dead: true, want: there},
+		"a router still has the lost one": {outage: 24 * time.Second, dead: true, routers: []string{there}, want: there},
+		"a database":                      {outage: 63 * time.Second, typ: "data", want: there},
 		// The user scales down: the last one stops, as ever.
 		"no outage":                         {routers: []string{back}, want: there},
 		"no outage, the last one serves":    {routers: []string{there}, want: there},
@@ -314,6 +318,7 @@ func TestWhichJobStopsWhenALostHostComesBack(t *testing.T) {
 				other.StartedAt = time.Now().Add(time.Hour)
 			}
 			s.jobs.Add(other)
+			s.hosts["h1"].Healthy = !tc.dead
 			for _, id := range tc.routers {
 				s.routerBackends[id] = NewRouterBackend(nil)
 			}
