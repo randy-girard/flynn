@@ -170,6 +170,12 @@ the newest onto that same primary with `mongorestore --archive --oplogReplay
 --drop`. `flynn mongodb:restore <timestamp>` restores a listed timestamp. A
 path or object id is rejected.
 
+A restore first reads the whole archive and checks it. An archive that is cut
+off or damaged is refused, and nothing is changed. `mongorestore` then replaces
+one collection after the other. If it fails on the way, the error names the
+collections that are not complete and those that are as before. Restore again
+then.
+
 The object key is `backups/<owner>/<resource UUID>/<timestamp>/archive`.
 Empty owner uses `cluster`. The schedule runs on the `mongodb-backup`
 discoverd leader, once a day per resource, with the first dump due
