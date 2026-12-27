@@ -276,14 +276,10 @@ func pluginActionDesc(spec *plugin.CLI, full string) string {
 	if spec == nil {
 		return ""
 	}
-	descs := clihelp.CommandDescriptions(spec.Doc)
-	verb := full
-	if i := strings.LastIndex(full, ":"); i >= 0 {
-		verb = full[i+1:]
-	}
-	if d := descs[verb]; d != "" {
+	if d := clihelp.CommandDescription(spec.Doc, spec.Command, full); d != "" {
 		return d
 	}
+	descs := clihelp.CommandDescriptions(spec.Doc)
 	for _, a := range spec.Actions {
 		if pluginColonName(spec.Command, a.Name) != full {
 			continue

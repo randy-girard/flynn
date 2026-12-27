@@ -145,17 +145,12 @@ func synthesizedUsage(c *CLI, full string) []string {
 }
 
 func actionHelpDescription(c *CLI, full string) string {
-	descs := clihelp.CommandDescriptions(c.Doc)
 	if a := c.actionByColon(full); a != nil {
-		if d := descs[a.Name]; d != "" {
+		if d := clihelp.CommandDescriptions(c.Doc)[a.Name]; d != "" {
 			return d
 		}
 	}
-	verb := full
-	if i := strings.LastIndex(full, ":"); i >= 0 {
-		verb = full[i+1:]
-	}
-	if d := descs[verb]; d != "" {
+	if d := clihelp.CommandDescription(c.Doc, c.Command, full); d != "" {
 		return d
 	}
 	if full == c.Command || full == c.Command+":list" {

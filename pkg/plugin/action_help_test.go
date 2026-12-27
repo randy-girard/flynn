@@ -117,7 +117,7 @@ func TestActionHelpSynthesizesMissingUsage(t *testing.T) {
 func TestActionHelpKafkaNested(t *testing.T) {
 	c := &CLI{
 		Command: "kafka",
-		Doc:     "usage: flynn kafka:topics:create <topic>\n\nCommands:\n\tcreate    Create a topic\n",
+		Doc:     "usage: flynn kafka:topics:create <topic>\n\nCommands:\n\ttopics           List all topics\n\ttopics create    Create a topic\n",
 		Actions: []CLIAction{{Name: "topics create", Append: "<topic>"}},
 	}
 	got := c.ActionHelp("kafka:topics:create")

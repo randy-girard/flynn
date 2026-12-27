@@ -108,6 +108,27 @@ func TestDescriptionKeepsADottedWord(t *testing.T) {
 	}
 }
 
+// Two commands that end in the same word have their own lines.
+func TestCommandDescriptionOfNestedCommands(t *testing.T) {
+	doc := "usage: flynn ent\n\nCommands:\n  ent             Show the status\n  ent:org:create  Create an organization\n  ent:create      Create an account\n\tpsql  Open psql\n\ttopics            List topics\n\ttopics create     Create a topic\n\ttopics destroy    Delete a topic  and its data\n\tredis-cli Open a prompt  here\n"
+	for full, want := range map[string]string{
+		"ent:org:create":     "Create an organization",
+		"ent:create":         "Create an account",
+		"ent:show":           "Show the status",
+		"ent:psql":           "Open psql",
+		"ent:backups:create": "",
+		"ent:nothing":        "",
+		"ent:topics":         "List topics",
+		"ent:topics:create":  "Create a topic",
+		"ent:topics:destroy": "Delete a topic  and its data",
+		"ent:redis-cli":      "Open a prompt  here",
+	} {
+		if got := CommandDescription(doc, "ent", full); got != want {
+			t.Errorf("%s: %q, want %q", full, got, want)
+		}
+	}
+}
+
 func TestFormatItems(t *testing.T) {
 	got := FormatItems([]Item{{Name: "set", Desc: "Set env"}, {Name: "unset", Desc: "Unset env"}})
 	for _, want := range []string{"set", "Set env", "unset"} {

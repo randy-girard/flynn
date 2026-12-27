@@ -4,6 +4,7 @@ package clihelp
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -144,8 +145,10 @@ func firstSentence(line string) string {
 	return strings.TrimSuffix(line, ".")
 }
 
-// CommandDescriptions maps a Commands: verb to its prose in a plugin cli.doc
-// string. Lines look like "\tcreate    CREATE DATABASE on this instance".
+// CommandDescriptions maps the commands of a plugin's cli.doc string to their
+// prose. A line is "\tcreate    CREATE DATABASE on this instance" or
+// "\tent:org:create    Create an organization"; the keys are the name with
+// colons and the name without the plugin's command, "org:create".
 func CommandDescriptions(doc string) map[string]string {
 	out := map[string]string{}
 	in := false
@@ -165,20 +168,48 @@ func CommandDescriptions(doc string) map[string]string {
 		if strings.HasSuffix(lower, ":") && !strings.Contains(trim, " ") {
 			break
 		}
-		fields := strings.Fields(trim)
-		if len(fields) < 2 {
+		name, desc := commandLine(trim)
+		desc = firstSentence(desc)
+		if desc == "" {
 			continue
 		}
-		verb := fields[0]
-		if i := strings.LastIndex(verb, ":"); i >= 0 {
-			verb = verb[i+1:]
-		}
-		desc := firstSentence(strings.TrimSpace(strings.TrimPrefix(trim, fields[0])))
-		if verb != "" && desc != "" {
+		out[name] = desc
+		if _, verb, ok := strings.Cut(name, ":"); ok && verb != "" && !strings.Contains(trim[:len(name)], " ") {
 			out[verb] = desc
 		}
 	}
 	return out
+}
+
+// commandWords is a command with the words "topics create" before its prose.
+var commandWords = regexp.MustCompile(`^([a-z0-9:_-]+(?: [a-z0-9:_-]+)*)(?: {2,}|\t+)(\S.*)$`)
+
+// commandLine splits a line of the command list. "topics create  Text" is the
+// command topics:create; one space can end the name when it is a single word.
+func commandLine(line string) (name, desc string) {
+	if m := commandWords.FindStringSubmatch(line); m != nil {
+		return strings.ReplaceAll(m[1], " ", ":"), m[2]
+	}
+	fields := strings.Fields(line)
+	return fields[0], strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
+}
+
+// CommandDescription returns the prose of the command full, such as
+// "ent:org:create", from the doc of the plugin that has the command name. The
+// action "show" is what the plugin does without a verb.
+func CommandDescription(doc, name, full string) string {
+	descs := CommandDescriptions(doc)
+	if d := descs[full]; d != "" {
+		return d
+	}
+	verb := strings.TrimPrefix(full, name+":")
+	if d := descs[verb]; d != "" {
+		return d
+	}
+	if verb == "show" {
+		return descs[name]
+	}
+	return ""
 }
 
 // FormatItems renders an aligned two-column command list.
