@@ -592,13 +592,9 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 	// starts and before the scheduler starts the others (EDGE-43).
 	meta = bootstrap.StepMeta{ID: "restore-keys", Action: "fill-restored-keys"}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}
-	keySources := restoreKeySourcesFrom(controllerApp.Release.Env)
-	keySources.NewTokenKeys = newTokenKeys
-	for _, name := range restoreKeyApps {
-		if err := restoreFillAppKeys(client, name, keySources, os.Stderr); err != nil {
-			ch <- &bootstrap.StepInfo{StepMeta: meta, State: "error", Error: err.Error(), Err: err, Timestamp: time.Now().UTC()}
-			return err
-		}
+	if err := restoreFillKeys(client, controllerApp.Release.Env, newTokenKeys, os.Stderr); err != nil {
+		ch <- &bootstrap.StepInfo{StepMeta: meta, State: "error", Error: err.Error(), Err: err, Timestamp: time.Now().UTC()}
+		return err
 	}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "done", Timestamp: time.Now().UTC()}
 

@@ -427,3 +427,34 @@ func TestRestoreGeneratesMissingAccessTokenKeypair(t *testing.T) {
 		})
 	}
 }
+
+// EDGE-109: the restore gives the new pair also to an app that has another one, and leaves
+// that one alone when the backup of the controller has a pair.
+func TestRestoreFillKeysReplacesAForeignTokenPair(t *testing.T) {
+	for _, generated := range []bool{true, false} {
+		env := map[string]string{"AUTH_KEY": restoreTestClusterKey}
+		var err error
+		if env["ACCESS_TOKEN_KEY"], env["ACCESS_TOKEN_SIGNING_KEY"], err = tokensigner.GenerateKeyPair(); err != nil {
+			t.Fatal(err)
+		}
+		pub, priv, err := tokensigner.GenerateKeyPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &restoreKeysFakeClient{
+			apps:       map[string]*ct.App{"gitreceive": {ID: "app-1", Name: "gitreceive"}},
+			releases:   map[string]*ct.Release{"old-release": {ID: "old-release", AppID: "app-1", Env: map[string]string{"ACCESS_TOKEN_KEY": pub, "ACCESS_TOKEN_SIGNING_KEY": priv}}},
+			current:    map[string]string{"app-1": "old-release"},
+			formations: map[string]*ct.Formation{},
+		}
+		var out bytes.Buffer
+		if err := restoreFillKeys(c, env, generated, &out); err != nil {
+			t.Fatal(err)
+		}
+		got := c.releases[c.current["app-1"]].Env
+		if generated != (got["ACCESS_TOKEN_KEY"] == env["ACCESS_TOKEN_KEY"]) || generated != (got["ACCESS_TOKEN_SIGNING_KEY"] == env["ACCESS_TOKEN_SIGNING_KEY"]) {
+			t.Errorf("new pair %v: gitreceive has the wrong keys", generated)
+		}
+		assertNoSecrets(t, out.String(), env, got)
+	}
+}

@@ -237,6 +237,19 @@ type restoreReleaseClient interface {
 	SetAppRelease(appID, releaseID string) error
 }
 
+// restoreFillKeys fills the missing keys of all restoreKeyApps from the env of
+// the restored controller. newTokenKeys is what restoreControllerTokenKeys said.
+func restoreFillKeys(client restoreReleaseClient, controllerEnv map[string]string, newTokenKeys bool, out io.Writer) error {
+	src := restoreKeySourcesFrom(controllerEnv)
+	src.NewTokenKeys = newTokenKeys
+	for _, name := range restoreKeyApps {
+		if err := restoreFillAppKeys(client, name, src, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // restoreFillAppKeys fills missing keys on a restored system app as a new
 // release: the formation moves to it, the old formation is scaled to zero
 // (so the scheduler does not also start the old release), and the app
