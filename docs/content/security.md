@@ -1123,7 +1123,10 @@ is refused too; `flynn-host route:orphans` lists such routes for a cluster admin
 /cluster/orphan-routes`), and `flynn-host route:remove <id>` removes one (`DELETE
 /routes/<type>/<id>`). This also hits a route that a cluster admin made before the app
 existed: make it again when the app is there. Routes that led to another account's app before this
-rule stay.
+rule stay, and so do those that a cluster admin makes; `flynn-host tenancy:check` lists
+them. It also lists apps whose creator does not administer their account: older
+controllers let a tenant create an app in any account. Transfer such an app to its right
+owner. A transfer to the account that has it confirms that account.
 
 A release for a user app may only declare discoverd service names the app
 owns: the app name itself or `$APP-*`, in a port's `service.name` and in the
@@ -1141,7 +1144,7 @@ gets by itself. The error says only that the name is in use. The apps of one acc
 not checked, and an app without an owner counts as one of another account. So two apps
 that share a name cannot go to another account one after the other. A release that is not
 current counts too: delete the releases that declare the name first. Pairs from before
-this rule stay. A system
+this rule stay; `flynn-host tenancy:check` lists them. A system
 app, such as the instance of an add-on, cannot be created with a name, or get one,
 that a user app already uses for a service, or that starts one: while `frobdb-harbor`
 declares `frobdb-harbor-48291`, or has a route to it, no engine gets this name. If

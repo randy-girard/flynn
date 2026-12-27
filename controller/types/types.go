@@ -763,6 +763,30 @@ type Formation struct {
 	UpdatedAt *time.Time                   `json:"updated_at,omitempty"`
 }
 
+// Kinds of a TenancyLeftover.
+const (
+	// TenancyAppOfNoAdmin is an app whose creator (Other) does not administer its account.
+	TenancyAppOfNoAdmin = "creator"
+	// TenancySharedName is an app that has the name of a service (Subject) of the app
+	// Other of another account.
+	TenancySharedName = "name"
+	// TenancyForeignRoute is a route (Subject) of an app that leads to a service of the
+	// app Other of another account.
+	TenancyForeignRoute = "route"
+)
+
+// TenancyLeftover is one row of GET /cluster/tenancy-leftovers: something that crosses
+// the border between two accounts and that a current controller refuses. An older one
+// allowed it, or a cluster admin made it. Accounts are handles, if they have one.
+type TenancyLeftover struct {
+	Kind         string `json:"kind"`
+	App          string `json:"app"`
+	Account      string `json:"account"`
+	Subject      string `json:"subject,omitempty"`
+	Other        string `json:"other"`
+	OtherAccount string `json:"other_account,omitempty"`
+}
+
 // CrossAppRelease kinds.
 const (
 	// CrossAppKindFormation is a formation with running processes whose

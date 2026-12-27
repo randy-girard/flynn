@@ -774,6 +774,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.GET("/cluster/placement", authz.AnyAuth(), httphelper.WrapHandler(api.GetClusterPlacement))
 	rt.GET("/cluster/capacity", authz.ClusterOnly(), httphelper.WrapHandler(api.GetClusterCapacity))
 	rt.GET("/cluster/orphan-routes", authz.ClusterOnly(), httphelper.WrapHandler(api.ListOrphanRoutes))
+	rt.GET("/cluster/tenancy-leftovers", authz.ClusterOnly(), httphelper.WrapHandler(api.ListTenancyLeftovers))
 	rt.GET("/cluster/cross-app-releases", authz.ClusterOnly(), httphelper.WrapHandler(api.ListCrossAppReleases))
 	rt.PUT("/cluster/placement", authz.ClusterOnly(), httphelper.WrapHandler(api.PutClusterPlacement))
 	rt.GET("/tenant-backups", authz.ClusterOnly(), httphelper.WrapHandler(api.ListTenantBackups))

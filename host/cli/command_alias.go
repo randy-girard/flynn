@@ -66,6 +66,7 @@ var subAliases = map[string]map[string]string{
 	},
 	"tenancy": {
 		"mode":           "tenancy:mode",
+		"check":          "tenancy:check",
 		"network-policy": "tenancy:network-policy",
 	},
 	"placement": {
