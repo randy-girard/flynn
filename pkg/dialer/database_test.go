@@ -3,6 +3,8 @@ package dialer
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -46,4 +48,23 @@ func TestDialDatabaseGivesUp(t *testing.T) {
 	if Database().Timeout <= 0 || Database().Timeout > DeadPeerTimeout {
 		t.Errorf("a connect to a host that is gone waits %s", Database().Timeout)
 	}
+}
+
+// DATABASE_URL can name the directory of a socket. TCP_USER_TIMEOUT does not exist there.
+func TestDialDatabaseOpensAUnixSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "sock") // the path has to be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	l, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	conn, err := DialDatabase(context.Background(), "unix", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
 }
