@@ -592,6 +592,15 @@ them. `GET /host/status` field `log_drops` counts sink-buffer and on-disk
 queue drops on that host. It is not a cluster total and it resets when
 `flynn-host` restarts.
 
+Processes keep running while `flynn-host` is stopped on their host, for example
+during an update. What they print waits for it, and that is not much: some 300
+lines. After that a process waits up to 2 seconds, and then its output is dropped
+until `flynn-host` is back. The log then has the line `[flynn: flynn-host did not
+run on this host, N bytes of output are lost]`. A process that was started before
+an update to this version still waits until `flynn-host` is back; restart it to
+change that. The same is true for a process with a terminal (`flynn run` at a
+prompt).
+
 `flynn metrics` prints the latest stored app snapshot the dashboard uses for
 alerts. Add rules with `flynn alert:add` (email or webhook), or from **Add alert**
 on the dashboard Alerts tab and metrics charts (app, cluster, and, when those

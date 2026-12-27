@@ -1,0 +1,284 @@
+//go:build linux
+
+package containerinit
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/inconshreveable/log15"
+	"github.com/randy-girard/flynn/pkg/rpcplus"
+	"github.com/randy-girard/flynn/pkg/rpcplus/fdrpc"
+)
+
+// outputRig is a job that writes to job, and the end that flynn-host reads. The job
+// must be able to go on while host is false and nobody reads.
+func outputRig(t *testing.T) (job, reader *os.File, host *atomic.Bool) {
+	t.Helper()
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host = &atomic.Bool{}
+	sockR, err := forwardOutput(pipeR, "stdout", host.Load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pipeW.Close(); sockR.Close() })
+	return pipeW, sockR, host
+}
+
+// writes sends lines first..last and tells on the channel when the job is through.
+func writes(job io.Writer, first, last int) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		for i := first; i <= last; i++ {
+			if _, err := fmt.Fprintf(job, "line %06d %s\n", i, strings.Repeat("x", 86)); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	return done
+}
+
+func within(t *testing.T, done <-chan error, limit time.Duration, what string) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	case <-time.After(limit):
+		t.Fatalf("%s: still waiting after %s", what, limit)
+	}
+}
+
+var (
+	wholeLine = regexp.MustCompile(`^line (\d{6}) x{86}$`)
+	noteLine  = regexp.MustCompile(`^\[flynn: .* (\d+) bytes of output .*\]$`)
+)
+
+// NEW-219: with flynn-host down, a job blocked in write as soon as the socket was
+// full. The leader of discoverd did, and the cluster took no writes.
+func TestAJobRunsOnWithoutFlynnHost(t *testing.T) {
+	job, reader, host := outputRig(t)
+	const lines, size = 20000, 99 // 2 MB; the socket takes some 280 lines
+	begin := time.Now()
+	within(t, writes(job, 1, lines), 15*time.Second, "a job without flynn-host")
+	if d := time.Since(begin); d < noHostWait {
+		t.Errorf("output was dropped after %s; a flynn-host that restarts needs a moment", d)
+	}
+
+	host.Store(true)
+	later := writes(job, lines+1, lines+100)
+	got := make(chan []string)
+	go func() {
+		var all []string
+		for s := bufio.NewScanner(reader); s.Scan(); {
+			all = append(all, s.Text())
+			if strings.HasPrefix(s.Text(), fmt.Sprintf("line %06d", lines+100)) {
+				break
+			}
+		}
+		got <- all
+	}()
+	within(t, later, 10*time.Second, "the job after flynn-host is back")
+	var all []string
+	select {
+	case all = <-got:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the last line never came")
+	}
+
+	notes, dropped, whole, bytesIn := 0, 0, 0, 0
+	seen := map[string]bool{}
+	for _, l := range all {
+		if m := noteLine.FindStringSubmatch(l); m != nil {
+			notes++
+			fmt.Sscan(m[1], &dropped)
+			continue
+		}
+		if m := wholeLine.FindStringSubmatch(l); m != nil {
+			whole++
+			seen[m[1]] = true
+		}
+		bytesIn += len(l) + 1
+	}
+	if notes != 1 {
+		t.Errorf("%d notes about lost output, want 1", notes)
+	}
+	if !seen["000001"] || !seen["000100"] {
+		t.Error("the output from before the socket was full is not there")
+	}
+	for i := lines + 2; i <= lines+100; i++ {
+		if !seen[fmt.Sprintf("%06d", i)] {
+			t.Fatalf("line %d was written after flynn-host was back and is not there", i)
+		}
+	}
+	// What came and what the note says is what the job wrote. The note stands on a line
+	// of its own, which adds at most a newline before it.
+	if sum := bytesIn + dropped - (lines+100)*size; sum < 0 || sum > 1 {
+		t.Errorf("%d bytes came and %d are noted as dropped, the job wrote %d", bytesIn, dropped, (lines+100)*size)
+	}
+}
+
+func TestASlowFlynnHostLosesNothing(t *testing.T) {
+	job, reader, host := outputRig(t)
+	host.Store(true)
+	const lines = 10000
+	done := writes(job, 1, lines)
+	select {
+	case <-done:
+		t.Fatal("the job did not wait for flynn-host, so output is lost")
+	case <-time.After(noHostWait + time.Second):
+	}
+	in := bufio.NewReader(reader)
+	for i := 1; i <= lines; i++ {
+		l, err := in.ReadString('\n')
+		if err != nil || !strings.HasPrefix(l, fmt.Sprintf("line %06d ", i)) || len(l) != 99 {
+			t.Fatalf("line %d is %q (%v)", i, l, err)
+		}
+	}
+	within(t, done, time.Second, "the job")
+}
+
+// A flynn-host that comes back while the job is quiet gets the first line after that.
+func TestAQuietJobLosesNothingAfterFlynnHostIsBack(t *testing.T) {
+	job, reader, host := outputRig(t)
+	within(t, writes(job, 1, 5000), 15*time.Second, "a job without flynn-host")
+	host.Store(true)
+	got := make(chan string, 1)
+	go func() {
+		for s := bufio.NewScanner(reader); s.Scan(); {
+			if strings.HasPrefix(s.Text(), "line 9") {
+				got <- s.Text()
+				return
+			}
+		}
+	}()
+	time.Sleep(300 * time.Millisecond)
+	within(t, writes(job, 900000, 900000), time.Second, "one line")
+	select {
+	case l := <-got:
+		if !wholeLine.MatchString(l) {
+			t.Errorf("the line is %q", l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the line never came")
+	}
+}
+
+func TestOutputEndsWithTheJob(t *testing.T) {
+	for _, connected := range []bool{true, false} {
+		job, reader, host := outputRig(t)
+		host.Store(connected)
+		io.WriteString(job, "the last words")
+		job.Close()
+		got := make(chan []byte, 1)
+		go func() { b, _ := io.ReadAll(reader); got <- b }()
+		select {
+		case b := <-got:
+			if !bytes.Equal(b, []byte("the last words")) {
+				t.Errorf("connected %v: got %q", connected, b)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("connected %v: the reader sees no end", connected)
+		}
+	}
+}
+
+// A job can end while its output is dropped, and flynn-host reads before it follows the
+// state again.
+func TestTheEndComesAlsoWithoutFlynnHost(t *testing.T) {
+	job, reader, _ := outputRig(t)
+	within(t, writes(job, 1, 5000), 15*time.Second, "a job without flynn-host")
+	got := make(chan string)
+	go func() {
+		for s := bufio.NewScanner(reader); s.Scan(); {
+			got <- s.Text()
+		}
+		close(got)
+	}()
+	first := <-got
+	for end := time.After(300 * time.Millisecond); end != nil; {
+		select {
+		case <-got:
+		case <-end:
+			end = nil
+		}
+	}
+	within(t, writes(job, 900000, 900000), time.Second, "one line")
+	last := ""
+	for last != "line 900000 "+strings.Repeat("x", 86) {
+		select {
+		case last = <-got:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the socket has room, and the line never came (first %q, last %q)", first, last)
+		}
+	}
+
+	job, reader, _ = outputRig(t)
+	within(t, writes(job, 1, 5000), 15*time.Second, "a job without flynn-host")
+	job.Close()
+	end := make(chan error, 1)
+	go func() { _, err := io.Copy(io.Discard, reader); end <- err }()
+	within(t, end, 5*time.Second, "the end of the output")
+}
+
+// The rpc server is one per process.
+var served = sync.OnceValues(func() (*ContainerInit, error) {
+	logger = log15.New()
+	logger.SetHandler(log15.DiscardHandler())
+	c := newContainerInit(&Config{}, nil)
+	return c, rpcplus.Register(c)
+})
+
+// Real RPC: flynn-host counts as connected for as long as it follows the state.
+func TestConnected(t *testing.T) {
+	c, err := served()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "init.sock")
+	go fdrpc.ListenAndServe(path)
+	wait := func(want bool) {
+		t.Helper()
+		for i := 0; i < 100; i++ {
+			if c.connected() == want {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("connected is not %v after 5 s", want)
+	}
+	wait(false)
+	for i := 0; i < 2; i++ {
+		var client *Client
+		for j := 0; ; j++ {
+			var err error
+			if client, err = NewClient(path); err == nil {
+				break
+			}
+			if j == 100 {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		client.StreamState()
+		wait(true)
+		client.Close()
+		wait(false)
+	}
+}

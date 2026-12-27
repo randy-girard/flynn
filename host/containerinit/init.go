@@ -711,23 +711,7 @@ func containerInitApp(c *Config, logFile *os.File) error {
 			if err := syscall.Fchmod(int(pipe.(*os.File).Fd()), 0666); err != nil {
 				return nil, err
 			}
-			sockR, sockW, err := newSocketPair(name)
-			if err != nil {
-				return nil, err
-			}
-			go func() {
-				defer sockW.Close()
-				for {
-					// copy data from the pipe to the socket using splice(2)
-					// (rather than io.Copy) to avoid a needless copy through
-					// user space
-					n, err := syscall.Splice(int(pipe.(*os.File).Fd()), nil, int(sockW.Fd()), nil, 65535, 0)
-					if err != nil || n == 0 {
-						return
-					}
-				}
-			}()
-			return sockR, nil
+			return forwardOutput(pipe.(*os.File), name, init.connected)
 		}
 
 		log.Debug("creating stdout pipe")
