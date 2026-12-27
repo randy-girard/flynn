@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"io"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -163,5 +165,49 @@ func TestRunInitWritesJoinToken(t *testing.T) {
 	err := runInit(parseHostCLI(t, "init", []string{"init", "--file", filepath.Join(t.TempDir(), "host.json"), "--join-token", "short"}))
 	if err == nil || !strings.Contains(err.Error(), "join token") {
 		t.Fatalf("short join token: %v", err)
+	}
+}
+
+// CORE-40-F2: a host that joins without a key and without a join token never gets into
+// the cluster, and nothing said so.
+func TestInitJoinWithoutClusterKeysWarns(t *testing.T) {
+	var out bytes.Buffer
+	defer func(w io.Writer) { initWarnings = w }(initWarnings)
+	initWarnings = &out
+	const key, token = "a-key-of-the-cluster", "0123456789abcdef0123"
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		warn bool
+	}{
+		{"peers", []string{"--peer-ips", "127.0.0.1"}, nil, true},
+		{"discovery", []string{"--discovery", "https://discovery.example.com/clusters/1"}, nil, true},
+		{"peers, only the key of discoverd", []string{"--peer-ips", "127.0.0.1"}, map[string]string{"DISCOVERD_AUTH_KEY": key}, true},
+		{"peers and the key", []string{"--peer-ips", "127.0.0.1"}, map[string]string{"FLYNN_HOST_AUTH_KEY": key}, false},
+		{"peers and a join token", []string{"--peer-ips", "127.0.0.1", "--join-token", token}, nil, false},
+		{"one node", nil, nil, false},
+	} {
+		for _, k := range []string{"FLYNN_HOST_AUTH_KEY", "DISCOVERD_AUTH_KEY", "AUTH_KEY", "CONTROLLER_KEY", "FLYNN_HOST_JOIN_TOKEN"} {
+			t.Setenv(k, tc.env[k])
+		}
+		out.Reset()
+		path := filepath.Join(t.TempDir(), "host.json")
+		if err := runInit(parseHostCLI(t, "init", append([]string{"init", "--file", path}, tc.args...))); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, err := config.Open(path); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		got := out.String()
+		if !tc.warn && strings.Contains(got, "key") {
+			t.Errorf("%s: warned: %s", tc.name, got)
+		}
+		if tc.warn && (!strings.Contains(got, "FLYNN_HOST_AUTH_KEY") || !strings.Contains(got, "DISCOVERD_AUTH_KEY") || !strings.Contains(got, "--join-token")) {
+			t.Errorf("%s: %q does not say what is missing", tc.name, got)
+		}
+		if strings.Contains(got, key) || strings.Contains(got, token) {
+			t.Errorf("%s: a secret is in %q", tc.name, got)
+		}
 	}
 }

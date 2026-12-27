@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -40,6 +41,9 @@ FLYNN_HOST_AUTH_KEY before init.
 // (100 guesses a minute).
 const minJoinTokenLen = 16
 
+// initWarnings is where init writes what the operator should look at. Tests replace it.
+var initWarnings io.Writer = os.Stderr
+
 func runInit(args *docopt.Args) error {
 	c := config.New()
 
@@ -70,7 +74,7 @@ func runInit(args *docopt.Args) error {
 		// Open those IPs on this host immediately so daemon join can reach them
 		// even when they are not in the installer RFC1918 CIDRs.
 		if err := hostfw.ApplySeedPeers(strings.Split(ips, ",")); err != nil {
-			fmt.Fprintf(os.Stderr, "warn: firewall peer seed: %v\n", err)
+			fmt.Fprintf(initWarnings, "warn: firewall peer seed: %v\n", err)
 		}
 	}
 	file := args.String["--file"]
@@ -91,6 +95,14 @@ func runInit(args *docopt.Args) error {
 
 	if err := c.WriteTo(file); err != nil {
 		return err
+	}
+	if (args.String["--discovery"] != "" || args.String["--peer-ips"] != "") &&
+		os.Getenv("FLYNN_HOST_AUTH_KEY") == "" && os.Getenv("FLYNN_HOST_JOIN_TOKEN") == "" {
+		fmt.Fprint(initWarnings, `warn: this host has no key and no join token, so it cannot become part of a cluster.
+      To join a running cluster, export FLYNN_HOST_AUTH_KEY and DISCOVERD_AUTH_KEY from
+      /etc/flynn/host.json of one of its hosts and run this command again.
+      For a new cluster, run it on every host with the same --join-token.
+`)
 	}
 	// Persist pre-shared cluster secrets if the operator already exported
 	// them (FLYNN_HOST_AUTH_KEY, DISCOVERD_AUTH_KEY, FLYNN_HOST_JOIN_TOKEN, …). Do not generate a
