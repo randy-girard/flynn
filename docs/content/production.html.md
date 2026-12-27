@@ -1301,7 +1301,8 @@ To export the app anyway, back those databases up with the printed commands
 and rerun with `--skip-databases`. The export then prints a warning for each
 resource it leaves out and lists them under `databases-skipped` in
 `resources.json`. With this flag it also leaves out an add-on whose `export`
-fails, so read the warnings.
+fails, and still exits with status 0. Its last line then says that the export is not
+complete, with the names of the resources.
 
 A plugin add-on, such as `scheduler` with its jobs, is not a resource and is
 not in an export. An app that has one fails the export with the add-on's

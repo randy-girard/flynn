@@ -1442,6 +1442,10 @@ func TestExportSkipsWhatAPluginCannotExport(t *testing.T) {
 	if !strings.Contains(log.String(), "WARNING: --skip-databases") || !strings.Contains(log.String(), "permission denied for table orders") || len(*calls) != 2 {
 		t.Errorf("printed %q after %d jobs", log.String(), len(*calls))
 	}
+	// The last line, after the lines of the layers.
+	if !strings.HasSuffix(log.String(), "\nWARNING: THIS EXPORT IS NOT COMPLETE. It has no data of "+e49PG+". Do not delete the app or its databases because of it.\n") {
+		t.Errorf("printed %q", log.String())
+	}
 
 	// What can be exported is, also with the flag.
 	withExportRunJob(t, func(c runConfig) error {
@@ -1473,10 +1477,10 @@ func TestExportAndImportShowTheWarningsOfThePlugin(t *testing.T) {
 	withCatalog(t, streamCatalog())
 	withExportRunJob(t, func(c runConfig) error {
 		io.WriteString(c.Stdout, "every database")
-		io.WriteString(c.Stderr, "connecting\nWARNING: the users alice are not in it\n\nWARNING: nor is bob")
+		io.WriteString(c.Stderr, "connecting\nWARNING: the users alice are not in it\n\nWARNING: nor is bo\x1b[2J\u009bb")
 		return nil
 	})
-	const want = "WARNING: %s: the users alice are not in it\nWARNING: %s: nor is bob\n"
+	const want = "WARNING: %s: the users alice are not in it\nWARNING: %s: nor is bo?[2J?b\n"
 	path := filepath.Join(t.TempDir(), "app.tar")
 	for _, skip := range []bool{false, true} {
 		log := captureExportLog(t)
@@ -1501,13 +1505,13 @@ func TestExportAndImportShowTheWarningsOfThePlugin(t *testing.T) {
 func TestImportWithoutWhatCannotBeLoaded(t *testing.T) {
 	withCatalog(t, streamCatalog())
 	withExportRunJob(t, func(c runConfig) error {
-		io.WriteString(c.Stderr, "type extensions.citext does not exist")
+		io.WriteString(c.Stderr, "type extensions.citext does not exist\n\x1b[2J")
 		return RunExitError(1)
 	})
 	archive, newClient := pgArchive(t)
 	client := newClient()
 	err := runImport(importArgs(archive, false), client)
-	if err == nil || !strings.Contains(err.Error(), "citext") || !strings.Contains(err.Error(), "flynn -a e49-copy apps:destroy") || !strings.Contains(err.Error(), "--skip-databases") || len(client.deleted) != 0 {
+	if err == nil || strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "citext") || !strings.Contains(err.Error(), "flynn -a e49-copy apps:destroy") || !strings.Contains(err.Error(), "--skip-databases") || len(client.deleted) != 0 {
 		t.Errorf("error %v, deleted %v", err, client.deleted)
 	}
 	if client.app.Meta[metaAddonAttachments] != "" {

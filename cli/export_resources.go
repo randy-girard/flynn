@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/flynn/go-docopt"
 	controller "github.com/randy-girard/flynn/controller/client"
@@ -544,13 +545,24 @@ func writePluginDump(client controller.Client, tw *backup.TarWriter, d pluginRes
 func logPluginWarnings(name string, stderr *bytes.Buffer) {
 	for _, line := range strings.Split(stderr.String(), "\n") {
 		if text, ok := strings.CutPrefix(strings.TrimSpace(line), pluginWarning); ok {
-			exportLogf("WARNING: %s: %s", name, text)
+			exportLogf("WARNING: %s: %s", name, printable(text))
 		}
 	}
 }
 
+// printable replaces what a terminal takes as a command: the output of a job can have
+// the names that a tenant gave to what is in a database.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
 func stderrDetail(b *bytes.Buffer) string {
-	s := strings.TrimSpace(b.String())
+	s := printable(strings.TrimSpace(b.String()))
 	if s == "" {
 		return ""
 	}

@@ -137,7 +137,7 @@ func exportApp(client controller.Client, dest io.Writer, bar backup.ProgressBar,
 	return nil
 }
 
-func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.App, bar backup.ProgressBar, opts exportOptions) error {
+func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.App, bar backup.ProgressBar, opts exportOptions) (err error) {
 	routes, err := client.AppRouteList(mustApp())
 	if err != nil {
 		return fmt.Errorf("error getting routes: %s", err)
@@ -166,6 +166,12 @@ func writeExportEntries(client controller.Client, tw *backup.TarWriter, app *ct.
 		if opts.SkipDatabases {
 			plan.runExportActions(client, bar)
 		}
+		// The warnings of the plan are far above the end of a long export.
+		defer func() {
+			if left := plan.manifest.DatabasesSkipped; err == nil && len(left) > 0 {
+				exportLogf("WARNING: THIS EXPORT IS NOT COMPLETE. It has no data of %s. Do not delete the app or its databases because of it.", strings.Join(left, ", "))
+			}
+		}()
 	}
 
 	if err := tw.WriteJSON("app.json", app); err != nil {
