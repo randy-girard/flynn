@@ -86,12 +86,22 @@ const (
 	exportResourceDir   = "resources/"
 )
 
-// exportPluginDumpProviders are the providers whose plugin dump action
-// streams the whole dataset to stdout and whose restore action takes that
-// stream back into a fresh resource, so retrying a restore while the new
-// instance starts is safe. Postgres, MongoDB, ClickHouse and Kafka dump into
-// the cluster blobstore, not to a stream. MySQL's restore replays SQL, which
-// a retry could apply twice.
+// The CLI of a plugin says with two actions that an export can include its
+// resources (EDGE-82): export writes everything in the resource to stdout
+// (stdout_file), and import loads that from stdin (stdin_file) into a new
+// resource. import waits until the instance answers, and runs once. They are not
+// in the usage of the plugin: only apps:export and apps:import run them. An entry
+// of the archive that ends with exportStreamSuffix is what export wrote.
+const (
+	exportAction       = "export"
+	importAction       = "import"
+	exportStreamSuffix = ".export"
+)
+
+// exportPluginDumpProviders are the providers without these actions whose dump
+// streams the whole dataset to stdout and whose restore takes that stream back,
+// so trying it again while the new instance starts is safe. A dump of the others
+// goes to the cluster blobstore or has one database of several.
 var exportPluginDumpProviders = map[string]bool{"redis": true}
 
 var (
@@ -334,6 +344,16 @@ func pluginCLIForResource(cat *plugin.Catalog, res *ct.Resource) *plugin.CLI {
 	return nil
 }
 
+// streamActions are the export and import actions of a plugin, or nil if it does
+// not have both.
+func streamActions(spec *plugin.CLI) (export, load *plugin.CLIAction) {
+	export, load = pluginAction(spec, exportAction), pluginAction(spec, importAction)
+	if export == nil || export.StdoutFile == "" || load == nil || load.StdinFile == "" {
+		return nil, nil
+	}
+	return export, load
+}
+
 func pluginAction(spec *plugin.CLI, name string) *plugin.CLIAction {
 	if spec == nil {
 		return nil
@@ -350,6 +370,9 @@ func pluginDumpFor(cat *plugin.Catalog, catErr error, res *ct.Resource, provider
 	spec := pluginCLIForResource(cat, res)
 	if spec == nil {
 		return nil, "no installed plugin CLI publishes a dump for this provider"
+	}
+	if export, _ := streamActions(spec); export != nil {
+		return &pluginResourceDump{spec: spec, action: export, name: name, entry: exportResourceDir + name + exportStreamSuffix}, ""
 	}
 	dump := pluginAction(spec, "dump")
 	if dump == nil || len(dump.Args) == 0 {
@@ -393,14 +416,14 @@ func writePluginDump(client controller.Client, tw *backup.TarWriter, d pluginRes
 	}
 	config.Stderr = &stderr
 	if err := exportRunJob(client, *config); err != nil {
-		return fmt.Errorf("error dumping %s with flynn %s:dump: %s%s", d.name, d.spec.Command, err, stderrDetail(&stderr))
+		return fmt.Errorf("error dumping %s with the %s action of flynn %s: %s%s", d.name, d.action.Name, d.spec.Command, err, stderrDetail(&stderr))
 	}
 	size, err := f.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return fmt.Errorf("error getting size of the %s dump: %s", d.name, err)
 	}
 	if size == 0 {
-		return fmt.Errorf("error dumping %s: flynn %s:dump wrote nothing%s", d.name, d.spec.Command, stderrDetail(&stderr))
+		return fmt.Errorf("error dumping %s: the %s action of flynn %s wrote nothing%s", d.name, d.action.Name, d.spec.Command, stderrDetail(&stderr))
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("error seeking the %s dump: %s", d.name, err)
@@ -523,6 +546,16 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 	if addon == nil || addon.Backend != plugin.BackendResource {
 		return nil, fmt.Errorf("cannot restore %s: no installed plugin provisions %s resources", r.Name, r.Provider)
 	}
+	stream := strings.HasSuffix(r.Data, exportStreamSuffix)
+	noImport := fmt.Errorf("cannot restore %s: the installed %s plugin has no import for it. Import again after an operator has run flynn-host plugin:update %s", r.Name, r.Provider, r.Provider)
+	if stream && addon.App != "" {
+		// Before a resource is made that would stay empty.
+		for i := range cat.Commands {
+			if _, load := streamActions(&cat.Commands[i]); cat.Commands[i].App == addon.App && load == nil {
+				return nil, noImport
+			}
+		}
+	}
 	rtCat, err := databaseRuntimeCatalog(client)
 	if err != nil {
 		return nil, fmt.Errorf("error restoring %s: %w", r.Name, err)
@@ -554,6 +587,17 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 	}
 
 	spec := pluginCLIForResource(cat, res)
+	if stream {
+		_, load := streamActions(spec)
+		if load == nil {
+			return nil, noImport
+		}
+		exportLogf("Restoring %s into the new %s resource %s when it has started.", r.Name, addon.Type, newName)
+		if err := runPluginRestore(client, spec, load, newName, dump); err != nil {
+			return nil, fmt.Errorf("error restoring %s into %s: %s", r.Name, newName, err)
+		}
+		return merged, nil
+	}
 	restore := pluginAction(spec, "restore")
 	if restore == nil || restore.StdinFile == "" {
 		return nil, fmt.Errorf("cannot restore %s into %s: the %s plugin has no restore command that reads a dump", r.Name, newName, r.Provider)
@@ -561,9 +605,6 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 	exportLogf("Restoring %s into the new %s resource %s.", r.Name, addon.Type, newName)
 	deadline := time.Now().Add(importRestoreTimeout)
 	for attempt := 1; ; attempt++ {
-		if _, err := dump.Seek(0, io.SeekStart); err != nil {
-			return nil, fmt.Errorf("error seeking the %s dump: %s", r.Name, err)
-		}
 		err := runPluginRestore(client, spec, restore, newName, dump)
 		if err == nil {
 			return merged, nil
@@ -578,7 +619,10 @@ func restorePluginResource(client controller.Client, app *ct.App, releaseEnv map
 	}
 }
 
-func runPluginRestore(client controller.Client, spec *plugin.CLI, action *plugin.CLIAction, name string, dump io.Reader) error {
+func runPluginRestore(client controller.Client, spec *plugin.CLI, action *plugin.CLIAction, name string, dump *os.File) error {
+	if _, err := dump.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("error seeking the dump: %s", err)
+	}
 	config, err := pluginJobConfig(client, spec, action, pluginJobArgs(name))
 	if err != nil {
 		return err

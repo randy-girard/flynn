@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1158,5 +1159,141 @@ func TestExportGivesANameToOneResource(t *testing.T) {
 	}
 	if strings.Join(a.Attachments, ",") != "ANALYTICS_URL" || a.ConventionalURL != "REDIS_URL" || len(b.Attachments) != 0 || b.ConventionalURL != "" {
 		t.Errorf("names %+v and %+v", a, b)
+	}
+}
+
+// streamCatalog is a plugin of today: pg has the actions export and import.
+func streamCatalog() *plugin.Catalog {
+	cat := e49Catalog()
+	pg := &cat.Commands[0]
+	pg.JobToken = true
+	pg.Actions = append(pg.Actions,
+		plugin.CLIAction{Name: "export", Args: []string{"/bin/flynn-postgres-api", "task", "export", "${resource}"},
+			Env: map[string]string{"DATABASE_URL": "${app.DATABASE_URL}"}, StdoutFile: "<file>", Scope: plugin.CLIScopeApp},
+		plugin.CLIAction{Name: "import", Args: []string{"/bin/flynn-postgres-api", "task", "import", "${resource}"},
+			Env: map[string]string{"DATABASE_URL": "${app.DATABASE_URL}", "TMPDIR": "/data"}, StdinFile: "<file>", Data: true, Scope: plugin.CLIScopeApp},
+	)
+	cat.Addons = append(cat.Addons, plugin.AddonSpec{
+		Type: "postgres", Verbs: []string{"create", "destroy", "attach", "detach"}, Backend: plugin.BackendResource, Provider: "postgres", App: pg.App,
+		Env: &plugin.AddonEnv{Prefix: "FLYNN_POSTGRESQL_", Conventional: "DATABASE_URL"},
+	})
+	return cat
+}
+
+// EDGE-82: the export failed for every app with a plugin Postgres.
+func TestExportIncludesPluginPostgresDump(t *testing.T) {
+	withExportApp(t, "demo")
+	withCatalog(t, streamCatalog())
+	calls := withExportRunJob(t, func(c runConfig) error {
+		io.WriteString(c.Stdout, "every database")
+		return nil
+	})
+	path := filepath.Join(t.TempDir(), "app.tar")
+	env := pgAppEnv()
+	delete(env, "DATABASE_URL")
+	client := dbExportClient{env: env, resources: []*ct.Resource{pluginPGResource()}}
+	if err := runExport(exportDBArgs(path, false), client); err != nil {
+		t.Fatal(err)
+	}
+	files := tarFiles(t, path)
+	m := readExportManifest(t, files)
+	entry := "resources/" + e49PG + ".export"
+	if len(m.Resources) != 1 || m.Resources[0].Data != entry || m.Resources[0].Skipped || string(files["demo/"+entry]) != "every database" {
+		t.Errorf("resources %+v, entry %q", m.Resources, files["demo/"+entry])
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("%d jobs", len(*calls))
+	}
+	// The job has the login of the app and runs in the app.
+	c := (*calls)[0]
+	if c.App != "demo" || strings.Join(c.Args, " ") != "/bin/flynn-postgres-api task export "+e49PG || c.Env["DATABASE_URL"] != e49PGURL || c.Plugin == nil || !c.Plugin.API || c.Data {
+		t.Errorf("job %+v", c)
+	}
+}
+
+// One of the two actions is not enough: an export that no import can read is
+// not a copy.
+func TestExportNeedsBothActions(t *testing.T) {
+	for _, drop := range []string{"export", "import"} {
+		cat := streamCatalog()
+		pg := &cat.Commands[0]
+		pg.Actions = slices.DeleteFunc(pg.Actions, func(a plugin.CLIAction) bool { return a.Name == drop })
+		dump, hint := pluginDumpFor(cat, nil, pluginPGResource(), "postgres", "demo", e49PG)
+		if dump != nil || !strings.Contains(hint, "flynn -a demo pg:dump "+e49PG) {
+			t.Errorf("without %s: %+v, %q", drop, dump, hint)
+		}
+	}
+}
+
+func TestImportRestoresPluginPostgresIntoNewResource(t *testing.T) {
+	prevApp := flagApp
+	t.Cleanup(func() { flagApp = prevApp })
+	const newName = "postgresql-ridge-11111"
+	const newURL = "postgres://n:new@leader.postgresql-ridge-11111.discoverd:5432/newdb"
+	entry := "resources/" + e49PG + ".export"
+	path := writeTestArchive(t,
+		jsonEntry(t, "app.json", sourceApp()),
+		jsonEntry(t, "release.json", &ct.Release{ID: "rel-1", Env: pgAppEnv()}),
+		jsonEntry(t, "resources.json", exportResourceManifest{Resources: []exportResource{{
+			Name: e49PG, Provider: "postgres", Data: entry, EnvKeys: []string{"DATABASE_URL", "FLYNN_POSTGRESQL_GREEN_URL", "FLYNN_POSTGRES_ROLE"},
+			Attachments: []string{"FLYNN_POSTGRESQL_GREEN_URL"}, ConventionalURL: "DATABASE_URL",
+		}}}),
+		tarEntry{entry, []byte("every database")},
+	)
+	newClient := func() *importClient {
+		return &importClient{newRes: &ct.Resource{ID: "new-res", ProviderID: "prov-postgres", Apps: []string{"new-app-id"}, Env: map[string]string{
+			"FLYNN_POSTGRES": newName, "FLYNN_POSTGRESQL_GREEN_URL": newURL,
+		}}}
+	}
+
+	withCatalog(t, streamCatalog())
+	client := newClient()
+	calls := withExportRunJob(t, func(c runConfig) error {
+		if data, err := io.ReadAll(c.Stdin); err != nil || string(data) != "every database" {
+			t.Errorf("stdin %q, %v", data, err)
+		}
+		return nil
+	})
+	if err := runImport(importArgs(path, false), client); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("%d jobs", len(*calls))
+	}
+	c := (*calls)[0]
+	if c.App != "e49-copy" || strings.Join(c.Args, " ") != "/bin/flynn-postgres-api task import "+newName || c.Env["DATABASE_URL"] != newURL || !c.Data || c.Plugin == nil || !c.Plugin.API {
+		t.Errorf("job %+v", c)
+	}
+	if env := client.release.Env; env["DATABASE_URL"] != newURL || env["FLYNN_POSTGRESQL_GREEN_URL"] != newURL || env["PORT"] != "8080" {
+		t.Errorf("env %v", env)
+	}
+
+	// The import waits for the instance itself. A second run would find the
+	// data of the first one.
+	failed := withExportRunJob(t, func(c runConfig) error {
+		io.WriteString(c.Stderr, "shop: disk full")
+		return RunExitError(1)
+	})
+	client = newClient()
+	err := runImport(importArgs(path, false), client)
+	if err == nil || !strings.Contains(err.Error(), "disk full") || !strings.Contains(err.Error(), newName) || len(*failed) != 1 || client.release != nil {
+		t.Errorf("error %v after %d jobs, release %v", err, len(*failed), client.release)
+	}
+
+	// A plugin from before the action does not get the stream as a dump. Nor
+	// is a resource made that would stay empty.
+	old := streamCatalog()
+	old.Commands[0].Actions = e49Catalog().Commands[0].Actions
+	old.Commands[0].Actions[1].StdinFile = "--file"
+	withCatalog(t, old)
+	client = newClient()
+	none := withExportRunJob(t, func(runConfig) error { return nil })
+	for _, made := range []int{0, 1} {
+		err = runImport(importArgs(path, false), client)
+		if err == nil || !strings.Contains(err.Error(), "plugin:update") || len(*none) != 0 || len(client.provisions) != made {
+			t.Errorf("an old plugin: %v after %d jobs, %d resources", err, len(*none), len(client.provisions))
+		}
+		// An older controller does not say which plugin has the add-on.
+		old.Addons[1].App = ""
 	}
 }

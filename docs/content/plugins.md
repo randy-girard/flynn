@@ -170,7 +170,8 @@ URL in its resource record, so it cannot be attached: create a new one.
 
 `expose` opts the type into `addons:expose` / `addons:unexpose`. Flynn can expose
 only the six engines: `plugin:install` refuses the verb for a plugin with a
-`prefix` of its own. `flynn export` does not include the data of such an engine. It
+`prefix` of its own. `flynn apps:export` includes the data of such an engine if the
+plugin has the [actions `export` and `import`](#data-in-an-app-export). Otherwise it
 fails and says how to dump it, or leaves it out with `--skip-databases`. The route
 port is the lowest free port in 10000–29999 unless `-p` is set inside that
 window. The printed URL is the client URL on the node IP and that port, including when the add-on is
@@ -601,6 +602,29 @@ plugin API routes that use the appliance key server side, NEW-90). Templates
 allow `${app.ENV}`, `${resource}`, `${resource.ENV}`, and
 `${app.ENV|leader.${resource}.discoverd}`; env values are inserted once and not
 re-expanded.
+
+### Data in an app export
+
+`flynn apps:export` and `flynn apps:import` run two actions of the plugin's CLI, if
+it has both:
+
+```json
+{"name": "export", "args": ["/bin/flynn-example-api", "task", "export", "${resource}"],
+ "env": {"DATABASE_URL": "${app.DATABASE_URL}"}, "stdout_file": "<file>", "scope": "app"},
+{"name": "import", "args": ["/bin/flynn-example-api", "task", "import", "${resource}"],
+ "env": {"DATABASE_URL": "${app.DATABASE_URL}"}, "stdin_file": "<file>", "scope": "app"}
+```
+
+- `export` writes everything in the resource to stdout, or fails.
+- `import` loads that from stdin into a new resource. It waits until the instance
+  answers, and it runs once. It must refuse a resource that has data.
+- Use the login of the app, as above, and no route of the plugin's API: then the
+  actions cannot read or write more than the app can.
+- `/tmp` of a job is small and in memory. With `"data": true` the job has a volume
+  at `/data`.
+- Leave them out of the usage text. They are not commands of their own.
+
+`tenantbackup.Stream` does this for an engine with several databases.
 
 ### Resource image versions
 
@@ -1414,7 +1438,8 @@ framing).
   - The controller's catalog takes the names `ValidCatalogName` takes: letters,
     digits, `_` and `-`, not starting with a digit or `-`, at most 128
     characters. `RunBackup` skips and reports any other name, also when the
-    `Policy` allows it. `tenantbackuptest.Status` applies the same rule.
+    `Policy` allows it, and `Stream.Export` fails. `tenantbackuptest.Status`
+    applies the same rule.
   - `RunBackup` takes the catalog lock (`POST /tenant-backups/:id/begin`,
     heartbeat every 30s, stale after 2 minutes), runs the optional `Prepare`
     step under the lock (so its failure is a recorded failed attempt with

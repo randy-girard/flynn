@@ -1274,7 +1274,13 @@ dumped into the archive or makes the export fail:
 | --- | --- |
 | Built-in Postgres or MySQL appliance (`FLYNN_POSTGRES` / `FLYNN_MYSQL` on the app) | `postgres.dump` / `mysql.dump`, as before |
 | Plugin Redis (`addons:create redis`) | `resources/<name>.dump`, taken with the plugin's `redis:dump` |
-| Plugin Postgres, MySQL, MongoDB, ClickHouse, Kafka | Not included. The export fails, names the resource and its provider, and prints the plugin command that backs it up (`flynn -a APPNAME pg:dump <name>` stores the dump in the cluster blobstore; `flynn -a APPNAME mysql:dump <name> --file <file>` writes a file) |
+| An add-on whose plugin has the actions `export` and `import` (Postgres and MySQL, from the version that says so in its README) | `resources/<name>.export`, with every database in the resource |
+| Any other plugin add-on (MongoDB, ClickHouse, Kafka, an older Postgres or MySQL plugin) | Not included. The export fails, names the resource and its provider, and prints the plugin command that backs it up (`flynn -a APPNAME pg:dump <name>` stores the dump in the cluster blobstore; `flynn -a APPNAME mysql:dump <name> --file <file>` writes a file) |
+
+The jobs that export and import an add-on run in the app and use the login that
+the app has for it. When that login cannot read something in the resource, the
+export fails and says what. A follower is exported too, and becomes a resource
+of its own in the new app.
 
 To export the app anyway, back those databases up with the printed commands
 and rerun with `--skip-databases`. The export then prints a warning for each
@@ -1313,8 +1319,12 @@ belongs to no account, and the import prints the account that the exported app
 had. A restore of a tenant's app needs `--owner`.
 
 Each database dump in the export is restored into a new resource provisioned
-for the new app (a plugin Redis dump through the plugin's `redis:restore`,
-retried for up to five minutes while the new instance starts). The new app
+for the new app: a plugin Redis dump through the plugin's `redis:restore`,
+retried for up to five minutes while the new instance starts, and an `.export`
+once, through the plugin's `import`, which waits for the instance itself. It
+refuses a database that has something in it. When it fails, the new app has no
+release and the new resource can have a part of the data: delete both and import
+again. The new app
 never gets the source app's database connection env: `DATABASE_URL`,
 `REDIS_URL`, `FLYNN_POSTGRES*`, the `FLYNN_<ENGINE>_<COLOR>_URL` attachment
 variables and the other keys `resources.json` lists for each resource are
