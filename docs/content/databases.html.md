@@ -231,8 +231,8 @@ resource. The controller picks the lowest free port and inserts the resource
 in one database transaction under an advisory lock, and a unique index keeps
 two live resources from holding one port, so concurrent `addons:create` calls,
 on one controller or several, get different ports. A `PUT` that gives a
-resource another resource's port is refused. Deleting the resource frees its
-port. The range is shared by every instance-port provider, so the cluster
+resource another resource's port is refused, and one that leaves the port out keeps
+it. Deleting the resource frees its port. The range is shared by every instance-port provider, so the cluster
 holds at most 501 such instances at once; the next `addons:create` fails with
 `instance port range exhausted` until one is destroyed. The platform Postgres
 appliance does not get one. The port is
