@@ -294,18 +294,23 @@ func (u appURLs) attach(r *ct.Resource, as string) appURLs {
 	return u
 }
 
-// renamed is u with the other name of the instance in the URL of key, and the expansion
-// of bash and zsh that does that to $url. The login works with both names.
+// renamed is u with the other name of the instance in the URL of key, and the command for
+// that. The login works with both names.
 func (u appURLs) renamed(key string) (appURLs, string) {
 	from, to := "leader."+u.served+".", "leader."+u.instance+"."
 	if leadsTo(map[string]string{"": u.env[key]}, u.instance) {
 		from, to = to, from
 	}
+	set := fmt.Sprintf(`env:set %s="${url/%s/%s}"`, key, from, to)
+	// The CLI refuses env:set of a variable that an add-on of the app gives.
+	if _, given := resname.LockedKeys(u.env, append(u.remaining(), u.row)...)[key]; given {
+		set = fmt.Sprintf(`release:update <(printf '{"env": {"%s": "%%s"}}' "${url/%s/%s}")`, key, from, to)
+	}
 	if u.served != "" {
 		u.env = maps.Clone(u.env)
 		u.env[key] = strings.Replace(u.env[key], from, to, 1)
 	}
-	return u, "${url/" + from + "/" + to + "}"
+	return u, fmt.Sprintf("`url=$(flynn -a %s env:get %s) && flynn -a %s %s`", u.app, key, u.app, set)
 }
 
 // keep is the commands after which the app loses nothing, or the variables that no
@@ -340,24 +345,23 @@ func (u appURLs) keepWith(r *ct.Resource, stay []*ct.Resource) (commands, stuck 
 		if !slices.Contains(u.lost(stay), key) {
 			continue // A command before this saves it too.
 		}
-		plain := u.attach(r, "")
-		moved, expansion := u.renamed(key)
+		works := leadsTo(r.Env, u.instance, u.served)
+		plain, attach := u.attach(r, ""), fmt.Sprintf("`flynn -a %s addons:attach %s`", u.app, r.ID)
+		moved, set := u.renamed(key)
+		both, setToo := plain.renamed(key)
 		switch {
 		case u.replaces(key, r) && u.same(key, r):
 			commands = append(commands, fmt.Sprintf("`flynn -a %s addons:attach %s --as %s`", u.app, r.ID, attachmentName(key)))
 			u = u.attach(r, attachmentName(key))
-		case leadsTo(r.Env, u.instance, u.served) && !slices.Contains(plain.lost(stay), key):
-			commands = append(commands, fmt.Sprintf("`flynn -a %s addons:attach %s`", u.app, r.ID))
+		case works && !slices.Contains(plain.lost(stay), key):
+			commands = append(commands, attach)
 			u = plain
 		case !slices.Contains(moved.lost(stay), key):
-			// A URL that the user made, for example for another database of the instance.
-			set := fmt.Sprintf(`env:set %s="%s"`, key, expansion)
-			// The CLI refuses env:set of a variable that an add-on of the app gives.
-			if _, given := resname.LockedKeys(u.env, append(u.remaining(), u.row)...)[key]; given {
-				set = fmt.Sprintf(`release:update <(printf '{"env": {"%s": "%%s"}}' "%s")`, key, expansion)
-			}
-			commands = append(commands, fmt.Sprintf("`url=$(flynn -a %s env:get %s) && flynn -a %s %s`", u.app, key, u.app, set))
+			commands = append(commands, set)
 			u = moved
+		case works && !slices.Contains(both.lost(stay), key):
+			commands = append(commands, attach, setToo)
+			u = both
 		default:
 			stuck = append(stuck, key)
 		}

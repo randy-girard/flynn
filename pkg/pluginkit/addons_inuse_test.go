@@ -565,7 +565,9 @@ func TestAnotherIndexOfRedisKeepsItsPath(t *testing.T) {
 					t.Errorf("%q is in: %v", secret, err)
 				}
 			}
-			f.follow(t, err.Error())
+			if n := f.follow(t, err.Error()); n != len(tc.env)-strings.Count(tc.id, "new") {
+				t.Errorf("%d commands in %v", n, err)
+			}
 			if again := f.redisInUse(tc.id); again != nil || len(f.clients("a1", row)) != 0 {
 				t.Errorf("after %v: %v, the clients take %v", err, again, f.clients("a1", row))
 			}
@@ -593,16 +595,20 @@ func TestAnAppThatNoLongerNeedsTheDatabase(t *testing.T) {
 
 // The other add-on is for another database of the instance.
 func TestAnAppKeepsItsDatabaseOfTheInstance(t *testing.T) {
-	f := afterFailover()
-	f.fresh.Env["DATABASE_URL"] = strings.Replace(newURL, "/shop", "/analytics", 1)
-	f.env["a1"] = map[string]string{"DATABASE_URL": oldURL}
-	err := f.inUse("id-old")
-	if err == nil || strings.Contains(err.Error(), "--as") {
-		t.Fatalf("err %v", err)
-	}
-	f.follow(t, err.Error())
-	if want := strings.Replace(oldURL, "mysql-old-11111", "mysql-new-22222", 1); f.env["a1"]["DATABASE_URL"] != want || f.inUse("id-old") != nil {
-		t.Errorf("%v, the app has %v", f.inUse("id-old"), f.env["a1"])
+	for _, apps := range [][]string{{"a1"}, nil} { // of the other add-on
+		f := afterFailover()
+		f.fresh.Env["DATABASE_URL"] = strings.Replace(newURL, "/shop", "/analytics", 1)
+		f.fresh.Apps = apps
+		f.env["a1"] = map[string]string{"DATABASE_URL": oldURL}
+		err := f.inUse("id-old")
+		if err == nil || strings.Contains(err.Error(), "--as") || strings.Contains(err.Error(), "keep this one") {
+			t.Errorf("err %v", err)
+			continue
+		}
+		f.follow(t, err.Error())
+		if want := strings.Replace(oldURL, "mysql-old-11111", "mysql-new-22222", 1); f.env["a1"]["DATABASE_URL"] != want || f.inUse("id-old") != nil || len(f.clients("a1", f.old)) != 0 {
+			t.Errorf("%v, the app has %v", f.inUse("id-old"), f.env["a1"])
+		}
 	}
 }
 
@@ -632,6 +638,16 @@ func TestAURLThatNothingSavesKeepsTheAddOn(t *testing.T) {
 	delete(f.env["a2"], "DATABASE_URL")
 	err := f.inUse("id-old")
 	if err == nil || strings.Contains(err.Error(), "`") || !strings.Contains(err.Error(), "(row-new) cannot replace ANALYTICS_URL of the app blog, so keep this one") {
+		t.Errorf("err %v", err)
+	}
+
+	// The clients take every URL with the only name of the instance.
+	f, _, fresh := failedOverRedis()
+	f.at[1].Serves = ""
+	f.old.Env = map[string]string{"FLYNN_REDIS": "redis-new-22222", "REDIS_URL": fresh}
+	f.fresh.Env["FLYNN_REDIS"] = "redis-mid-44444"
+	f.env["a1"] = map[string]string{"REDIS_CACHE_URL": fresh + "/1"}
+	if err := f.redisInUse("id-old"); err == nil || strings.Contains(err.Error(), "`") || !strings.Contains(err.Error(), "keep this one") {
 		t.Errorf("err %v", err)
 	}
 }
