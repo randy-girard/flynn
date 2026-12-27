@@ -9,7 +9,7 @@ import (
 
 func (TestSuite) TestMaybePromoteSireniaHA(c *C) {
 	cc := NewFakeControllerClient()
-	app := &ct.App{ID: "postgres", Name: "postgres"}
+	app := &ct.App{ID: "postgres", Name: "postgres", Meta: map[string]string{"flynn-system-app": "true"}}
 	release := &ct.Release{
 		ID:  "pg-single",
 		Env: map[string]string{"SIRENIA_PROCESS": "postgres", "SINGLETON": "true"},
@@ -111,7 +111,7 @@ func (TestSuite) TestMaybePromoteSireniaHASkipsResourceInstances(c *C) {
 
 func (TestSuite) TestMaybePromoteSireniaHASkipsRollingDeploy(c *C) {
 	cc := NewFakeControllerClient()
-	app := &ct.App{ID: "postgres", Name: "postgres"}
+	app := &ct.App{ID: "postgres", Name: "postgres", Meta: map[string]string{"flynn-system-app": "true"}}
 	oldRel := &ct.Release{
 		ID:  "pg-old",
 		Env: map[string]string{"SIRENIA_PROCESS": "postgres", "SINGLETON": "false"},
@@ -155,7 +155,7 @@ func (TestSuite) TestMaybePromoteSireniaHASkipsRollingDeploy(c *C) {
 
 func (TestSuite) TestMaybePromoteSireniaHARequiresThreeHosts(c *C) {
 	cc := NewFakeControllerClient()
-	app := &ct.App{ID: "postgres", Name: "postgres"}
+	app := &ct.App{ID: "postgres", Name: "postgres", Meta: map[string]string{"flynn-system-app": "true"}}
 	release := &ct.Release{
 		ID:  "pg-single",
 		Env: map[string]string{"SIRENIA_PROCESS": "postgres", "SINGLETON": "true"},
@@ -185,7 +185,7 @@ func (TestSuite) TestMaybePromoteSireniaHARequiresThreeHosts(c *C) {
 
 func (TestSuite) TestMaybePromoteSireniaHARequiresLeader(c *C) {
 	cc := NewFakeControllerClient()
-	app := &ct.App{ID: "postgres", Name: "postgres"}
+	app := &ct.App{ID: "postgres", Name: "postgres", Meta: map[string]string{"flynn-system-app": "true"}}
 	release := &ct.Release{
 		ID:  "pg-single",
 		Env: map[string]string{"SIRENIA_PROCESS": "postgres", "SINGLETON": "true"},
@@ -301,4 +301,40 @@ func (TestSuite) TestMaybePromoteSireniaHASkipsPluginApps(c *C) {
 	c.Assert(active[0].Release.ID, Equals, release.ID)
 	c.Assert(active[0].Release.Env["SINGLETON"], Equals, "true")
 	c.Assert(active[0].Processes["mongodb"], Equals, 1)
+}
+
+// NEW-230: only the platform's own database is scaled. The instance of an engine
+// that Flynn does not know, and a user's app with the same variables, are not.
+func (TestSuite) TestMaybePromoteSireniaHASkipsOtherApps(c *C) {
+	for name, meta := range map[string]map[string]string{
+		"rabbitmq-grove-48291": {"flynn-datastore": "true", "flynn-system-app": "true"},
+		"shop":                 nil,
+	} {
+		app := &ct.App{ID: name, Name: name, Meta: meta}
+		release := &ct.Release{ID: "one", Env: map[string]string{"SIRENIA_PROCESS": "db", "SINGLETON": "true"}}
+		ready := &ct.Release{ID: "ready", Env: map[string]string{"SIRENIA_PROCESS": "db", "SINGLETON": "false"}}
+		procs := map[string]int{"db": 1}
+		for _, rel := range []*ct.Release{release, ready} {
+			cc := NewFakeControllerClient()
+			c.Assert(cc.CreateApp(app), IsNil)
+			c.Assert(cc.CreateRelease(app.ID, rel), IsNil)
+			c.Assert(cc.PutFormation(&ct.Formation{AppID: app.ID, ReleaseID: rel.ID, Processes: procs}), IsNil)
+			s := NewScheduler(newTestCluster(nil), cc, newFakeDiscoverd(true), log15.New())
+			leader := true
+			s.isLeader = &leader
+			for _, id := range []string{"h1", "h2", "h3"} {
+				s.hosts[id] = &Host{ID: id, Healthy: true}
+			}
+			f := NewFormation(&ct.ExpandedFormation{App: app, Release: rel, Processes: procs})
+			s.formations.Add(f)
+			s.jobs["db-1"] = &Job{ID: "db-1", AppID: app.ID, ReleaseID: rel.ID, Type: "db", State: JobStateRunning, Formation: f}
+
+			s.maybePromoteSireniaHA()
+			active, err := cc.FormationListActive()
+			c.Assert(err, IsNil)
+			c.Assert(active, HasLen, 1)
+			c.Check(active[0].Release.ID, Equals, rel.ID, Commentf("%s: another release", name))
+			c.Check(active[0].Processes["db"], Equals, 1, Commentf("%s, %s", name, rel.ID))
+		}
+	}
 }

@@ -3,7 +3,7 @@ package main
 import (
 	"github.com/randy-girard/flynn/controller/placement"
 	ct "github.com/randy-girard/flynn/controller/types"
-	"github.com/randy-girard/flynn/pkg/resname"
+	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/pkg/sirenia/ha"
 )
 
@@ -13,10 +13,10 @@ import (
 // SINGLETON=false is a new release at scale 1 (volume handoff), then a later
 // pass scales the data process to 3 once that primary is running.
 //
-// Isolated resource apps are not appliances. A tenant MongoDB app sets
-// SINGLETON=true and is not flynn-plugin, so this loop used to flip it and
-// scale straight to 3. That races provision. The plugin availability lease
-// adds one member at a time.
+// The instance of an add-on is not an appliance, and neither is a user's app with the
+// same variables (NEW-230). A tenant MongoDB app sets SINGLETON=true and is not
+// flynn-plugin, so this loop used to flip it and scale straight to 3. That races
+// provision. The plugin availability lease adds one member at a time.
 func (s *Scheduler) maybePromoteSireniaHA() {
 	if !s.IsLeader() || s.sireniaHostCount() < ha.MinHosts {
 		return
@@ -26,7 +26,7 @@ func (s *Scheduler) maybePromoteSireniaHA() {
 		if f == nil || f.App == nil || f.Release == nil || !f.Release.IsSirenia() {
 			continue
 		}
-		if f.App.Plugin() || resname.IsolatedService(f.App.Name) {
+		if !f.App.System() || f.App.Plugin() || !utils.ReservedAppName(f.App.Name) {
 			continue
 		}
 		appID := f.App.ID
