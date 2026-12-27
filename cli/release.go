@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/ioutil"
@@ -51,11 +52,13 @@ Update an existing release.
 
 Takes a path to a file containing release configuration in a JSON format.
 It can take any of the arguments the controller Release type can take, and
-will override existing config with any values set thus. Omit the ID to
-update the current release.
+will override existing config with any values set thus. A field that the
+release does not have is an error. Omit the ID to update the current release.
 
 By default, the new release fields will be merged with the previous one,
-specify --clean to not copy any fields from the previous release.
+specify --clean to not copy any fields from the previous release. Without
+"artifacts" in the file the new release has the images of the previous one,
+with --clean too.
 
 Options:
 	--clean  update from a clean slate (ignoring prior config)
@@ -232,102 +235,13 @@ func runReleaseUpdate(args *docopt.Args, client controller.Client) error {
 		return err
 	}
 
-	updates := &ct.Release{}
 	data, err := ioutil.ReadFile(args.String["<file>"])
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, updates); err != nil {
+	release, err = updatedRelease(release, data, args.Bool["--clean"])
+	if err != nil {
 		return err
-	}
-
-	// Basically, there's no way to merge JSON that can reliably knock out set values.
-	// Instead, throw the --clean flag to start from a largely empty Release.
-	if args.Bool["--clean"] {
-		updates.ArtifactIDs = release.ArtifactIDs
-		release = updates
-		release.ID = ""
-	} else {
-		release.ID = ""
-
-		if len(updates.Env) > 0 && len(release.Env) == 0 {
-			release.Env = make(map[string]string, len(updates.Env))
-		}
-		for key, value := range updates.Env {
-			release.Env[key] = value
-		}
-
-		if len(updates.Meta) > 0 && len(release.Meta) == 0 {
-			release.Meta = make(map[string]string, len(updates.Meta))
-		}
-		for key, value := range updates.Meta {
-			release.Meta[key] = value
-		}
-
-		if len(updates.Processes) > 0 && len(release.Processes) == 0 {
-			release.Processes = make(map[string]ct.ProcessType, len(updates.Processes))
-		}
-		for procKey, procUpdate := range updates.Processes {
-			procRelease, ok := release.Processes[procKey]
-			if !ok {
-				release.Processes[procKey] = procUpdate
-				continue
-			}
-
-			if len(procUpdate.Args) > 0 {
-				procRelease.Args = procUpdate.Args
-			}
-
-			if len(procUpdate.Env) > 0 && len(procRelease.Env) == 0 {
-				procRelease.Env = make(map[string]string, len(procUpdate.Env))
-			}
-			for key, value := range procUpdate.Env {
-				procRelease.Env[key] = value
-			}
-
-			if len(procUpdate.Ports) > 0 {
-				procRelease.Ports = procUpdate.Ports
-			}
-			if len(procUpdate.Volumes) > 0 {
-				procRelease.Volumes = procUpdate.Volumes
-			}
-			if len(procUpdate.Mounts) > 0 {
-				procRelease.Mounts = procUpdate.Mounts
-			}
-			if procUpdate.DeprecatedData {
-				fmt.Fprintln(os.Stderr, `WARN: ProcessType.Data is deprecated and will be removed in future versions, populate ProcessType.Volumes instead e.g. "volumes": [{"path": "/data"}]`)
-				procRelease.DeprecatedData = true
-			}
-			if procUpdate.Omni {
-				procRelease.Omni = true
-			}
-			if procUpdate.HostNetwork {
-				procRelease.HostNetwork = true
-			}
-			if procUpdate.HostPIDNamespace {
-				procRelease.HostPIDNamespace = true
-			}
-			if len(procUpdate.Service) > 0 {
-				procRelease.Service = procUpdate.Service
-			}
-			if procUpdate.Resurrect {
-				procRelease.Resurrect = true
-			}
-			for resKey, resValue := range procUpdate.Resources {
-				procRelease.Resources[resKey] = resValue
-			}
-			if len(procUpdate.LinuxCapabilities) > 0 {
-				procRelease.LinuxCapabilities = procUpdate.LinuxCapabilities
-			}
-			if len(procUpdate.AllowedDevices) > 0 {
-				procRelease.AllowedDevices = procUpdate.AllowedDevices
-			}
-			if len(procUpdate.Profiles) > 0 {
-				procRelease.Profiles = procUpdate.Profiles
-			}
-
-			release.Processes[procKey] = procRelease
-		}
 	}
 
 	if err := client.CreateRelease(app.ID, release); err != nil {
@@ -341,6 +255,130 @@ func runReleaseUpdate(args *docopt.Args, client controller.Client) error {
 	log.Printf("Created release %s.", release.ID)
 
 	return nil
+}
+
+// updatedRelease returns the release with the values of the file. In env, meta
+// and processes, and in the env and resources of a process, a key that the file
+// does not name keeps its value. With clean only the images stay.
+func updatedRelease(release *ct.Release, file []byte, clean bool) (*ct.Release, error) {
+	updates := &ct.Release{}
+	if err := decodeStrict(file, updates); err != nil {
+		return nil, err
+	}
+	// ct.ProcessType has its own decoder, which lets every field pass.
+	var raw struct{ Processes map[string]json.RawMessage }
+	if err := json.Unmarshal(file, &raw); err != nil {
+		return nil, err
+	}
+	type process ct.ProcessType
+	for name, data := range raw.Processes {
+		if err := decodeStrict(data, &struct {
+			process
+			OldRuntime string `json:"runtime_profile"`
+		}{}); err != nil {
+			return nil, fmt.Errorf("process %q: %w", name, err)
+		}
+	}
+	for _, p := range updates.Processes {
+		if p.DeprecatedData {
+			fmt.Fprintln(os.Stderr, `WARN: ProcessType.Data is deprecated and will be removed in future versions, populate ProcessType.Volumes instead e.g. "volumes": [{"path": "/data"}]`)
+			break
+		}
+	}
+	artifacts := release.ArtifactIDs
+	if len(updates.ArtifactIDs) > 0 {
+		artifacts = updates.ArtifactIDs
+	} else if updates.LegacyArtifactID != "" {
+		artifacts = []string{updates.LegacyArtifactID}
+	}
+
+	if !clean {
+		// Merge the JSON and not the structs: a struct does not tell a value
+		// that the file sets to false from one that it does not name.
+		old, err := json.Marshal(release)
+		if err != nil {
+			return nil, err
+		}
+		merged, err := mergeJSON(old, file, []string{"env"}, []string{"meta"}, []string{"processes"},
+			[]string{"processes", "*"}, []string{"processes", "*", "env"}, []string{"processes", "*", "resources"})
+		if err != nil {
+			return nil, err
+		}
+		given := updates.Processes
+		updates = &ct.Release{}
+		if err := json.Unmarshal(merged, updates); err != nil {
+			return nil, err
+		}
+		// The file may use the old name of the runtime.
+		for name, p := range given {
+			if now := updates.Processes[name]; p.RuntimeProfile != "" {
+				now.RuntimeProfile = p.RuntimeProfile
+				updates.Processes[name] = now
+			}
+		}
+	}
+	updates.ID = ""
+	updates.ArtifactIDs = artifacts
+	updates.LegacyArtifactID = ""
+	if len(artifacts) > 0 {
+		updates.LegacyArtifactID = artifacts[0]
+	}
+	return updates, nil
+}
+
+// decodeStrict refuses a field that v does not have. It also refuses one in
+// capitals, which encoding/json takes and mergeJSON does not find.
+func decodeStrict(data []byte, v interface{}) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	for key := range keys {
+		if key != strings.ToLower(key) {
+			return fmt.Errorf("unknown field %q", key)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+// mergeJSON puts the keys of the object new over those of old. The objects at
+// the paths are merged key by key, too; every other value is replaced.
+func mergeJSON(old, new []byte, paths ...[]string) ([]byte, error) {
+	var o, n map[string]json.RawMessage
+	if err := json.Unmarshal(old, &o); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(new, &n); err != nil {
+		return nil, err
+	}
+	if o == nil {
+		o = map[string]json.RawMessage{}
+	}
+	for key, value := range n {
+		var below [][]string
+		merge := false
+		for _, p := range paths {
+			if p[0] != key && p[0] != "*" {
+				continue
+			}
+			if len(p) == 1 {
+				merge = true
+			} else {
+				below = append(below, p[1:])
+			}
+		}
+		if was, ok := o[key]; ok && merge {
+			v, err := mergeJSON(was, value, below...)
+			if err != nil {
+				return nil, err
+			}
+			value = v
+		}
+		o[key] = value
+	}
+	return json.Marshal(o)
 }
 
 func runReleaseDelete(args *docopt.Args, client controller.Client) error {
