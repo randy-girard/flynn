@@ -23,7 +23,6 @@ import (
 	"github.com/randy-girard/flynn/pkg/callergrants"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/shutdown"
-	"github.com/randy-girard/flynn/pkg/status"
 	"github.com/randy-girard/flynn/pkg/uploadlimit"
 	"github.com/randy-girard/flynn/pkg/version"
 )
@@ -275,8 +274,7 @@ func runServer(_ *docopt.Args) error {
 		log.Printf("layer GC: off (set LAYER_GC_INTERVAL to run it in the server; flynn-blobstore cleanup-layers runs it once)")
 	}
 	mux.Handle("/", protect(handler(repo, lim), keys, clusterAuthorizer(keys), callergrants.FromEnv(), repoExists(repo)))
-	mux.Handle(status.Path, statusHandler(db, statusTimeout))
-	go watchPool(db, poolCheckInterval, poolStuckAfter, func(err error) { shutdown.Fatal(err) })
+	serveHealth(mux, db, poolCheckInterval, poolStuckAfter, func(err error) { shutdown.Fatal(err) })
 
 	return newServer(addr, mux).ListenAndServe()
 }

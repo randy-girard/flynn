@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx"
 	"github.com/randy-girard/flynn/pkg/postgres"
+	"github.com/randy-girard/flynn/pkg/status"
 	"github.com/randy-girard/flynn/pkg/testutils/postgres"
 )
 
@@ -55,6 +56,29 @@ func TestStatusFailsFastWhenPoolIsExhausted(t *testing.T) {
 	}
 	if code, _ := check(); code != http.StatusOK {
 		t.Fatalf("status = %d with a free connection again, want 200", code)
+	}
+}
+
+// The server has the status and the watch: without one of them nobody restarts it.
+func TestServerWatchesItsPool(t *testing.T) {
+	db := smallPool(t, 50*time.Millisecond)
+	mux := http.NewServeMux()
+	stuck := make(chan error, 1)
+	serveHealth(mux, db, 10*time.Millisecond, 200*time.Millisecond, func(err error) { stuck <- err })
+	tx, err := db.Begin()
+	for err != nil { // the watch has the connection for a moment
+		tx, err = db.Begin()
+	}
+	defer tx.Rollback()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", status.Path, nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d with no free connection, want 500", rec.Code)
+	}
+	select {
+	case <-stuck:
+	case <-time.After(10 * time.Second):
+		t.Error("nothing watches the connections")
 	}
 }
 

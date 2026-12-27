@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/randy-girard/flynn/pkg/postgres"
@@ -24,6 +25,13 @@ const (
 	// large copies inside Postgres can hold all of them for minutes.
 	poolStuckAfter = 10 * time.Minute
 )
+
+// serveHealth adds the status of the server to mux, and calls stuck when the server cannot get
+// healthy by itself any more.
+func serveHealth(mux *http.ServeMux, db *postgres.DB, every, limit time.Duration, stuck func(error)) {
+	mux.Handle(status.Path, statusHandler(db, statusTimeout))
+	go watchPool(db, every, limit, stuck)
+}
 
 // statusHandler is healthy when the database answers within timeout.
 func statusHandler(db *postgres.DB, timeout time.Duration) status.Handler {
