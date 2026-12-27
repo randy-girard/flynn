@@ -198,7 +198,11 @@ writes are dropped either way. It waits with that until the new primary answers,
 volume can be the only other copy of the data. When the host of that volume is gone and
 no other host has room for a replica, it keeps the volume and waits for either. A follower counts as broken only when its
 INFO shows it is not a replica, never synced after two minutes, or has had
-its link down for 60 seconds; a follower whose INFO cannot be read is kept. The plugin worker holding the failover lease promotes only
+its link down for 60 seconds; a follower whose INFO cannot be read is kept. A broken
+follower is replaced only when its primary answers the plugin for a minute and the follower
+stays broken in that time. When the primary does not answer, the follower stays, because it
+can be the only copy. A failover or a promote of a follower does not wait until its
+replacement has copied the data. The plugin worker holding the failover lease promotes only
 after it has itself seen the primary job gone on every 5-second check for 30
 seconds; a lease change, or a gap of more than 10 seconds between checks,
 starts the 30 seconds over.
