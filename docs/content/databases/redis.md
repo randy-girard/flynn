@@ -238,6 +238,9 @@ primary what it got since. Flynn does not know which one you need, so you decide
   primary is stopped. What it got since stays on its volume until you destroy its resource,
   but no app gets it. Without `--force` the command is refused, and says how many keys each of
   them has.
+- A follower that you made since the primary came back empty has the data that `--force` decides
+  against. It keeps that, copies nothing from the new primary, and blocks its upgrades until
+  you remove it. The answer of `--force` names these followers.
 - `flynn redis:unfollow <follower>` makes the follower a primary of its own. Then move your
   apps to it.
 - To go on with the data of the primary, or with a backup, restore a dump of it on the primary
