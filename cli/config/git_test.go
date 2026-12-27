@@ -75,15 +75,16 @@ func TestGitCredentialHelperPrefersSiblingNativeCLI(t *testing.T) {
 func TestGitAsksOnlyTheFlynnHelperForTheCluster(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir) // git stops in a worktree whose repository is not there
-	system := filepath.Join(dir, "system")
+	global := filepath.Join(dir, "global")
 	stale := "[credential]\n\thelper = \"!printf 'username=Bearer\\\\npassword=stale\\\\n' #\"\n"
-	if err := os.WriteFile(system, []byte(stale), 0600); err != nil {
+	if err := os.WriteFile(global, []byte(stale), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
-	t.Setenv("GIT_CONFIG_SYSTEM", system)
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "global"))
+	// GIT_CONFIG_SYSTEM does not replace the file where Apple's git names the real keychain.
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
 	const url = "https://git.flynn.example"
 	git := func(stdin string, args ...string) string {
@@ -95,8 +96,11 @@ func TestGitAsksOnlyTheFlynnHelperForTheCluster(t *testing.T) {
 		}
 		return string(out)
 	}
+	if out := git("", "config", "--get-all", "credential.helper"); strings.Count(out, "\n") != 1 || !strings.Contains(out, "stale") {
+		t.Fatalf("git would ask a helper of this machine: %q", out)
+	}
 	if out := git("url="+url+"\n\n", "credential", "fill"); !strings.Contains(out, "password=stale") {
-		t.Fatalf("the system helper of this test does not answer: %s", out)
+		t.Fatalf("the first helper of this test does not answer: %s", out)
 	}
 	for range 2 { // cluster:add --force and a domain migration write it again
 		if err := WriteGlobalGitConfig(url, ""); err != nil {

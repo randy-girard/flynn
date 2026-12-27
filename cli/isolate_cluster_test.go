@@ -8,12 +8,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/flynn/go-docopt"
 	"github.com/randy-girard/flynn/pkg/plugin"
 )
 
 var errCLITestsNoCluster = errors.New("cli tests do not use a live cluster")
 
 func TestMain(m *testing.M) {
+	if os.Getenv("FLYNN_TEST_GIT_HELPER") != "" { // git runs this binary as "flynn git-credentials <operation>"
+		if err := runGitCredentials(&docopt.Args{String: map[string]string{"<operation>": os.Args[2]}}); err != nil {
+			panic(err)
+		}
+		return
+	}
 	fetchPluginCatalog = func() (*plugin.Catalog, error) {
 		return nil, errCLITestsNoCluster
 	}
@@ -47,6 +54,7 @@ func isolateFromCheckoutGit() {
 	os.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(wd))
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1") // Apple's git has one more file, with the user's keychain
 	// flagCluster took FLYNN_CLUSTER when the package was initialised
 	flagCluster = ""
 	rc, err := os.MkdirTemp("", "flynn-cli-test-rc-")

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"syscall"
 
@@ -190,10 +191,6 @@ Git credential helper installed into git config by flynn cluster:add. Not typed 
 }
 
 func runGitCredentials(args *docopt.Args) error {
-	if args.String["<operation>"] != "get" {
-		return nil
-	}
-
 	r := bufio.NewReader(os.Stdin)
 	details := make(map[string]string)
 	for {
@@ -226,6 +223,14 @@ func runGitCredentials(args *docopt.Args) error {
 		}
 	}
 	if cluster == nil {
+		return nil
+	}
+	if args.String["<operation>"] != "get" {
+		// git tells every helper which credential worked or failed. That reaches this one also
+		// when a keychain answered first, which it does with the settings of an older CLI
+		// (EDGE-104). A Ctrl-C must not leave them half written.
+		signal.Ignore(os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+		cfg.RepairGitConfig(cluster.GitURL)
 		return nil
 	}
 	t := &oauth2.Token{TokenType: "user", AccessToken: cluster.Key}
