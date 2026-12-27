@@ -748,7 +748,9 @@ job knows the address, and also to the platform Postgres.
 - The firewall looks at new connections. One that is open stays until one side closes it,
   or the job ends.
 - `flynn addons:expose` opens a datastore to everybody on one port of the router, see
-  [Databases](databases.html.md#external-tls-access). Its own address stays closed.
+  [Databases](databases.html.md#external-tls-access). Every user and build job can open that
+  port too, on every node, about 15 seconds after the command. The address of the engine
+  stays closed. Engines cannot open it.
 
 flynn-host publishes the services that an engine serves with its registration, signed with the
 host API key: the name of its app, the instance in its env, and the name that it took over in
@@ -778,8 +780,9 @@ current release env and attachments in one database query.
 
 These rules match ipsets that hold the overlay IPs of each job class
 (`flynn-net-user`, `flynn-net-build`, `flynn-net-data`, `flynn-net-sys`), the
-cluster node IPs (`flynn-net-nodes`), two per-service sets that flynn-host
-fills from discoverd: `flynn-net-build-svc` (the controller, blobstore and
+cluster node IPs (`flynn-net-nodes`), the ports of the live TCP routes
+(`flynn-net-route-port`), which user and build jobs can open on the nodes, two per-service
+sets that flynn-host fills from discoverd: `flynn-net-build-svc` (the controller, blobstore and
 tarreceive instances) and `flynn-net-logagg` (the logaggregator instances),
 and four datastore sets: `flynn-net-user-data` ([above](#attached-datastores)),
 `flynn-net-data-peer`, a `hash:net,net` set of
@@ -892,7 +895,8 @@ blobstore and tarreceive (`flynn-net-build-svc`). Every other overlay address
 is dropped for new connections from a build job: logaggregator, the system
 Postgres, every tenant datastore (data and admin ports), other system jobs,
 user jobs, and overlay IPs not yet in any set. Build jobs also cannot reach the
-host control plane or the node underlay (which holds the router API). The
+host control plane or the node underlay (which holds the router API), except for the ports of
+TCP routes. The
 internet stays open for buildpack downloads. A set rebuilds on every
 instance change of its services and every 15 seconds; a failed discoverd
 lookup keeps the previous contents. `flynn-host overlay:set` moves the build

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/randy-girard/flynn/pkg/netpolicy"
+	"github.com/randy-girard/flynn/pkg/tcprouteport"
 )
 
 func ipsetBin() (string, error) {
@@ -78,10 +80,20 @@ const (
 	// typeAccess is typePair for more than the 65536 entries that a set has room for
 	// unless told otherwise: 500 jobs with 200 engines are 100000. Only entries take memory.
 	typeAccess = typePair + " maxelem 1048576"
+	// typeRoutePort has the window of the ports of TCP routes (tcprouteport), and
+	// 3000-3500, which older routes keep. It is matched as `dst`.
+	typeRoutePort = "bitmap:port range 3000-29999"
 )
+
+// ownTypes are the sets with another type than the rest of their list.
+var ownTypes = map[string]string{UserEngineSet: typeAccess, RoutePortSet: typeRoutePort}
 
 func ensureSets(typ string, names ...string) error {
 	for _, name := range names {
+		typ := typ
+		if own, ok := ownTypes[name]; ok {
+			typ = own
+		}
 		if err := ipset(append(append([]string{"create", name}, strings.Fields(typ)...), "-exist")...); err != nil {
 			return err
 		}
@@ -93,20 +105,9 @@ func ensureSets(typ string, names ...string) error {
 func EnsureSets(names ...string) error { return ensureSets(typeIP, names...) }
 
 // EnsurePairSets creates hash:net,net sets if missing.
-func EnsurePairSets(names ...string) error {
-	for _, name := range names {
-		typ := typePair
-		if name == UserEngineSet {
-			typ = typeAccess
-		}
-		if err := ensureSets(typ, name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
+func EnsurePairSets(names ...string) error { return ensureSets(typePair, names...) }
 
-// EnsurePortSets creates hash:ip,port sets if missing.
+// EnsurePortSets creates hash:ip,port sets, and RoutePortSet, if missing.
 func EnsurePortSets(names ...string) error { return ensureSets(typePort, names...) }
 
 // AddSetIP adds addr to set. Missing sets are created.
@@ -182,6 +183,18 @@ func ReplaceUserEngines(access []netpolicy.EngineAccess) error {
 		entries[i] = a.String()
 	}
 	return replaceSet(UserEngineSet, typeAccess, entries)
+}
+
+// ReplaceRoutePorts makes RoutePortSet contain exactly these ports of TCP routes. No route
+// has another port than the ones that a new route can get, or 3000-3500 when it is older.
+func ReplaceRoutePorts(ports []int) error {
+	var entries []string
+	for _, p := range ports {
+		if tcprouteport.Allowed(p) || p >= 3000 && p <= 3500 {
+			entries = append(entries, strconv.Itoa(p))
+		}
+	}
+	return replaceSet(RoutePortSet, typeRoutePort, entries)
 }
 
 // DropUserEngines takes every engine of the job with this address out of UserEngineSet.

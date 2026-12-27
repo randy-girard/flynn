@@ -1074,7 +1074,7 @@ The installer owns public 22/80/443 and private cluster CIDRs. After install,
 not in a private CIDR, or to pin an extra TCP port that is not a route. User
 and build jobs are separately blocked from those host ports and from discoverd
 by overlay iptables, even though UFW allows the cluster CIDR for host-to-host
-traffic.
+traffic. They can open only the ports of live TCP routes, as everybody can.
 
 ```text
 sudo flynn-host firewall
@@ -1117,7 +1117,8 @@ starting job networking, so a typo cannot leave a range open. Do not list
 the overlay network: it would cut user jobs off from datastores and engines
 off from their peers. A range that holds the cluster nodes is fine: for
 datastore engines, node IPs stay under the job isolation rules (discoverd
-open, every other port dropped). There is no per-class allow list; to let
+open, every other port dropped). User and build jobs then cannot open the TCP routes on
+those nodes. There is no per-class allow list; to let
 jobs reach a range, leave it off `FLYNN_JOB_EGRESS_DENY`. On restart,
 `flynn-host` removes rules for ranges you took off the list. The rules are
 `FORWARD` DROPs tagged `flynn-egress-deny` (`sudo iptables -S FORWARD | grep

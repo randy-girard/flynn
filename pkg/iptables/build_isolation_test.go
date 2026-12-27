@@ -251,7 +251,7 @@ func TestEnableJobIsolationInstallsListedRules(t *testing.T) {
 				}
 				continue
 			}
-			if dir == "dst,dst" {
+			if dir == "dst,dst" || name == RoutePortSet && dir == "dst" {
 				if !portSets[name] {
 					t.Fatalf("rule %v matches port set %s that EnableJobIsolation does not create as a port set", rule, name)
 				}
@@ -262,7 +262,7 @@ func TestEnableJobIsolationInstallsListedRules(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range []string{BuildServiceSet, LogaggregatorSet, DataPeerSet, DataSystemSet, DataPortSet, UserEngineSet} {
+	for _, s := range []string{BuildServiceSet, LogaggregatorSet, DataPeerSet, DataSystemSet, DataPortSet, UserEngineSet, RoutePortSet} {
 		if len(s) > 31-len("-swap") {
 			t.Fatalf("ipset name %q too long for ReplaceSetIPs", s)
 		}

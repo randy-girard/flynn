@@ -225,6 +225,10 @@ In-cluster jobs keep using the `*.discoverd` names in `DATABASE_URL` /
 Postgres URLs use `sslmode=require`; plaintext `sslmode=disable` still works,
 also through a TCP route.
 
+While a datastore is exposed, everybody who knows its password can connect on that port, also
+the jobs of apps that it is not attached to. They connect to the hostname and port of the
+route, not to the address of the database.
+
 Remove the route with `flynn addons:unexpose <provider>`. The host daemon
 closes that port. Run `sudo flynn-host firewall:unexpose PORT` only if you
 pinned it with `firewall:expose`. Details are on each engine page and

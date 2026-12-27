@@ -44,7 +44,7 @@ func syncHostFirewall(hostID, selfIP string, seedPeers []string, log log15.Logge
 	if len(livePeers) == 0 {
 		livePeers = seedPeers
 	}
-	ports, ok := liveFirewallPorts(log)
+	ports, ok := syncRoutePorts(log, liveFirewallPorts, iptables.ReplaceRoutePorts)
 	if !ok {
 		have, err := (hostfw.UFWBackend{}).List()
 		if err != nil {
@@ -107,6 +107,18 @@ func liveFirewallPeers(selfIP string) []string {
 		addrs = append(addrs, inst.Addr)
 	}
 	return hostfw.NormalizePeers(addrs, selfIP)
+}
+
+// syncRoutePorts opens the ports of the live TCP routes on the nodes to the jobs of this
+// host, and returns them. Without an answer of the controller they stay as they are.
+func syncRoutePorts(log log15.Logger, live func(log15.Logger) ([]int, bool), replace func([]int) error) ([]int, bool) {
+	ports, ok := live(log)
+	if ok {
+		if err := replace(ports); err != nil {
+			log.Warn("route port ipset", "err", err)
+		}
+	}
+	return ports, ok
 }
 
 func liveFirewallPorts(log log15.Logger) ([]int, bool) {

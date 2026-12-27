@@ -291,6 +291,17 @@ func toNodeDropArgs(set string) []string {
 	return []string{"FORWARD", "-m", "set", "--match-set", set, "src", "-m", "set", "--match-set", NodeSet, "dst", "-m", "conntrack", "--ctstate", "NEW", "-j", "DROP"}
 }
 
+// toNodeRoutePortArgs lets a job open the ports of the TCP routes on the other nodes, as
+// everybody outside the cluster can: `addons:expose` gives a hostname that leads there.
+func toNodeRoutePortArgs(set string) []string {
+	return []string{"FORWARD", "-m", "set", "--match-set", set, "src", "-m", "set", "--match-set", NodeSet, "dst", "-m", "set", "--match-set", RoutePortSet, "dst", "-p", "tcp", "-j", "ACCEPT"}
+}
+
+// toHostRoutePortArgs is toNodeRoutePortArgs for the node of the job.
+func toHostRoutePortArgs(set string) []string {
+	return []string{"INPUT", "-m", "set", "--match-set", set, "src", "-m", "set", "--match-set", RoutePortSet, "dst", "-p", "tcp", "-j", "ACCEPT"}
+}
+
 // UserToHostDNSArgs allows user overlay IPs to query host DNS (INPUT; the
 // gateway address is a local IP, so these packets do not traverse FORWARD).
 func UserToHostDNSArgs(proto string) []string {
@@ -474,6 +485,9 @@ const (
 	// UserEngineSet is a hash:net,net set of (user job of this host, engine that is
 	// attached to its app): netpolicy.UserEngineAccess.
 	UserEngineSet = "flynn-net-user-data"
+	// RoutePortSet is a bitmap:port set of the ports of the TCP routes. The router listens
+	// on them on every node, and they are open to everybody.
+	RoutePortSet = "flynn-net-route-port"
 )
 
 // UserPluginAPIToControllerArgs lets a plugin API job (a user job started by
@@ -515,9 +529,10 @@ func JobIsolationPairSets() []string {
 	return []string{DataPeerSet, UserEngineSet}
 }
 
-// JobIsolationPortSets are the hash:ip,port sets the rules match as `dst,dst`.
+// JobIsolationPortSets are the hash:ip,port sets the rules match as `dst,dst`, and
+// RoutePortSet, which they match as `dst`.
 func JobIsolationPortSets() []string {
-	return []string{DataPortSet}
+	return []string{DataPortSet, RoutePortSet}
 }
 
 // legacyForwardRules are FORWARD rules earlier flynn-host versions
@@ -546,6 +561,8 @@ func JobIsolationForwardRules(overlay, bridge, bridgeAddr string) [][]string {
 		UserToNodeDropArgs(),
 		BuildToNodeDropArgs(),
 		DataToNodeDropArgs(),
+		toNodeRoutePortArgs(netpolicy.ServiceUser),
+		toNodeRoutePortArgs(netpolicy.ServiceBuild),
 		BuildToUserDropArgs(),
 		DataToNodeDiscoverdArgs(),
 	}
@@ -631,14 +648,16 @@ func EnableJobIsolation(overlay, bridge, bridgeAddr string, egressDeny []string)
 
 // HostIsolationInputRules is the INPUT rule list EnableHostIsolation
 // inserts, each at the head, so the kernel order is the reverse: discoverd
-// (datastore engines only), UDP/53, TCP/53, then one NEW drop per untrusted
-// set. User and build jobs open only DNS; datastore engines open DNS and
-// discoverd.
+// (datastore engines only), UDP/53, TCP/53, the ports of the TCP routes, then one NEW
+// drop per untrusted set. User and build jobs open only DNS and these ports; datastore
+// engines open DNS and discoverd.
 func HostIsolationInputRules() [][]string {
 	return [][]string{
 		UserToHostDropArgs(),
 		BuildToHostDropArgs(),
 		DataToHostDropArgs(),
+		toHostRoutePortArgs(netpolicy.ServiceUser),
+		toHostRoutePortArgs(netpolicy.ServiceBuild),
 		UserToHostDNSArgs("tcp"),
 		BuildToHostDNSArgs("tcp"),
 		DataToHostDNSArgs("tcp"),
