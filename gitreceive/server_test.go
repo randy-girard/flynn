@@ -160,7 +160,7 @@ func TestGitHandlerPreviewRemote(t *testing.T) {
 	if got := do("/_preview/shop.git/info/refs?service=git-receive-pack"); got.Code != 200 {
 		t.Fatalf("enabled=%d %s", got.Code, got.Body.String())
 	}
-	if prepared != "preview-"+shopID {
+	if prepared != "pipeline-"+shopID {
 		t.Fatalf("prepare cacheKey=%q", prepared)
 	}
 
@@ -194,7 +194,7 @@ func TestGitHandlerDropsDeletedPreviewBranch(t *testing.T) {
 	gitIn("branch", "keep")
 
 	h.prepare = func(cacheKey string) (string, error) {
-		if cacheKey != "preview-"+shopID {
+		if cacheKey != "pipeline-"+shopID {
 			t.Fatalf("cacheKey=%q", cacheKey)
 		}
 		dest := t.TempDir()
@@ -239,7 +239,7 @@ func TestGitHandlerDropsDeletedPreviewBranch(t *testing.T) {
 	if strings.Contains(got.Body.String(), "refs/heads/test") || !strings.Contains(got.Body.String(), "refs/heads/keep") {
 		t.Fatalf("advertisement:\n%s", got.Body.String())
 	}
-	if len(uploaded) != 1 || uploaded[0] != "preview-"+shopID {
+	if len(uploaded) != 1 || uploaded[0] != "pipeline-"+shopID {
 		t.Fatalf("uploads=%v", uploaded)
 	}
 

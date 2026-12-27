@@ -600,7 +600,7 @@ func TestPreviewRemoteUsesTheIDOfThePlugin(t *testing.T) {
 		r.h.preview = &fakePreview{info: &previewRemoteInfo{Available: true, ID: shopID, Pipeline: name}}
 		for _, ref := range []string{shopID, "shop", otherID} {
 			clear(keys)
-			if out, err := push(ref, fmt.Sprintf("feat-%d-%.1s", i, ref)); err != nil || len(keys) != 1 || !keys["preview-"+shopID] {
+			if out, err := push(ref, fmt.Sprintf("feat-%d-%.1s", i, ref)); err != nil || len(keys) != 1 || !keys["pipeline-"+shopID] {
 				t.Errorf("%s, called %q: %v %v\n%s", ref, name, keys, err, out)
 			}
 		}
@@ -657,6 +657,12 @@ func TestPreviewRemoteOfAnOlderPlugin(t *testing.T) {
 		"an odd id": {map[string]string{
 			"/pipelines/shop/preview-remote": `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
 			"/pipelines/shop":                `{"id":"../x","name":"shop"}`,
+			"/pipelines/../x/preview-remote": `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+		}, "", ""},
+		"another pipeline has the id in capitals as its name": {map[string]string{
+			"/pipelines/shop/preview-remote":           `{"available":true,"pipeline":"shop","app_ids":["a"]}`,
+			"/pipelines/shop":                          `{"id":"` + shopID + `","name":"shop"}`,
+			"/pipelines/" + shopID + "/preview-remote": `{"available":true,"pipeline":"` + strings.ToUpper(shopID) + `","app_ids":["b"]}`,
 		}, "", ""},
 		"gone": {map[string]string{
 			"/pipelines/shop/preview-remote": `{"available":true,"pipeline":"shop","app_ids":["a"]}`,

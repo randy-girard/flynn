@@ -384,7 +384,9 @@ func (h *gitHandler) servePreview(w http.ResponseWriter, r *http.Request, tok *a
 		fail500(w, "previewRemote", errNoPipelineID)
 		return
 	}
-	cacheKey := "preview-" + info.ID
+	// Not "preview-": gitreceive from before this used that with the name, and a name could
+	// be the id of another pipeline.
+	cacheKey := "pipeline-" + info.ID
 	env := gitEnv{Pipeline: info.ID, MaxBody: h.maxPushSize, MaxDrain: h.maxPushDrain, IdleTimeout: h.idleTimeout}
 	// EDGE-40: every branch pushed here shares the pipeline's repo cache,
 	// which no app lease covers (a push can create and deploy several
