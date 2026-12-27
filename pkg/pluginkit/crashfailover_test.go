@@ -59,7 +59,7 @@ func TestAFailoverFromACrashLoop(t *testing.T) {
 		want   string
 	}{
 		"nothing else goes on":                     {want: "100"},
-		"it runs":                                  {jobs: []*ct.Job{lostJob("a", secs(60)), upJob("b")}, want: ErrNoCrashLoop.Error()},
+		"it runs":                                  {jobs: []*ct.Job{endedJob("a", secs(60)), upJob("b")}, want: ErrNoCrashLoop.Error()},
 		"a deploy of another release":              {inUse: uses("rel", "next"), want: ErrNoCrashLoop.Error()},
 		"a release that the app does not have yet": {inUse: uses("next"), want: ErrNoCrashLoop.Error()},
 		"its releases cannot be read":              {inUse: func(string) (map[string]struct{}, error) { return nil, errors.New("down") }, want: "down"},
@@ -70,7 +70,7 @@ func TestAFailoverFromACrashLoop(t *testing.T) {
 		"by a clock that is ahead":                 {change: stamp("db", secs(300)), want: ErrCrashedAgain.Error()},
 		"a try with this follower failed":          {change: stamp("copy", secs(200)), want: ErrCrashedAgain.Error()},
 		"a time that is none":                      {change: func(c crashApps) { c["db"].Meta = map[string]string{MetaCrashFailover: "soon"} }, want: ErrCrashedAgain.Error()},
-		"nobody knows the position":                {jobs: []*ct.Job{lostJob("x", secs(60)), waits("d", 4)}, want: ErrNoSighting.Error()},
+		"nobody knows the position":                {jobs: []*ct.Job{endedJob("x", secs(60)), waits("d", 4)}, want: ErrNoSighting.Error()},
 	} {
 		l := newLoop(t)
 		l.look(l.x, 58, "100", nil, upJob("a"))
@@ -184,13 +184,13 @@ func TestACrashLoopOnAnotherReleaseThanTheAppHas(t *testing.T) {
 // The next run can begin while the failover stops the primary.
 func TestAPrimaryOfACrashLoopThatIsStopped(t *testing.T) {
 	gone, full := errors.New("refused"), ErrNoPosition
-	late := append(ends()[:3], lostJob("d", secs(214)))
+	late := append(ends()[:3], endedJob("d", secs(214)))
 	for name, tc := range map[string]struct {
 		looks func(l *loop, y *Sightings)
 		jobs  []*ct.Job
 		want  string
 	}{
-		"it did not run again":         {func(l *loop, y *Sightings) {}, append(ends()[:3], lostJob("d", secs(211))), "100"},
+		"it did not run again":         {func(l *loop, y *Sightings) {}, append(ends()[:3], endedJob("d", secs(211))), "100"},
 		"this process read it":         {func(l *loop, y *Sightings) { l.look(l.x, 212, "120", nil, upJob("d")) }, late, "120"},
 		"the other one did":            {func(l *loop, y *Sightings) { l.look(y, 212, "130", nil, upJob("d")) }, late, "130"},
 		"it was full":                  {func(l *loop, y *Sightings) { l.look(y, 212, "", full, upJob("d")) }, late, ErrNoSighting.Error()},

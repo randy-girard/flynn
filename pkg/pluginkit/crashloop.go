@@ -26,13 +26,14 @@ const (
 // now: its job waits for the next start, and the scheduler has restarted it at least three
 // times in a row. The scheduler does not count the end of a job that was stopped by a
 // scale, a deploy or its periodic restart, and counts anew after a run of five minutes. A
-// job without that number, from an older controller, is no crash loop.
+// job without that number, from an older controller, is no crash loop. Neither is one whose
+// last run nobody saw end: its host is lost, and the job waits for that.
 //
 // It is false while the job runs. A primary that starts can need long for its recovery, and
 // one that stays up and does not answer is another case.
 func CrashLoops(jobs []*ct.Job) bool {
 	job := presentJob(jobs)
-	return restarts(job) >= crashRestarts && job.State == ct.JobStatePending
+	return restarts(job) >= crashRestarts && job.State == ct.JobStatePending && !gaveUp(jobs)
 }
 
 func restarts(job *ct.Job) int {
@@ -45,7 +46,7 @@ func restarts(job *ct.Job) int {
 // presentJob is the job of jobs that runs, or is about to. With two of them it is nil.
 func presentJob(jobs []*ct.Job) (present *ct.Job) {
 	for _, j := range jobs {
-		if !runs(j) {
+		if !JobWaits(j) {
 			continue
 		}
 		if present != nil {
@@ -114,7 +115,7 @@ func (s *Sightings) CrashLoop(app string, jobs []*ct.Job, now time.Time, maxAge 
 // are its jobs from right before that, and jobs those of now. Its next run can have begun
 // in between, and then a process can have a later position.
 func (s *Sightings) CrashStopped(app string, before, jobs []*ct.Job, now time.Time, maxAge time.Duration) (Sighting, error) {
-	if slices.ContainsFunc(jobs, runs) {
+	if slices.ContainsFunc(jobs, JobCanRun) {
 		return Sighting{}, ErrNoCrashLoop
 	}
 	all, _, err := s.crashSightings(app, now)
@@ -197,7 +198,7 @@ func (s *Sightings) crashSightings(app string, now time.Time) (all []Sighting, a
 // a job does not say when it ended.
 func endedJobs(jobs []*ct.Job, n int) (ended []*ct.Job) {
 	for _, j := range jobs {
-		if j == nil || runs(j) || j.State == ct.JobStateBlocked {
+		if j == nil || JobCanRun(j) {
 			continue
 		}
 		if j.UpdatedAt == nil {

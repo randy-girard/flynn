@@ -291,11 +291,11 @@ func TestWhatASightingAdds(t *testing.T) {
 // controller may not have a time for it. It never ran.
 func TestABlockedJobWithoutATimeDoesNotHideTheLastOne(t *testing.T) {
 	end := noon
-	jobs := []*ct.Job{{UUID: "a", State: ct.JobStateDown, UpdatedAt: &end}, {UUID: "b", State: ct.JobStateBlocked}}
+	jobs := []*ct.Job{{UUID: "a", HostID: "h", State: ct.JobStateDown, UpdatedAt: &end}, {UUID: "b", State: ct.JobStateBlocked}}
 	if !ranLast(Sighting{Job: "a"}, jobs) {
 		t.Error("the sighting of a does not count")
 	}
-	jobs[1].State = ct.JobStateDown
+	jobs[1].State, jobs[1].HostID = ct.JobStateDown, "h"
 	if ranLast(Sighting{Job: "a"}, jobs) {
 		t.Error("b can have run after a")
 	}

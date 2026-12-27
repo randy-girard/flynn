@@ -25,7 +25,7 @@ func endedJob(id string, at time.Time) *ct.Job {
 }
 
 func lostJob(id string, at time.Time) *ct.Job {
-	return &ct.Job{UUID: id, State: ct.JobStateDown, UpdatedAt: &at}
+	return &ct.Job{UUID: id, HostID: "h", State: ct.JobStateDown, UpdatedAt: &at}
 }
 
 func after(d time.Duration) time.Time { return noon.Add(d) }
@@ -161,7 +161,7 @@ func TestStoredSightingOfAnotherRunDoesNotCount(t *testing.T) {
 		"it is too old":                         {"db", at(31), []*ct.Job{endedJob("a", at(31))}, ""},
 		"another job ran after it":              {"db", at(20), []*ct.Job{endedJob("a", at(10)), endedJob("b", at(20))}, ""},
 		"it did, by the clock of the database":  {"db", at(-3), []*ct.Job{endedJob("a", at(-5)), endedJob("b", at(-3))}, ""},
-		"nobody knows when another job ran":     {"db", at(20), []*ct.Job{endedJob("a", at(20)), {UUID: "b", State: ct.JobStateDown}}, ""},
+		"nobody knows when another job ran":     {"db", at(20), []*ct.Job{endedJob("a", at(20)), {UUID: "b", HostID: "h", State: ct.JobStateDown}}, ""},
 		"the jobs are of another instance":      {"db", at(20), []*ct.Job{endedJob("copy", at(-1))}, ""},
 		"there are no jobs":                     {"db", at(20), nil, ""},
 		"the clock of its host was wrong":       {"db", at(-6), []*ct.Job{endedJob("a", at(-6))}, ""},
@@ -615,7 +615,7 @@ func TestLastJob(t *testing.T) {
 // What the older one brings home late does not count any more.
 func TestALateLookDoesNotCount(t *testing.T) {
 	t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	down := []*ct.Job{{UUID: "a", State: ct.JobStateDown, UpdatedAt: &t0}}
+	down := []*ct.Job{{UUID: "a", HostID: "h", State: ct.JobStateDown, UpdatedAt: &t0}}
 	var s Sightings
 	s.Look("pg", "", down, t0, func(string) (string, error) {
 		s.Look("pg", "", down, t0.Add(20*time.Second), func(string) (string, error) { return "200", nil })

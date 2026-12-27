@@ -101,9 +101,9 @@ func (l ResourceLog) Target(c LogClient, appRef string) *LogTarget {
 	return t
 }
 
-// RunningJob is app's up (or starting) instance job, else the first pending
-// or stopping one. A job is an instance job by its type, or by its display
-// name "<process>.N" when the type is empty.
+// RunningJob is app's up (or starting) instance job, else the first one that is
+// about to start or stopping. A job without a host has no log. A job is an instance
+// job by its type, or by its display name "<process>.N" when the type is empty.
 func RunningJob(c JobLister, app, process string) *ct.Job {
 	if c == nil || strings.TrimSpace(app) == "" {
 		return nil
@@ -121,7 +121,7 @@ func RunningJob(c JobLister, app, process string) *ct.Job {
 		case ct.JobStateUp, ct.JobStateStarting:
 			return j
 		case ct.JobStatePending, ct.JobStateStopping:
-			if fallback == nil {
+			if fallback == nil && JobRuns(j) {
 				fallback = j
 			}
 		}

@@ -110,14 +110,14 @@ func (r RetiredReaper) replaced(c RetiredController, original string, current, r
 	if r.Serving == nil || current != nil && (!IsInstance(current, r.Isolated) || current.ID == retired.ID || current.Meta[MetaSwitch] != "") {
 		return false, nil
 	}
-	if runs, err := appRuns(c, retired.ID, occupies); err != nil || runs {
+	if runs, err := appRuns(c, retired.ID, JobCanRun); err != nil || runs {
 		return false, err
 	}
 	if current == nil {
 		if named, err := resourceNames(c, original); err != nil || named {
 			return false, err
 		}
-	} else if up, err := appRuns(c, current.ID, func(s ct.JobState) bool { return s == ct.JobStateUp }); err != nil || !up {
+	} else if up, err := appRuns(c, current.ID, func(j *ct.Job) bool { return j.State == ct.JobStateUp }); err != nil || !up {
 		return false, err
 	}
 	if who, err := datastoreguard.ReferencingApp(datastoreguard.NewControllerSource(c), retired.Name); err != nil || who != "" {
@@ -164,10 +164,10 @@ func (r RetiredReaper) Of(c interface{ AppList() ([]*ct.App, error) }, original 
 	return out, nil
 }
 
-func appRuns(c RetiredController, appID string, counts func(ct.JobState) bool) (bool, error) {
+func appRuns(c RetiredController, appID string, counts func(*ct.Job) bool) (bool, error) {
 	jobs, err := c.JobList(appID)
 	for _, j := range jobs {
-		if j != nil && counts(j.State) {
+		if j != nil && counts(j) {
 			return true, err
 		}
 	}

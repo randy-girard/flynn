@@ -161,6 +161,7 @@ func TestReaperKeepsTheLastCopy(t *testing.T) {
 		"unsettled promote":                        func(f *fakeRetired, _ *RetiredReaper) { f.apps[1].Meta[MetaSwitch] = "{}" },
 		"nobody asks for the role":                 func(_ *fakeRetired, r *RetiredReaper) { r.Serving = nil },
 		"the retired app is pending":               retiredRuns(ct.JobStatePending),
+		"the retired app waits for its host":       retiredRuns(ct.JobStateBlocked),
 		"the retired app starts":                   retiredRuns(ct.JobStateStarting),
 		"the retired app stops":                    retiredRuns(ct.JobStateStopping),
 		"unknown jobs":                             func(f *fakeRetired, _ *RetiredReaper) { f.jobErr = map[string]error{"id-" + name: errors.New("no")} },

@@ -26,15 +26,15 @@ func TestWhatIsACrashLoop(t *testing.T) {
 		jobs []*ct.Job
 		want bool
 	}{
-		"it waits after the third restart":      {[]*ct.Job{lostJob("a", noon), waits("b", 3)}, true},
-		"after the second":                      {[]*ct.Job{lostJob("a", noon), waits("b", 2)}, false},
-		"it runs":                               {[]*ct.Job{lostJob("a", noon), up}, false},
-		"a controller without the number":       {[]*ct.Job{lostJob("a", noon), unknown}, false},
+		"it waits after the third restart":      {[]*ct.Job{endedJob("a", noon), waits("b", 3)}, true},
+		"after the second":                      {[]*ct.Job{endedJob("a", noon), waits("b", 2)}, false},
+		"it runs":                               {[]*ct.Job{endedJob("a", noon), up}, false},
+		"a controller without the number":       {[]*ct.Job{endedJob("a", noon), unknown}, false},
 		"a second job":                          {[]*ct.Job{waits("b", 3), upJob("c")}, false},
 		"a second job that is listed first":     {[]*ct.Job{upJob("c"), waits("b", 3)}, false},
-		"it is down, which is no crash loop":    {[]*ct.Job{lostJob("a", noon)}, false},
+		"it is down, which is no crash loop":    {[]*ct.Job{endedJob("a", noon)}, false},
 		"no job":                                {nil, false},
-		"the first job of a restart that waits": {[]*ct.Job{lostJob("a", noon), waits("b", 0)}, false},
+		"the first job of a restart that waits": {[]*ct.Job{endedJob("a", noon), waits("b", 0)}, false},
 	} {
 		if got := CrashLoops(tc.jobs); got != tc.want {
 			t.Errorf("%s: %v", name, got)
@@ -75,9 +75,9 @@ func TestThePositionBeforeACrashLoop(t *testing.T) {
 	starting := fmt.Errorf("%w: the database system is starting up", ErrStarting)
 	full := fmt.Errorf("%w: too many connections", ErrNoPosition)
 	chain := func(n int32) []*ct.Job {
-		jobs := []*ct.Job{lostJob("a", secs(60))}
+		jobs := []*ct.Job{endedJob("a", secs(60))}
 		for i := range n - 1 {
-			jobs = append(jobs, lostJob(fmt.Sprint("run", i), secs(70+10*int(i))))
+			jobs = append(jobs, endedJob(fmt.Sprint("run", i), secs(70+10*int(i))))
 		}
 		return append(jobs, waits("next", n))
 	}
@@ -110,7 +110,7 @@ func TestThePositionBeforeACrashLoop(t *testing.T) {
 		"read long before the end of its run": {
 			steps: []step{{20, "100", nil}, {25, "", gone}}, jobs: chain(4), at: 186, want: ErrNoSighting.Error()},
 		"a longer run came after it, which nobody read": {
-			steps: silent, jobs: append(chain(4), lostJob("long", secs(500))), at: 700, want: ErrNoSighting.Error()},
+			steps: silent, jobs: append(chain(4), endedJob("long", secs(500))), at: 700, want: ErrNoSighting.Error()},
 		"nobody read it": {steps: []step{{5, "", gone}}, jobs: chain(4), at: 186, want: ErrNoSighting.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -141,7 +141,7 @@ func TestTheClocksBeforeACrashLoop(t *testing.T) {
 		l := newLoop(t)
 		l.look(l.x, 58, "100", nil, upJob("a"))
 		l.look(l.x, 65, "", errors.New("refused"), upJob("b"))
-		jobs := []*ct.Job{lostJob("a", secs(end)), lostJob("b", secs(end+10)), lostJob("c", secs(end+20)), waits("d", 3)}
+		jobs := []*ct.Job{endedJob("a", secs(end)), endedJob("b", secs(end+10)), endedJob("c", secs(end+20)), waits("d", 3)}
 		_ = l.ask(l.x, 190, jobs...)
 		if got := l.ask(l.x, 200, jobs...); got != want {
 			t.Errorf("its run ended at %d s: %q, want %q", end, got, want)
@@ -151,7 +151,7 @@ func TestTheClocksBeforeACrashLoop(t *testing.T) {
 
 // ends is the primary of a crash loop whose runs a, b and c ended.
 func ends() []*ct.Job {
-	return []*ct.Job{lostJob("a", secs(60)), lostJob("b", secs(70)), lostJob("c", secs(80)), waits("d", 4)}
+	return []*ct.Job{endedJob("a", secs(60)), endedJob("b", secs(70)), endedJob("c", secs(80)), waits("d", 4)}
 }
 
 func TestWhatOneProcessDoesNotKnowBeforeACrashLoop(t *testing.T) {
@@ -263,7 +263,7 @@ func TestAClockThatIsSetBeforeACrashLoop(t *testing.T) {
 		l.x.Look("db", "x:1", []*ct.Job{upJob("b")}, at(65, 0), read("", errors.New("refused")))
 		var jobs []*ct.Job
 		for i, id := range []string{"a", "b", "c"} {
-			jobs = append(jobs, lostJob(id, at(60+10*i, 0).Round(0)))
+			jobs = append(jobs, endedJob(id, at(60+10*i, 0).Round(0)))
 		}
 		jobs = append(jobs, waits("d", 3))
 		_, _ = l.x.CrashLoop("db", jobs, at(210, set), 30*time.Second)
@@ -284,7 +284,7 @@ func TestAJobThatHasJustEnded(t *testing.T) {
 	l := newLoop(t)
 	l.look(l.x, 58, "100", nil, upJob("a"))
 	l.look(l.x, 65, "", errors.New("refused"), upJob("b"))
-	jobs := []*ct.Job{lostJob("a", secs(60)), lostJob("b", secs(70)), waits("c", 3)}
+	jobs := []*ct.Job{endedJob("a", secs(60)), endedJob("b", secs(70)), waits("c", 3)}
 	if got := l.ask(l.x, 200, jobs...); got != ErrAnswered.Error() {
 		t.Errorf("at once: %q", got)
 	}
@@ -294,7 +294,7 @@ func TestAJobThatHasJustEnded(t *testing.T) {
 	if got := l.ask(l.x, 210, jobs...); got != "100" {
 		t.Errorf("after 10 s: %q", got)
 	}
-	next := []*ct.Job{lostJob("a", secs(60)), lostJob("b", secs(70)), lostJob("c", secs(212)), waits("d", 4)}
+	next := []*ct.Job{endedJob("a", secs(60)), endedJob("b", secs(70)), endedJob("c", secs(212)), waits("d", 4)}
 	if got := l.ask(l.x, 215, next...); got != ErrAnswered.Error() {
 		t.Errorf("after another run: %q", got)
 	}
@@ -342,7 +342,7 @@ func TestAnotherProcessAndACrashLoop(t *testing.T) {
 		t.Errorf("right after that: %+v", seen)
 	}
 	// y still reaches the server of the job that the controller lists as down.
-	l.look(y, 400, "150", nil, lostJob("c", secs(80)))
+	l.look(y, 400, "150", nil, endedJob("c", secs(80)))
 	if got := ask(l, l.x, 410); got != ErrRunsOn.Error() {
 		t.Errorf("y reads it: %q", got)
 	}

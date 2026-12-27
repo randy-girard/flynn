@@ -25,6 +25,8 @@ type cluster struct {
 	// stuck are the releases whose job does not end, crashing those whose job
 	// is down until the scheduler starts it again.
 	stuck, crashing map[string]bool
+	// unplaced are the states of the jobs that got no host, by release.
+	unplaced map[string]ct.JobState
 	// hangs are the releases whose job goes on after a scale-down.
 	hangs map[string]bool
 	// opened and closed are the releases that clients could find, and those
@@ -205,7 +207,11 @@ func (c *cluster) JobList(app string) ([]*ct.Job, error) {
 	jobs := []*ct.Job{{ID: "before", ReleaseID: "rel-gone", State: ct.JobStateDown}}
 	for rel, n := range c.up[app] {
 		if (n > 0 || c.hangs[rel]) && !c.crashing[rel] {
-			jobs = append(jobs, &ct.Job{ID: "job-" + rel, ReleaseID: rel, State: ct.JobStateUp})
+			job := &ct.Job{ID: "job-" + rel, ReleaseID: rel, State: ct.JobStateUp}
+			if state, ok := c.unplaced[rel]; ok {
+				job = &ct.Job{UUID: "job-" + rel, ReleaseID: rel, State: state}
+			}
+			jobs = append(jobs, job)
 		}
 	}
 	return jobs, nil

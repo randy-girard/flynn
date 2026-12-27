@@ -47,7 +47,7 @@ func TestALaterRunThatAnswersNoRead(t *testing.T) {
 				l.look(l.x, at, "", tc.err, upJob("b"))
 			}
 			tc.listen = false
-			jobs := []*ct.Job{lostJob("a", secs(60)), lostJob("b", secs(300)), lostJob("c", secs(310)), waits("d", 3)}
+			jobs := []*ct.Job{endedJob("a", secs(60)), endedJob("b", secs(300)), endedJob("c", secs(310)), waits("d", 3)}
 			l.look(l.x, 312, "", errors.New("refused"), jobs...)
 			_ = l.ask(l.x, 315, jobs...)
 			if got := l.ask(l.x, 330, jobs...); got != tc.want {
@@ -118,8 +118,8 @@ func TestTheOldestRunOfACrashLoopThatIsStopped(t *testing.T) {
 	l := newLoop(t)
 	l.look(l.x, 58, "100", nil, upJob("a"))
 	l.look(l.x, 65, "", errors.New("refused"), upJob("b"))
-	before := []*ct.Job{lostJob("a", secs(60)), lostJob("b", secs(70)), lostJob("c", secs(80)), waits("d", 3)}
-	after := append(before[:3:3], lostJob("d", secs(211)))
+	before := []*ct.Job{endedJob("a", secs(60)), endedJob("b", secs(70)), endedJob("c", secs(80)), waits("d", 3)}
+	after := append(before[:3:3], endedJob("d", secs(211)))
 	if seen, err := l.x.CrashStopped("db", before, after, secs(217), 30*time.Second); err != nil || seen.Position != "100" {
 		t.Errorf("%+v %v", seen, err)
 	}
@@ -130,9 +130,9 @@ func TestABlockedJobIsNoRunOfACrashLoop(t *testing.T) {
 	l := newLoop(t)
 	l.look(l.x, 58, "100", nil, upJob("a"))
 	l.look(l.x, 65, "", errors.New("refused"), upJob("b"))
-	blocked := lostJob("x", secs(90))
+	blocked := endedJob("x", secs(90))
 	blocked.State = ct.JobStateBlocked
-	jobs := []*ct.Job{lostJob("a", secs(60)), lostJob("b", secs(70)), lostJob("c", secs(80)), blocked, waits("d", 3)}
+	jobs := []*ct.Job{endedJob("a", secs(60)), endedJob("b", secs(70)), endedJob("c", secs(80)), blocked, waits("d", 3)}
 	_ = l.ask(l.x, 200, jobs...)
 	if got := l.ask(l.x, 210, jobs...); got != "100" {
 		t.Errorf("%q", got)

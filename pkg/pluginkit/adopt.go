@@ -599,19 +599,11 @@ func occupyingJobs(c AppController, app string) (jobs []*ct.Job, listed bool, er
 	}
 	all, err := lister.JobList(app)
 	for _, j := range all {
-		if j != nil && occupies(j.State) {
+		if JobCanRun(j) {
 			jobs = append(jobs, j)
 		}
 	}
 	return jobs, true, err
-}
-
-func occupies(state ct.JobState) bool {
-	switch state {
-	case ct.JobStatePending, ct.JobStateStarting, ct.JobStateUp, ct.JobStateStopping:
-		return true
-	}
-	return false
 }
 
 // rename gives app a name and changes its meta in the same update.

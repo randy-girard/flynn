@@ -50,25 +50,13 @@ type Sighting struct {
 
 // NewSighting is a Sighting of the primary that has jobs.
 func NewSighting(position string, at time.Time, jobs []*ct.Job) Sighting {
-	seen := Sighting{Position: position, At: at, Answered: at, RunsOn: !slices.ContainsFunc(jobs, runs)}
+	seen := Sighting{Position: position, At: at, Answered: at, RunsOn: !slices.ContainsFunc(jobs, JobRuns)}
 	if i := slices.IndexFunc(jobs, func(j *ct.Job) bool { return j != nil && j.State == ct.JobStateUp }); i >= 0 {
 		seen.Job = jobRef(jobs[i])
 	} else if last := LastJob(jobs); last != nil && seen.RunsOn {
 		seen.Job = jobRef(last)
 	}
 	return seen
-}
-
-// runs is whether j runs, or is about to start or to stop.
-func runs(j *ct.Job) bool {
-	if j == nil {
-		return false
-	}
-	switch j.State {
-	case ct.JobStateUp, ct.JobStateStarting, ct.JobStatePending, ct.JobStateStopping:
-		return true
-	}
-	return false
 }
 
 // SightingStore is the meta of one discoverd service that nothing else has meta
@@ -1123,7 +1111,7 @@ func gaveUp(jobs []*ct.Job) bool {
 // of the controller are compared: the clock of the API can differ.
 func ranLast(seen Sighting, jobs []*ct.Job) bool {
 	unknown := func(j *ct.Job) bool {
-		return j != nil && j.State != ct.JobStateBlocked && j.UpdatedAt == nil
+		return j != nil && !neverRan(j) && j.UpdatedAt == nil
 	}
 	last := LastJob(jobs)
 	return seen.Job != "" && last != nil && jobRef(last) == seen.Job && !slices.ContainsFunc(jobs, unknown)
@@ -1136,11 +1124,11 @@ func jobRef(j *ct.Job) string {
 	return strings.TrimSpace(j.ID)
 }
 
-// LastJob is the job of jobs that ended last, nil when none has. A blocked job
-// has never run: the scheduler makes one when the host of a database is lost.
+// LastJob is the job of jobs that ended last, nil when none has. One that got no host has
+// never run: the scheduler makes it when the host of a database is lost.
 func LastJob(jobs []*ct.Job) (last *ct.Job) {
 	for _, j := range jobs {
-		if j == nil || j.State == ct.JobStateBlocked || j.UpdatedAt == nil {
+		if j == nil || neverRan(j) || j.UpdatedAt == nil {
 			continue
 		}
 		if last == nil || j.UpdatedAt.After(*last.UpdatedAt) {
