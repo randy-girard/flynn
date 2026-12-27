@@ -131,6 +131,20 @@ func (s *GRPCSuite) TestGRPCRejectsTokenRevokedByPasswordChange(c *C) {
 	c.Assert(stream, Equals, codes.Unauthenticated)
 }
 
+// The token of a deleted user is refused on gRPC too (CORE-46-F1).
+func (s *GRPCSuite) TestGRPCRejectsDeletedUser(c *C) {
+	u := s.grpcUser(c, true)
+	client := s.grpcClientFor(c, u, time.Now())
+	unary, _, _ := grpcCodes(c, client)
+	c.Assert(unary, Equals, codes.OK)
+
+	c.Assert(s.api.tenancy.DeleteUser(u.ID), IsNil)
+
+	unary, stream, _ := grpcCodes(c, client)
+	c.Assert(unary, Equals, codes.Unauthenticated)
+	c.Assert(stream, Equals, codes.Unauthenticated)
+}
+
 // The suite's own token names no user id, so expandToken leaves its signed
 // scopes alone, as on HTTP.
 func (s *GRPCSuite) TestGRPCTokenWithoutUserRowKeepsScopes(c *C) {

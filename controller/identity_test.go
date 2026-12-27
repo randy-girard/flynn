@@ -10,6 +10,9 @@ import (
 
 	. "github.com/flynn/go-check"
 	"github.com/randy-girard/flynn/controller/api"
+	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/buildtoken"
+	"github.com/randy-girard/flynn/controller/servicetoken"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/random"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -206,6 +209,76 @@ func (s *S) TestExpandTokenDerivesAdminFromUserRow(c *C) {
 		code, _ = s.scopedStatus(c, http.MethodGet, tok, "/cluster/audit", "")
 		c.Assert(code, Equals, http.StatusForbidden, Commentf("scope=%q", scope))
 	}
+}
+
+// tenantID is the id of a new user.
+func (s *S) tenantID(c *C) string {
+	name := "tenant-" + random.String(10)
+	return s.createLoginUser(c, name+"@flynn.test", name, "pw", false).ID
+}
+
+// signLogin signs a login token as POST /oauth/token and the dashboard do.
+func (s *S) signLogin(c *C, userID string, scopes []string, grants ...*api.AppGrant) string {
+	now := time.Now()
+	tok, err := s.tokenSigner.Sign(&api.AccessToken{
+		UserId:     userID,
+		UserEmail:  "login@flynn.test",
+		IssueTime:  timestamppb.New(now),
+		ExpireTime: timestamppb.New(now.Add(15 * time.Minute)),
+		Scopes:     scopes,
+		AppGrants:  grants,
+	})
+	c.Assert(err, IsNil)
+	return tok
+}
+
+// A login token must not outlive its user: before the fix the token of a
+// deleted administrator was cluster:admin until it expired (CORE-46-F1).
+func (s *S) TestExpandTokenRefusesDeletedUserLoginToken(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "core46-f1"})
+	admin := s.createLoginUser(c, "core46-admin@flynn.test", "core46-admin", "pw-core46-admin", true)
+	tenant := s.createLoginUser(c, "core46-tenant@flynn.test", "core46-tenant", "pw-core46-tenant", false)
+	adminTok := s.signLogin(c, admin.ID, []string{"cluster:admin"})
+	grantTok := s.signLogin(c, tenant.ID, nil, &api.AppGrant{AppId: app.ID, Permissions: []string{"app:read"}})
+	appPath := "/apps/" + app.ID
+
+	for tok, path := range map[string]string{adminTok: "/cluster/audit", grantTok: appPath} {
+		code, _ := s.scopedStatus(c, http.MethodGet, tok, path, "")
+		c.Assert(code, Equals, http.StatusOK, Commentf(path))
+	}
+	for _, u := range []*ct.User{admin, tenant} {
+		code, body := s.deleteUserStatus(c, u.ID)
+		c.Assert(code, Equals, http.StatusOK, Commentf(body))
+	}
+	for tok, path := range map[string]string{adminTok: "/cluster/audit", grantTok: appPath} {
+		code, _ := s.scopedStatus(c, http.MethodGet, tok, path, "")
+		c.Assert(code, Equals, http.StatusUnauthorized, Commentf(path))
+	}
+}
+
+// Tokens whose user id never was a users row go on as they were signed: the
+// labels of service and compile tokens, also of an owner that is gone, and a
+// dashboard user that signs in with SSO only, whose id is no UUID.
+func (s *S) TestTokensWithoutAUserRowStillWork(c *C) {
+	gone := random.UUID()
+	app := s.createTestApp(c, &ct.App{Name: "core46-f1-labels", OwnerAccount: "user:" + gone})
+	sso := s.signLogin(c, "q3Jt0s9m1cYb2n8VvQf4xXyZ_-aBcDeFgHiJkLmNoPq", []string{"cluster:admin"})
+	code, _ := s.scopedStatus(c, http.MethodGet, sso, "/cluster/audit", "")
+	c.Assert(code, Equals, http.StatusOK)
+
+	quota, err := servicetoken.Mint(s.tokenSigner, authz.ScopeAccountQuota, gone, 0)
+	c.Assert(err, IsNil)
+	code, _ = s.scopedStatus(c, http.MethodGet, quota, "/accounts/user:"+gone+"/quota", "")
+	c.Assert(code, Equals, http.StatusOK)
+
+	receive, err := buildtoken.MintReceive(s.tokenSigner, app, 0)
+	c.Assert(err, IsNil)
+	code, _ = s.scopedStatus(c, http.MethodGet, receive, "/apps/"+app.ID, "")
+	c.Assert(code, Equals, http.StatusOK)
+
+	events := s.signLogin(c, gone, []string{"events:read"}, &api.AppGrant{AppId: app.ID, Permissions: []string{"events:read"}})
+	code, _ = s.scopedStatus(c, http.MethodGet, events, "/events?app_id="+app.ID, "")
+	c.Assert(code, Equals, http.StatusOK)
 }
 
 func (s *S) deleteUserStatus(c *C, id string) (int, string) {

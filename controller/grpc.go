@@ -74,7 +74,8 @@ func (g *grpcAPI) authorizeWithToken(ctx context.Context) (context.Context, *aut
 
 // expandToken applies the user row to a login token, as the HTTP middleware
 // does: admin comes from users.cluster_admin, a disabled or suspended user or
-// account is refused, and a token signed before a password change is revoked.
+// account is refused, and a token signed before a password change, or of a
+// deleted user, is revoked.
 // It runs after limitBearer so it is counted before the user lookup, like
 // HTTP.
 func (g *grpcAPI) expandToken(ctx context.Context, tok *authorizer.Token) error {
@@ -82,7 +83,7 @@ func (g *grpcAPI) expandToken(ctx context.Context, tok *authorizer.Token) error 
 		return nil
 	}
 	if err := g.controllerAPI.expandToken(tok); err != nil {
-		if err == errCredentialRevoked {
+		if credentialRefused(err) {
 			return status.Error(codes.Unauthenticated, err.Error())
 		}
 		g.logger(ctx).Error("error expanding gRPC token", "err", err)

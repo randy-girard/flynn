@@ -399,7 +399,7 @@ func (s *S) TestAppRepoGetManyMatchesGet(c *C) {
 // (pass-app and instance-port checks). It reads plugin apps only now, once.
 func (s *S) TestProvisionReadsAddonSpecOnceFromPluginApps(c *C) {
 	tag := random.String(6)
-	owner := random.UUID()
+	owner := s.tenantID(c)
 	app := s.createTestApp(c, &ct.App{Name: "c34-prov-" + tag, OwnerAccount: "user:" + owner})
 	for i := 0; i < 10; i++ {
 		s.createTestApp(c, &ct.App{Name: fmt.Sprintf("c34-prov-f%d-%s", i, tag), OwnerAccount: "user:" + random.UUID()})

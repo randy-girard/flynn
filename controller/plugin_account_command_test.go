@@ -132,16 +132,20 @@ func (s *S) TestPluginAccountCommand(c *C) {
 		"receive token":       receive,
 		"plugin job token":    job,
 		"app grant, no user":  s.signUser(c, "", []*api.AppGrant{{AppId: appA.ID, Permissions: []string{authz.PermAppAdmin}}}),
-		"user that is gone":   s.signUser(c, random.UUID(), []*api.AppGrant{{AppId: appA.ID, Permissions: []string{authz.PermAppAdmin}}}),
 		"user that is locked": s.signUser(c, ub.ID, nil),
 	} {
 		code, body, caller := call(token)
 		c.Assert(code, Equals, 403, Commentf("%s: %s", name, body))
 		c.Assert(caller, IsNil, Commentf("%s reached the plugin", name))
 	}
-	code, _, caller = call("flynn_pat_" + random.Hex(32))
-	c.Assert(code, Equals, 401)
-	c.Assert(caller, IsNil)
+	for name, token := range map[string]string{
+		"user that is gone": s.signUser(c, random.UUID(), []*api.AppGrant{{AppId: appA.ID, Permissions: []string{authz.PermAppAdmin}}}),
+		"token of no one":   "flynn_pat_" + random.Hex(32),
+	} {
+		code, _, caller = call(token)
+		c.Assert(code, Equals, 401, Commentf(name))
+		c.Assert(caller, IsNil, Commentf(name))
+	}
 
 	// Only this path of a plugin that asks for it. A user may put a manifest in
 	// the meta of their own app, but that makes it no plugin.

@@ -15,6 +15,7 @@ import (
 	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/controller/tenancy"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/productioncheck"
@@ -68,6 +69,16 @@ func validCollabRole(role string) bool {
 // password change. The middleware answers 401.
 var errCredentialRevoked = errors.New("credential revoked by a password change")
 
+// errUserDeleted is a token of a user that does not exist any more. The
+// middleware answers 401.
+var errUserDeleted = errors.New("the user of this credential was deleted")
+
+// credentialRefused reports whether err, from expandToken, says that the
+// credential is not valid any more. Any other error is a check that failed.
+func credentialRefused(err error) bool {
+	return err == errCredentialRevoked || err == errUserDeleted
+}
+
 func (c *controllerAPI) expandToken(tok *authorizer.Token) error {
 	// A compile credential carries the owner only as a rate-limit identity.
 	// Expanding it would hand a build the owner's other apps, cluster:admin
@@ -78,6 +89,13 @@ func (c *controllerAPI) expandToken(tok *authorizer.Token) error {
 	}
 	user, err := c.tenancy.GetUser(tok.UserID)
 	if err == data.ErrNotFound {
+		// Every users.id is a UUID, so a UUID without a row was a user once.
+		// The dashboard also signs tokens for people who have no user here
+		// (SSO only), under its own ids, which are no UUIDs. Those keep what
+		// they were signed with.
+		if utils.AppIDPattern.MatchString(strings.ToLower(tok.UserID)) {
+			return errUserDeleted
+		}
 		return nil
 	}
 	if err != nil {

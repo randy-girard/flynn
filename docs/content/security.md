@@ -112,12 +112,13 @@ For a token that names a controller user (a `flynn login` token, a dashboard
 session token, or a personal access token), admin comes only from that
 user's `cluster_admin` flag. The controller drops `cluster:admin` and `*` from
 the token and adds `cluster:admin` back when the user is an admin, so a
-demoted admin loses admin at once, before the login token expires.
+demoted admin loses admin at once, before the login token expires. When the
+user is deleted, their tokens get `401` at once.
 The gRPC API (`StreamApps` and the other controller RPCs, including
 grpc-web) checks the user row the same way on every call: a demoted admin
 gets `PermissionDenied`, a disabled or suspended user or account gets
 `PermissionDenied` ("this account is suspended"), and a login token signed
-before a password change gets `Unauthenticated`. A stream is checked when it
+before a password change, or of a deleted user, gets `Unauthenticated`. A stream is checked when it
 opens; one already open keeps running until it ends. gRPC does not accept
 personal access tokens.
 

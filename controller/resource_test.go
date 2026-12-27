@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	. "github.com/flynn/go-check"
-	"github.com/randy-girard/flynn/controller/api"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/random"
@@ -290,7 +289,7 @@ func (s *S) resourceAuthz(c *C, method, auth, path, body string) (int, string) {
 }
 
 func (s *S) TestGetResourceDeniesOtherAccount(c *C) {
-	ada, bev := random.UUID(), random.UUID()
+	ada, bev := s.tenantID(c), s.tenantID(c)
 	app := s.createTestApp(c, &ct.App{Name: "get-res-deny", OwnerAccount: "user:" + ada})
 	resource, provider := s.provisionTestResource(c, "get-res-deny", []string{app.ID})
 	c.Assert(resource.OwnerAccount, Equals, "user:"+ada)
@@ -310,7 +309,7 @@ func (s *S) TestGetResourceDeniesOtherAccount(c *C) {
 }
 
 func (s *S) TestGetUnownedResourceIsAdminOnly(c *C) {
-	bev := random.UUID()
+	bev := s.tenantID(c)
 	provider := s.createTestProvider(c, &ct.Provider{URL: "https://example.ca/get-unowned", Name: "get-unowned"})
 	res := &ct.Resource{ID: random.UUID(), ProviderID: provider.ID, ExternalID: "/x", Env: map[string]string{"SECRET": "platform"}}
 	c.Assert(s.c.PutResource(res), IsNil)
@@ -353,7 +352,7 @@ func (s *S) TestAttachResourceProviderMismatch(c *C) {
 }
 
 func (s *S) TestPutResourceRequiresClusterKey(c *C) {
-	ada, bev := random.UUID(), random.UUID()
+	ada, bev := s.tenantID(c), s.tenantID(c)
 	app := s.createTestApp(c, &ct.App{Name: "put-res-deny", OwnerAccount: "user:" + ada})
 	resource, provider := s.provisionTestResource(c, "put-res-deny", []string{app.ID})
 	path := "/providers/" + provider.ID + "/resources/" + resource.ID
@@ -380,7 +379,7 @@ func (s *S) TestPutResourceRequiresClusterKey(c *C) {
 }
 
 func (s *S) TestUnownedResourceDeleteNeedsClusterKey(c *C) {
-	bev := random.UUID()
+	bev := s.tenantID(c)
 	provider := s.createTestProvider(c, &ct.Provider{URL: "https://example.ca/del-unowned", Name: "del-unowned"})
 	res := &ct.Resource{ID: random.UUID(), ProviderID: provider.ID, ExternalID: "/x", Env: map[string]string{"A": "b"}}
 	c.Assert(s.c.PutResource(res), IsNil)
@@ -393,7 +392,7 @@ func (s *S) TestUnownedResourceDeleteNeedsClusterKey(c *C) {
 }
 
 func (s *S) TestAttachUnownedResourceNeedsClusterKey(c *C) {
-	bev := random.UUID()
+	bev := s.tenantID(c)
 	app := s.createTestApp(c, &ct.App{Name: "attach-unowned", OwnerAccount: "user:" + bev})
 	provider := s.createTestProvider(c, &ct.Provider{URL: "https://example.ca/attach-unowned", Name: "attach-unowned"})
 	res := &ct.Resource{ID: random.UUID(), ProviderID: provider.ID, ExternalID: "/x", Env: map[string]string{"A": "b"}}
@@ -424,7 +423,7 @@ func (s *S) countingProvider(c *C, name string) (*ct.Provider, *int, func()) {
 }
 
 func (s *S) TestProvisionRejectsSecondAppOfAnotherAccount(c *C) {
-	ada, bev := random.UUID(), random.UUID()
+	ada, bev := s.tenantID(c), s.tenantID(c)
 	mine := s.createTestApp(c, &ct.App{Name: "prov-two-mine", OwnerAccount: "user:" + ada})
 	victim := s.createTestApp(c, &ct.App{Name: "prov-two-victim", OwnerAccount: "user:" + bev})
 	p, calls, done := s.countingProvider(c, "prov-two")
@@ -451,21 +450,25 @@ func (s *S) TestProvisionRejectsSecondAppOfAnotherAccount(c *C) {
 }
 
 func (s *S) TestProvisionRequiresManageOnEveryApp(c *C) {
-	ada, bev := random.UUID(), random.UUID()
+	ada, bev := s.tenantID(c), s.tenantID(c)
 	// Both apps belong to bev; ada holds a grant on the first one only.
 	first := s.createTestApp(c, &ct.App{Name: "prov-manage-a", OwnerAccount: "user:" + bev})
 	second := s.createTestApp(c, &ct.App{Name: "prov-manage-b", OwnerAccount: "user:" + bev})
 	p, calls, done := s.countingProvider(c, "prov-manage")
 	defer done()
-	tok := s.signUser(c, ada, []*api.AppGrant{{AppId: first.ID, Permissions: []string{"app:write"}}})
-	code, body := s.resourceAuthz(c, "POST", tok, "/providers/"+p.ID+"/resources",
+	c.Assert(s.api.tenancy.UpsertAppCollaborator(first.ID, ada, "manage"), IsNil)
+	tok := s.signUser(c, ada, nil)
+	code, body := s.resourceAuthz(c, "POST", tok, "/providers/"+p.ID+"/resources", `{"apps":["`+first.ID+`"]}`)
+	c.Assert(code, Equals, 200, Commentf(body))
+	*calls = 0
+	code, body = s.resourceAuthz(c, "POST", tok, "/providers/"+p.ID+"/resources",
 		`{"apps":["`+first.ID+`","`+second.ID+`"]}`)
 	c.Assert(code, Equals, 403, Commentf(body))
 	c.Assert(*calls, Equals, 0)
 }
 
 func (s *S) TestProvisionAllowsSeveralAppsOfOneAccount(c *C) {
-	ada := random.UUID()
+	ada := s.tenantID(c)
 	a := s.createTestApp(c, &ct.App{Name: "prov-same-a", OwnerAccount: "user:" + ada})
 	b := s.createTestApp(c, &ct.App{Name: "prov-same-b", OwnerAccount: "user:" + ada})
 	p, calls, done := s.countingProvider(c, "prov-same")
