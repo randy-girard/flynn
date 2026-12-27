@@ -27,8 +27,10 @@ need "${ipt}" 'EnableJobIsolation' \
   "flynn-host must install user overlay DROP rules"
 need "${ipt}" 'conntrack", "--ctstate", "NEW' \
   "user overlay DROP must be NEW-only so router replies to user jobs are not dropped"
-need "${ipt}" 'UserToDatastoreArgs' \
-  "user jobs must be allowed to reach datastore IPs"
+need "${ipt}" 'UserToDatastoreRules' \
+  "user jobs must be allowed to reach their datastores by IP"
+need "${ipt}" 'UserEngineSet, "src,dst"' \
+  "a user job must reach only the datastores that are attached to its app"
 need "${ipt}" 'LegacyUserToDatastoreArgs' \
   "upgrades must delete the unrestricted user→data ACCEPT"
 need "${policy}" 'UserDatastoreTCPPorts' \

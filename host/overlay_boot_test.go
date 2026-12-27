@@ -35,6 +35,12 @@ func TestOverlayExclusionFollowsJobIsolation(t *testing.T) {
 	if v6 := strings.Index(rest, "iptables.BlockIPv6(l.BridgeName)"); v6 < 0 {
 		t.Fatal("ConfigureNetworking must block IPv6 between the jobs of the host (DATA-77)")
 	}
+	// DATA-77: the set of the attached datastores is written only after this, and only then
+	// are the rules of an older version closed. A new job waits for networkConfigured.
+	tracked, restored, ready := strings.Index(rest, "netpol.trackRunning("), strings.Index(rest, "netpol.jobsRestored()"), strings.Index(rest, "close(l.networkConfigured)")
+	if tracked < 0 || restored < tracked || ready < restored {
+		t.Fatalf("ConfigureNetworking must track the jobs that ran on (%d), then say so (%d), then let new jobs start (%d)", tracked, restored, ready)
+	}
 	if exclusion < isolation {
 		t.Fatal("UseOverlayExclusion references flynn-net-user and must run after EnableJobIsolation creates that set")
 	}

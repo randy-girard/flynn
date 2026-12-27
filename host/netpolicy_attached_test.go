@@ -308,6 +308,23 @@ func TestAttachedJobsFollowTheEngine(t *testing.T) {
 	c.want("after a scale", job, "100.64.2.3", "100.64.3.2")
 }
 
+// The registration of an engine ends when its flynn-host is stopped, and the engine runs on
+// (NEW-256, NEW-258). It must stay open to the apps that have it, and to no other.
+func TestAnAttachedEngineStaysOpenWhileItsHostIsAway(t *testing.T) {
+	c := newAttachedCluster(t, 1)
+	const job, other = "100.64.1.11", "100.64.1.12"
+	c.write(registration("100.64.2.1", instanceJob("e", redisB, "FLYNN_REDIS_SERVICE_ALIAS="+redisA), testHostKey))
+	c.sync()
+	c.mu.Lock()
+	clear(c.engines)
+	c.mu.Unlock()
+	c.run(appJob("a", redisA), job)
+	c.run(appJob("o"), other)
+	c.sync()
+	c.want("attached", job, "100.64.2.1")
+	c.want("not attached", other)
+}
+
 // The address of a job that ended goes to a job of another app.
 func TestANewJobHasNothingOfTheOneBefore(t *testing.T) {
 	c := newAttachedCluster(t, 1)
