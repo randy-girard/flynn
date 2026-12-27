@@ -85,7 +85,8 @@ func gitHelpers(gitURL string) []string {
 // a time, and with only the empty one git has no helper at all. So they go into
 // a section that git does not know, which then gets its name in one write.
 func addGitHelpers(gitURL string, helpers []string) error {
-	section := fmt.Sprintf("flynn-%s.%s", strconv.FormatInt(time.Now().UnixNano(), 36), gitURL)
+	// Without the URL: git does not find a section with a bracket (IPv6) to rename it.
+	section := fmt.Sprintf("flynn-%s-%d", strconv.FormatInt(time.Now().UnixNano(), 36), os.Getpid())
 	for _, h := range helpers {
 		if err := gitConfig("--add", section+".helper", h); err != nil {
 			gitConfig("--remove-section", section)

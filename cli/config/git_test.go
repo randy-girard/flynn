@@ -240,6 +240,32 @@ func TestGitConfigWaitsForTheLock(t *testing.T) {
 	}
 }
 
+// git does not rename a section whose name has a bracket.
+func TestGitHelpersOfAClusterWithAnIPv6Address(t *testing.T) {
+	const url, flynn = "https://[fd00::1]:8443", "/opt/flynn git-credentials"
+	for what, write := range map[string]func() error{
+		"cluster:add": func() error { return WriteGlobalGitConfig(url, "") },
+		"repair": func() error {
+			if err := gitConfig("--add", "credential."+url+".helper", flynn); err != nil {
+				return err
+			}
+			RepairGitConfig(url)
+			return nil
+		},
+	} {
+		global, get := gitGlobal(t)
+		if err := write(); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		if got := get("credential." + url + ".helper"); !asksOnlyFlynn(got) {
+			t.Errorf("%s: %q", what, got)
+		}
+		if b, _ := os.ReadFile(global); strings.Contains(string(b), "[flynn-") {
+			t.Errorf("%s left a section:\n%s", what, b)
+		}
+	}
+}
+
 // Wherever the writes end, git has the helpers from before or the right ones.
 func TestGitConfigIsNotHalfWritten(t *testing.T) {
 	git, err := exec.LookPath("git")
