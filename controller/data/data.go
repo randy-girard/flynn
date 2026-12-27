@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/inconshreveable/log15"
+	"github.com/jackc/pgx"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/postgres"
 	"github.com/randy-girard/flynn/pkg/shutdown"
@@ -83,6 +84,10 @@ func toCursorID(t *time.Time) *string {
 
 type rowQueryer interface {
 	QueryRow(query string, args ...interface{}) postgres.Scanner
+}
+
+type rowsQueryer interface {
+	Query(query string, args ...interface{}) (*pgx.Rows, error)
 }
 
 func OpenAndMigrateDB(conf *postgres.Conf) *postgres.DB {

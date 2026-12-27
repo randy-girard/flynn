@@ -17,6 +17,9 @@ import (
 // and cannot tell an admin-minted release from a tenant one. A service of an
 // installed plugin is refused for everyone but a cluster admin, also to an
 // app that had the name first.
+//
+// ReleaseRepo.Add looks for the more specific app when it creates the release, under
+// a lock. Whoever takes a release that exists asks existingReleaseServiceError.
 func (c *controllerAPI) releaseServiceError(ctx context.Context, app *ct.App, release *ct.Release) error {
 	if app == nil || release == nil || app.System() {
 		return nil
@@ -29,11 +32,23 @@ func (c *controllerAPI) releaseServiceError(ctx context.Context, app *ct.App, re
 		if err := netpolicy.UserServiceError(app.Name, name); err != nil {
 			return ct.ValidationError{Field: "processes", Message: err.Error()}
 		}
-		owner, err := c.lookupServiceOwnerApp(name)
-		if err != nil {
-			return err
-		}
-		if owner != nil && owner.ID != app.ID {
+	}
+	return nil
+}
+
+// existingReleaseServiceError is releaseServiceError for a release that exists. A
+// more specific app can be newer than the release.
+func (c *controllerAPI) existingReleaseServiceError(ctx context.Context, app *ct.App, release *ct.Release) error {
+	if err := c.releaseServiceError(ctx, app, release); err != nil || app.System() {
+		return err
+	}
+	names := release.ServiceNames()
+	owners, err := c.appRepo.ServiceOwners(names...)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if owner := owners[name]; owner != nil && owner.ID != app.ID {
 			return ct.ValidationError{Field: "processes", Message: fmt.Sprintf("service %q belongs to another app", name)}
 		}
 	}

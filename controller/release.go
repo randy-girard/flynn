@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -22,9 +23,17 @@ var errReleaseAppIDRequired = ct.ValidationError{
 	Message: "is required: every release belongs to an app",
 }
 
+// maxReleaseBody is far above the 2 MiB of environment and arguments that Linux
+// starts a process with.
+const maxReleaseBody = 16 << 20
+
 func (c *controllerAPI) CreateRelease(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	release := &ct.Release{}
+	req.Body = http.MaxBytesReader(w, req.Body, maxReleaseBody)
 	if err := httphelper.DecodeJSON(req, release); err != nil {
+		if e := new(http.MaxBytesError); errors.As(err, &e) {
+			err = ct.ValidationError{Message: fmt.Sprintf("a release can have at most %d MiB", maxReleaseBody>>20)}
+		}
 		respondWithError(w, err)
 		return
 	}
@@ -129,7 +138,7 @@ func (c *controllerAPI) SetAppRelease(ctx context.Context, w http.ResponseWriter
 		httphelper.Forbidden(w, "release does not belong to this app")
 		return
 	}
-	if err := c.releaseServiceError(ctx, app, release); err != nil {
+	if err := c.existingReleaseServiceError(ctx, app, release); err != nil {
 		respondWithError(w, err)
 		return
 	}

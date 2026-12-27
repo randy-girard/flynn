@@ -53,9 +53,6 @@ func (r *RouteRepo) AddOwned(route *router.Route, app *ct.App) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := lockRouteService(tx, route, app); err != nil {
-		return err
-	}
 	switch route.Type {
 	case "http":
 		err = r.addHTTP(tx, route)
@@ -75,6 +72,11 @@ func (r *RouteRepo) AddOwned(route *router.Route, app *ct.App) error {
 	}
 
 	if err := r.createEvent(tx, route, ct.EventTypeRoute); err != nil {
+		tx.Rollback()
+		return err
+	}
+	// The last thing before the commit: see serviceNamesLock.
+	if err := lockRouteService(tx, route, app); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -779,10 +781,6 @@ func (r *RouteRepo) UpdateOwned(route *router.Route, app *ct.App) error {
 	if err != nil {
 		return err
 	}
-	if err := lockRouteService(tx, route, app); err != nil {
-		tx.Rollback()
-		return err
-	}
 	switch route.Type {
 	case "http":
 		err = r.updateHTTP(tx, route)
@@ -800,6 +798,11 @@ func (r *RouteRepo) UpdateOwned(route *router.Route, app *ct.App) error {
 	}
 
 	if err := r.createEvent(tx, route, ct.EventTypeRoute); err != nil {
+		tx.Rollback()
+		return err
+	}
+	// The last thing before the commit: see serviceNamesLock.
+	if err := lockRouteService(tx, route, app); err != nil {
 		tx.Rollback()
 		return err
 	}

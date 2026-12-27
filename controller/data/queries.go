@@ -473,8 +473,9 @@ INSERT INTO releases (release_id, app_id, env, processes, meta)
 VALUES ($1, $2, $3, $4, $5) RETURNING created_at`
 	releaseListProcessesByAppNamesQuery = `
 SELECT DISTINCT r.processes FROM apps a JOIN releases r USING (app_id)
-WHERE a.name = ANY($1) AND a.deleted_at IS NULL AND r.deleted_at IS NULL
-  AND a.meta->>'flynn-system-app' IS DISTINCT FROM 'true'`
+WHERE a.name = ANY($1::text[]) AND a.deleted_at IS NULL AND r.deleted_at IS NULL
+  AND a.meta->>'flynn-system-app' IS DISTINCT FROM 'true'
+  AND position($2::text in r.processes::text) > 0`
 	releaseUpdateProcessesQuery = `
 UPDATE releases SET processes = $1 WHERE release_id = $2 AND deleted_at IS NULL`
 	releaseMarkBlobReapedQuery = `

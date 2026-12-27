@@ -2,16 +2,19 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/flynn/go-check"
 	"github.com/jackc/pgx"
+	"github.com/randy-girard/flynn/controller/api"
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/random"
 	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 	router "github.com/randy-girard/flynn/router/types"
+	"golang.org/x/net/context"
 )
 
 func engineApp(name string) *ct.App {
@@ -167,6 +170,31 @@ func (s *S) TestTenantKeepsRoutesToItsOwnServices(c *C) {
 	}
 }
 
+// The app with the longest name owns a service. An app with a shorter one that could
+// have it too changes nothing.
+func (s *S) TestTheLongestAppNameOwnsAService(c *C) {
+	shop := s.createTestApp(c, &ct.App{Name: "n190s-" + random.String(6)})
+	service := shop.Name + "-admin-web"
+	release := func(app *ct.App) *ct.Release {
+		return &ct.Release{AppID: app.ID, Processes: map[string]ct.ProcessType{"web": {Service: service}}}
+	}
+	// A release from before the more specific app.
+	old := release(shop)
+	c.Assert(s.c.CreateRelease(shop.ID, old), IsNil)
+	c.Assert(s.c.SetAppRelease(shop.ID, old.ID), IsNil)
+	admin := s.createTestApp(c, &ct.App{Name: shop.Name + "-admin"})
+	c.Assert(s.c.SetAppRelease(shop.ID, old.ID), ErrorMatches, ".*belongs to another app.*")
+	own := release(admin)
+	c.Assert(s.c.CreateRelease(admin.ID, own), IsNil)
+	c.Assert(s.c.SetAppRelease(admin.ID, own.ID), IsNil)
+	c.Assert(s.api.releaseRepo.Add(release(admin)), IsNil)
+	c.Assert(s.scopedClient(c, admin).CreateRoute(admin.ID, httpRoute(service)), IsNil)
+
+	c.Assert(s.c.CreateRelease(shop.ID, release(shop)), ErrorMatches, ".*belongs to another app.*")
+	c.Assert(s.api.releaseRepo.Add(release(shop)), ErrorMatches, ".*belongs to another app.*")
+	c.Assert(httphelper.IsForbidden(s.scopedClient(c, shop).CreateRoute(shop.ID, httpRoute(service))), Equals, true)
+}
+
 // A rename moves the routes to the new name, where an instance may be.
 func (s *S) TestRenameLeadsNoRouteToAnotherApp(c *C) {
 	tag := "n190m-" + random.String(6)
@@ -208,6 +236,73 @@ func (s *S) TestIncludedRouteLeadsToNoOtherApp(c *C) {
 	c.Assert(s.c.CreateApp(engineApp(tag+"o-web")), ErrorMatches, ".*in use by a route of another app")
 }
 
+// What a release of a tenant declares is looked at while all others wait, so it has
+// limits (NEW-190). A release that exists goes on working, whatever it declares.
+func (s *S) TestServiceNameLimits(c *C) {
+	// The longest name an app can have.
+	app := s.createTestApp(c, &ct.App{Name: "n190x-" + random.String(6) + strings.Repeat("-a", 44)})
+	c.Assert(app.Name, HasLen, 100)
+	release := func(app *ct.App, services ...string) *ct.Release {
+		r := &ct.Release{AppID: app.ID, Processes: map[string]ct.ProcessType{}}
+		for i, service := range services {
+			r.Processes[fmt.Sprintf("p%d", i)] = ct.ProcessType{Service: service}
+		}
+		return r
+	}
+	names := func(app *ct.App, n int) []string {
+		var out []string
+		for i := 0; i < n; i++ {
+			out = append(out, fmt.Sprintf("%s-%d", app.Name, i))
+		}
+		return out
+	}
+	tooLong, longest := app.Name+"-"+strings.Repeat("b", 64), app.Name+"-"+strings.Repeat("b", 63)
+	const wantLong, wantMany = `.*may have at most 63 characters after ".*-", and .*`, ".*a release can declare at most 500 services, this one has 501.*"
+
+	for _, ok := range []*ct.Release{release(app, app.Name+"-web"), release(app, longest), release(app, names(app, 500)...)} {
+		c.Assert(s.c.CreateRelease(app.ID, ok), IsNil)
+		c.Assert(s.c.SetAppRelease(app.ID, ok.ID), IsNil)
+	}
+	for want, services := range map[string][]string{wantLong: {app.Name + "-web", tooLong}, wantMany: names(app, 501)} {
+		err := s.c.CreateRelease(app.ID, release(app, services...))
+		c.Assert(err, ErrorMatches, want)
+		c.Assert(httphelper.IsValidationError(err), Equals, true)
+		c.Assert(len(err.Error()) < 400, Equals, true, Commentf("%s", err))
+		// Every other way to a new release has them too.
+		c.Assert(s.api.releaseRepo.Add(release(app, services...)), ErrorMatches, want)
+		_, err = (&grpcAPI{controllerAPI: s.api}).CreateRelease(context.Background(), &api.CreateReleaseRequest{
+			Parent: "apps/" + app.ID, Release: api.NewRelease(release(app, services...)),
+		})
+		c.Assert(err, ErrorMatches, "(?s)"+want)
+	}
+
+	// A release from before: go back to it, scale it, deploy it.
+	old := release(app, append(names(app, 600), tooLong, app.Name+strings.Repeat("-a", 1000))...)
+	old.ID = random.UUID()
+	c.Assert(s.hc.db.Exec("INSERT INTO releases (release_id, app_id, processes) VALUES ($1, $2, $3)", old.ID, app.ID, old.Processes), IsNil)
+	c.Assert(s.hc.db.Exec("INSERT INTO release_artifacts (release_id, artifact_id, index) VALUES ($1, $2, 0)", old.ID, s.createTestArtifact(c, &ct.Artifact{}).ID), IsNil)
+	c.Assert(s.c.SetAppRelease(app.ID, old.ID), IsNil)
+	c.Assert(s.c.PutFormation(&ct.Formation{AppID: app.ID, ReleaseID: old.ID, Processes: map[string]int{"p0": 1}}), IsNil)
+	_, err := s.c.CreateDeployment(app.ID, old.ID)
+	c.Assert(err, IsNil)
+
+	// An app of the system declares what it wants.
+	system := s.createTestApp(c, engineApp("n190x-"+random.String(6)))
+	c.Assert(s.c.CreateRelease(system.ID, release(system, append(names(system, 501), system.Name+"-"+strings.Repeat("b", 64))...)), IsNil)
+}
+
+// The body of a new release has a limit, far above what a process can start with.
+func (s *S) TestReleaseBodyLimit(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "n190y-" + random.String(6)})
+	release := func(size int) *ct.Release {
+		return &ct.Release{AppID: app.ID, Env: map[string]string{"A": strings.Repeat("a", size)}}
+	}
+	c.Assert(s.c.CreateRelease(app.ID, release(4<<20)), IsNil)
+	err := s.c.CreateRelease(app.ID, release(16<<20))
+	c.Assert(err, ErrorMatches, ".*a release can have at most 16 MiB.*")
+	c.Assert(httphelper.IsValidationError(err), Equals, true)
+}
+
 func httpRoute(service string) *router.Route {
 	return (&router.HTTPRoute{Domain: random.String(10) + ".example.com", Service: service}).ToRoute()
 }
@@ -219,12 +314,12 @@ func tcpRoute(service string) *router.Route {
 // Both requests are in the database before one of them commits. The second one
 // must wait for the first and see it.
 func (s *S) TestSystemAppAndTenantsServiceAtTheSameTime(c *C) {
-	// Each of them writes an event before it commits, and waits there while the
+	// Each of them wrote an event. It waits in its commit, after all it did, while the
 	// test holds the lock.
 	const gateLock = 190190
-	c.Assert(s.hc.db.Exec(fmt.Sprintf(`CREATE FUNCTION n190_gate() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_advisory_xact_lock(%d); RETURN NEW; END $$ LANGUAGE plpgsql`, gateLock)), IsNil)
+	c.Assert(s.hc.db.Exec(fmt.Sprintf(`CREATE FUNCTION n190_gate() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_advisory_xact_lock_shared(%d); RETURN NULL; END $$ LANGUAGE plpgsql`, gateLock)), IsNil)
 	defer s.hc.db.Exec("DROP FUNCTION n190_gate() CASCADE")
-	c.Assert(s.hc.db.Exec(`CREATE TRIGGER n190_gate BEFORE INSERT ON events FOR EACH ROW WHEN (NEW.object_type IN ('app', 'release', 'route')) EXECUTE PROCEDURE n190_gate()`), IsNil)
+	c.Assert(s.hc.db.Exec(`CREATE CONSTRAINT TRIGGER n190_gate AFTER INSERT ON events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.object_type IN ('app', 'release', 'route')) EXECUTE PROCEDURE n190_gate()`), IsNil)
 	// The gate is no connection of the pool, which the requests need.
 	cfg, err := pgtestutils.ConnConfigForDatabase("controllertest")
 	c.Assert(err, IsNil)

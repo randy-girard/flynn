@@ -91,17 +91,8 @@ func (c *controllerAPI) currentAppRelease(app *ct.App) (*ct.Release, error) {
 // lookupServiceOwnerApp returns the app that most specifically owns service
 // (longest matching app name), or nil if none exists.
 func (c *controllerAPI) lookupServiceOwnerApp(service string) (*ct.App, error) {
-	for _, cand := range ct.ServiceOwnerNames(service) {
-		obj, err := c.appRepo.Get(cand)
-		if err == data.ErrNotFound {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		return obj.(*ct.App), nil
-	}
-	return nil, nil
+	owners, err := c.appRepo.ServiceOwners(service)
+	return owners[service], err
 }
 
 func (c *controllerAPI) routeServiceOwnershipError(ctx context.Context, app *ct.App, service string) error {

@@ -1058,7 +1058,11 @@ both requests run at the same time, one of them is refused. Who asked for the ad
 can ask again: the next instance has another name. An operator finds the route in
 `GET /routes` with the cluster key. Routes from before this rule stay, because Flynn
 cannot tell them from the ones that `flynn addons:expose` made for an admin. One that
-already leads to an instance goes on leading there until it is deleted. A service of an installed
+already leads to an instance goes on leading there until it is deleted. These checks run
+one after the other in the whole cluster, so what one release can ask for has limits: 500
+services, 63 characters after `$APP-` in a service name, and 16 MiB in all. They are for
+new releases. One that exists can still be scaled, deployed and rolled back to. System
+apps have only the limit of 16 MiB. A service of an installed
 plugin (`pipeline`, `scheduler`) is refused too, except to a cluster admin. The
 controller checks this
 on `POST /releases`, gRPC `CreateRelease`, and `PUT /apps/:id/release`, for

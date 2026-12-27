@@ -530,7 +530,7 @@ func ReservedAppName(name string) bool {
 // plugin apps may use reserved names so bootstrap and flynn-host plugin:install
 // still work.
 func ValidateAppName(name string, systemOrPlugin bool) error {
-	if len(name) > 100 || !AppNamePattern.MatchString(name) {
+	if len(name) > ct.MaxAppName || !AppNamePattern.MatchString(name) {
 		return ct.ValidationError{Field: "name", Message: "is invalid"}
 	}
 	if AppIDPattern.MatchString(name) {

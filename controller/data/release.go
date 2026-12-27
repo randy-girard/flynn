@@ -125,10 +125,6 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 		return err
 	}
 
-	if err := lockReleaseServices(tx, release); err != nil {
-		tx.Rollback()
-		return err
-	}
 	err = tx.QueryRow("release_insert", release.ID, release.AppID, release.Env, release.Processes, release.Meta).Scan(&release.CreatedAt)
 	if err != nil {
 		tx.Rollback()
@@ -158,6 +154,11 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 		return err
 	}
 
+	// The last thing before the commit: see serviceNamesLock.
+	if err := lockReleaseServices(tx, release); err != nil {
+		tx.Rollback()
+		return err
+	}
 	return tx.Commit()
 }
 

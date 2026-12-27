@@ -208,6 +208,25 @@ func TestRenameAppAllowedWithoutOwnedServices(t *testing.T) {
 		}
 	})
 
+	t.Run("a less specific app and the new name change nothing", func(t *testing.T) {
+		f.t = t
+		short := f.app()
+		app := &ct.App{Name: short.Name + "-shop"}
+		if err := f.apps.Add(app); err != nil {
+			t.Fatal(err)
+		}
+		// renameOK adds -new, so the app owns this name before and after.
+		route := &router.Route{Type: "http", Domain: app.Name + ".custom.example.org", Path: "/", Service: app.Name + "-new-web", ParentRef: ct.RouteParentRefPrefix + app.ID}
+		if err := f.routes.Add(route); err != nil {
+			t.Fatal(err)
+		}
+		want := app.Name + "-new-new-web"
+		f.renameOK(app)
+		if got := f.routeService(app, route.ID); got != want {
+			t.Fatalf("route service %q after rename, want %q", got, want)
+		}
+	})
+
 	t.Run("release without services", func(t *testing.T) {
 		f.t = t
 		app := f.app()

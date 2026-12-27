@@ -106,6 +106,8 @@ func (s *S) TestTenantCannotTakeAPluginsService(c *C) {
 	c.Assert(body, Matches, `(?s).*cluster admin.*`)
 	c.Assert(strings.Contains(body, old.ID) || strings.Contains(body, mine), Equals, false)
 	c.Assert(asked.Load(), Equals, int32(0))
+	// The deletion of an app takes its routes first.
+	c.Assert(s.hc.db.Exec("UPDATE http_routes SET deleted_at = now() WHERE parent_ref = $1", ct.RouteParentRefPrefix+old.ID), IsNil)
 	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", old.ID), IsNil)
 	code, body = command()
 	c.Assert(code, Equals, 200, Commentf("%s", body))

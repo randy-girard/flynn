@@ -77,9 +77,6 @@ func (r *AppRepo) Add(data interface{}) error {
 	if app.CreatedBy != "" {
 		createdBy = &app.CreatedBy
 	}
-	if err := lockSystemName(tx, app); err != nil {
-		return err
-	}
 	if err := tx.QueryRow("app_insert", app.ID, app.Name, app.Meta, app.Strategy, app.DeployTimeout, owner, createdBy).Scan(&app.CreatedAt, &app.UpdatedAt); err != nil {
 		tx.Rollback()
 		if postgres.IsUniquenessError(err, "apps_name_idx") {
@@ -95,6 +92,10 @@ func (r *AppRepo) Add(data interface{}) error {
 		Op:         ct.EventOpCreate,
 	}, app); err != nil {
 		tx.Rollback()
+		return err
+	}
+	// The last thing before the commit: see serviceNamesLock.
+	if err := lockSystemName(tx, app); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -170,6 +171,7 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 	}
 
 	prev := *app
+	var movedServices []string
 	for k, v := range data {
 		switch k {
 		case "name":
@@ -201,7 +203,7 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 				}
 				return nil, err
 			}
-			if err := r.moveRenamedRoutes(tx, app, prevName, next); err != nil {
+			if movedServices, err = r.moveRenamedRoutes(tx, app, prevName, next); err != nil {
 				tx.Rollback()
 				return nil, err
 			}
@@ -261,12 +263,6 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 			}
 		}
 	}
-	if app.Name != prev.Name || app.System() != prev.System() {
-		if err := lockSystemName(tx, app); err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-	}
 
 	if err := CreateEvent(tx.Exec, &ct.Event{
 		AppID:      app.ID,
@@ -278,6 +274,23 @@ func (r *AppRepo) Update(id string, data map[string]interface{}) (interface{}, e
 		return nil, err
 	}
 
+	// The last thing before the commit: see serviceNamesLock.
+	if app.Name != prev.Name || app.System() != prev.System() {
+		if err := lockSystemName(tx, app); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	}
+	taken, err := lockServices(tx, app, movedServices...)
+	if err == nil && taken != "" {
+		err = ct.ValidationError{Field: "name", Message: fmt.Sprintf(
+			"cannot change from %q to %q: a route of the app moves to the new name too, and the service %q belongs to another app. Delete the route or change its service first",
+			prev.Name, app.Name, taken)}
+	}
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
 	return app, tx.Commit()
 }
 
@@ -382,7 +395,11 @@ func compactAppID(id string) string {
 }
 
 func (r *AppRepo) listApps(query string, args ...interface{}) ([]*ct.App, error) {
-	rows, err := r.db.Query(query, args...)
+	return listApps(r.db, query, args...)
+}
+
+func listApps(db rowsQueryer, query string, args ...interface{}) ([]*ct.App, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

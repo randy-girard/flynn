@@ -2,7 +2,8 @@ package data
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -26,30 +27,37 @@ import (
 //     is routed, and nobody who later takes the old name receives this
 //     app's traffic.
 
-// renamedService returns the service name under the new app name, and
-// whether service belongs to the app under its old name: "<old>" or
-// "<old>-*", unless a more specific existing app owns it ("shop-admin-web"
-// belongs to an app "shop-admin", not to "shop").
-func renamedService(tx rowQueryer, appID, oldName, newName, service string) (string, bool, error) {
-	if service != oldName && !strings.HasPrefix(service, oldName+"-") {
-		return "", false, nil
-	}
-	for i := len(service); i > len(oldName); i-- {
-		if i < len(service) && service[i] != '-' {
-			continue
-		}
-		owner, err := selectApp(tx, service[:i], false)
-		if err == ErrNotFound {
-			continue
-		}
-		if err != nil {
-			return "", false, err
-		}
-		if owner.ID != appID {
-			return "", false, nil
+// renamedServices maps those of the services that belong to the app under its old
+// name to their names under the new one. "<old>" and "<old>-*" belong to it,
+// unless a more specific existing app owns them ("shop-admin-web" belongs to an
+// app "shop-admin", not to "shop").
+func renamedServices(tx *postgres.DBTx, appID, oldName, newName string, services []string) (map[string]string, error) {
+	out := map[string]string{}
+	var named []string
+	for _, service := range services {
+		if service == oldName || strings.HasPrefix(service, oldName+"-") {
+			named = append(named, service)
 		}
 	}
-	return newName + service[len(oldName):], true, nil
+	if len(named) == 0 {
+		return out, nil
+	}
+	apps, err := appsNamed(tx, ownerNames(named))
+	if err != nil {
+		return nil, err
+	}
+	// The app itself can have the new name already.
+	for name, app := range apps {
+		if app.ID == appID {
+			delete(apps, name)
+		}
+	}
+	for _, service := range named {
+		if owner := ownerOf(apps, service); owner == nil || len(owner.Name) <= len(oldName) {
+			out[service] = newName + service[len(oldName):]
+		}
+	}
+	return out, nil
 }
 
 // releaseRenameConflicts lists the services named after oldName that the
@@ -86,26 +94,11 @@ WHERE r.app_id = $1 AND r.deleted_at IS NULL AND (
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	seen := map[string]struct{}{}
-	var out []string
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		if _, ok := seen[name]; ok {
-			continue
-		}
-		seen[name] = struct{}{}
-		_, owned, err := renamedService(tx, app.ID, app.Name, newName, name)
-		if err != nil {
-			return nil, err
-		}
-		if owned {
-			out = append(out, name)
-		}
+	owned, err := renamedServices(tx, app.ID, app.Name, newName, names)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(out)
-	return out, nil
+	return slices.Sorted(maps.Keys(owned)), nil
 }
 
 // checkRename refuses a rename that would leave live releases declaring
@@ -133,63 +126,57 @@ func checkRename(tx *postgres.DBTx, app *ct.App, newName string) error {
 	}
 }
 
-// moveRenamedRoutes points the app's live routes at the services' new names.
-func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, newName string) error {
+// moveRenamedRoutes points the app's live routes at the services' new names and
+// returns these. The caller must lock them (lockServices).
+func (r *AppRepo) moveRenamedRoutes(tx *postgres.DBTx, app *ct.App, oldName, newName string) ([]string, error) {
 	if app.System() {
-		return nil
+		return nil, nil
 	}
-	parentRef := ct.RouteParentRefPrefix + app.ID
+	type move struct{ typ, id, service string }
+	var moves []move
+	var services []string
 	for _, typ := range []string{"http", "tcp"} {
-		rows, err := tx.Query(fmt.Sprintf(`SELECT id, service FROM %s_routes WHERE parent_ref = $1 AND deleted_at IS NULL`, typ), parentRef)
+		rows, err := tx.Query(fmt.Sprintf(`SELECT id, service FROM %s_routes WHERE parent_ref = $1 AND deleted_at IS NULL`, typ), ct.RouteParentRefPrefix+app.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		type move struct{ id, service string }
-		var moves []move
 		for rows.Next() {
-			var m move
+			m := move{typ: typ}
 			if err := rows.Scan(&m.id, &m.service); err != nil {
 				rows.Close()
-				return err
+				return nil, err
 			}
 			moves = append(moves, m)
+			services = append(services, m.service)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, m := range moves {
-			next, owned, err := renamedService(tx, app.ID, oldName, newName, m.service)
-			if err != nil {
-				return err
-			}
-			if !owned {
-				continue
-			}
-			taken, err := lockServices(tx, app, next)
-			if err != nil {
-				return err
-			}
-			if taken != "" {
-				return ct.ValidationError{Field: "name", Message: fmt.Sprintf(
-					"cannot change from %q to %q: a route of the app moves to the new name too, and the service %q belongs to another app. Delete the route or change its service first",
-					oldName, newName, taken)}
-			}
-			if err := tx.Exec(fmt.Sprintf(`UPDATE %s_routes SET service = $2, updated_at = now() WHERE id = $1`, typ), m.id, next); err != nil {
-				return err
-			}
-			var scan = scanHTTPRoute
-			if typ == "tcp" {
-				scan = scanTCPRoute
-			}
-			route, err := scan(tx.QueryRow(typ+"_route_select", m.id))
-			if err != nil {
-				return err
-			}
-			if err := r.routes.createEvent(tx, route, ct.EventTypeRoute); err != nil {
-				return err
-			}
+			return nil, err
 		}
 	}
-	return nil
+	renamed, err := renamedServices(tx, app.ID, oldName, newName, services)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range moves {
+		next, owned := renamed[m.service]
+		if !owned {
+			continue
+		}
+		if err := tx.Exec(fmt.Sprintf(`UPDATE %s_routes SET service = $2, updated_at = now() WHERE id = $1`, m.typ), m.id, next); err != nil {
+			return nil, err
+		}
+		var scan = scanHTTPRoute
+		if m.typ == "tcp" {
+			scan = scanTCPRoute
+		}
+		route, err := scan(tx.QueryRow(m.typ+"_route_select", m.id))
+		if err != nil {
+			return nil, err
+		}
+		if err := r.routes.createEvent(tx, route, ct.EventTypeRoute); err != nil {
+			return nil, err
+		}
+	}
+	return slices.Sorted(maps.Values(renamed)), nil
 }

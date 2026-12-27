@@ -37,16 +37,23 @@ func (r *Release) ServiceNames() []string {
 	return out
 }
 
+// MaxAppName is the longest name an app can have.
+const MaxAppName = 100
+
 // ServiceOwnerNames lists the app names that may own a discoverd service,
 // longest first. Flynn services are "<appName>" or "<appName>-<processType>",
 // and app names themselves may contain hyphens. The first one that is an app
-// owns the service.
+// owns the service. No app has a name longer than MaxAppName, so there are never
+// more than that many.
 func ServiceOwnerNames(service string) []string {
 	if service == "" {
 		return nil
 	}
-	out := []string{service}
-	for i := len(service) - 1; i > 0; i-- {
+	var out []string
+	if len(service) <= MaxAppName {
+		out = append(out, service)
+	}
+	for i := min(len(service)-1, MaxAppName); i > 0; i-- {
 		if service[i] == '-' {
 			out = append(out, service[:i])
 		}

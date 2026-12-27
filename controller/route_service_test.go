@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -65,6 +66,11 @@ func TestServiceOwnerNameCandidates(t *testing.T) {
 		{service: "postgres-api", want: []string{"postgres-api", "postgres"}},
 		{service: "dashboard-web", want: []string{"dashboard-web", "dashboard"}},
 		{service: "controller-web", want: []string{"controller-web", "controller"}},
+		// The longest name of an app has 100 characters.
+		{service: "a-" + strings.Repeat("b", 98), want: []string{"a-" + strings.Repeat("b", 98), "a"}},
+		{service: "a-" + strings.Repeat("b", 98) + "-web", want: []string{"a-" + strings.Repeat("b", 98), "a"}},
+		{service: "a-" + strings.Repeat("b", 99) + "-web", want: []string{"a"}},
+		{service: "a-" + strings.Repeat("b", 100) + "-web", want: []string{"a"}},
 	}
 	for _, tc := range cases {
 		got := ct.ServiceOwnerNames(tc.service)

@@ -753,7 +753,8 @@ name) on the app's current release is also allowed. A release may only
 declare service names the app owns: `$APPNAME` or `$APPNAME-*`, not a
 platform service (`controller`, `blobstore`, `acme-challenge`, ...), a service
 of an installed plugin (`pipeline`, `scheduler`, ...) or a name another app
-owns. The controller rejects any other name. flynn-host also refuses to start a
+owns. At most 63 characters may follow `$APPNAME-`, and a release may declare at most
+500 names. The controller rejects any other name. flynn-host also refuses to start a
 user job that declares one, except that it does not know the plugins' services.
 
 Renaming an app (`POST /apps/:id` with a new `name`; there is no CLI verb)
