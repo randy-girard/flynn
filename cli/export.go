@@ -459,7 +459,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			defer f.Close()
 			defer os.Remove(f.Name())
 			if _, err := io.Copy(f, tr); err != nil {
-				return fmt.Errorf("error reading %s: %s", header.Name, err)
+				return fmt.Errorf("error reading %s: %s", printableName(header.Name), err)
 			}
 			resourceDumps[rel] = f
 			continue
@@ -474,7 +474,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			defer f.Close()
 			defer os.Remove(f.Name())
 			if _, err := io.Copy(f, tr); err != nil {
-				return fmt.Errorf("error reading %s: %s", header.Name, err)
+				return fmt.Errorf("error reading %s: %s", printableName(header.Name), err)
 			}
 			if _, err := f.Seek(0, io.SeekStart); err != nil {
 				return fmt.Errorf("error seeking layer tempfile: %s", err)
@@ -503,6 +503,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			if err := json.NewDecoder(tr).Decode(manifest); err != nil {
 				return fmt.Errorf("error decoding resources: %s", err)
 			}
+			manifest.makePrintable()
 		case exportAddonsEntry:
 			skippedAddons = &exportAddonManifest{}
 			if err := json.NewDecoder(tr).Decode(skippedAddons); err != nil {
@@ -626,7 +627,7 @@ func runImport(args *docopt.Args, client controller.Client) error {
 		return fmt.Errorf("error creating app: %s", err)
 	}
 	if oldOwner != "" && app.OwnerAccount == "" {
-		exportLogf("WARNING: %s belonged to the account %s, and %s belongs to no account. To give it one, import with --owner or run flynn apps:transfer.", oldName, oldOwner, app.Name)
+		exportLogf("WARNING: %s belonged to the account %s, and %s belongs to no account. To give it one, import with --owner or run flynn apps:transfer.", printableName(oldName), printableName(oldOwner), app.Name)
 	}
 
 	var bar *pb.ProgressBar
@@ -655,10 +656,10 @@ func runImport(args *docopt.Args, client controller.Client) error {
 			}
 			sort.Strings(kept)
 			if len(kept) > 0 {
-				exportLogf("WARNING: --keep-database-env: %s keeps the source app's database env (%s) and shares %s's databases.", app.Name, strings.Join(kept, ", "), oldName)
+				exportLogf("WARNING: --keep-database-env: %s keeps the source app's database env (%s) and shares %s's databases.", app.Name, printableName(strings.Join(kept, ", ")), printableName(oldName))
 			}
 		} else if dropped := importDropDatabaseEnv(release.Env, manifest); len(dropped) > 0 {
-			exportLogf("WARNING: not copying %s's database connection env to %s: %s. The copy does not use the source app's databases; pass --keep-database-env to share them.", oldName, app.Name, strings.Join(dropped, ", "))
+			exportLogf("WARNING: not copying %s's database connection env to %s: %s. The copy does not use the source app's databases; pass --keep-database-env to share them.", printableName(oldName), app.Name, printableName(strings.Join(dropped, ", ")))
 		}
 	}
 	warnSkippedAddons(skippedAddons, app.Name)

@@ -1403,6 +1403,16 @@ func TestExportLeavesOutAFollower(t *testing.T) {
 	}
 }
 
+// noBlobstoreClient fails after the plan of an export.
+type noBlobstoreClient struct{ dbExportClient }
+
+func (c noBlobstoreClient) GetAppRelease(name string) (*ct.Release, error) {
+	if name == "blobstore" {
+		return nil, errors.New("the controller is down")
+	}
+	return c.dbExportClient.GetAppRelease(name)
+}
+
 // The plugin finds out in the job that it cannot export a resource, for example
 // because of a table that the login of the app cannot read. --skip-databases is
 // the way to export the app without it.
@@ -1445,6 +1455,21 @@ func TestExportSkipsWhatAPluginCannotExport(t *testing.T) {
 	// The last line, after the lines of the layers.
 	if !strings.HasSuffix(log.String(), "\nWARNING: THIS EXPORT IS NOT COMPLETE. It has no data of "+e49PG+". Do not delete the app or its databases because of it.\n") {
 		t.Errorf("printed %q", log.String())
+	}
+
+	// The notice names every resource, and an export that fails has none.
+	const fern = "postgres://u:secret@leader.postgresql-fern-33333.discoverd:5432/db"
+	two := dbExportClient{env: pgAppEnv(), resources: []*ct.Resource{pluginPGResource(), {ID: "res-2", ProviderID: "prov-postgres", Env: map[string]string{
+		"FLYNN_POSTGRES": "postgresql-fern-33333", "FERN_URL": fern, "FLYNN_POSTGRES_ROLE": "primary",
+	}}}}
+	two.env["FERN_URL"] = fern
+	log.Reset()
+	if err := runExport(exportDBArgs(path, true), two); err != nil || !strings.HasSuffix(log.String(), " It has no data of "+e49PG+", postgresql-fern-33333. Do not delete the app or its databases because of it.\n") {
+		t.Errorf("error %v, printed %q", err, log.String())
+	}
+	log.Reset()
+	if err := runExport(exportDBArgs(path, true), noBlobstoreClient{two}); err == nil || !strings.Contains(log.String(), "WARNING: --skip-databases") || strings.Contains(log.String(), "NOT COMPLETE") {
+		t.Errorf("error %v, printed %q", err, log.String())
 	}
 
 	// What can be exported is, also with the flag.
@@ -1608,6 +1633,57 @@ func TestImportWithoutABuiltinDatabaseKeepsTheOtherEnv(t *testing.T) {
 	}
 	if len(client.release.Env) != 1 || client.release.Env["DATABASE_URL"] != url {
 		t.Errorf("env %v", client.release.Env)
+	}
+}
+
+// Anyone can have made an archive. Its names do not move the cursor of the terminal, nor
+// do they look like a line of the import.
+func TestImportPrintsNoControlCharacterOfAnArchive(t *testing.T) {
+	const evil = "x\x1b[2J\nWARNING: forged"
+	prevApp := flagApp
+	t.Cleanup(func() { flagApp = prevApp })
+	app := sourceApp()
+	app.Name, app.OwnerAccount = "app"+evil, "owner"+evil
+	archive := func(r exportResource) string {
+		skipped := exportResource{Name: "skipped" + evil, Provider: "frob" + evil, Skipped: true}
+		return writeTestArchive(t,
+			jsonEntry(t, "app.json", app),
+			jsonEntry(t, "release.json", &ct.Release{ID: "rel-1", Env: map[string]string{"KEY" + evil: e49PGURL, "FLYNN_POSTGRES_" + evil: "x"}}),
+			jsonEntry(t, exportAddonsEntry, exportAddonManifest{AddonsSkipped: []string{"addon" + evil}}),
+			jsonEntry(t, "resources.json", exportResourceManifest{Resources: []exportResource{r, skipped}}),
+			tarEntry{"resources/pg.export", []byte("every database")},
+		)
+	}
+	here := exportResource{Name: "pg" + evil, Provider: "postgres", Data: "resources/pg.export", EnvKeys: []string{"KEY" + evil}}
+	other, lost := here, here
+	other.Provider += evil
+	lost.Data += evil
+	for _, tc := range []struct {
+		name string
+		r    exportResource
+		job  error
+		flag string
+		want string // in the output, with or without an error
+	}{
+		{"restored", here, nil, "", "Restoring pgx?[2J?WARNING: forged into"},
+		{"not loaded", here, RunExitError(1), "", "error restoring pgx?"},
+		{"not loaded, left out", here, RunExitError(1), "--skip-databases", "error restoring pgx?"},
+		{"no plugin", other, nil, "", "provisions postgresx?"},
+		{"no plugin, left out", other, nil, "--skip-databases", "provisions postgresx?"},
+		{"no dump", lost, nil, "", "resources/pg.exportx?"},
+		{"env kept", lost, nil, "--keep-database-env", "not restoring resources/pg.exportx?"},
+	} {
+		withCatalog(t, streamCatalog())
+		withExportRunJob(t, func(runConfig) error { return tc.job })
+		client := &importClient{newRes: &ct.Resource{ID: "new-res", ProviderID: "prov-postgres", Apps: []string{"new-app-id"}, Env: map[string]string{"FLYNN_POSTGRES": newPGName, "DATABASE_URL": newPGURL}}}
+		args := importArgs(archive(tc.r), false)
+		args.Bool[tc.flag] = true
+		log := captureExportLog(t)
+		err := runImport(args, client)
+		got := fmt.Sprintf("%s\n%v", log, err)
+		if (err != nil) != (tc.flag == "" && tc.name != "restored") || !strings.Contains(got, tc.want) || strings.Contains(got, "\x1b") || strings.Contains(got, "\nWARNING: forged") {
+			t.Errorf("%s: printed %q", tc.name, got)
+		}
 	}
 }
 

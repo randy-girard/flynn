@@ -356,6 +356,7 @@ func warnSkippedAddons(addons *exportAddonManifest, appName string) {
 		return
 	}
 	for _, n := range addons.AddonsSkipped {
+		n = printableName(n)
 		exportLogf("WARNING: the export does not include the plugin add-on %s (left out with --skip-addons); %s does not have it. Add it with `flynn -a %s addons:create %s` and set it up again; the export holds none of its settings.", n, appName, appName, n)
 	}
 }
@@ -559,6 +560,21 @@ func printable(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// printableName is printable for a name from an archive: anyone can have made one, and
+// a name has no lines.
+func printableName(s string) string {
+	return strings.NewReplacer("\n", "?", "\t", "?").Replace(printable(s))
+}
+
+// makePrintable changes the names in m that an import prints. No name that an export
+// writes changes.
+func (m *exportResourceManifest) makePrintable() {
+	for i := range m.Resources {
+		r := &m.Resources[i]
+		r.Name, r.Provider, r.Data = printableName(r.Name), printableName(r.Provider), printableName(r.Data)
+	}
 }
 
 func stderrDetail(b *bytes.Buffer) string {
