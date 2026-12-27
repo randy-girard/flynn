@@ -25,6 +25,18 @@ func Database() *net.Dialer {
 	}
 }
 
+// DropLostClient sets the parameters of a connection to Postgres so that the server ends it
+// about 25 seconds after the host of the client was lost. Its locks go then. Without this
+// they stay for two hours, or for 15 minutes when the server was sending an answer:
+//
+//	dialer.DropLostClient(cfg.ConnConfig.RuntimeParams)
+func DropLostClient(params map[string]string) {
+	params["tcp_keepalives_idle"] = "10"
+	params["tcp_keepalives_interval"] = "5"
+	params["tcp_keepalives_count"] = "3"
+	params["tcp_user_timeout"] = "25000" // keepalives do not count while data is on its way
+}
+
 // DialDatabase is the DialFunc for a pool of pgx v5, which the plugins use:
 //
 //	cfg.ConnConfig.DialFunc = dialer.DialDatabase
