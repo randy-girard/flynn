@@ -117,8 +117,8 @@ Maintenance and image refresh replace a primary only through such a caught-up
 follower. The old primary is fenced read-only, the follower applies its last
 transactions, and the follower is restarted as a primary and checked writable
 with all of them before the old primary is stopped and the name moves. Any
-failure before that point lifts the fence, deletes the new follower, and
-leaves the old primary serving.
+failure before that point lifts the fence, deletes the new follower (unless it
+can have the only copy of the data), and leaves the old primary serving.
 
 `flynn mysql:promote <follower>` (and the dashboard Promote button) is a
 switchover: the follower becomes the primary, the leader's apps follow it,

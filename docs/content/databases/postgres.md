@@ -284,10 +284,13 @@ app that could only read still can only read.
 
 Followers always stream on the same engine version. `flynn pg:upgrade` copies
 the primary, stops it, promotes the copy under the same name when it has every
-write, then recreates followers. If the switch fails, the old primary serves
-again; the copy is deleted only after that. Otherwise the old primary stays
+write, then recreates followers. It is refused, and nothing is changed, when the
+primary came back with an empty or older volume and a follower can have the only copy
+of the data, and while the primary or a follower cannot be read. To use the data of
+the follower, run `flynn pg:promote --force <follower>`. If the switch fails, the old
+primary serves again; the copy is deleted only after that. Otherwise the old primary stays
 stopped as `<name>-retired1` for 7 days and is then deleted, but only while the
-new primary accepts writes; destroying the resource deletes it too. A
+new primary accepts writes and has the same data; destroying the resource deletes it too. A
 replacement follower takes the old follower's name and is scaled back up to its
 original process count; a failed switch restores both apps. An old follower that
 you unfollow or destroy while its replacement still copies is not replaced. If
