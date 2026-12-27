@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,22 +75,15 @@ type DNSServer struct {
 	store   atomic.Value // *DNSStore
 	clients atomic.Pointer[[]ClientPolicy]
 	servers []*dns.Server
-	// local is the last registration of each job address of this host: ip -> localClient.
-	local sync.Map
+	// told is what flynn-host said last about the job addresses of this host: ip -> hostAnswer.
+	told sync.Map
 }
 
-// localClient is a client as a netpolicy service listed it.
-type localClient struct {
-	service string
-	inst    *discoverd.Instance
-}
-
-// user is the registration that restricts the client, or nil for a system client.
-func (c localClient) user() *discoverd.Instance {
-	if c.service == netpolicy.ServiceUser {
-		return c.inst
-	}
-	return nil
+// hostAnswer is the registration that restricts a client, or nil for a system client, and
+// when flynn-host was asked for it.
+type hostAnswer struct {
+	inst *discoverd.Instance
+	at   time.Time
 }
 
 func (srv *DNSServer) GetStore() DNSStore {
@@ -564,6 +556,12 @@ func (d dnsAPI) isEngine(inst *discoverd.Instance) bool {
 		return false
 	}
 	service, reg := d.netInstance(ip)
+	if service == "" {
+		// Its flynn-host can be away, and the engine runs (NEW-256).
+		if last, ok := d.lastNetInstance(ip); ok {
+			service, reg = last.service, last.inst
+		}
+	}
 	return service == netpolicy.ServiceData && !netpolicy.DatastoreSystemFromMeta(reg.Meta)
 }
 
@@ -612,23 +610,18 @@ var failClosedInstance = &discoverd.Instance{Meta: map[string]string{netpolicy.M
 // query, and a failed registration is only retried every 15 s.
 //
 // When the local flynn-host is stopped, its jobs run on and their registrations
-// end. A client then stays what it was (NEW-256): no process can start a job that
-// gets the address. A flynn-host that hangs or answers with an error may have
-// started one, so that fails closed.
+// end. A client then stays what the last registration of its address or the last
+// answer of flynn-host said, whichever is newer (NEW-256): no process can start a
+// job that gets the address. A flynn-host that hangs or answers with an error may
+// have started one, so that fails closed.
 func (d dnsAPI) userNetInstance(addr net.Addr) *discoverd.Instance {
 	ip := remoteIP(addr)
 	if ip == nil {
 		return nil
 	}
-	client := localClient{}
-	client.service, client.inst = d.netInstance(ip)
-	if client.service != "" && slices.ContainsFunc(d.ClientPolicies(), func(p ClientPolicy) bool {
-		return p.LocalSubnet != nil && p.LocalSubnet.Contains(ip)
-	}) {
-		d.local.Store(ip.String(), client)
-	}
-	if client.service == netpolicy.ServiceUser {
-		return client.inst
+	service, inst := d.netInstance(ip)
+	if service == netpolicy.ServiceUser {
+		return inst
 	}
 	inOverlay, jobs := false, LocalJobs(nil)
 	for _, p := range d.ClientPolicies() {
@@ -648,36 +641,60 @@ func (d dnsAPI) userNetInstance(addr net.Addr) *discoverd.Instance {
 	if !inOverlay {
 		return nil
 	}
-	if client.service != "" {
+	if service != "" {
 		// flynn-net-sys, flynn-net-data or flynn-net-build.
 		return nil
 	}
-	if jobs != nil {
-		inst, err := jobs.OverlayInstance(ip)
-		if errors.Is(err, syscall.ECONNREFUSED) {
-			if last, ok := d.local.Load(ip.String()); ok {
-				return last.(localClient).user()
+	if jobs == nil {
+		return failClosedInstance
+	}
+	asked := time.Now()
+	inst, err := jobs.OverlayInstance(ip)
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return d.lastClient(ip)
+	}
+	if err != nil {
+		log.Printf("discoverd: dns: cannot look up overlay ip %s on the local host: %s", ip, err)
+		return failClosedInstance
+	}
+	answer := hostAnswer{inst: failClosedInstance, at: asked}
+	if inst != nil {
+		switch inst.Meta["class"] {
+		case netpolicy.ClassUser.String():
+			// Never the legacy env-wide answer for a host lookup.
+			if _, ok := netpolicy.ParseDiscoverdAllow(inst.Meta); ok {
+				answer.inst = inst
 			}
-		}
-		if err == nil && inst == nil {
-			d.local.Delete(ip.String())
-		}
-		if err != nil {
-			log.Printf("discoverd: dns: cannot look up overlay ip %s on the local host: %s", ip, err)
-		} else if inst != nil {
-			switch inst.Meta["class"] {
-			case netpolicy.ClassUser.String():
-				if _, ok := netpolicy.ParseDiscoverdAllow(inst.Meta); !ok {
-					// Never the legacy env-wide answer for a host lookup.
-					return failClosedInstance
-				}
-				return inst
-			case netpolicy.ClassSystem.String(), netpolicy.ClassDatastore.String(), netpolicy.ClassBuild.String():
-				return nil
-			}
+		case netpolicy.ClassSystem.String(), netpolicy.ClassDatastore.String(), netpolicy.ClassBuild.String():
+			answer.inst = nil
 		}
 	}
-	return failClosedInstance
+	d.told.Store(ip.String(), answer)
+	return answer.inst
+}
+
+// lastClient is userNetInstance for a client of this host while flynn-host is stopped.
+func (d dnsAPI) lastClient(ip net.IP) *discoverd.Instance {
+	last, ok := d.lastNetInstance(ip)
+	if t, told := d.told.Load(ip.String()); told && !(ok && last.at.After(t.(hostAnswer).at)) {
+		return t.(hostAnswer).inst
+	}
+	switch {
+	case !ok:
+		return failClosedInstance
+	case last.service == netpolicy.ServiceUser:
+		return last.inst
+	}
+	return nil
+}
+
+// lastNetInstance is the newest registration of ip in a netpolicy service, also when it
+// expired. A store without an index knows none.
+func (d dnsAPI) lastNetInstance(ip net.IP) (netClient, bool) {
+	if idx, ok := d.GetStore().(NetPolicyIndex); ok {
+		return idx.LastNetInstance(ip)
+	}
+	return netClient{}, false
 }
 
 // netInstance returns the first netpolicy service (user, sys, data, build)

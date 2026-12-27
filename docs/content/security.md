@@ -720,7 +720,9 @@ after the job's first query, and a failed registration is retried only every
 host-network jobs query from, and any address outside the overlay are system
 clients. If flynn-host does not answer within a second, the query fails
 closed. While flynn-host is stopped (its port refuses connections), nothing can start a job
-on the host, and each job that has asked before gets the same answers as before.
+on the host. A job then gets the answers for the newest registration of its address, or for
+what flynn-host said last about the address if that is newer. discoverd remembers a
+registration that expired, not one that flynn-host ended.
 
 The controller refuses to delete an app while another app still points at
 it (a consumer's `REDIS_URL`, a follower's `FLYNN_REDIS_LEADER`). Release env

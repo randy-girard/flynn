@@ -33,7 +33,21 @@ type NetPolicyIndex interface {
 	// data, build) that lists ip, and a copy of its instance. It returns ""
 	// and nil when no netpolicy service lists ip.
 	NetInstance(ip net.IP) (service string, inst *discoverd.Instance)
+	// LastNetInstance is the newest registration of ip, also when it expired. ok is
+	// false when there was none, or flynn-host ended it.
+	LastNetInstance(ip net.IP) (last netClient, ok bool)
 }
+
+// netClient is a registration in a netpolicy service, and when it came in.
+type netClient struct {
+	service string
+	inst    *discoverd.Instance
+	at      time.Time
+}
+
+// maxLastClients is how many addresses netIndex remembers. A /16 of jobs fits. Every engine
+// can register any address, so when there are more it forgets them all. Tests lower it.
+var maxLastClients = 1 << 16
 
 // netIndex maps the instance addresses of the netpolicy services to their
 // instances. It is not safe for concurrent use.
@@ -42,12 +56,16 @@ type netIndex struct {
 	byIP map[string]map[string]map[string]*discoverd.Instance
 	// ipOf is service -> instance ID -> IP key in byIP.
 	ipOf map[string]map[string]string
+	// last is the newest registration of each IP. It stays when that expires, because the
+	// job can run on without its flynn-host (NEW-256).
+	last map[string]netClient
 }
 
 func newNetIndex() *netIndex {
 	return &netIndex{
 		byIP: make(map[string]map[string]map[string]*discoverd.Instance),
 		ipOf: make(map[string]map[string]string),
+		last: make(map[string]netClient),
 	}
 }
 
@@ -89,6 +107,38 @@ func (x *netIndex) put(service string, inst *discoverd.Instance) {
 		x.ipOf[service] = make(map[string]string)
 	}
 	x.ipOf[service][inst.ID] = ip
+
+	if _, ok := x.last[ip]; !ok && len(x.last) >= maxLastClients {
+		x.last = make(map[string]netClient)
+	}
+	l := netClient{at: time.Now()}
+	l.service, l.inst = x.first(net.ParseIP(ip))
+	x.last[ip] = l
+}
+
+// first is the first netpolicy service that lists ip, and its instance.
+func (x *netIndex) first(ip net.IP) (string, *discoverd.Instance) {
+	for _, service := range netPolicyServices {
+		if inst := x.lookup(service, ip); inst != nil {
+			return service, inst
+		}
+	}
+	return "", nil
+}
+
+// lastOf is the newest registration of ip (NetPolicyIndex.LastNetInstance).
+func (x *netIndex) lastOf(ip net.IP) (netClient, bool) {
+	l, ok := x.last[ip.String()]
+	return l, ok
+}
+
+// deregister drops the instance id of service, which its flynn-host ended: the job is gone.
+func (x *netIndex) deregister(service, id string) {
+	ip, ok := x.ipOf[service][id]
+	x.remove(service, id)
+	if l := x.last[ip]; ok && l.service == service && l.inst.ID == id {
+		delete(x.last, ip)
+	}
 }
 
 // remove drops the instance id of service, if it is indexed.
@@ -124,9 +174,10 @@ func (x *netIndex) lookup(service string, ip net.IP) *discoverd.Instance {
 	return found
 }
 
-// rebuildNetIndex indexes the netpolicy services of d.
-func rebuildNetIndex(d *raftData) *netIndex {
+// rebuildNetIndex indexes the netpolicy services of d. What old remembers stays.
+func rebuildNetIndex(d *raftData, old *netIndex) *netIndex {
 	x := newNetIndex()
+	x.last = old.last
 	for _, service := range netPolicyServices {
 		for _, inst := range d.Instances[service] {
 			x.put(service, inst)
@@ -140,12 +191,18 @@ func rebuildNetIndex(d *raftData) *netIndex {
 func (s *Store) NetInstance(ip net.IP) (string, *discoverd.Instance) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, service := range netPolicyServices {
-		if inst := s.netIdx.lookup(service, ip); inst != nil {
-			return service, inst.Copy()
-		}
+	service, inst := s.netIdx.first(ip)
+	if inst == nil {
+		return "", nil
 	}
-	return "", nil
+	return service, inst.Copy()
+}
+
+// LastNetInstance implements NetPolicyIndex.
+func (s *Store) LastNetInstance(ip net.IP) (netClient, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.netIdx.lastOf(ip)
 }
 
 // scanNetInstance is the instance of service whose address is ip, found by

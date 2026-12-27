@@ -203,6 +203,30 @@ func waitNetInstance(t *testing.T, p *ProxyStore, ip net.IP, wantSvc, wantID str
 	}
 }
 
+// NEW-256: a registration that expires leaves its job behind when flynn-host is away. One
+// that flynn-host ends does not.
+func TestStoreRemembersARegistrationThatExpired(t *testing.T) {
+	s := newFSMStore(t)
+	s.addService(t, netpolicy.ServiceUser)
+	ip := net.ParseIP("100.100.0.1")
+	add := func() {
+		s.apply(t, addInstanceCommandType, &addInstanceCommand{Service: netpolicy.ServiceUser, Instance: netUserInst("u1", "100.100.0.1", "redis-a")})
+	}
+	add()
+	s.apply(t, expireInstancesCommandType, &expireInstancesCommand{Instances: []expireInstance{{Service: netpolicy.ServiceUser, InstanceID: "u1"}}})
+	if service, _ := s.NetInstance(ip); service != "" {
+		t.Fatalf("it is still in %s", service)
+	}
+	if last, ok := s.LastNetInstance(ip); !ok || last.service != netpolicy.ServiceUser || last.inst.Meta[netpolicy.MetaDiscoverdAllow] != "redis-a" {
+		t.Fatalf("expired: %v %+v", ok, last)
+	}
+	add()
+	s.apply(t, removeInstanceCommandType, &removeInstanceCommand{Service: netpolicy.ServiceUser, ID: "u1"})
+	if last, ok := s.LastNetInstance(ip); ok {
+		t.Fatalf("flynn-host ended it: %+v", last)
+	}
+}
+
 // CORE-25-F1-F2: a proxy-mode discoverd answers netpolicy lookups from event
 // streams, and lists services over HTTP only until those are current.
 func TestProxyStoreNetInstanceFollowsStreams(t *testing.T) {
@@ -254,6 +278,9 @@ func TestProxyStoreNetInstanceFollowsStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitNetInstance(t, p, userIP, "", "")
+	if last, ok := p.LastNetInstance(userIP); !ok || last.service != netpolicy.ServiceUser || last.inst.ID != "u1" {
+		t.Fatalf("the last registration of the address: %v %+v", ok, last)
+	}
 	if after := atomic.LoadInt32(lists); after != before {
 		t.Fatalf("current streams still listed services over HTTP: %d requests", after-before)
 	}

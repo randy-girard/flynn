@@ -814,7 +814,7 @@ func (s *Store) applyRemoveInstanceCommand(cmd []byte) error {
 	// Remove instance data.
 	inst := s.data.Instances[c.Service][c.ID]
 	delete(s.data.Instances[c.Service], c.ID)
-	s.netIdx.remove(c.Service, c.ID)
+	s.netIdx.deregister(c.Service, c.ID)
 
 	// Broadcast "down" event for instance.
 	if inst != nil {
@@ -1364,7 +1364,7 @@ func (s *Store) Restore(r io.ReadCloser) error {
 		return err
 	}
 	s.data = data
-	s.netIdx = rebuildNetIndex(data)
+	s.netIdx = rebuildNetIndex(data, s.netIdx)
 	// The snapshot has no clock. A leader that restored must wait 2×TTL
 	// again so the install cannot expire every instance.
 	s.heartbeats.clear()
@@ -1802,11 +1802,7 @@ type ProxyStore struct {
 // NetInstance implements NetPolicyIndex. A service whose stream is not
 // current yet is listed over HTTP instead.
 func (s *ProxyStore) NetInstance(ip net.IP) (string, *discoverd.Instance) {
-	s.netOnce.Do(func() {
-		if len(s.Peers) > 0 {
-			s.netIdx = startProxyNetIndex(s.Peers)
-		}
-	})
+	s.netOnce.Do(s.startNetIndex)
 	for _, service := range netPolicyServices {
 		var inst *discoverd.Instance
 		if s.netIdx != nil {
@@ -1822,6 +1818,24 @@ func (s *ProxyStore) NetInstance(ip net.IP) (string, *discoverd.Instance) {
 		}
 	}
 	return "", nil
+}
+
+// LastNetInstance implements NetPolicyIndex. The streams do not say whether a registration
+// expired or flynn-host ended it, so here it stays in both cases.
+func (s *ProxyStore) LastNetInstance(ip net.IP) (netClient, bool) {
+	s.netOnce.Do(s.startNetIndex)
+	if s.netIdx == nil {
+		return netClient{}, false
+	}
+	s.netIdx.mu.RLock()
+	defer s.netIdx.mu.RUnlock()
+	return s.netIdx.idx.lastOf(ip)
+}
+
+func (s *ProxyStore) startNetIndex() {
+	if len(s.Peers) > 0 {
+		s.netIdx = startProxyNetIndex(s.Peers)
+	}
 }
 
 // Close ends the netpolicy streams. NetInstance then lists services over
