@@ -112,6 +112,31 @@ func TestMarkCrashFailoverKeepsTheOtherMeta(t *testing.T) {
 	}
 }
 
+// The follower or the primary can be replaced within the hour. The other one still says that
+// there was a try.
+func TestBeginCrashFailoverMarksBoth(t *testing.T) {
+	for _, gone := range []string{"copy", "db", ""} {
+		c := newCrashApps()
+		if err := BeginCrashFailover(c, "db", "copy", noon); err != nil {
+			t.Fatal(err)
+		}
+		if gone != "" {
+			c[gone] = &ct.App{Name: gone, ReleaseID: c[gone].ReleaseID}
+		}
+		if _, err := (&Sightings{}).CrashFailover(c, "db", "copy", ends(), uses("rel"), noon.Add(30*time.Minute), 30*time.Second); !errors.Is(err, ErrCrashedAgain) {
+			t.Errorf("%q is new: %v", gone, err)
+		}
+	}
+	c := newCrashApps()
+	delete(c, "db")
+	if err := BeginCrashFailover(c, "db", "copy", noon); err != nil {
+		t.Errorf("the mark on the follower counts: %v", err)
+	}
+	if err := BeginCrashFailover(c, "db", "gone", noon); err == nil {
+		t.Error("no error without a mark on the follower")
+	}
+}
+
 // The next run can begin while the failover stops the primary.
 func TestAPrimaryOfACrashLoopThatIsStopped(t *testing.T) {
 	gone, full := errors.New("refused"), ErrNoPosition

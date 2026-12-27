@@ -9,8 +9,8 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 )
 
-// MetaCrashFailover is on the app of an instance when a failover from a primary in a crash
-// loop gave it, or tried to give it, the place of that primary.
+// MetaCrashFailover is on the apps of a primary in a crash loop and of its follower when a
+// failover gave the follower, or tried to give it, the place of that primary.
 const MetaCrashFailover = "flynn-crash-failover"
 
 // crashFailoverEvery is how long after such a failover the plugin does no other one. The
@@ -28,7 +28,7 @@ type CrashClient interface {
 
 // CrashFailover is the CrashLoop for a failover from the primary app to its follower
 // target. Call it with the locks of both, right before the failover stops the primary, and
-// MarkCrashFailover after it: a switch, an upgrade or maintenance holds these locks.
+// BeginCrashFailover after it: a switch, an upgrade or maintenance holds these locks.
 //
 // inUse gives the releases that have a job or a formation. When that is not only the one of
 // the app, a deploy runs: it can be the repair, and goes back by itself when it fails.
@@ -70,6 +70,20 @@ func crashFailoverUntil(app *ct.App, now time.Time) time.Time {
 		return time.Time{}
 	}
 	return at.Add(crashFailoverEvery)
+}
+
+// BeginCrashFailover records right before a failover for a crash loop that target, a
+// follower, gets the place of the primary app. The mark is on both, because one of them can
+// be replaced within the hour. The one on target is enough to go on.
+func BeginCrashFailover(c interface {
+	CrashClient
+	UpdateAppMeta(*ct.App) error
+}, app, target string, now time.Time) error {
+	if err := MarkCrashFailover(c, target, now); err != nil {
+		return err
+	}
+	_ = MarkCrashFailover(c, app, now)
+	return nil
 }
 
 // MarkCrashFailover records that a failover for a crash loop gives target the place of its
