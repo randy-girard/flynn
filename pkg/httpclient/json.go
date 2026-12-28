@@ -56,6 +56,8 @@ type Client struct {
 	// HostAuthKey, when set, is sent as X-Flynn-Host-Auth so the controller
 	// can allow flynn-host one-offs on datastore apps (backup, pg:psql).
 	HostAuthKey string
+	// Header is sent with every request. Set it before the first one.
+	Header http.Header
 }
 
 func ToJSON(v interface{}) (io.Reader, error) {
@@ -112,6 +114,9 @@ func (c *Client) prepareReqContext(ctx context.Context, method, rawurl string, h
 		header.Set("Content-Type", "application/json")
 	}
 	req.Header = header
+	for k, v := range c.Header {
+		req.Header[k] = v
+	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	} else if c.Key != "" {

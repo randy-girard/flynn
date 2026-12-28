@@ -175,11 +175,17 @@ const configPollInterval = 10 * time.Second
 // newControllerClient prefers ACME_TOKEN. When that token is set the cluster
 // key is not used, even if CONTROLLER_KEY is also present. An empty token
 // keeps the previous key lookup so a release that has not switched still runs.
-func newControllerClient(meta map[string]string) (controller.Client, error) {
+func newControllerClient(meta map[string]string) (client controller.Client, err error) {
 	if tok := strings.TrimSpace(os.Getenv("ACME_TOKEN")); tok != "" {
-		return controller.NewClientWithToken("", tok)
+		client, err = controller.NewClientWithToken("", tok)
+	} else {
+		client, err = controller.NewClient("", controller.KeyFromEnvOrMeta(meta))
 	}
-	return controller.NewClient("", controller.KeyFromEnvOrMeta(meta))
+	if err != nil {
+		return nil, err
+	}
+	controller.MarkUnreadable(client) // see skipUnreadable
+	return client, nil
 }
 
 // RunService runs an ACME service with configuration from the controller
@@ -399,7 +405,20 @@ func (s *Service) Run() {
 	}
 }
 
+// skipUnreadable is true for a certificate whose stored key cannot be read. Each update sends the
+// whole certificate, so one without the key would remove it.
+func (s *Service) skipUnreadable(cert *ct.ManagedCertificate) bool {
+	if cert.Unreadable == "" {
+		return false
+	}
+	s.log.Error("skipping a certificate whose key cannot be read", "domain", cert.Domain, "id", cert.ID, "err", cert.Unreadable)
+	return true
+}
+
 func (s *Service) dispatch(cert *ct.ManagedCertificate) {
+	if s.skipUnreadable(cert) {
+		return
+	}
 	if cert.Status != ct.ManagedCertificateStatusPending {
 		s.log.Debug("skipping non-pending certificate", "domain", cert.Domain, "status", cert.Status)
 		return

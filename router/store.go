@@ -70,7 +70,13 @@ func NewControllerStore() (*ControllerStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ControllerStore{client}, nil
+	return newControllerStore(client), nil
+}
+
+// newControllerStore gets the routes whose certificate cannot be read too: see Syncer.Sync.
+func newControllerStore(client controller.Client) *ControllerStore {
+	controller.MarkUnreadable(client)
+	return &ControllerStore{client}
 }
 
 type ControllerStore struct {

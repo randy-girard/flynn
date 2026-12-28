@@ -234,15 +234,19 @@ func (c *controllerAPI) GetRouteList(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	var routes []*router.Route
+	repo := c.routeRepo
+	if marksUnreadable(req) {
+		repo = repo.MarkUnreadable()
+	}
 	scope := c.routeListScope(ctx)
 	switch {
 	case page.paged():
 		id, routeType := splitRouteCursor(page.BeforeID)
-		routes, err = c.routeRepo.ListPage(scope, page.Before, id, routeType, page.Count)
+		routes, err = repo.ListPage(scope, page.Before, id, routeType, page.Count)
 	case scope.UserScope:
-		routes, err = c.routeRepo.ListScope(scope)
+		routes, err = repo.ListScope(scope)
 	default:
-		routes, err = c.routeRepo.List("")
+		routes, err = repo.List("")
 		sort.Sort(sortedRoutes(routes))
 	}
 	if err != nil {

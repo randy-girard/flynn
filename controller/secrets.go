@@ -14,13 +14,27 @@ import (
 // answer has a master key or a data key: a key is named by its id, and the controller reads
 // it from its file. Only BackupKey answers with a key, for one new file.
 
-// GetSecrets answers at once. With count=true it reads every value, which can take minutes.
+// GetSecrets answers at once. With count=true it reads every value, which can take minutes. With
+// check=true it opens the values that Flynn needs for what runs now, and lists the damaged ones.
 func (c *controllerAPI) GetSecrets(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	repo := data.NewSecretsRepo(c.config.db)
+	if req.FormValue("check") == "true" {
+		status, err := repo.Status()
+		if err == nil {
+			status.Unreadable, err = repo.Unreadable()
+		}
+		if err != nil {
+			respondWithError(w, secretsErr(err))
+			return
+		}
+		httphelper.JSON(w, 200, status)
+		return
+	}
 	if req.FormValue("count") != "true" {
 		c.respondWithSecrets(w, nil)
 		return
 	}
-	status, err := data.NewSecretsRepo(c.config.db).Count()
+	status, err := repo.Count()
 	if err != nil {
 		respondWithError(w, secretsErr(err))
 		return

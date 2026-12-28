@@ -113,6 +113,9 @@ func KeyID(sealed string) (string, error) {
 	return id, err
 }
 
+// ErrNewerFormat is of a value that a newer version of Flynn can read.
+var ErrNewerFormat = errors.New("the value has the format of a newer version of Flynn")
+
 func parse(sealed string) (id, enc string, err error) {
 	rest, ok := strings.CutPrefix(sealed, Prefix)
 	if !ok {
@@ -120,7 +123,7 @@ func parse(sealed string) (id, enc string, err error) {
 	}
 	v, rest, _ := strings.Cut(rest, ":")
 	if v != version {
-		return "", "", errors.New("the value has the format of a newer version of Flynn")
+		return "", "", ErrNewerFormat
 	}
 	id, enc, _ = strings.Cut(rest, ":")
 	if id == "" || enc == "" {

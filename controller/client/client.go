@@ -190,6 +190,14 @@ func newClient(key string, url string, http *http.Client) *v1controller.Client {
 	return c
 }
 
+// MarkUnreadable is for a client that keeps what it has of a row whose secret cannot be
+// decrypted: see ct.UnreadableHeader. A client that cannot ask for it, as in a test, stays as it is.
+func MarkUnreadable(c interface{}) {
+	if c, ok := c.(interface{ MarkUnreadable() }); ok {
+		c.MarkUnreadable()
+	}
+}
+
 // NewClient creates a new Client pointing at uri and using key for
 // authentication.
 func NewClient(uri, key string) (Client, error) {

@@ -42,6 +42,7 @@ func (e listManagedCertificatesError) Error() string {
 
 func (c *controllerAPI) listManagedCertificates(req *http.Request) ([]*ct.ManagedCertificate, error) {
 	q := req.URL.Query()
+	repo := c.managedCertificatesFor(req)
 	if beforeParam := q.Get("expiring_before"); beforeParam != "" {
 		before, err := time.Parse(time.RFC3339Nano, beforeParam)
 		if err != nil {
@@ -50,7 +51,7 @@ func (c *controllerAPI) listManagedCertificates(req *http.Request) ([]*ct.Manage
 		if err != nil {
 			return nil, listManagedCertificatesError{field: "expiring_before", reason: "must be a valid RFC3339 timestamp"}
 		}
-		return c.managedCertificateRepo.ListExpiring(before)
+		return repo.ListExpiring(before)
 	}
 	if statusParam := q.Get("status"); statusParam != "" {
 		status := ct.ManagedCertificateStatus(statusParam)
@@ -59,16 +60,23 @@ func (c *controllerAPI) listManagedCertificates(req *http.Request) ([]*ct.Manage
 		default:
 			return nil, listManagedCertificatesError{field: "status", reason: "must be pending, issued, failed, or renewing"}
 		}
-		return c.managedCertificateRepo.ListByStatus(status)
+		return repo.ListByStatus(status)
 	}
 	if sinceParam := q.Get("since"); sinceParam != "" {
 		since, err := time.Parse(time.RFC3339Nano, sinceParam)
 		if err != nil {
 			return nil, listManagedCertificatesError{field: "since", reason: "must be a valid RFC3339 timestamp"}
 		}
-		return c.managedCertificateRepo.ListSince(since)
+		return repo.ListSince(since)
 	}
-	return c.managedCertificateRepo.List()
+	return repo.List()
+}
+
+func (c *controllerAPI) managedCertificatesFor(req *http.Request) *data.ManagedCertificateRepo {
+	if marksUnreadable(req) {
+		return c.managedCertificateRepo.MarkUnreadable()
+	}
+	return c.managedCertificateRepo
 }
 
 func (c *controllerAPI) streamManagedCertificates(ctx context.Context, w http.ResponseWriter, req *http.Request) (err error) {
@@ -102,7 +110,7 @@ func (c *controllerAPI) streamManagedCertificates(ctx context.Context, w http.Re
 	}
 	defer sub.Close()
 
-	certs, err := c.managedCertificateRepo.ListSince(since)
+	certs, err := c.managedCertificatesFor(req).ListSince(since)
 	if err != nil {
 		l.Error("error listing managed certificates", "err", err)
 		return err

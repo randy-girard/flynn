@@ -96,7 +96,9 @@ Secrets: GET /secrets says if the env of the apps, certificates and
 provider keys are encrypted in the database. Clear text warns, and so does
 a key that nobody has confirmed as saved: see flynn-host secrets:export-key
 and secrets:key-saved. A value that cannot be decrypted, or a controller
-without the key, fails. No key is printed.
+without the key, fails. The controller opens the values that Flynn needs for
+what runs now, and the line names the damaged ones with their app and row. No
+key and no value is printed.
 
 Log sink reads GET /sinks once. It does not call log-sink:list on a
 host and it does not dial. A qualifying sink has kind syslog, an empty

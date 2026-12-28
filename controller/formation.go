@@ -9,6 +9,7 @@ import (
 
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/controller/schema"
 	"github.com/randy-girard/flynn/controller/tenancy"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -228,7 +229,7 @@ func (c *controllerAPI) GetFormations(ctx context.Context, w http.ResponseWriter
 	}
 
 	if req.URL.Query().Get("active") == "true" {
-		list, err := c.formationRepo.ListActive()
+		list, err := c.formationsFor(req).ListActive()
 		if err != nil {
 			respondWithError(w, err)
 			return
@@ -240,6 +241,19 @@ func (c *controllerAPI) GetFormations(ctx context.Context, w http.ResponseWriter
 	// don't return a list of all formations, there will be lots of them
 	// and no components currently need such a list
 	httphelper.ValidationError(w, "", "must either request a stream or only active formations")
+}
+
+// marksUnreadable is true for a client that keeps what it has of a row whose secret cannot be
+// decrypted: see ct.UnreadableHeader.
+func marksUnreadable(req *http.Request) bool {
+	return req.Header.Get(ct.UnreadableHeader) == "true"
+}
+
+func (c *controllerAPI) formationsFor(req *http.Request) *data.FormationRepo {
+	if marksUnreadable(req) {
+		return c.formationRepo.MarkUnreadable()
+	}
+	return c.formationRepo
 }
 
 func (c *controllerAPI) streamFormations(ctx context.Context, w http.ResponseWriter, req *http.Request) (err error) {
@@ -273,7 +287,8 @@ func (c *controllerAPI) streamFormations(ctx context.Context, w http.ResponseWri
 	}
 	defer sub.Close()
 
-	formations, err := c.formationRepo.ListSince(since)
+	repo := c.formationsFor(req)
+	formations, err := repo.ListSince(since)
 	if err != nil {
 		return err
 	}
@@ -309,7 +324,7 @@ func (c *controllerAPI) streamFormations(ctx context.Context, w http.ResponseWri
 				l.Error("error deserializing scale event", "event.id", event.ID, "err", err)
 				continue
 			}
-			formation, err := c.formationRepo.GetExpanded(req.AppID, req.ReleaseID, true)
+			formation, err := repo.GetExpanded(req.AppID, req.ReleaseID, true)
 			if err != nil {
 				l.Error("error expanding formation", "app.id", req.AppID, "release.id", req.ReleaseID, "err", err)
 				continue

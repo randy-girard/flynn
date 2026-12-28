@@ -5,12 +5,14 @@ import (
 
 	"github.com/inconshreveable/log15"
 	"github.com/randy-girard/flynn/bootstrap/discovery"
+	controller "github.com/randy-girard/flynn/controller/client"
 	discoverd "github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/host/cli"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/hostfw"
 	"github.com/randy-girard/flynn/pkg/instanceport"
 	"github.com/randy-girard/flynn/pkg/iptables"
+	router "github.com/randy-girard/flynn/router/types"
 )
 
 // startHostFirewall keeps the firewall open for the other hosts. Until discoverd
@@ -129,6 +131,14 @@ func liveFirewallPorts(log log15.Logger) ([]int, bool) {
 		}
 		return nil, false
 	}
+	return listRoutePorts(log, client)
+}
+
+func listRoutePorts(log log15.Logger, client interface {
+	RouteList() ([]*router.Route, error)
+}) ([]int, bool) {
+	// The port of a route is needed too when its certificate cannot be read.
+	controller.MarkUnreadable(client)
 	routes, err := client.RouteList()
 	if err != nil {
 		if log != nil {

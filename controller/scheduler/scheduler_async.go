@@ -879,8 +879,13 @@ func (s *Scheduler) applySinkList(sinks []*ct.Sink, err error) {
 	}
 	active := make(map[string]struct{}, len(sinks))
 	var changes []sinkChange
+	desired := make(map[string]*ct.Sink, len(sinks))
 	for _, sink := range sinks {
 		active[sink.ID] = struct{}{}
+		if s.keepUnreadableSink(sink) {
+			desired[sink.ID] = nil
+			continue
+		}
 		existing, ok := s.sinks[sink.ID]
 		if !ok || !reflect.DeepEqual(existing.Config, sink.Config) {
 			changes = append(changes, sinkChange{id: sink.ID, sink: sink, add: true})
@@ -894,7 +899,6 @@ func (s *Scheduler) applySinkList(sinks []*ct.Sink, err error) {
 			delete(s.sinks, id)
 		}
 	}
-	desired := make(map[string]*ct.Sink, len(s.sinks))
 	for id, sink := range s.sinks {
 		desired[id] = sink
 	}
@@ -922,6 +926,7 @@ func (s *Scheduler) applySinkList(sinks []*ct.Sink, err error) {
 	}()
 }
 
+// reconcileHostSinks gives a host the desired sinks. A nil one stays as the host has it.
 func (s *Scheduler) reconcileHostSinks(h *Host, changes []sinkChange, desired map[string]*ct.Sink) {
 	log := s.logger.New("fn", "SyncSinks", "host.id", h.ID)
 	for _, change := range changes {
@@ -948,7 +953,7 @@ func (s *Scheduler) reconcileHostSinks(h *Host, changes []sinkChange, desired ma
 		if !ok {
 			log.Warn("removing non existent host sink", "sink.id", sink.ID)
 			h.RemoveSink(sink.ID)
-		} else if !reflect.DeepEqual(sink.Config, expected.Config) {
+		} else if expected != nil && !reflect.DeepEqual(sink.Config, expected.Config) {
 			log.Warn("updating stale host sink", "sink.id", sink.ID)
 			h.AddSink(expected)
 		}

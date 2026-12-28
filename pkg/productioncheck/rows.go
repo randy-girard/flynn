@@ -853,7 +853,8 @@ func addSecretsLine(add func(Row), api API) {
 		add(Row{Status: status, Check: "secrets", Detail: detail, Action: action})
 	}
 	var st ct.SecretsStatus
-	if err := api.Get("/secrets", &st); NotFound(err) {
+	// An older controller answers without the damaged values.
+	if err := api.Get("/secrets?check=true", &st); NotFound(err) {
 		row("warn", "the controller cannot encrypt the stored secrets", "Run flynn-host update.")
 		return
 	} else if err != nil {
@@ -873,6 +874,8 @@ func addSecretsLine(add func(Row), api API) {
 	switch {
 	case failed > 0:
 		row("fail", fmt.Sprintf("%d values could not be decrypted", failed), "Run flynn-host secrets:status. It names the tables and the error.")
+	case len(st.Unreadable) > 0:
+		row("fail", damagedSecrets(st.Unreadable), "What runs goes on, and cannot be started again or changed. Write the encrypted value of the same row from an older copy of the database back. See \"A damaged value\" in the security docs.")
 	case without != nil:
 		row("fail", "a controller without the key "+st.MasterKeyID+": "+strings.Join(without, ", "), "Run flynn-host secrets:status on each host.")
 	case st.State == ct.SecretsOff:
@@ -884,6 +887,24 @@ func addSecretsLine(add func(Row), api API) {
 	default:
 		row("ok", "encrypted with the key "+st.MasterKeyID+", which is saved", "Keep older keys as long as their backups.")
 	}
+}
+
+// damagedSecrets names the first of them. None of it is a secret.
+func damagedSecrets(list []*ct.SecretsUnreadable) string {
+	const most = 5
+	var names []string
+	for _, u := range list[:min(len(list), most)] {
+		name := u.Secret
+		if u.Name != "" {
+			name += " of " + u.Name
+		}
+		names = append(names, name+" (row "+u.Row+")")
+	}
+	out := fmt.Sprintf("%d damaged values: %s", len(list), strings.Join(names, ", "))
+	if more := len(list) - most; more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
+	}
+	return out
 }
 
 const placementCheckAction = "Run flynn-host placement:mode and flynn-host init --role. This check does not write the mode or any tag."

@@ -10,9 +10,11 @@ import (
 )
 
 // discoverdServices is what the jobs of one app may resolve through discoverd
-// DNS: the arguments of netpolicy.StampDiscoverdAllow. allow is never nil.
+// DNS: the arguments of netpolicy.StampDiscoverdAllow. allow is only nil with unreadable,
+// which says why the env of an add-on cannot be read (see marker).
 type discoverdServices struct {
 	allow, engines []string
+	unreadable     string
 }
 
 // listDiscoverdServices reads the add-ons of the apps. Resource rows are written
@@ -21,7 +23,7 @@ type discoverdServices struct {
 // when the app of this name is marked as a datastore of the system. The
 // controller removes both marks from what a tenant sends (reservedAppMetaKey).
 // One query covers every app, and a second one every such name.
-func listDiscoverdServices(q rowsQuerier, appIDs []string) (map[string]discoverdServices, error) {
+func listDiscoverdServices(q rowsQuerier, appIDs []string, mark bool) (map[string]discoverdServices, error) {
 	out := make(map[string]discoverdServices, len(appIDs))
 	if len(appIDs) == 0 {
 		return out, nil
@@ -32,6 +34,8 @@ func listDiscoverdServices(q rowsQuerier, appIDs []string) (map[string]discoverd
 		return nil, err
 	}
 	defer rows.Close()
+	secrets := newSecretReader(q, mark)
+	unreadable := map[string]string{}
 	for rows.Next() {
 		var appID, resourceID, provider, url string
 		var env []byte
@@ -39,8 +43,12 @@ func listDiscoverdServices(q rowsQuerier, appIDs []string) (map[string]discoverd
 		if err := rows.Scan(&appID, &resourceID, &env, &provider, &url); err != nil {
 			return nil, err
 		}
-		if err := secretsOf(q).openJSON(secretResourceEnv, resourceID, env, &r.Env); err != nil {
+		if err := secrets.openJSON(secretResourceEnv, resourceID, env, &r.Env); err != nil {
 			return nil, err
+		}
+		if reason := secrets.unreadable(); reason != "" {
+			unreadable[appID] = reason
+			continue
 		}
 		r.PlatformPostgres = provider == "postgres" || pgappliance.IsPlatformApplianceURL(url)
 		attached[appID] = append(attached[appID], r)
@@ -51,6 +59,10 @@ func listDiscoverdServices(q rowsQuerier, appIDs []string) (map[string]discoverd
 	rows.Close() // q can be one connection
 	var names []string
 	for _, id := range appIDs {
+		if reason := unreadable[id]; reason != "" {
+			out[id] = discoverdServices{unreadable: reason}
+			continue
+		}
 		var svc discoverdServices
 		svc.allow, svc.engines = netpolicy.AttachedServices(attached[id])
 		names = append(names, svc.engines...)
@@ -92,6 +104,6 @@ func listEngineApps(q rowsQuerier, names []string) (map[string]bool, error) {
 // DiscoverdServices is what a job of the app may resolve through discoverd DNS:
 // the arguments of netpolicy.StampDiscoverdAllow.
 func (rr *ResourceRepo) DiscoverdServices(appID string) (allow, engines []string, err error) {
-	list, err := listDiscoverdServices(rr.db, []string{appID})
+	list, err := listDiscoverdServices(rr.db, []string{appID}, false)
 	return list[appID].allow, list[appID].engines, err
 }

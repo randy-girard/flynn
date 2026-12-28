@@ -30,8 +30,13 @@ var (
 )
 
 type RouteRepo struct {
-	db *postgres.DB
+	db   *postgres.DB
+	mark bool
 }
+
+// MarkUnreadable is r for a reader that keeps what it has of a route that cannot be read: a
+// list then has the route with Unreadable and no certificate, instead of ending with an error.
+func (r *RouteRepo) MarkUnreadable() *RouteRepo { return &RouteRepo{db: r.db, mark: true} }
 
 func NewRouteRepo(db *postgres.DB) *RouteRepo {
 	return &RouteRepo{db: db}
@@ -456,7 +461,7 @@ func (r *RouteRepo) getHTTP(id string) (*router.Route, error) {
 	return scanHTTPRoute(secretsOf(r.db), r.db.QueryRow("http_route_select", id))
 }
 
-func scanHTTPRoute(secrets *Secrets, s postgres.Scanner) (*router.Route, error) {
+func scanHTTPRoute(secrets secretReader, s postgres.Scanner) (*router.Route, error) {
 	var (
 		route                    router.Route
 		managedCertificateDomain *string
@@ -503,6 +508,9 @@ func scanHTTPRoute(secrets *Secrets, s postgres.Scanner) (*router.Route, error) 
 			CreatedAt: *certCreatedAt,
 			UpdatedAt: *certUpdatedAt,
 		}
+		if route.Unreadable = secrets.unreadable(); route.Unreadable != "" {
+			route.Certificate = nil
+		}
 	}
 	return &route, nil
 }
@@ -511,7 +519,7 @@ func (r *RouteRepo) getTCP(id string) (*router.Route, error) {
 	return scanTCPRoute(secretsOf(r.db), r.db.QueryRow("tcp_route_select", id))
 }
 
-func scanTCPRoute(secrets *Secrets, s postgres.Scanner) (*router.Route, error) {
+func scanTCPRoute(secrets secretReader, s postgres.Scanner) (*router.Route, error) {
 	var (
 		route                    router.Route
 		managedCertificateDomain *string
@@ -554,6 +562,9 @@ func scanTCPRoute(secrets *Secrets, s postgres.Scanner) (*router.Route, error) {
 			Key:       key,
 			CreatedAt: *certCreatedAt,
 			UpdatedAt: *certUpdatedAt,
+		}
+		if route.Unreadable = secrets.unreadable(); route.Unreadable != "" {
+			route.Certificate = nil
 		}
 	}
 	return &route, nil
@@ -680,8 +691,9 @@ func (r *RouteRepo) listHTTPByIDs(ids []string) (map[string]*router.Route, error
 		return nil, err
 	}
 	defer rows.Close()
+	secrets := newSecretReader(r.db, r.mark)
 	for rows.Next() {
-		route, err := scanHTTPRoute(secretsOf(r.db), rows)
+		route, err := scanHTTPRoute(secrets, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -700,8 +712,9 @@ func (r *RouteRepo) listTCPByIDs(ids []string) (map[string]*router.Route, error)
 		return nil, err
 	}
 	defer rows.Close()
+	secrets := newSecretReader(r.db, r.mark)
 	for rows.Next() {
-		route, err := scanTCPRoute(secretsOf(r.db), rows)
+		route, err := scanTCPRoute(secrets, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -747,8 +760,9 @@ func (r *RouteRepo) listHTTP(parentRef string) ([]*router.Route, error) {
 	}
 	defer rows.Close()
 	var routes []*router.Route
+	secrets := newSecretReader(r.db, r.mark)
 	for rows.Next() {
-		route, err := scanHTTPRoute(secretsOf(r.db), rows)
+		route, err := scanHTTPRoute(secrets, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -772,8 +786,9 @@ func (r *RouteRepo) listTCP(parentRef string) ([]*router.Route, error) {
 	}
 	defer rows.Close()
 	var routes []*router.Route
+	secrets := newSecretReader(r.db, r.mark)
 	for rows.Next() {
-		route, err := scanTCPRoute(secretsOf(r.db), rows)
+		route, err := scanTCPRoute(secrets, rows)
 		if err != nil {
 			return nil, err
 		}

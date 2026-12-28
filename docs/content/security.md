@@ -583,6 +583,28 @@ the error then names. A host that had a key of another cluster gets the key of t
 one and keeps the other in `/etc/flynn/secrets-key.old-<key ID>`. Delete that file
 when nothing needs it.
 
+### A damaged value
+
+A value that was changed or cut off in the database does not decrypt. Only the app
+that it belongs to has a problem:
+
+* The scheduler, the router, the firewall of the hosts and the Let's Encrypt
+  service get everything else as before. They keep what they had of the damaged
+  row: its jobs run on with their env, its route is served with its certificate,
+  and its log sink gets the logs. They never use it without the secret. When the
+  scheduler or a router starts new, it has nothing from before: it then starts no
+  job of that release, or does not serve that route.
+* Every request that asks for the app itself fails, and so does one for a whole list
+  from somebody else, for example `flynn-host log-sink:list`. The log of the
+  controller names the row.
+* `flynn-host production:check` fails and names the table, the row and the app.
+
+To repair it, write the encrypted value of the same row from an older copy of the
+database back with `flynn-host pg:psql`, for example from a `flynn-host pg:dump`.
+It opens as long as the data keys were not changed since
+(`flynn-host secrets:rotate --data`), and only in its own row. The scheduler sees it
+within a minute, and a router with its next start.
+
 ### When the key is lost
 
 One host that works is enough: `flynn-host secrets:export-key` on it writes the

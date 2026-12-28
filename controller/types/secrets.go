@@ -34,6 +34,19 @@ type SecretsStatus struct {
 	Checking bool `json:"checking,omitempty"`
 	// OldControllers are the connections of controllers that cannot read an encrypted value.
 	OldControllers int `json:"old_controllers"`
+	// Unreadable are the damaged values that Flynn needs for what runs now. Only set when somebody
+	// asked for it: it takes a look at each of them.
+	Unreadable []*SecretsUnreadable `json:"unreadable,omitempty"`
+}
+
+// SecretsUnreadable is a stored secret that cannot be decrypted while others can.
+type SecretsUnreadable struct {
+	// Secret is the table and the column, and Row the id of the row.
+	Secret string `json:"secret"`
+	Row    string `json:"row"`
+	// Name is the app of a release, an add-on or a sink, or the domain of a certificate.
+	Name  string `json:"name,omitempty"`
+	Error string `json:"error"`
 }
 
 // Progress is how much of the tables has the wanted form, from 0 to 1. It counts their size.

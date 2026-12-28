@@ -103,7 +103,7 @@ func selectSecretsState(q rowQueryer) (*secretsState, error) {
 func (r *SecretsRepo) change(fn func(*postgres.DBTx, *Secrets, *secretsState) error) error {
 	s := secretsOf(r.db)
 	if s == nil {
-		return &SecretError{errNoSecretsKey}
+		return &SecretError{Err: errNoSecretsKey}
 	}
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -286,11 +286,11 @@ func rewrapDataKeys(tx *postgres.DBTx, s *Secrets, masterID string) error {
 			continue
 		}
 		if err != nil {
-			return &SecretError{err}
+			return &SecretError{Err: err}
 		}
 		wrapped, err := key.Wrap(s.master, masterID)
 		if err != nil {
-			return &SecretError{err}
+			return &SecretError{Err: err}
 		}
 		if err := tx.Exec("UPDATE secrets_data_keys SET master_key_id = $2, wrapped = $3 WHERE key_id = $1", k.id, masterID, wrapped); err != nil {
 			return err
@@ -306,7 +306,7 @@ func useNewDataKey(tx *postgres.DBTx, s *Secrets, masterID string) error {
 	}
 	wrapped, err := key.Wrap(s.master, masterID)
 	if err != nil {
-		return &SecretError{err}
+		return &SecretError{Err: err}
 	}
 	if err := tx.Exec("INSERT INTO secrets_data_keys (key_id, master_key_id, wrapped) VALUES ($1, $2, $3)", key.ID(), masterID, wrapped); err != nil {
 		return err
@@ -355,11 +355,11 @@ func (r *SecretsRepo) BackupKey() (*ct.SecretsBackupKey, error) {
 	}
 	s := secretsOf(r.db)
 	if s == nil {
-		return nil, &SecretError{errNoSecretsKey}
+		return nil, &SecretError{Err: errNoSecretsKey}
 	}
 	key, err := secretbox.NewFileKey(s.master, masterID)
 	if err != nil {
-		return nil, &SecretError{err}
+		return nil, &SecretError{Err: err}
 	}
 	return &ct.SecretsBackupKey{MasterKeyID: masterID, KeySaved: savedID == masterID, File: key}, nil
 }
@@ -508,6 +508,68 @@ func (r *SecretsRepo) status(count bool) (*ct.SecretsStatus, error) {
 	}
 	out.OldControllers, err = oldSessions(tx)
 	return out, err
+}
+
+// usedSecrets selects the id, the name and the value of the secrets that Flynn reads for what
+// runs now. Old releases, builds and events are not there: they stop nobody.
+var usedSecrets = []struct {
+	column secretColumn
+	query  string
+}{
+	{secretReleaseEnv, `SELECT releases.release_id::text, apps.name, releases.env #>> '{}' FROM (
+			SELECT app_id, release_id FROM apps WHERE deleted_at IS NULL
+			UNION SELECT app_id, release_id FROM formations WHERE deleted_at IS NULL AND EXISTS (
+				SELECT 1 FROM jsonb_each_text(CASE jsonb_typeof(processes) WHEN 'object' THEN processes ELSE '{}' END) p WHERE p.value <> '0')
+		) used JOIN apps ON apps.app_id = used.app_id JOIN releases ON releases.release_id = used.release_id
+		WHERE jsonb_typeof(releases.env) = 'string'`},
+	{secretResourceEnv, `SELECT resource_id::text, COALESCE((SELECT string_agg(apps.name, ', ' ORDER BY apps.name) FROM app_resources a
+			JOIN apps ON apps.app_id = a.app_id WHERE a.resource_id = resources.resource_id AND a.deleted_at IS NULL), ''), env #>> '{}'
+		FROM resources WHERE deleted_at IS NULL AND jsonb_typeof(env) = 'string'`},
+	{secretCertificateKey, `SELECT id::text, COALESCE((SELECT string_agg(DISTINCT domain, ', ') FROM (
+			SELECT domain FROM http_routes JOIN route_certificates ON http_route_id = http_routes.id WHERE certificate_id = certificates.id AND http_routes.deleted_at IS NULL
+			UNION SELECT domain FROM tcp_routes JOIN tcp_route_certificates ON tcp_route_id = tcp_routes.id WHERE certificate_id = certificates.id AND tcp_routes.deleted_at IS NULL
+		) routes), ''), key FROM certificates WHERE deleted_at IS NULL AND key LIKE '` + secretbox.Prefix + `%'`},
+	{secretManagedKey, `SELECT id::text, domain::text, key FROM managed_certificates WHERE deleted_at IS NULL AND key LIKE '` + secretbox.Prefix + `%'`},
+	{secretSinkConfig, `SELECT sink_id::text, COALESCE(apps.name, ''), config #>> '{}' FROM sinks LEFT JOIN apps ON apps.app_id = sinks.app_id
+		WHERE sinks.deleted_at IS NULL AND jsonb_typeof(config) = 'string'`},
+	{secretACMEAccountKey, `SELECT id::text, '', account_key FROM acme_config WHERE account_key LIKE '` + secretbox.Prefix + `%'`},
+	{secretGitHubKey, `SELECT id::text, '', private_key FROM github_app_config WHERE private_key LIKE '` + secretbox.Prefix + `%'`},
+	{secretGitHubWebhook, `SELECT id::text, '', webhook_secret FROM github_app_config WHERE webhook_secret LIKE '` + secretbox.Prefix + `%'`},
+	{secretGitHubClient, `SELECT id::text, '', client_secret FROM github_app_config WHERE client_secret LIKE '` + secretbox.Prefix + `%'`},
+}
+
+// Unreadable are the damaged values among usedSecrets (CORE-112). The lists of all apps go on
+// without them, so somebody has to say that they are there.
+func (r *SecretsRepo) Unreadable() ([]*ct.SecretsUnreadable, error) {
+	secrets := secretsOf(r.db)
+	var out []*ct.SecretsUnreadable
+	look := func(col secretColumn, query string) error {
+		rows, err := r.db.Query(query)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, name, stored string
+			if err := rows.Scan(&id, &name, &stored); err != nil {
+				return err
+			}
+			_, err := secrets.unseal(col, id, stored)
+			var secret *SecretError
+			if errors.As(err, &secret) && secret.Damaged {
+				out = append(out, &ct.SecretsUnreadable{Secret: col.table + "." + col.column, Row: id, Name: name, Error: secret.Error()})
+			} else if err != nil {
+				return err
+			}
+		}
+		return rows.Err()
+	}
+	for _, u := range usedSecrets {
+		if err := look(u.column, u.query); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 var errRewriteBusy = errors.New("another transaction has a row of the batch")

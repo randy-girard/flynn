@@ -60,8 +60,12 @@ var secretEventTypes = map[ct.EventType]bool{
 }
 
 // SecretError is a stored secret that cannot be read or written. It names the row and the
-// key and has no secret.
-type SecretError struct{ Err error }
+// key and has no secret. Damaged says that this one value is the reason, so that the values of
+// other rows can be read, and this one never can.
+type SecretError struct {
+	Err     error
+	Damaged bool
+}
 
 func (e *SecretError) Error() string { return "stored secret: " + e.Err.Error() }
 func (e *SecretError) Unwrap() error { return e.Err }
@@ -168,7 +172,7 @@ func (s *Secrets) loadRow(rows *pgx.Rows) error {
 	}
 	key, err := secretbox.UnwrapDataKey(s.master, k.id, k.masterID, k.wrapped)
 	if err != nil {
-		return &SecretError{err}
+		return &SecretError{Err: err}
 	}
 	s.keys[k.id] = key
 	return nil
@@ -211,7 +215,13 @@ func (s *Secrets) key(id string) (*secretbox.DataKey, error) {
 	if k := s.cached(id); k != nil {
 		return k, nil
 	}
-	return nil, fmt.Errorf("the data key %s is not in the database", id)
+	return nil, noDataKeyError(id)
+}
+
+type noDataKeyError string
+
+func (e noDataKeyError) Error() string {
+	return fmt.Sprintf("the data key %s is not in the database", string(e))
 }
 
 func place(col secretColumn, row string) secretbox.Place {
@@ -223,15 +233,16 @@ func place(col secretColumn, row string) secretbox.Place {
 func (s *Secrets) unseal(col secretColumn, row, sealed string) ([]byte, error) {
 	id, err := secretbox.KeyID(sealed)
 	if err != nil {
-		return nil, &SecretError{fmt.Errorf("cannot decrypt %s: %w", place(col, row), err)}
+		return nil, &SecretError{Err: fmt.Errorf("cannot decrypt %s: %w", place(col, row), err), Damaged: err != secretbox.ErrNewerFormat}
 	}
 	key, err := s.key(id)
 	if err != nil {
-		return nil, &SecretError{fmt.Errorf("cannot decrypt %s: %w", place(col, row), err)}
+		var gone noDataKeyError
+		return nil, &SecretError{Err: fmt.Errorf("cannot decrypt %s: %w", place(col, row), err), Damaged: errors.As(err, &gone)}
 	}
 	clear, err := key.Open(place(col, row), sealed)
 	if err != nil {
-		return nil, &SecretError{err}
+		return nil, &SecretError{Err: err, Damaged: true}
 	}
 	return clear, nil
 }
@@ -252,7 +263,7 @@ func (s *Secrets) openRaw(col secretColumn, row string, stored []byte) ([]byte, 
 	}
 	var sealed string
 	if err := json.Unmarshal(stored, &sealed); err != nil {
-		return nil, &SecretError{fmt.Errorf("cannot decrypt %s: the value is not complete", place(col, row))}
+		return nil, &SecretError{Err: fmt.Errorf("cannot decrypt %s: the value is not complete", place(col, row)), Damaged: true}
 	}
 	return s.unseal(col, row, sealed)
 }
@@ -268,9 +279,59 @@ func (s *Secrets) openJSON(col secretColumn, row string, stored []byte, v interf
 	}
 	if err := json.Unmarshal(clear, v); err != nil {
 		// The text of err can have a part of the value.
-		return &SecretError{fmt.Errorf("cannot read %s: the value has the wrong form", place(col, row))}
+		return &SecretError{Err: fmt.Errorf("cannot read %s: the value has the wrong form", place(col, row)), Damaged: true}
 	}
 	return nil
+}
+
+// secretReader opens the secrets of the rows of a query: *Secrets, or *marker.
+type secretReader interface {
+	openText(col secretColumn, row, stored string) (string, error)
+	openJSON(col secretColumn, row string, stored []byte, v interface{}) error
+	// unreadable is why the last row cannot be read, empty when it can.
+	unreadable() string
+}
+
+func (s *Secrets) unreadable() string { return "" }
+
+// marker is for a list whose reader keeps what it has of a row that cannot be read (CORE-112).
+// A damaged value stays empty and is no error, so whoever uses a marker must put unreadable in
+// the row. All other errors are the ones of *Secrets.
+type marker struct {
+	*Secrets
+	reason string
+}
+
+// newSecretReader is a marker when mark is set.
+func newSecretReader(q interface{}, mark bool) secretReader {
+	if mark {
+		return &marker{Secrets: secretsOf(q)}
+	}
+	return secretsOf(q)
+}
+
+func (m *marker) note(err error) error {
+	var secret *SecretError
+	if errors.As(err, &secret) && secret.Damaged {
+		m.reason = secret.Error()
+		return nil
+	}
+	return err
+}
+
+func (m *marker) openText(col secretColumn, row, stored string) (string, error) {
+	text, err := m.Secrets.openText(col, row, stored)
+	return text, m.note(err)
+}
+
+func (m *marker) openJSON(col secretColumn, row string, stored []byte, v interface{}) error {
+	return m.note(m.Secrets.openJSON(col, row, stored, v))
+}
+
+func (m *marker) unreadable() string {
+	reason := m.reason
+	m.reason = ""
+	return reason
 }
 
 // sealer writes the secrets of one transaction.
@@ -288,7 +349,7 @@ func newSealer(tx *postgres.DBTx) (*sealer, error) {
 	}
 	s := secretsOf(tx)
 	if s == nil {
-		return nil, &SecretError{errNoSecretsKey}
+		return nil, &SecretError{Err: errNoSecretsKey}
 	}
 	if s.cached(*id) == nil {
 		if err := s.load(tx.Query); err != nil {
@@ -297,7 +358,7 @@ func newSealer(tx *postgres.DBTx) (*sealer, error) {
 	}
 	key := s.cached(*id)
 	if key == nil {
-		return nil, &SecretError{fmt.Errorf("the data key %s is not in the database", *id)}
+		return nil, &SecretError{Err: fmt.Errorf("the data key %s is not in the database", *id)}
 	}
 	return &sealer{key: key}, nil
 }

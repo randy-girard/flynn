@@ -12,7 +12,14 @@ import (
 )
 
 type ManagedCertificateRepo struct {
-	db *postgres.DB
+	db   *postgres.DB
+	mark bool
+}
+
+// MarkUnreadable is like RouteRepo.MarkUnreadable: a list has a certificate that cannot be read
+// with Unreadable and no key.
+func (r *ManagedCertificateRepo) MarkUnreadable() *ManagedCertificateRepo {
+	return &ManagedCertificateRepo{db: r.db, mark: true}
 }
 
 func NewManagedCertificateRepo(db *postgres.DB) *ManagedCertificateRepo {
@@ -72,7 +79,7 @@ func (r *ManagedCertificateRepo) List() ([]*ct.ManagedCertificate, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanManagedCertificates(secretsOf(r.db), rows)
+	return scanManagedCertificates(newSecretReader(r.db, r.mark), rows)
 }
 
 // ListSince is the first list of the certificate stream, bounded on the server
@@ -88,7 +95,7 @@ func (r *ManagedCertificateRepo) ListSince(since time.Time) ([]*ct.ManagedCertif
 		return nil, err
 	}
 	defer rows.Close()
-	return scanManagedCertificates(secretsOf(r.db), rows)
+	return scanManagedCertificates(newSecretReader(r.db, r.mark), rows)
 }
 
 func (r *ManagedCertificateRepo) ListExpiring(before time.Time) ([]*ct.ManagedCertificate, error) {
@@ -97,7 +104,7 @@ func (r *ManagedCertificateRepo) ListExpiring(before time.Time) ([]*ct.ManagedCe
 		return nil, err
 	}
 	defer rows.Close()
-	return scanManagedCertificates(secretsOf(r.db), rows)
+	return scanManagedCertificates(newSecretReader(r.db, r.mark), rows)
 }
 
 func (r *ManagedCertificateRepo) ListByStatus(status ct.ManagedCertificateStatus) ([]*ct.ManagedCertificate, error) {
@@ -106,7 +113,7 @@ func (r *ManagedCertificateRepo) ListByStatus(status ct.ManagedCertificateStatus
 		return nil, err
 	}
 	defer rows.Close()
-	return scanManagedCertificates(secretsOf(r.db), rows)
+	return scanManagedCertificates(newSecretReader(r.db, r.mark), rows)
 }
 
 func (r *ManagedCertificateRepo) ListFailed() ([]*ct.ManagedCertificate, error) {
@@ -231,7 +238,7 @@ func (r *ManagedCertificateRepo) Delete(id string) error {
 	return r.db.Exec("managed_certificate_delete", id)
 }
 
-func scanManagedCertificate(secrets *Secrets, s postgres.Scanner) (*ct.ManagedCertificate, error) {
+func scanManagedCertificate(secrets secretReader, s postgres.Scanner) (*ct.ManagedCertificate, error) {
 	var cert ct.ManagedCertificate
 	var certSHA256 []byte
 	// Use pointers for nullable string columns
@@ -251,11 +258,12 @@ func scanManagedCertificate(secrets *Secrets, s postgres.Scanner) (*ct.ManagedCe
 		if cert.Key, err = secrets.openText(secretManagedKey, cert.ID, *keyPEM); err != nil {
 			return nil, err
 		}
+		cert.Unreadable = secrets.unreadable()
 	}
 	return &cert, nil
 }
 
-func scanManagedCertificates(secrets *Secrets, rows *pgx.Rows) ([]*ct.ManagedCertificate, error) {
+func scanManagedCertificates(secrets secretReader, rows *pgx.Rows) ([]*ct.ManagedCertificate, error) {
 	var certs []*ct.ManagedCertificate
 	for rows.Next() {
 		cert, err := scanManagedCertificate(secrets, rows)

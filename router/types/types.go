@@ -149,6 +149,10 @@ type Route struct {
 	// Included is set on read for the HTTP route Flynn creates with the app
 	// ({app}.{DEFAULT_ROUTE_DOMAIN}). It is not stored.
 	Included bool `json:"included,omitempty"`
+
+	// Unreadable is why the key of the certificate cannot be decrypted. Only a client that asks
+	// for such a route gets it (UnreadableHeader of the controller), without the Certificate.
+	Unreadable string `json:"unreadable,omitempty"`
 }
 
 func (r Route) FormattedID() string {

@@ -176,6 +176,9 @@ func (s *Service) shouldRetryFailed(cert *ct.ManagedCertificate, now time.Time) 
 }
 
 func (s *Service) markPending(cert *ct.ManagedCertificate) {
+	if s.skipUnreadable(cert) {
+		return
+	}
 	cert.Status = ct.ManagedCertificateStatusPending
 	if err := s.controller.UpdateManagedCertificate(cert); err != nil {
 		s.log.Error("error marking certificate pending", "domain", cert.Domain, "id", cert.ID, "err", err)

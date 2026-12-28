@@ -277,6 +277,9 @@ type Scheduler struct {
 }
 
 func NewScheduler(cluster utils.ClusterClient, cc utils.ControllerClient, disc Discoverd, l log15.Logger) *Scheduler {
+	// One app whose secrets cannot be read must not stop the others: see handleFormation and
+	// keepUnreadableSink.
+	controller.MarkUnreadable(cc)
 	return &Scheduler{
 		ControllerClient:      cc,
 		ClusterClient:         cluster,
@@ -898,8 +901,12 @@ func (s *Scheduler) SyncSinks() {
 	}
 
 	active := make(map[string]struct{}, len(sinks))
+	unreadable := make(map[string]struct{})
 	for _, sink := range sinks {
 		active[sink.ID] = struct{}{}
+		if sink.Unreadable != "" {
+			unreadable[sink.ID] = struct{}{}
+		}
 		s.handleSink(sink)
 	}
 
@@ -925,6 +932,9 @@ func (s *Scheduler) SyncSinks() {
 				continue // Ignore sinks managed by the host
 			}
 			expected, ok := s.sinks[sink.ID]
+			if _, keep := unreadable[sink.ID]; !ok && keep {
+				continue
+			}
 			if !ok {
 				log.Warn("removing non existent host sink", "host.id", host.ID, "sink.id", sink.ID)
 				host.RemoveSink(sink.ID)
@@ -3082,6 +3092,17 @@ func (s *Scheduler) persistControllerJob(job *ct.Job) {
 func (s *Scheduler) handleFormation(ef *ct.ExpandedFormation) (formation *Formation) {
 	log := s.logger.New("fn", "handleFormation", "app.id", ef.App.ID, "release.id", ef.Release.ID, "updated", ef.UpdatedAt)
 
+	// The env of a known formation is never taken from ef, so it runs on with the one from
+	// before. No job of an unknown one starts: it would run without its secrets, or could
+	// resolve a datastore that is not its own. Its running jobs stay formation-less.
+	if ef.Unreadable != "" {
+		if s.formations.Get(ef.App.ID, ef.Release.ID) == nil {
+			log.Error("not starting jobs, a secret of the app cannot be read", "err", ef.Unreadable)
+			return nil
+		}
+		log.Warn("a secret of the app cannot be read, keeping the one from before", "err", ef.Unreadable)
+	}
+
 	s.formationSeq++
 	seq := s.formationSeq
 	defer func() {
@@ -3181,6 +3202,9 @@ func (s *Scheduler) handleFormation(ef *ct.ExpandedFormation) (formation *Format
 func (s *Scheduler) handleSink(sink *ct.Sink) {
 	log := s.logger.New("fn", "handleSink", "sink.id", sink.ID)
 
+	if s.keepUnreadableSink(sink) {
+		return
+	}
 	if sink.Config == nil {
 		log.Info("removing deleted sink")
 		s.removeSink(sink)
@@ -3198,6 +3222,17 @@ func (s *Scheduler) handleSink(sink *ct.Sink) {
 		log.Info("updating config of existing sink")
 		s.addSink(sink)
 	}
+}
+
+// keepUnreadableSink is true for a sink whose config the controller cannot read. That is no
+// deleted sink: the hosts keep what they have.
+func (s *Scheduler) keepUnreadableSink(sink *ct.Sink) bool {
+	if sink.Unreadable == "" {
+		return false
+	}
+	_, known := s.sinks[sink.ID]
+	s.logger.Error("the config of a log sink cannot be read, keeping the one from before", "sink.id", sink.ID, "known", known, "err", sink.Unreadable)
+	return true
 }
 
 func (s *Scheduler) removeSink(sink *ct.Sink) {

@@ -73,7 +73,14 @@ func (s *Syncer) Sync(ctx context.Context, h SyncHandler, startc chan<- struct{}
 			continue
 		}
 		seen[route.ID] = struct{}{}
+		_, known := toRemove[route.ID]
 		delete(toRemove, route.ID)
+		if route.Unreadable != "" {
+			// The route is not gone. It stays as it was, and a new one is not served
+			// without its certificate.
+			logger.Error("the certificate of a route cannot be read, keeping the route from before", "route.id", route.ID, "domain", route.Domain, "known", known, "err", route.Unreadable)
+			continue
+		}
 		if err := h.Set(route); err != nil {
 			return err
 		}

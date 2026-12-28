@@ -28,6 +28,13 @@ var ErrScalingStopped = errors.New("controller: scaling was stopped")
 // ErrNotFound is returned when a resource is not found (HTTP status 404).
 var ErrNotFound = errors.New("controller: resource not found")
 
+// UnreadableHeader is set to "true" by a client that keeps what it has of a row whose secret
+// cannot be decrypted (CORE-112): the scheduler, the router, the ACME service and the firewall of
+// a host. The lists of all formations, routes, sinks and managed certificates then have such a
+// row, with the field Unreadable, instead of ending with an error for everybody. A client that
+// does not ask gets the error, because it would take the row for one without a secret.
+const UnreadableHeader = "X-Flynn-Mark-Unreadable"
+
 type ExpandedFormation struct {
 	App                 *App                         `json:"app,omitempty"`
 	Release             *Release                     `json:"release,omitempty"`
@@ -50,6 +57,10 @@ type ExpandedFormation struct {
 	// only when the app of this name is an engine. The scheduler stamps it as
 	// "flynn-controller.discoverd_engines".
 	DiscoverdEngines []string `json:"discoverd_engines,omitempty"`
+
+	// Unreadable is why the env of the release, or of an add-on of the app, cannot be
+	// decrypted: see UnreadableHeader. Release.Env and DiscoverdAllow are then not known.
+	Unreadable string `json:"unreadable,omitempty"`
 
 	// DeprecatedImageArtifact is for creating backwards compatible cluster
 	// backups (the restore process used to require the ImageArtifact field
@@ -1599,6 +1610,8 @@ type Sink struct {
 	Config      *json.RawMessage `json:"config,omitempty"`
 	CreatedAt   *time.Time       `json:"created_at,omitempty"`
 	UpdatedAt   *time.Time       `json:"updated_at,omitempty"`
+	// Unreadable is why Config cannot be decrypted: see UnreadableHeader. It is no deleted sink.
+	Unreadable string `json:"unreadable,omitempty"`
 }
 
 // ParseSinkScope normalizes log/metrics sink scope. Empty means all logs.
@@ -1720,6 +1733,8 @@ type ManagedCertificate struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 	// UpdatedAt is when this managed certificate was last updated
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	// Unreadable is why Key cannot be decrypted: see UnreadableHeader.
+	Unreadable string `json:"unreadable,omitempty"`
 }
 
 // AddError records an issuance error on the managed certificate.

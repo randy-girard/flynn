@@ -3,6 +3,7 @@ package productioncheck
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ type secretsAPI struct {
 }
 
 func (a secretsAPI) Get(path string, out interface{}) error {
-	if a.Err != nil || path != "/secrets" {
+	if a.Err != nil || path != "/secrets?check=true" {
 		return a.Err
 	}
 	raw, _ := json.Marshal(a.st)
@@ -46,6 +47,15 @@ func TestSecretsLine(t *testing.T) {
 			st.Tables[1].Progress = 0.5
 		}), "warn", "enabling, 62% done", "secrets:status"},
 		{"a value that cannot be read", on(func(st *ct.SecretsStatus) { st.State = "enabling"; st.Tables[1].Failed = 2 }), "fail", "2 values", "secrets:status"},
+		{"a damaged value", on(func(st *ct.SecretsStatus) {
+			st.KeySaved = false
+			st.Unreadable = []*ct.SecretsUnreadable{{Secret: "releases.env", Row: "r1", Name: "shop"}, {Secret: "acme_config.account_key", Row: "1"}}
+		}), "fail", "2 damaged values: releases.env of shop (row r1), acme_config.account_key (row 1)", "older copy"},
+		{"many damaged values", on(func(st *ct.SecretsStatus) {
+			for i := 0; i < 7; i++ {
+				st.Unreadable = append(st.Unreadable, &ct.SecretsUnreadable{Secret: "sinks.config", Row: strconv.Itoa(i)})
+			}
+		}), "fail", "7 damaged values: sinks.config (row 0), sinks.config (row 1), sinks.config (row 2), sinks.config (row 3), sinks.config (row 4) and 2 more", "older copy"},
 		{"a controller without the key", on(func(st *ct.SecretsStatus) {
 			st.Controllers = append(st.Controllers, &ct.SecretsController{Name: "worker", MasterKeyIDs: []string{"k0"}})
 		}), "fail", "without the key k1: worker", "secrets:status"},

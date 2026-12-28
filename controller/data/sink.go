@@ -10,8 +10,13 @@ import (
 )
 
 type SinkRepo struct {
-	db *postgres.DB
+	db   *postgres.DB
+	mark bool
 }
+
+// MarkUnreadable is like RouteRepo.MarkUnreadable: a list has a sink that cannot be read with
+// Unreadable and no config.
+func (r *SinkRepo) MarkUnreadable() *SinkRepo { return &SinkRepo{db: r.db, mark: true} }
 
 func NewSinkRepo(db *postgres.DB) *SinkRepo {
 	return &SinkRepo{
@@ -55,7 +60,7 @@ func (r *SinkRepo) Add(s *ct.Sink) error {
 	return tx.Commit()
 }
 
-func scanSinks(secrets *Secrets, rows *pgx.Rows) ([]*ct.Sink, error) {
+func scanSinks(secrets secretReader, rows *pgx.Rows) ([]*ct.Sink, error) {
 	var sinks []*ct.Sink
 	for rows.Next() {
 		sink, err := scanSink(secrets, rows)
@@ -67,7 +72,7 @@ func scanSinks(secrets *Secrets, rows *pgx.Rows) ([]*ct.Sink, error) {
 	return sinks, rows.Err()
 }
 
-func scanSink(secrets *Secrets, s postgres.Scanner) (*ct.Sink, error) {
+func scanSink(secrets secretReader, s postgres.Scanner) (*ct.Sink, error) {
 	sink := &ct.Sink{}
 	var config []byte
 	var appID *string
@@ -81,6 +86,7 @@ func scanSink(secrets *Secrets, s postgres.Scanner) (*ct.Sink, error) {
 	if err := secrets.openJSON(secretSinkConfig, sink.ID, config, &sink.Config); err != nil {
 		return nil, err
 	}
+	sink.Unreadable = secrets.unreadable()
 	if appID != nil {
 		sink.AppID = *appID
 	}
@@ -98,7 +104,7 @@ func (r *SinkRepo) List() ([]*ct.Sink, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanSinks(secretsOf(r.db), rows)
+	return scanSinks(newSecretReader(r.db, r.mark), rows)
 }
 
 // ListSince is the first list of the sink stream, bounded on the server by
@@ -114,7 +120,7 @@ func (r *SinkRepo) ListSince(since time.Time) ([]*ct.Sink, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanSinks(secretsOf(r.db), rows)
+	return scanSinks(newSecretReader(r.db, r.mark), rows)
 }
 
 func (r *SinkRepo) Remove(id string) error {

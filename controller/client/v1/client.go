@@ -35,6 +35,15 @@ func (c *Client) SetKey(newKey string) {
 	c.Key = newKey
 }
 
+// MarkUnreadable asks the controller for the rows whose secret cannot be decrypted, with the
+// field Unreadable: see ct.UnreadableHeader. Call it before the first request.
+func (c *Client) MarkUnreadable() {
+	if c.Header == nil {
+		c.Header = http.Header{}
+	}
+	c.Header.Set(ct.UnreadableHeader, "true")
+}
+
 type jobWatcher struct {
 	events    chan *ct.Job
 	stream    stream.Stream

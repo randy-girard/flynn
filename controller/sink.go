@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/controller/schema"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/ctxhelper"
@@ -54,13 +55,20 @@ func (c *controllerAPI) GetSinks(ctx context.Context, w http.ResponseWriter, req
 		return
 	}
 
-	list, err := c.sinkRepo.List()
+	list, err := c.sinksFor(req).List()
 	if err != nil {
 		respondWithError(w, err)
 		return
 	}
 
 	httphelper.JSON(w, 200, list)
+}
+
+func (c *controllerAPI) sinksFor(req *http.Request) *data.SinkRepo {
+	if marksUnreadable(req) {
+		return c.sinkRepo.MarkUnreadable()
+	}
+	return c.sinkRepo
 }
 
 func (c *controllerAPI) streamSinks(ctx context.Context, w http.ResponseWriter, req *http.Request) (err error) {
@@ -94,7 +102,7 @@ func (c *controllerAPI) streamSinks(ctx context.Context, w http.ResponseWriter, 
 	}
 	defer sub.Close()
 
-	sinks, err := c.sinkRepo.ListSince(since)
+	sinks, err := c.sinksFor(req).ListSince(since)
 	if err != nil {
 		return err
 	}

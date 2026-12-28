@@ -17,6 +17,15 @@ type FormationRepo struct {
 	apps      *AppRepo
 	releases  *ReleaseRepo
 	artifacts *ArtifactRepo
+	mark      bool
+}
+
+// MarkUnreadable is like RouteRepo.MarkUnreadable: a formation whose release or add-on cannot be
+// read has Unreadable, and then no env or no DiscoverdAllow.
+func (r *FormationRepo) MarkUnreadable() *FormationRepo {
+	marked := *r
+	marked.mark = true
+	return &marked
 }
 
 func NewFormationRepo(db *postgres.DB, appRepo *AppRepo, releaseRepo *ReleaseRepo, artifactRepo *ArtifactRepo) *FormationRepo {
@@ -237,7 +246,7 @@ func scanFormation(s postgres.Scanner) (*ct.Formation, error) {
 	return f, nil
 }
 
-func scanExpandedFormation(secrets *Secrets, s postgres.Scanner) (*ct.ExpandedFormation, error) {
+func scanExpandedFormation(secrets secretReader, s postgres.Scanner) (*ct.ExpandedFormation, error) {
 	f := &ct.ExpandedFormation{
 		App:     &ct.App{},
 		Release: &ct.Release{},
@@ -282,6 +291,7 @@ func scanExpandedFormation(secrets *Secrets, s postgres.Scanner) (*ct.ExpandedFo
 	if err := secrets.openJSON(secretReleaseEnv, f.Release.ID, env, &f.Release.Env); err != nil {
 		return nil, err
 	}
+	f.Unreadable = secrets.unreadable()
 	if reqID != nil {
 		req.ID = *reqID
 		req.AppID = f.App.ID
@@ -325,7 +335,7 @@ func (r *FormationRepo) TxGet(tx rowQueryer, appID, releaseID string) (*ct.Forma
 
 func (r *FormationRepo) GetExpanded(appID, releaseID string, includeDeleted bool) (*ct.ExpandedFormation, error) {
 	row := r.db.QueryRow("formation_select_expanded", appID, releaseID)
-	ef, err := scanExpandedFormation(secretsOf(r.db), row)
+	ef, err := scanExpandedFormation(newSecretReader(r.db, r.mark), row)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +368,7 @@ func (r *FormationRepo) populateDiscoverdAllow(q rowsQuerier, formations []*ct.E
 		seen[f.App.ID] = struct{}{}
 		appIDs = append(appIDs, f.App.ID)
 	}
-	services, err := listDiscoverdServices(q, appIDs)
+	services, err := listDiscoverdServices(q, appIDs, r.mark)
 	if err != nil {
 		return err
 	}
@@ -367,6 +377,11 @@ func (r *FormationRepo) populateDiscoverdAllow(q rowsQuerier, formations []*ct.E
 			continue
 		}
 		s := services[f.App.ID]
+		if s.unreadable != "" {
+			// DiscoverdAllow stays nil: it is not known.
+			f.Unreadable = s.unreadable
+			continue
+		}
 		if f.DiscoverdAllow, f.DiscoverdEngines = s.allow, s.engines; f.DiscoverdAllow == nil {
 			f.DiscoverdAllow = []string{}
 		}
@@ -418,8 +433,9 @@ func (r *FormationRepo) listExpanded(q rowsQuerier, rows *pgx.Rows) ([]*ct.Expan
 	// subsequent artifact list query
 	artifactIDs := make(map[string]struct{})
 
+	secrets := newSecretReader(r.db, r.mark)
 	for rows.Next() {
-		formation, err := scanExpandedFormation(secretsOf(r.db), rows)
+		formation, err := scanExpandedFormation(secrets, rows)
 		if err != nil {
 			return nil, err
 		}
