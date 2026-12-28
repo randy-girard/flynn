@@ -612,6 +612,11 @@ func (s *S) TestStreamEventsReturnsWhenClientGoneWithLiveEventPending(c *C) {
 	}
 }
 
+type eventDB interface {
+	Exec(string, ...interface{}) error
+	QueryRow(string, ...interface{}) postgres.Scanner
+}
+
 // EDGE-101: the listener can be behind when a stream opens. What is stored by then is not
 // sent as new. But ids are given before the commit: a change that is committed after the
 // stream opened can have a lower id than one from before, and it has to arrive.
@@ -619,17 +624,17 @@ func (s *S) TestStreamEventsSendsWhatWasNotThereYet(c *C) {
 	repo := data.NewEventRepo(s.hc.db)
 	for _, query := range []string{"object_types=route", "object_types=route&past=true", "object_types=route&past=true&count=1"} {
 		app := s.createTestApp(c, &ct.App{Name: "events-order-" + random.String(8)})
-		add := func(exec func(string, ...interface{}) error, q func(string, ...interface{}) postgres.Scanner, object string) *ct.Event {
-			c.Assert(data.CreateEvent(exec, &ct.Event{AppID: app.ID, ObjectID: object, ObjectType: ct.EventTypeRoute}, map[string]string{}), IsNil)
+		add := func(db eventDB, object string) *ct.Event {
+			c.Assert(data.CreateEvent(db, &ct.Event{AppID: app.ID, ObjectID: object, ObjectType: ct.EventTypeRoute}, map[string]string{}), IsNil)
 			var id int64
-			c.Assert(q("SELECT event_id FROM events WHERE object_id = $1 AND app_id = $2", object, app.ID).Scan(&id), IsNil)
+			c.Assert(db.QueryRow("SELECT event_id FROM events WHERE object_id = $1 AND app_id = $2", object, app.ID).Scan(&id), IsNil)
 			return &ct.Event{ID: id, AppID: app.ID, ObjectID: object, ObjectType: ct.EventTypeRoute, Data: []byte("{}")}
 		}
-		older := add(s.hc.db.Exec, s.hc.db.QueryRow, "older")
+		older := add(s.hc.db, "older")
 		tx, err := s.hc.db.Begin()
 		c.Assert(err, IsNil)
-		slow := add(tx.Exec, tx.QueryRow, "slow")
-		before := add(s.hc.db.Exec, s.hc.db.QueryRow, "before")
+		slow := add(tx, "slow")
+		before := add(s.hc.db, "before")
 		c.Assert(slow.ID < before.ID, Equals, true)
 
 		// This listener does not listen: the test says when a notification comes.
@@ -675,7 +680,7 @@ func (s *S) TestStreamEventsSendsWhatWasNotThereYet(c *C) {
 		listener.Notify(older)
 		listener.Notify(before)
 		listener.Notify(slow)
-		listener.Notify(add(s.hc.db.Exec, s.hc.db.QueryRow, "after"))
+		listener.Notify(add(s.hc.db, "after"))
 		for len(got) < len(want) && read() {
 		}
 		c.Check(got, DeepEquals, want, Commentf(query))

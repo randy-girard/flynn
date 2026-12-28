@@ -219,7 +219,7 @@ func (s *GRPCSuite) createTestDeploymentEvent(c *C, d *api.ExpandedDeployment, e
 	e.DeploymentID = api.ParseIDFromName(d.Name, "deployments")
 	e.ReleaseID = api.ParseIDFromName(d.NewRelease.Name, "releases")
 
-	c.Assert(data.CreateEvent(s.db.Exec, &ct.Event{
+	c.Assert(data.CreateEvent(s.db, &ct.Event{
 		AppID:      e.AppID,
 		ObjectID:   e.DeploymentID,
 		ObjectType: ct.EventTypeDeployment,

@@ -100,7 +100,7 @@ func (r *AppRepo) AddNamed(app *ct.App, ownerIsUser bool, names NameRule) error 
 		return err
 	}
 
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      app.ID,
 		ObjectID:   app.ID,
 		ObjectType: ct.EventTypeApp,
@@ -296,7 +296,7 @@ func (r *AppRepo) UpdateNamed(id string, data map[string]interface{}, names Name
 		}
 	}
 
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      app.ID,
 		ObjectID:   app.ID,
 		ObjectType: ct.EventTypeApp,
@@ -521,18 +521,21 @@ func (r *AppRepo) TxSetRelease(tx *postgres.DBTx, app *ct.App, releaseID string)
 	var prevRelease *ct.Release
 	if app.ReleaseID != "" {
 		row := tx.QueryRow("release_select", app.ReleaseID)
-		prevRelease, _ = scanRelease(row)
+		var err error
+		if prevRelease, err = scanRelease(secretsOf(tx), row); err != nil && err != ErrNotFound {
+			return err
+		}
 	}
 	row := tx.QueryRow("release_select", releaseID)
 	var err error
-	if release, err = scanRelease(row); err != nil {
+	if release, err = scanRelease(secretsOf(tx), row); err != nil {
 		return err
 	}
 	app.ReleaseID = releaseID
 	if err := tx.QueryRow("app_update_release", app.ID, app.ReleaseID).Scan(&app.UpdatedAt); err != nil {
 		return err
 	}
-	return CreateEvent(tx.Exec, &ct.Event{
+	return CreateEvent(tx, &ct.Event{
 		AppID:      app.ID,
 		ObjectID:   release.ID,
 		ObjectType: ct.EventTypeAppRelease,
@@ -542,11 +545,30 @@ func (r *AppRepo) TxSetRelease(tx *postgres.DBTx, app *ct.App, releaseID string)
 	})
 }
 
+// AppReleaseEnv is the env of the current release of the app with this name.
+func AppReleaseEnv(db *postgres.DB, name string) (map[string]string, error) {
+	var releaseID string
+	var stored []byte
+	err := db.QueryRow(`SELECT r.release_id, r.env FROM apps a JOIN releases r ON r.release_id = a.release_id
+		WHERE a.deleted_at IS NULL AND a.name = $1`, name).Scan(&releaseID, &stored)
+	if err == pgx.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var env map[string]string
+	if err := secretsOf(db).openJSON(secretReleaseEnv, releaseID, stored, &env); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
 func (r *AppRepo) GetRelease(id string) (*ct.Release, error) {
 	return r.TxGetRelease(r.db, id)
 }
 
 func (r *AppRepo) TxGetRelease(tx rowQueryer, id string) (*ct.Release, error) {
 	row := tx.QueryRow("app_get_release", id)
-	return scanRelease(row)
+	return scanRelease(secretsOf(r.db), row)
 }

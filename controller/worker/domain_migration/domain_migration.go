@@ -10,6 +10,7 @@ import (
 	"github.com/flynn/que-go"
 	"github.com/inconshreveable/log15"
 	controller "github.com/randy-girard/flynn/controller/client"
+	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
 	worker "github.com/randy-girard/flynn/controller/worker/types"
 	"github.com/randy-girard/flynn/pkg/postgres"
@@ -107,11 +108,14 @@ func (c *context) HandleDomainMigration(job *que.Job) (err error) {
 		stop:               job.Stop,
 	}
 
-	if err := m.db.QueryRow("SELECT old_domain, domain, old_tls_cert, tls_cert, created_at, finished_at FROM domain_migrations WHERE migration_id = $1", dm.ID).Scan(&dm.OldDomain, &dm.Domain, &dm.OldTLSCert, &dm.TLSCert, &dm.CreatedAt, &dm.FinishedAt); err != nil {
+	// The job of an older controller has the certificates too. The row is what counts.
+	dm, err = data.NewDomainMigrationRepo(m.db).Get(dm.ID)
+	if err != nil {
 		log.Error("error fetching postgres record", "err", err)
 		m.createEvent(err)
 		return err
 	}
+	m.dm = dm
 
 	if dm.FinishedAt != nil {
 		// Already done
@@ -196,7 +200,8 @@ func (m *migration) generateTLSCert() (*tlscert.Cert, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := m.db.Query("UPDATE domain_migrations SET tls_cert = $1 WHERE migration_id = $2", cert, m.dm.ID); err != nil {
+	m.dm.TLSCert = cert
+	if err := data.NewDomainMigrationRepo(m.db).SetTLSCert(m.dm); err != nil {
 		return nil, err
 	}
 	return cert, nil
@@ -356,6 +361,5 @@ func (m *migration) createEvent(err error) error {
 	if err != nil {
 		e.Error = err.Error()
 	}
-	query := "INSERT INTO events (object_id, object_type, data) VALUES ($1, $2, $3)"
-	return m.db.Exec(query, m.dm.ID, string(ct.EventTypeDomainMigration), e)
+	return data.CreateEvent(m.db, &ct.Event{ObjectID: m.dm.ID, ObjectType: ct.EventTypeDomainMigration}, e)
 }

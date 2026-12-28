@@ -75,7 +75,7 @@ func (r *EventRepo) ListEvents(appIDs, objectTypes, objectIDs []string, beforeID
 	defer rows.Close()
 	var events []*ct.Event
 	for rows.Next() {
-		event, err := scanEvent(rows)
+		event, err := scanEvent(secretsOf(r.db), rows)
 		if err != nil {
 			return nil, err
 		}
@@ -104,15 +104,15 @@ func (r *EventRepo) LastIDs(n int) ([]int64, error) {
 
 func (r *EventRepo) GetEvent(id int64) (*ct.Event, error) {
 	row := r.db.QueryRow("event_select", id)
-	return scanEvent(row)
+	return scanEvent(secretsOf(r.db), row)
 }
 
 // Add inserts a controller event (used by plugins that post typed events).
 func (r *EventRepo) Add(e *ct.Event, payload interface{}) error {
-	return CreateEvent(r.db.Exec, e, payload)
+	return CreateEvent(r.db, e, payload)
 }
 
-func scanEvent(s postgres.Scanner) (*ct.Event, error) {
+func scanEvent(secrets *Secrets, s postgres.Scanner) (*ct.Event, error) {
 	var event ct.Event
 	var typ string
 	var data []byte
@@ -124,6 +124,11 @@ func scanEvent(s postgres.Scanner) (*ct.Event, error) {
 			err = ErrNotFound
 		}
 		return nil, err
+	}
+	if secretEventTypes[ct.EventType(typ)] {
+		if data, err = secrets.openRaw(secretEventData, eventRow(event.ID), data); err != nil {
+			return nil, err
+		}
 	}
 	if appID != nil {
 		event.AppID = *appID
@@ -318,6 +323,14 @@ func (e *EventListener) Listen() error {
 					continue
 				}
 				event, err := e.eventRepo.GetEvent(id)
+				var secret *SecretError
+				if errors.As(err, &secret) {
+					// The subscribers read their lists again, instead of missing a change.
+					log.Error("cannot read an event, ending the streams", "event.id", id, "err", err)
+					listener.Close()
+					e.CloseWithError(err)
+					return
+				}
 				if err != nil {
 					log.Error(fmt.Sprintf("invalid event notification: %q", n.Payload), "err", err)
 					continue

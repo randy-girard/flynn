@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/controller/tokensigner"
 	"github.com/randy-girard/flynn/pkg/postgres"
 )
@@ -25,7 +26,10 @@ func tokenSignerFromEnvAndDB(db *postgres.DB) (*tokensigner.Signer, error) {
 		return s, nil
 	}
 	for _, app := range []string{"gitreceive", "controller"} {
-		sk := appReleaseSigningKey(db, app)
+		sk, err := appReleaseSigningKey(db, app)
+		if err != nil {
+			return nil, err
+		}
 		if sk == "" {
 			continue
 		}
@@ -43,19 +47,20 @@ func tokenSignerFromEnvAndDB(db *postgres.DB) (*tokensigner.Signer, error) {
 	return nil, nil
 }
 
-func appReleaseSigningKey(db *postgres.DB, appName string) string {
+func appReleaseSigningKey(db *postgres.DB, appName string) (string, error) {
 	if db == nil || strings.TrimSpace(appName) == "" {
-		return ""
+		return "", nil
 	}
-	var key string
-	err := db.QueryRow(`
-		SELECT COALESCE(r.env->>'ACCESS_TOKEN_SIGNING_KEY', r.env->>'ACCESS_TOKEN_PRIVATE_KEY', '')
-		FROM apps a
-		JOIN releases r ON r.release_id = a.release_id
-		WHERE a.deleted_at IS NULL AND a.name = $1
-	`, appName).Scan(&key)
+	env, err := data.AppReleaseEnv(db, appName)
+	if err == data.ErrNotFound {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return strings.TrimSpace(key)
+	key, ok := env["ACCESS_TOKEN_SIGNING_KEY"]
+	if !ok {
+		key = env["ACCESS_TOKEN_PRIVATE_KEY"]
+	}
+	return strings.TrimSpace(key), nil
 }

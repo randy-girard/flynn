@@ -51,10 +51,6 @@ func (r *JobRepo) CreateBuild(app *ct.App, req *ct.BuildRequest, limits buildadm
 	if len(args) == 0 {
 		args = []string{"/builder/build.sh"}
 	}
-	envJSON, err := json.Marshal(env)
-	if err != nil {
-		return nil, err
-	}
 	artifactJSON, err := json.Marshal(req.Artifact)
 	if err != nil {
 		return nil, err
@@ -147,10 +143,14 @@ SELECT COALESCE((
 	).Scan(&job.CreatedAt, &job.UpdatedAt); err != nil {
 		return nil, err
 	}
+	sealedEnv, err := sealOne(tx, secretBuildEnv, job.UUID, env)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Exec(`
 INSERT INTO build_specs (job_id, env, artifact, resources, args, app_name, timeout_seconds)
-VALUES ($1, $2::jsonb, $3, $4, $5, $6, $7)`,
-		job.UUID, string(envJSON), string(artifactJSON), string(resourcesJSON), string(argsJSON), app.Name, timeout,
+VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		job.UUID, sealedEnv, string(artifactJSON), string(resourcesJSON), string(argsJSON), app.Name, timeout,
 	); err != nil {
 		return nil, err
 	}
@@ -166,9 +166,10 @@ VALUES ($1, $2::jsonb, $3, $4, $5, $6, $7)`,
 
 // GetBuildSpec returns the private compile payload for one job.
 func (r *JobRepo) GetBuildSpec(jobID string) (*ct.BuildSpec, error) {
-	var envRaw, artifact, resources, args, appName string
+	var env []byte
+	var artifact, resources, args, appName string
 	var timeout int
-	err := r.db.QueryRow("build_spec_select", jobID).Scan(&envRaw, &artifact, &resources, &args, &appName, &timeout)
+	err := r.db.QueryRow("build_spec_select", jobID).Scan(&env, &artifact, &resources, &args, &appName, &timeout)
 	if err != nil {
 		if err == pgx.ErrNoRows || err == ErrNotFound {
 			return nil, ErrNotFound
@@ -182,10 +183,11 @@ func (r *JobRepo) GetBuildSpec(jobID string) (*ct.BuildSpec, error) {
 		Args:           []string{},
 		TimeoutSeconds: timeout,
 	}
-	if envRaw != "" && envRaw != "null" {
-		if err := json.Unmarshal([]byte(envRaw), &spec.Env); err != nil {
-			return nil, err
-		}
+	if err := secretsOf(r.db).openJSON(secretBuildEnv, jobID, env, &spec.Env); err != nil {
+		return nil, err
+	}
+	if spec.Env == nil {
+		spec.Env = map[string]string{}
 	}
 	if artifact != "" {
 		spec.Artifact = &ct.Artifact{}

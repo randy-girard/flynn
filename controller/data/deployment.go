@@ -217,7 +217,7 @@ func (r *DeploymentRepo) addExpanded(appID, releaseID string, retried bool) (*ct
 			tx.Rollback()
 			return nil, err
 		}
-		if err = createDeploymentEvent(tx.Exec, d, "complete"); err != nil {
+		if err = createDeploymentEvent(tx, d, "complete"); err != nil {
 			tx.Rollback()
 			return nil, err
 		}
@@ -235,7 +235,7 @@ func (r *DeploymentRepo) addExpanded(appID, releaseID string, retried bool) (*ct
 	if queue {
 		status = "queued"
 	}
-	if err = createDeploymentEvent(tx.Exec, d, status); err != nil {
+	if err = createDeploymentEvent(tx, d, status); err != nil {
 		tx.Rollback()
 		return nil, err
 	}
@@ -259,7 +259,7 @@ func (r *DeploymentRepo) Get(id string) (*ct.Deployment, error) {
 
 func (r *DeploymentRepo) GetExpanded(id string) (*ct.ExpandedDeployment, error) {
 	row := r.db.QueryRow("deployment_select_expanded", id)
-	return scanExpandedDeployment(row)
+	return scanExpandedDeployment(secretsOf(r.db), row)
 }
 
 func (r *DeploymentRepo) List(appID string) ([]*ct.Deployment, error) {
@@ -332,7 +332,7 @@ func (r *DeploymentRepo) ListPage(opts ListDeploymentOptions) ([]*ct.ExpandedDep
 	defer rows.Close()
 	var deployments []*ct.ExpandedDeployment
 	for rows.Next() {
-		deployment, err := scanExpandedDeployment(rows)
+		deployment, err := scanExpandedDeployment(secretsOf(r.db), rows)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -352,18 +352,19 @@ func (r *DeploymentRepo) ListPage(opts ListDeploymentOptions) ([]*ct.ExpandedDep
 	return deployments, nextPageToken, nil
 }
 
-func scanExpandedDeployment(s postgres.Scanner) (*ct.ExpandedDeployment, error) {
+func scanExpandedDeployment(secrets *Secrets, s postgres.Scanner) (*ct.ExpandedDeployment, error) {
 	d := &ct.ExpandedDeployment{}
 	oldRelease := &ct.Release{}
 	newRelease := &ct.Release{}
 	var oldArtifactIDs string
 	var newArtifactIDs string
+	var oldEnv, newEnv []byte
 	var oldReleaseID *string
 	var status *string
 	err := s.Scan(
 		&d.ID, &d.AppID, &oldReleaseID, &newRelease.ID, &d.Strategy, &status, &d.Processes, &d.Tags, &d.DeployTimeout, &d.DeployBatchSize, &d.CreatedAt, &d.FinishedAt,
-		&oldArtifactIDs, &oldRelease.Env, &oldRelease.Processes, &oldRelease.Meta, &oldRelease.CreatedAt,
-		&newArtifactIDs, &newRelease.Env, &newRelease.Processes, &newRelease.Meta, &newRelease.CreatedAt,
+		&oldArtifactIDs, &oldEnv, &oldRelease.Processes, &oldRelease.Meta, &oldRelease.CreatedAt,
+		&newArtifactIDs, &newEnv, &newRelease.Processes, &newRelease.Meta, &newRelease.CreatedAt,
 		&d.Type,
 	)
 	if err != nil {
@@ -374,6 +375,9 @@ func scanExpandedDeployment(s postgres.Scanner) (*ct.ExpandedDeployment, error) 
 	}
 	if oldReleaseID != nil {
 		oldRelease.ID = *oldReleaseID
+		if err := secrets.openJSON(secretReleaseEnv, oldRelease.ID, oldEnv, &oldRelease.Env); err != nil {
+			return nil, err
+		}
 		oldRelease.AppID = d.AppID
 		if oldArtifactIDs != "" {
 			oldRelease.ArtifactIDs = splitPGStringArray(oldArtifactIDs)
@@ -382,6 +386,9 @@ func scanExpandedDeployment(s postgres.Scanner) (*ct.ExpandedDeployment, error) 
 	}
 	if newArtifactIDs != "" {
 		newRelease.ArtifactIDs = splitPGStringArray(newArtifactIDs)
+	}
+	if err := secrets.openJSON(secretReleaseEnv, newRelease.ID, newEnv, &newRelease.Env); err != nil {
+		return nil, err
 	}
 	newRelease.AppID = d.AppID
 	d.NewRelease = newRelease
@@ -412,14 +419,14 @@ func scanDeployment(s postgres.Scanner) (*ct.Deployment, error) {
 	return d, err
 }
 
-func createDeploymentEvent(dbExec func(string, ...interface{}) error, d *ct.Deployment, status string) error {
+func createDeploymentEvent(db eventDB, d *ct.Deployment, status string) error {
 	e := ct.DeploymentEvent{
 		AppID:        d.AppID,
 		DeploymentID: d.ID,
 		ReleaseID:    d.NewReleaseID,
 		Status:       status,
 	}
-	return CreateEvent(dbExec, &ct.Event{
+	return CreateEvent(db, &ct.Event{
 		AppID:      d.AppID,
 		ObjectID:   d.ID,
 		ObjectType: ct.EventTypeDeployment,

@@ -363,7 +363,7 @@ func (c *context) createEvent(a *ct.AppDeletion, err error) error {
 	if err != nil {
 		e.Error = err.Error()
 	}
-	return c.db.Exec("event_insert", a.AppID, a.AppID, string(ct.EventTypeAppDeletion), e)
+	return data.CreateEvent(c.db, &ct.Event{AppID: a.AppID, ObjectID: a.AppID, ObjectType: ct.EventTypeAppDeletion}, e)
 }
 
 type includedRouteDeleter interface {

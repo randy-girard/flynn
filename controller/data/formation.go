@@ -170,7 +170,7 @@ func (r *FormationRepo) AddScaleRequest(req *ct.ScaleRequest, deleteFormation bo
 	}
 
 	// emit a scale request event so clients know scaling has begun
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      req.AppID,
 		ObjectID:   req.ID,
 		ObjectType: ct.EventTypeScaleRequest,
@@ -181,7 +181,7 @@ func (r *FormationRepo) AddScaleRequest(req *ct.ScaleRequest, deleteFormation bo
 	}
 	// emit a scale request event for each one we canceled
 	for _, s := range canceledScaleRequests {
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			AppID:      s.AppID,
 			ObjectID:   s.ID,
 			ObjectType: ct.EventTypeScaleRequestCancelation,
@@ -199,7 +199,7 @@ func (r *FormationRepo) AddScaleRequest(req *ct.ScaleRequest, deleteFormation bo
 			PrevProcesses: req.OldProcesses,
 			ReleaseID:     req.ReleaseID,
 		}
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			AppID:      req.AppID,
 			ObjectID:   req.AppID + ":" + req.ReleaseID,
 			ObjectType: ct.EventTypeDeprecatedScale,
@@ -237,12 +237,13 @@ func scanFormation(s postgres.Scanner) (*ct.Formation, error) {
 	return f, nil
 }
 
-func scanExpandedFormation(s postgres.Scanner) (*ct.ExpandedFormation, error) {
+func scanExpandedFormation(secrets *Secrets, s postgres.Scanner) (*ct.ExpandedFormation, error) {
 	f := &ct.ExpandedFormation{
 		App:     &ct.App{},
 		Release: &ct.Release{},
 	}
 	var artifactIDs string
+	var env []byte
 	var appReleaseID *string
 	var req ct.ScaleRequest
 	var reqID *string
@@ -258,7 +259,7 @@ func scanExpandedFormation(s postgres.Scanner) (*ct.ExpandedFormation, error) {
 		&f.Release.ID,
 		&artifactIDs,
 		&f.Release.Meta,
-		&f.Release.Env,
+		&env,
 		&f.Release.Processes,
 		&f.Release.CreatedAt,
 		&reqID,
@@ -276,6 +277,9 @@ func scanExpandedFormation(s postgres.Scanner) (*ct.ExpandedFormation, error) {
 		if err == pgx.ErrNoRows {
 			err = ErrNotFound
 		}
+		return nil, err
+	}
+	if err := secrets.openJSON(secretReleaseEnv, f.Release.ID, env, &f.Release.Env); err != nil {
 		return nil, err
 	}
 	if reqID != nil {
@@ -321,7 +325,7 @@ func (r *FormationRepo) TxGet(tx rowQueryer, appID, releaseID string) (*ct.Forma
 
 func (r *FormationRepo) GetExpanded(appID, releaseID string, includeDeleted bool) (*ct.ExpandedFormation, error) {
 	row := r.db.QueryRow("formation_select_expanded", appID, releaseID)
-	ef, err := scanExpandedFormation(row)
+	ef, err := scanExpandedFormation(secretsOf(r.db), row)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +419,7 @@ func (r *FormationRepo) listExpanded(q rowsQuerier, rows *pgx.Rows) ([]*ct.Expan
 	artifactIDs := make(map[string]struct{})
 
 	for rows.Next() {
-		formation, err := scanExpandedFormation(rows)
+		formation, err := scanExpandedFormation(secretsOf(r.db), rows)
 		if err != nil {
 			return nil, err
 		}
@@ -457,7 +461,7 @@ func (r *FormationRepo) UpdateScaleRequest(req *ct.ScaleRequest) error {
 		tx.Rollback()
 		return err
 	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      req.AppID,
 		ObjectID:   req.ID,
 		ObjectType: ct.EventTypeScaleRequest,

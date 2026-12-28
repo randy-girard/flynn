@@ -33,9 +33,13 @@ func listDiscoverdServices(q rowsQuerier, appIDs []string) (map[string]discoverd
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var appID, provider, url string
+		var appID, resourceID, provider, url string
+		var env []byte
 		var r netpolicy.AttachedResource
-		if err := rows.Scan(&appID, &r.Env, &provider, &url); err != nil {
+		if err := rows.Scan(&appID, &resourceID, &env, &provider, &url); err != nil {
+			return nil, err
+		}
+		if err := secretsOf(q).openJSON(secretResourceEnv, resourceID, env, &r.Env); err != nil {
 			return nil, err
 		}
 		r.PlatformPostgres = provider == "postgres" || pgappliance.IsPlatformApplianceURL(url)

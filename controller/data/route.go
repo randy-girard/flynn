@@ -12,6 +12,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/postgres"
+	"github.com/randy-girard/flynn/pkg/random"
 	"github.com/randy-girard/flynn/pkg/tcprouteport"
 	router "github.com/randy-girard/flynn/router/types"
 )
@@ -174,7 +175,7 @@ func (r *RouteRepo) createManagedCertificate(tx *postgres.DBTx, route *router.Ro
 		CreatedAt: &createdAt,
 		UpdatedAt: &updatedAt,
 	}
-	return CreateEvent(tx.Exec, &ct.Event{
+	return CreateEvent(tx, &ct.Event{
 		ObjectID:   certID,
 		ObjectType: ct.EventTypeManagedCertificate,
 		Op:         ct.EventOpCreate,
@@ -187,23 +188,7 @@ func (r *RouteRepo) createManagedCertificate(tx *postgres.DBTx, route *router.Ro
 // to pending to trigger re-provisioning.
 func (r *RouteRepo) ensureManagedCertificate(tx *postgres.DBTx, route *router.Route) error {
 	// Check if a managed certificate already exists for this route
-	var existingCert ct.ManagedCertificate
-	var certSHA256 []byte
-	var certPEM, keyPEM *string
-	err := tx.QueryRow("managed_certificate_select_by_route_id", route.ID).Scan(
-		&existingCert.ID,
-		&existingCert.Domain,
-		&existingCert.RouteID,
-		&existingCert.Status,
-		&certPEM,
-		&keyPEM,
-		&certSHA256,
-		&existingCert.ExpiresAt,
-		&existingCert.LastError,
-		&existingCert.LastErrorAt,
-		&existingCert.CreatedAt,
-		&existingCert.UpdatedAt,
-	)
+	existingCert, err := scanManagedCertificate(secretsOf(tx), tx.QueryRow("managed_certificate_select_by_route_id", route.ID))
 	if err == pgx.ErrNoRows {
 		// No certificate exists, create one
 		return r.createManagedCertificate(tx, route)
@@ -212,25 +197,17 @@ func (r *RouteRepo) ensureManagedCertificate(tx *postgres.DBTx, route *router.Ro
 		return err
 	}
 
-	// Copy nullable fields
-	if certPEM != nil {
-		existingCert.Cert = *certPEM
-	}
-	if keyPEM != nil {
-		existingCert.Key = *keyPEM
-	}
-
 	// Certificate record exists - check if we can re-use it
 	if existingCert.Status == ct.ManagedCertificateStatusIssued &&
 		existingCert.Cert != "" && existingCert.Key != "" &&
 		existingCert.ExpiresAt != nil && existingCert.ExpiresAt.After(time.Now()) {
 		// Certificate is valid and not expired - re-link it to the route
-		return r.relinkManagedCertificate(tx, route, &existingCert)
+		return r.relinkManagedCertificate(tx, route, existingCert)
 	}
 
 	// Certificate is expired, failed, or doesn't have valid cert/key - reset to pending
 	if existingCert.Status != ct.ManagedCertificateStatusPending {
-		return r.resetManagedCertificateToPending(tx, &existingCert)
+		return r.resetManagedCertificateToPending(tx, existingCert)
 	}
 
 	// Already pending, nothing to do
@@ -243,36 +220,13 @@ func (r *RouteRepo) ensureManagedCertificate(tx *postgres.DBTx, route *router.Ro
 // certificate avoids re-requesting one from ACME when a route is deleted and a
 // new route is added for the same domain.
 func (r *RouteRepo) ensureManagedCertificateByDomain(tx *postgres.DBTx, route *router.Route) error {
-	var existingCert ct.ManagedCertificate
-	var certSHA256 []byte
-	var certPEM, keyPEM *string
-	err := tx.QueryRow("managed_certificate_select_by_domain", *route.ManagedCertificateDomain).Scan(
-		&existingCert.ID,
-		&existingCert.Domain,
-		&existingCert.RouteID,
-		&existingCert.Status,
-		&certPEM,
-		&keyPEM,
-		&certSHA256,
-		&existingCert.ExpiresAt,
-		&existingCert.LastError,
-		&existingCert.LastErrorAt,
-		&existingCert.CreatedAt,
-		&existingCert.UpdatedAt,
-	)
+	existingCert, err := scanManagedCertificate(secretsOf(tx), tx.QueryRow("managed_certificate_select_by_domain", *route.ManagedCertificateDomain))
 	if err == pgx.ErrNoRows {
 		// No certificate exists for this domain, create one.
 		return r.createManagedCertificate(tx, route)
 	}
 	if err != nil {
 		return err
-	}
-
-	if certPEM != nil {
-		existingCert.Cert = *certPEM
-	}
-	if keyPEM != nil {
-		existingCert.Key = *keyPEM
 	}
 
 	// Re-point the managed certificate at the new route.
@@ -288,20 +242,20 @@ func (r *RouteRepo) ensureManagedCertificateByDomain(tx *postgres.DBTx, route *r
 		existingCert.Cert != "" && existingCert.Key != "" &&
 		existingCert.ExpiresAt != nil && existingCert.ExpiresAt.After(time.Now()) {
 		// Certificate is valid and not expired - re-link it to the new route.
-		return r.relinkManagedCertificate(tx, route, &existingCert)
+		return r.relinkManagedCertificate(tx, route, existingCert)
 	}
 
 	// Certificate is expired, failed, or doesn't have valid cert/key - reset to pending.
 	if existingCert.Status != ct.ManagedCertificateStatusPending {
-		return r.resetManagedCertificateToPending(tx, &existingCert)
+		return r.resetManagedCertificateToPending(tx, existingCert)
 	}
 
 	// Already pending; emit an event so ACME picks up the relinked route.
-	return CreateEvent(tx.Exec, &ct.Event{
+	return CreateEvent(tx, &ct.Event{
 		ObjectID:   existingCert.ID,
 		ObjectType: ct.EventTypeManagedCertificate,
 		Op:         ct.EventOpUpdate,
-	}, &existingCert)
+	}, existingCert)
 }
 
 // relinkManagedCertificate re-links an existing valid managed certificate to its route
@@ -313,15 +267,8 @@ func (r *RouteRepo) relinkManagedCertificate(tx *postgres.DBTx, route *router.Ro
 	}
 
 	// Insert the certificate into the certificates table
-	tlsCertSHA256 := sha256.Sum256([]byte(cert.Cert))
-	var certID string
-	var createdAt, updatedAt time.Time
-	if err := tx.QueryRow(
-		"certificate_insert",
-		cert.Cert,
-		cert.Key,
-		tlsCertSHA256[:],
-	).Scan(&certID, &createdAt, &updatedAt); err != nil {
+	certID, createdAt, updatedAt, err := insertCertificate(tx, cert.Cert, cert.Key)
+	if err != nil {
 		return err
 	}
 
@@ -357,15 +304,19 @@ func (r *RouteRepo) resetManagedCertificateToPending(tx *postgres.DBTx, cert *ct
 	cert.LastError = nil
 	cert.LastErrorAt = nil
 
+	key, err := sealManagedKey(tx, cert)
+	if err != nil {
+		return err
+	}
 	if err := tx.QueryRow("managed_certificate_update",
-		cert.ID, cert.Status, cert.Cert, cert.Key, nil, // keep existing cert/key for reference
+		cert.ID, cert.Status, cert.Cert, key, nil, // keep existing cert/key for reference
 		cert.ExpiresAt, cert.LastError, cert.LastErrorAt,
 	).Scan(&cert.UpdatedAt); err != nil {
 		return err
 	}
 
 	// Create event to notify ACME service
-	return CreateEvent(tx.Exec, &ct.Event{
+	return CreateEvent(tx, &ct.Event{
 		ObjectID:   cert.ID,
 		ObjectType: ct.EventTypeManagedCertificate,
 		Op:         ct.EventOpUpdate,
@@ -405,6 +356,21 @@ func (r *RouteRepo) addTCP(tx *postgres.DBTx, route *router.Route) error {
 	return r.addRouteCertWithTx(tx, route)
 }
 
+// insertCertificate stores a certificate with its key, or finds the one that is there.
+func insertCertificate(tx *postgres.DBTx, cert, key string) (id string, createdAt, updatedAt time.Time, err error) {
+	w, err := newSealer(tx)
+	if err != nil {
+		return "", createdAt, updatedAt, err
+	}
+	id = random.UUID() // the key is sealed for this row
+	if key, err = w.text(secretCertificateKey, id, key); err != nil {
+		return "", createdAt, updatedAt, err
+	}
+	sum := sha256.Sum256([]byte(cert))
+	err = tx.QueryRow("certificate_insert", id, cert, key, sum[:]).Scan(&id, &createdAt, &updatedAt)
+	return id, createdAt, updatedAt, err
+}
+
 func (r *RouteRepo) addCertWithTx(tx *postgres.DBTx, cert *router.Certificate, routeType string) error {
 	cert.Cert = strings.Trim(cert.Cert, " \n")
 	cert.Key = strings.Trim(cert.Key, " \n")
@@ -416,13 +382,8 @@ func (r *RouteRepo) addCertWithTx(tx *postgres.DBTx, cert *router.Certificate, r
 		}
 	}
 
-	tlsCertSHA256 := sha256.Sum256([]byte(cert.Cert))
-	if err := tx.QueryRow(
-		"certificate_insert",
-		cert.Cert,
-		cert.Key,
-		tlsCertSHA256[:],
-	).Scan(&cert.ID, &cert.CreatedAt, &cert.UpdatedAt); err != nil {
+	var err error
+	if cert.ID, cert.CreatedAt, cert.UpdatedAt, err = insertCertificate(tx, cert.Cert, cert.Key); err != nil {
 		return err
 	}
 	for _, rid := range cert.Routes {
@@ -492,10 +453,10 @@ func (r *RouteRepo) Get(typ, id string) (*router.Route, error) {
 }
 
 func (r *RouteRepo) getHTTP(id string) (*router.Route, error) {
-	return scanHTTPRoute(r.db.QueryRow("http_route_select", id))
+	return scanHTTPRoute(secretsOf(r.db), r.db.QueryRow("http_route_select", id))
 }
 
-func scanHTTPRoute(s postgres.Scanner) (*router.Route, error) {
+func scanHTTPRoute(secrets *Secrets, s postgres.Scanner) (*router.Route, error) {
 	var (
 		route                    router.Route
 		managedCertificateDomain *string
@@ -531,10 +492,14 @@ func scanHTTPRoute(s postgres.Scanner) (*router.Route, error) {
 	route.ManagedCertificateDomain = managedCertificateDomain
 	route.Type = "http"
 	if certID != nil {
+		key, err := secrets.openText(secretCertificateKey, *certID, *certKey)
+		if err != nil {
+			return nil, err
+		}
 		route.Certificate = &router.Certificate{
 			ID:        *certID,
 			Cert:      *certCert,
-			Key:       *certKey,
+			Key:       key,
 			CreatedAt: *certCreatedAt,
 			UpdatedAt: *certUpdatedAt,
 		}
@@ -543,10 +508,10 @@ func scanHTTPRoute(s postgres.Scanner) (*router.Route, error) {
 }
 
 func (r *RouteRepo) getTCP(id string) (*router.Route, error) {
-	return scanTCPRoute(r.db.QueryRow("tcp_route_select", id))
+	return scanTCPRoute(secretsOf(r.db), r.db.QueryRow("tcp_route_select", id))
 }
 
-func scanTCPRoute(s postgres.Scanner) (*router.Route, error) {
+func scanTCPRoute(secrets *Secrets, s postgres.Scanner) (*router.Route, error) {
 	var (
 		route                    router.Route
 		managedCertificateDomain *string
@@ -579,10 +544,14 @@ func scanTCPRoute(s postgres.Scanner) (*router.Route, error) {
 	route.Type = "tcp"
 	route.ManagedCertificateDomain = managedCertificateDomain
 	if certID != nil {
+		key, err := secrets.openText(secretCertificateKey, *certID, *certKey)
+		if err != nil {
+			return nil, err
+		}
 		route.Certificate = &router.Certificate{
 			ID:        *certID,
 			Cert:      *certCert,
-			Key:       *certKey,
+			Key:       key,
 			CreatedAt: *certCreatedAt,
 			UpdatedAt: *certUpdatedAt,
 		}
@@ -712,7 +681,7 @@ func (r *RouteRepo) listHTTPByIDs(ids []string) (map[string]*router.Route, error
 	}
 	defer rows.Close()
 	for rows.Next() {
-		route, err := scanHTTPRoute(rows)
+		route, err := scanHTTPRoute(secretsOf(r.db), rows)
 		if err != nil {
 			return nil, err
 		}
@@ -732,7 +701,7 @@ func (r *RouteRepo) listTCPByIDs(ids []string) (map[string]*router.Route, error)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		route, err := scanTCPRoute(rows)
+		route, err := scanTCPRoute(secretsOf(r.db), rows)
 		if err != nil {
 			return nil, err
 		}
@@ -779,7 +748,7 @@ func (r *RouteRepo) listHTTP(parentRef string) ([]*router.Route, error) {
 	defer rows.Close()
 	var routes []*router.Route
 	for rows.Next() {
-		route, err := scanHTTPRoute(rows)
+		route, err := scanHTTPRoute(secretsOf(r.db), rows)
 		if err != nil {
 			return nil, err
 		}
@@ -804,7 +773,7 @@ func (r *RouteRepo) listTCP(parentRef string) ([]*router.Route, error) {
 	defer rows.Close()
 	var routes []*router.Route
 	for rows.Next() {
-		route, err := scanTCPRoute(rows)
+		route, err := scanTCPRoute(secretsOf(r.db), rows)
 		if err != nil {
 			return nil, err
 		}
@@ -855,7 +824,7 @@ func (r *RouteRepo) UpdateOwned(route *router.Route, app *ct.App) error {
 }
 
 func (r *RouteRepo) updateHTTP(tx *postgres.DBTx, route *router.Route) error {
-	current, err := scanHTTPRoute(tx.QueryRow("http_route_select", route.ID))
+	current, err := scanHTTPRoute(secretsOf(tx), tx.QueryRow("http_route_select", route.ID))
 	if err != nil {
 		return err
 	}
@@ -927,7 +896,7 @@ func (r *RouteRepo) updateHTTP(tx *postgres.DBTx, route *router.Route) error {
 }
 
 func (r *RouteRepo) updateTCP(tx *postgres.DBTx, route *router.Route) error {
-	current, err := scanTCPRoute(tx.QueryRow("tcp_route_select", route.ID))
+	current, err := scanTCPRoute(secretsOf(tx), tx.QueryRow("tcp_route_select", route.ID))
 	if err != nil {
 		return err
 	}
@@ -1046,7 +1015,7 @@ func (r *RouteRepo) syncHTTPConcurrency(tx *postgres.DBTx, parent string, limit 
 	seen := map[string]struct{}{}
 	var changed []*router.Route
 	for rows.Next() {
-		route, err := scanHTTPRoute(rows)
+		route, err := scanHTTPRoute(secretsOf(r.db), rows)
 		if err != nil {
 			rows.Close()
 			return err
@@ -1125,7 +1094,7 @@ func createRouteEvent(tx *postgres.DBTx, route *router.Route, typ ct.EventType) 
 
 // createEventOfRoute is for a route that can name an app that never was.
 func createEventOfRoute(tx *postgres.DBTx, route *router.Route, appID string, typ ct.EventType) error {
-	return CreateEvent(tx.Exec, &ct.Event{
+	return CreateEvent(tx, &ct.Event{
 		AppID:      appID,
 		ObjectID:   route.ID,
 		ObjectType: typ,

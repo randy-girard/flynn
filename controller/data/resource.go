@@ -101,7 +101,11 @@ func (rr *ResourceRepo) add(tx *postgres.DBTx, r *ct.Resource) error {
 		return err
 	}
 	port := envInstancePort(r.Env)
-	if err := tx.QueryRow("resource_insert", r.ID, r.ProviderID, r.ExternalID, r.Env, owner, ownerApp, port).Scan(&r.CreatedAt); err != nil {
+	env, err := sealOne(tx, secretResourceEnv, r.ID, r.Env)
+	if err != nil {
+		return err
+	}
+	if err := tx.QueryRow("resource_insert", r.ID, r.ProviderID, r.ExternalID, env, owner, ownerApp, port, port).Scan(&r.CreatedAt); err != nil {
 		return instancePortError(err, port)
 	}
 	for i, appID := range r.Apps {
@@ -122,7 +126,7 @@ func (rr *ResourceRepo) add(tx *postgres.DBTx, r *ct.Resource) error {
 		}
 	}
 	for _, appID := range r.Apps {
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			AppID:      appID,
 			ObjectID:   r.ID,
 			ObjectType: ct.EventTypeResource,
@@ -132,7 +136,7 @@ func (rr *ResourceRepo) add(tx *postgres.DBTx, r *ct.Resource) error {
 	}
 	if len(r.Apps) == 0 {
 		// Ensure an event is created if there are no associated apps
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			ObjectID:   r.ID,
 			ObjectType: ct.EventTypeResource,
 		}, r); err != nil {
@@ -151,8 +155,7 @@ func (rr *ResourceRepo) Update(r *ct.Resource) error {
 		return err
 	}
 	defer tx.Rollback()
-	var oldEnvPort *string
-	var held *int
+	var oldEnvPort, held *int
 	err = tx.QueryRow("resource_instance_port_for_update", r.ID).Scan(&oldEnvPort, &held)
 	if err == pgx.ErrNoRows {
 		return ErrNotFound
@@ -168,11 +171,12 @@ func (rr *ResourceRepo) Update(r *ct.Resource) error {
 		env[instanceport.EnvPort] = strconv.Itoa(*held)
 		r.Env = env
 	}
-	port := envInstancePort(r.Env)
+	envPort := envInstancePort(r.Env)
+	port := envPort
 	if held == nil && port != nil && oldEnvPort != nil {
 		// A row that shared its port before allocation was atomic keeps
 		// sharing it; a plugin PUT that leaves the port alone still works.
-		if old, ok := instanceport.ParsePort(*oldEnvPort); ok && old == *port {
+		if *oldEnvPort == *port {
 			port = nil
 		}
 	}
@@ -182,7 +186,11 @@ func (rr *ResourceRepo) Update(r *ct.Resource) error {
 			return err
 		}
 	}
-	err = tx.QueryRow("resource_update", r.ID, r.Env, r.ExternalID, port).Scan(&r.CreatedAt)
+	env, err := sealOne(tx, secretResourceEnv, r.ID, r.Env)
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRow("resource_update", r.ID, env, r.ExternalID, port, envPort).Scan(&r.CreatedAt)
 	if err == pgx.ErrNoRows {
 		return ErrNotFound
 	} else if err != nil {
@@ -243,7 +251,7 @@ func (rr *ResourceRepo) addApp(tx *postgres.DBTx, resourceID, appID string) (*ct
 	if err := tx.Exec("resource_hold", resourceID); err != nil {
 		return nil, err
 	}
-	r, err := scanResource(tx.QueryRow("resource_select", resourceID))
+	r, err := scanResource(secretsOf(tx), tx.QueryRow("resource_select", resourceID))
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +289,7 @@ func (rr *ResourceRepo) addApp(tx *postgres.DBTx, resourceID, appID string) (*ct
 		}
 		return nil, err
 	}
-	return r, CreateEvent(tx.Exec, &ct.Event{
+	return r, CreateEvent(tx, &ct.Event{
 		AppID:      appID,
 		ObjectID:   r.ID,
 		ObjectType: ct.EventTypeResource,
@@ -295,7 +303,7 @@ func (rr *ResourceRepo) RemoveApp(resourceID, appID string) (*ct.Resource, error
 	}
 
 	row := tx.QueryRow("resource_select", resourceID)
-	r, err := scanResource(row)
+	r, err := scanResource(secretsOf(tx), row)
 	if err != nil {
 		tx.Rollback()
 		return nil, err
@@ -305,7 +313,7 @@ func (rr *ResourceRepo) RemoveApp(resourceID, appID string) (*ct.Resource, error
 		tx.Rollback()
 		return nil, err
 	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      appID,
 		ObjectID:   r.ID,
 		ObjectType: ct.EventTypeResourceAppDeletion,
@@ -319,12 +327,13 @@ func (rr *ResourceRepo) RemoveApp(resourceID, appID string) (*ct.Resource, error
 	return rr.Get(resourceID)
 }
 
-func scanResource(s postgres.Scanner) (*ct.Resource, error) {
+func scanResource(secrets *Secrets, s postgres.Scanner) (*ct.Resource, error) {
 	r := &ct.Resource{}
+	var env []byte
 	var appIDs string
 	var owner *string
 	var ownerApp *string
-	err := s.Scan(&r.ID, &r.ProviderID, &r.ExternalID, &r.Env, &appIDs, &r.CreatedAt, &owner, &ownerApp)
+	err := s.Scan(&r.ID, &r.ProviderID, &r.ExternalID, &env, &appIDs, &r.CreatedAt, &owner, &ownerApp)
 	if owner != nil {
 		r.OwnerAccount = *owner
 	}
@@ -336,6 +345,9 @@ func scanResource(s postgres.Scanner) (*ct.Resource, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	if err := secrets.openJSON(secretResourceEnv, r.ID, env, &r.Env); err != nil {
+		return nil, err
+	}
 	if appIDs != "" {
 		r.Apps = split(appIDs[1:len(appIDs)-1], ",")
 	}
@@ -344,7 +356,7 @@ func scanResource(s postgres.Scanner) (*ct.Resource, error) {
 
 func (r *ResourceRepo) Get(id string) (*ct.Resource, error) {
 	row := r.db.QueryRow("resource_select", id)
-	return scanResource(row)
+	return scanResource(secretsOf(r.db), row)
 }
 
 func (r *ResourceRepo) List() ([]*ct.Resource, error) {
@@ -353,7 +365,7 @@ func (r *ResourceRepo) List() ([]*ct.Resource, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return resourceList(rows)
+	return resourceList(secretsOf(r.db), rows)
 }
 
 func (r *ResourceRepo) ProviderList(providerID string) ([]*ct.Resource, error) {
@@ -362,7 +374,7 @@ func (r *ResourceRepo) ProviderList(providerID string) ([]*ct.Resource, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return resourceList(rows)
+	return resourceList(secretsOf(r.db), rows)
 }
 
 // ListOwnedBy lists the resources owned by one of owners, newest first. A
@@ -382,7 +394,7 @@ func (r *ResourceRepo) ListOwnedBy(providerID string, owners []string) ([]*ct.Re
 		return nil, err
 	}
 	defer rows.Close()
-	return resourceList(rows)
+	return resourceList(secretsOf(r.db), rows)
 }
 
 // AttachedProviders is which of the providers have a resource that is attached to
@@ -409,10 +421,10 @@ func (r *ResourceRepo) AttachedProviders(appIDs, providerIDs []string) (map[stri
 	return out, rows.Err()
 }
 
-func resourceList(rows *pgx.Rows) ([]*ct.Resource, error) {
+func resourceList(secrets *Secrets, rows *pgx.Rows) ([]*ct.Resource, error) {
 	var resources []*ct.Resource
 	for rows.Next() {
-		resource, err := scanResource(rows)
+		resource, err := scanResource(secrets, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -427,7 +439,7 @@ func (r *ResourceRepo) AppList(appID string) ([]*ct.Resource, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return resourceList(rows)
+	return resourceList(secretsOf(r.db), rows)
 }
 
 func (rr *ResourceRepo) Remove(r *ct.Resource) error {
@@ -453,7 +465,7 @@ func (rr *ResourceRepo) Remove(r *ct.Resource) error {
 		return err
 	}
 	for _, appID := range r.Apps {
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			AppID:      appID,
 			ObjectID:   r.ID,
 			ObjectType: ct.EventTypeResourceDeletion,
@@ -464,7 +476,7 @@ func (rr *ResourceRepo) Remove(r *ct.Resource) error {
 	}
 	if len(r.Apps) == 0 {
 		// Ensure an event is created if there are no associated apps
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			ObjectID:   r.ID,
 			ObjectType: ct.EventTypeResourceDeletion,
 		}, r); err != nil {

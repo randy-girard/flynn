@@ -35,7 +35,7 @@ func (r *ManagedCertificateRepo) Add(cert *ct.ManagedCertificate) error {
 		return err
 	}
 
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		ObjectID:   cert.ID,
 		ObjectType: ct.EventTypeManagedCertificate,
 		Op:         ct.EventOpCreate,
@@ -47,11 +47,11 @@ func (r *ManagedCertificateRepo) Add(cert *ct.ManagedCertificate) error {
 }
 
 func (r *ManagedCertificateRepo) Get(id string) (*ct.ManagedCertificate, error) {
-	return scanManagedCertificate(r.db.QueryRow("managed_certificate_select", id))
+	return scanManagedCertificate(secretsOf(r.db), r.db.QueryRow("managed_certificate_select", id))
 }
 
 func (r *ManagedCertificateRepo) GetByDomain(domain string) (*ct.ManagedCertificate, error) {
-	cert, err := scanManagedCertificate(r.db.QueryRow("managed_certificate_select_by_domain", domain))
+	cert, err := scanManagedCertificate(secretsOf(r.db), r.db.QueryRow("managed_certificate_select_by_domain", domain))
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -59,7 +59,7 @@ func (r *ManagedCertificateRepo) GetByDomain(domain string) (*ct.ManagedCertific
 }
 
 func (r *ManagedCertificateRepo) GetByRouteID(routeID string) (*ct.ManagedCertificate, error) {
-	cert, err := scanManagedCertificate(r.db.QueryRow("managed_certificate_select_by_route_id", routeID))
+	cert, err := scanManagedCertificate(secretsOf(r.db), r.db.QueryRow("managed_certificate_select_by_route_id", routeID))
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -72,7 +72,7 @@ func (r *ManagedCertificateRepo) List() ([]*ct.ManagedCertificate, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanManagedCertificates(rows)
+	return scanManagedCertificates(secretsOf(r.db), rows)
 }
 
 // ListSince is the first list of the certificate stream, bounded on the server
@@ -88,7 +88,7 @@ func (r *ManagedCertificateRepo) ListSince(since time.Time) ([]*ct.ManagedCertif
 		return nil, err
 	}
 	defer rows.Close()
-	return scanManagedCertificates(rows)
+	return scanManagedCertificates(secretsOf(r.db), rows)
 }
 
 func (r *ManagedCertificateRepo) ListExpiring(before time.Time) ([]*ct.ManagedCertificate, error) {
@@ -97,7 +97,7 @@ func (r *ManagedCertificateRepo) ListExpiring(before time.Time) ([]*ct.ManagedCe
 		return nil, err
 	}
 	defer rows.Close()
-	return scanManagedCertificates(rows)
+	return scanManagedCertificates(secretsOf(r.db), rows)
 }
 
 func (r *ManagedCertificateRepo) ListByStatus(status ct.ManagedCertificateStatus) ([]*ct.ManagedCertificate, error) {
@@ -106,7 +106,7 @@ func (r *ManagedCertificateRepo) ListByStatus(status ct.ManagedCertificateStatus
 		return nil, err
 	}
 	defer rows.Close()
-	return scanManagedCertificates(rows)
+	return scanManagedCertificates(secretsOf(r.db), rows)
 }
 
 func (r *ManagedCertificateRepo) ListFailed() ([]*ct.ManagedCertificate, error) {
@@ -125,8 +125,13 @@ func (r *ManagedCertificateRepo) Update(cert *ct.ManagedCertificate) error {
 		certSHA256 = h[:]
 	}
 
+	key, err := sealManagedKey(tx, cert)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
 	err = tx.QueryRow("managed_certificate_update",
-		cert.ID, cert.Status, cert.Cert, cert.Key, certSHA256,
+		cert.ID, cert.Status, cert.Cert, key, certSHA256,
 		cert.ExpiresAt, cert.LastError, cert.LastErrorAt,
 	).Scan(&cert.UpdatedAt)
 	if err == pgx.ErrNoRows {
@@ -156,7 +161,7 @@ func (r *ManagedCertificateRepo) Update(cert *ct.ManagedCertificate) error {
 		}
 
 		// Create a route event so the router picks up the change
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			ObjectID:   cert.RouteID,
 			ObjectType: ct.EventTypeRoute,
 			Op:         ct.EventOpUpdate,
@@ -166,7 +171,7 @@ func (r *ManagedCertificateRepo) Update(cert *ct.ManagedCertificate) error {
 		}
 	}
 
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		ObjectID:   cert.ID,
 		ObjectType: ct.EventTypeManagedCertificate,
 		Op:         ct.EventOpUpdate,
@@ -177,6 +182,14 @@ func (r *ManagedCertificateRepo) Update(cert *ct.ManagedCertificate) error {
 	return tx.Commit()
 }
 
+func sealManagedKey(tx *postgres.DBTx, cert *ct.ManagedCertificate) (string, error) {
+	w, err := newSealer(tx)
+	if err != nil {
+		return "", err
+	}
+	return w.text(secretManagedKey, cert.ID, cert.Key)
+}
+
 // updateRouteCertificate adds the managed certificate to the route's certificate table
 func (r *ManagedCertificateRepo) updateRouteCertificate(tx *postgres.DBTx, cert *ct.ManagedCertificate) error {
 	// Validate the certificate
@@ -184,16 +197,8 @@ func (r *ManagedCertificateRepo) updateRouteCertificate(tx *postgres.DBTx, cert 
 		return err
 	}
 
-	// Insert the certificate
-	tlsCertSHA256 := sha256.Sum256([]byte(cert.Cert))
-	var certID string
-	var createdAt, updatedAt time.Time
-	if err := tx.QueryRow(
-		"certificate_insert",
-		cert.Cert,
-		cert.Key,
-		tlsCertSHA256[:],
-	).Scan(&certID, &createdAt, &updatedAt); err != nil {
+	certID, _, _, err := insertCertificate(tx, cert.Cert, cert.Key)
+	if err != nil {
 		return err
 	}
 
@@ -214,19 +219,19 @@ func (r *ManagedCertificateRepo) updateRouteCertificate(tx *postgres.DBTx, cert 
 }
 
 func scanTCPRouteFromTx(tx *postgres.DBTx, id string) (*router.Route, error) {
-	return scanTCPRoute(tx.QueryRow("tcp_route_select", id))
+	return scanTCPRoute(secretsOf(tx), tx.QueryRow("tcp_route_select", id))
 }
 
 // scanHTTPRouteFromTx queries an HTTP route within a transaction
 func scanHTTPRouteFromTx(tx *postgres.DBTx, id string) (*router.Route, error) {
-	return scanHTTPRoute(tx.QueryRow("http_route_select", id))
+	return scanHTTPRoute(secretsOf(tx), tx.QueryRow("http_route_select", id))
 }
 
 func (r *ManagedCertificateRepo) Delete(id string) error {
 	return r.db.Exec("managed_certificate_delete", id)
 }
 
-func scanManagedCertificate(s postgres.Scanner) (*ct.ManagedCertificate, error) {
+func scanManagedCertificate(secrets *Secrets, s postgres.Scanner) (*ct.ManagedCertificate, error) {
 	var cert ct.ManagedCertificate
 	var certSHA256 []byte
 	// Use pointers for nullable string columns
@@ -243,15 +248,17 @@ func scanManagedCertificate(s postgres.Scanner) (*ct.ManagedCertificate, error) 
 		cert.Cert = *certPEM
 	}
 	if keyPEM != nil {
-		cert.Key = *keyPEM
+		if cert.Key, err = secrets.openText(secretManagedKey, cert.ID, *keyPEM); err != nil {
+			return nil, err
+		}
 	}
 	return &cert, nil
 }
 
-func scanManagedCertificates(rows *pgx.Rows) ([]*ct.ManagedCertificate, error) {
+func scanManagedCertificates(secrets *Secrets, rows *pgx.Rows) ([]*ct.ManagedCertificate, error) {
 	var certs []*ct.ManagedCertificate
 	for rows.Next() {
-		cert, err := scanManagedCertificate(rows)
+		cert, err := scanManagedCertificate(secrets, rows)
 		if err != nil {
 			return nil, err
 		}

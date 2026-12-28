@@ -73,7 +73,11 @@ func (r *DeploymentRepo) releaseStaleOpenDeploy(appID string) bool {
 		status = "complete"
 	}
 	if r.appRepo != nil {
-		if rel, err := r.appRepo.GetRelease(appID); err == nil && rel != nil && rel.ID == d.NewReleaseID {
+		rel, err := r.appRepo.GetRelease(appID)
+		if err != nil && err != ErrNotFound {
+			return false // it is not known how the deployment ended
+		}
+		if rel != nil && rel.ID == d.NewReleaseID {
 			status = "complete"
 		}
 	}
@@ -92,7 +96,7 @@ func (r *DeploymentRepo) finishOpen(d *ct.Deployment, status string) error {
 		tx.Rollback()
 		return err
 	}
-	if err := createDeploymentEvent(tx.Exec, d, status); err != nil {
+	if err := createDeploymentEvent(tx, d, status); err != nil {
 		tx.Rollback()
 		return err
 	}

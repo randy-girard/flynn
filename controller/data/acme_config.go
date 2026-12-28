@@ -38,20 +38,38 @@ func (r *ACMEConfigRepo) Get() (*ct.ACMEConfig, error) {
 		config.DirectoryURL = *directoryURL
 	}
 	if accountKey != nil {
-		config.AccountKey = *accountKey
+		if config.AccountKey, err = secretsOf(r.db).openText(secretACMEAccountKey, configRow, *accountKey); err != nil {
+			return nil, err
+		}
 	}
 	return config, nil
 }
 
 // Update updates the ACME configuration
 func (r *ACMEConfigRepo) Update(config *ct.ACMEConfig) error {
-	return r.db.QueryRow("acme_config_update",
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	w, err := newSealer(tx)
+	if err != nil {
+		return err
+	}
+	key, err := w.text(secretACMEAccountKey, configRow, config.AccountKey)
+	if err != nil {
+		return err
+	}
+	if err := tx.QueryRow("acme_config_update",
 		config.Enabled,
 		config.ContactEmail,
 		config.DirectoryURL,
 		config.TermsOfServiceAgreed,
-		config.AccountKey,
-	).Scan(&config.UpdatedAt)
+		key,
+	).Scan(&config.UpdatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // IsEnabled returns whether ACME is enabled

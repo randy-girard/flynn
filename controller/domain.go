@@ -47,7 +47,8 @@ func (c *controllerAPI) MigrateDomain(ctx context.Context, w http.ResponseWriter
 		return
 	}
 
-	args, err := json.Marshal(dm)
+	// The worker reads the row: a job is stored too, and has no certificate.
+	args, err := json.Marshal(&ct.DomainMigration{ID: dm.ID})
 	if err != nil {
 		respondWithError(w, err)
 		return

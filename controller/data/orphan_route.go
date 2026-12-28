@@ -56,7 +56,7 @@ func (r *RouteRepo) DeleteOrphan(typ, id string) (appName string, err error) {
 	if typ == "tcp" {
 		scan = scanTCPRoute
 	}
-	route, err := scan(tx.QueryRow(typ+"_route_select", id))
+	route, err := scan(secretsOf(tx), tx.QueryRow(typ+"_route_select", id))
 	if err != nil {
 		return "", err
 	}

@@ -235,7 +235,7 @@ func TestTransferAndRemovalOfAResource(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- NewTenancyRepo(db).TransferApp(app.ID, "org:b") }()
 	waitForALock(t, db, done)
-	if err := CreateEvent(tx.Exec, &ct.Event{AppID: app.ID, ObjectID: r.ID, ObjectType: ct.EventTypeResourceDeletion}, r); err != nil {
+	if err := CreateEvent(tx, &ct.Event{AppID: app.ID, ObjectID: r.ID, ObjectType: ct.EventTypeResourceDeletion}, r); err != nil {
 		t.Errorf("the removal: %v", err)
 	}
 	if err := tx.Commit(); err != nil {

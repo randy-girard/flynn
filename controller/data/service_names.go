@@ -3,6 +3,7 @@ package data
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
@@ -150,6 +151,22 @@ func ownerNames(services []string) []string {
 // *_SERVICE_ALIAS variable. When the old app is deleted, no app has the name any more, but
 // the clients of the database still use it (NEW-174).
 type serviceOwners struct{ named, serving map[string]*ct.App }
+
+// serviceAliases are the services that a release with this env serves for another app, for
+// releases.service_aliases: SQL cannot read an env that is sealed. nil is NULL.
+func serviceAliases(env map[string]string) interface{} {
+	var out []string
+	for k, v := range env {
+		if v = strings.Trim(v, " "); v != "" && strings.HasSuffix(k, "_SERVICE_ALIAS") {
+			out = append(out, v)
+		}
+	}
+	if out == nil {
+		return nil
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 // ownersNamed reads them in one query.
 func ownersNamed(db rowsQuerier, names []string) (serviceOwners, error) {

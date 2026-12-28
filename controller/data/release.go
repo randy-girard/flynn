@@ -33,14 +33,18 @@ func NewReleaseRepo(db *postgres.DB, artifacts *ArtifactRepo, que *que.Client) *
 	}
 }
 
-func scanRelease(s postgres.Scanner) (*ct.Release, error) {
+func scanRelease(secrets *Secrets, s postgres.Scanner) (*ct.Release, error) {
 	var artifactIDs string
+	var env []byte
 	release := &ct.Release{}
-	err := s.Scan(&release.ID, &release.AppID, &artifactIDs, &release.Env, &release.Processes, &release.Meta, &release.CreatedAt)
+	err := s.Scan(&release.ID, &release.AppID, &artifactIDs, &env, &release.Processes, &release.Meta, &release.CreatedAt)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			err = ErrNotFound
 		}
+		return nil, err
+	}
+	if err := secrets.openJSON(secretReleaseEnv, release.ID, env, &release.Env); err != nil {
 		return nil, err
 	}
 	if artifactIDs != "" {
@@ -125,7 +129,12 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 		return err
 	}
 
-	err = tx.QueryRow("release_insert", release.ID, release.AppID, release.Env, release.Processes, release.Meta).Scan(&release.CreatedAt)
+	env, err := sealOne(tx, secretReleaseEnv, release.ID, release.Env)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	err = tx.QueryRow("release_insert", release.ID, release.AppID, env, release.Processes, release.Meta, serviceAliases(release.Env)).Scan(&release.CreatedAt)
 	if err != nil {
 		tx.Rollback()
 		return err
@@ -145,7 +154,7 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 	}
 
 	release.StampBlobAvailable()
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      release.AppID,
 		ObjectID:   release.ID,
 		ObjectType: ct.EventTypeRelease,
@@ -202,13 +211,13 @@ func (r *ReleaseRepo) Get(id string) (interface{}, error) {
 
 func (r *ReleaseRepo) TxGet(tx rowQueryer, id string) (*ct.Release, error) {
 	row := tx.QueryRow("release_select", id)
-	return scanRelease(row)
+	return scanRelease(secretsOf(r.db), row)
 }
 
-func releaseList(rows *pgx.Rows) ([]*ct.Release, error) {
+func releaseList(secrets *Secrets, rows *pgx.Rows) ([]*ct.Release, error) {
 	var releases []*ct.Release
 	for rows.Next() {
-		release, err := scanRelease(rows)
+		release, err := scanRelease(secrets, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +232,7 @@ func (r *ReleaseRepo) List() (interface{}, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return releaseList(rows)
+	return releaseList(secretsOf(r.db), rows)
 }
 
 type ListReleaseOptions struct {
@@ -247,7 +256,7 @@ func (r *ReleaseRepo) ListPage(opts ListReleaseOptions) ([]*ct.Release, *PageTok
 		return nil, nil, err
 	}
 	defer rows.Close()
-	releases, err := releaseList(rows)
+	releases, err := releaseList(secretsOf(r.db), rows)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -268,7 +277,7 @@ func (r *ReleaseRepo) AppList(appID string) ([]*ct.Release, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	list, err := releaseList(rows)
+	list, err := releaseList(secretsOf(r.db), rows)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +294,7 @@ func (r *ReleaseRepo) AppListPage(appID string, before *time.Time, beforeID stri
 		return nil, err
 	}
 	defer rows.Close()
-	list, err := releaseList(rows)
+	list, err := releaseList(secretsOf(r.db), rows)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +344,7 @@ func (r *ReleaseRepo) Delete(app *ct.App, release *ct.Release) error {
 				ReleaseID:     release.ID,
 			},
 		}
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			AppID:      app.ID,
 			ObjectID:   release.ID,
 			ObjectType: ct.EventTypeReleaseDeletion,
@@ -419,7 +428,7 @@ func (r *ReleaseRepo) Delete(app *ct.App, release *ct.Release) error {
 				ReleaseID: release.ID,
 			},
 		}
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			AppID:      app.ID,
 			ObjectID:   release.ID,
 			ObjectType: ct.EventTypeReleaseDeletion,

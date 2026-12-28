@@ -66,7 +66,7 @@ func (r *DeploymentRepo) StartNextQueued(appID string) error {
 		tx.Rollback()
 		return err
 	}
-	if err := createDeploymentEvent(tx.Exec, d, "pending"); err != nil {
+	if err := createDeploymentEvent(tx, d, "pending"); err != nil {
 		tx.Rollback()
 		return err
 	}

@@ -3,7 +3,7 @@ package main
 import "testing"
 
 func TestAppReleaseSigningKeyNilDB(t *testing.T) {
-	if got := appReleaseSigningKey(nil, "gitreceive"); got != "" {
+	if got, err := appReleaseSigningKey(nil, "gitreceive"); got != "" || err != nil {
 		t.Fatalf("got %q", got)
 	}
 }

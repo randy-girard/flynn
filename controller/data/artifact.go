@@ -74,7 +74,7 @@ func (r *ArtifactRepo) Add(data interface{}) error {
 		tx.Rollback()
 		return err
 	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		ObjectID:   a.ID,
 		ObjectType: ct.EventTypeArtifact,
 	}, a); err != nil {

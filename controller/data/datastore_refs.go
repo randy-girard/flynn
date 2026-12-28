@@ -1,6 +1,8 @@
 package data
 
 import (
+	"encoding/json"
+
 	"github.com/randy-girard/flynn/pkg/datastoreguard"
 	"github.com/randy-girard/flynn/pkg/postgres"
 )
@@ -23,11 +25,30 @@ func (s *DatastoreRefSource) AppRefs() ([]datastoreguard.AppRef, error) {
 		return nil, err
 	}
 	defer rows.Close()
+	secrets := secretsOf(s.db)
 	var refs []datastoreguard.AppRef
 	for rows.Next() {
 		var ref datastoreguard.AppRef
-		if err := rows.Scan(&ref.ID, &ref.Name, &ref.OwnerAccount, &ref.Env, &ref.ResourceEnvs); err != nil {
+		var releaseID *string
+		var env []byte
+		var resources []struct {
+			ID  string          `json:"id"`
+			Env json.RawMessage `json:"env"`
+		}
+		if err := rows.Scan(&ref.ID, &ref.Name, &ref.OwnerAccount, &releaseID, &env, &resources); err != nil {
 			return nil, err
+		}
+		if releaseID != nil {
+			if err := secrets.openJSON(secretReleaseEnv, *releaseID, env, &ref.Env); err != nil {
+				return nil, err
+			}
+		}
+		for _, r := range resources {
+			var env map[string]string
+			if err := secrets.openJSON(secretResourceEnv, r.ID, r.Env, &env); err != nil {
+				return nil, err
+			}
+			ref.ResourceEnvs = append(ref.ResourceEnvs, env)
 		}
 		refs = append(refs, ref)
 	}

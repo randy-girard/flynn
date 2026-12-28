@@ -71,7 +71,7 @@ func (r *RuntimeProfileRepo) Add(p *ct.RuntimeProfile) error {
 	if err := r.db.QueryRow("runtime_profile_insert", p.ID, p.Name, p.Memory, p.CPU, p.Builtin, p.ReserveResources, tagsOrEmpty(p.Tags)).Scan(&p.CreatedAt, &p.UpdatedAt); err != nil {
 		return err
 	}
-	return CreateEvent(r.db.Exec, &ct.Event{
+	return CreateEvent(r.db, &ct.Event{
 		ObjectID:   p.ID,
 		ObjectType: ct.EventTypeRuntimeProfile,
 		Op:         ct.EventOpCreate,
@@ -83,7 +83,7 @@ func (r *RuntimeProfileRepo) Update(p *ct.RuntimeProfile) error {
 	if err := r.db.QueryRow("runtime_profile_update", p.ID, p.Name, p.Memory, p.CPU, p.ReserveResources, tagsOrEmpty(p.Tags)).Scan(&p.Builtin, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return err
 	}
-	return CreateEvent(r.db.Exec, &ct.Event{
+	return CreateEvent(r.db, &ct.Event{
 		ObjectID:   p.ID,
 		ObjectType: ct.EventTypeRuntimeProfile,
 		Op:         ct.EventOpUpdate,
@@ -101,7 +101,7 @@ func (r *RuntimeProfileRepo) Delete(id string) error {
 	if err := r.db.Exec("runtime_profile_delete", id); err != nil {
 		return err
 	}
-	return CreateEvent(r.db.Exec, &ct.Event{
+	return CreateEvent(r.db, &ct.Event{
 		ObjectID:   p.ID,
 		ObjectType: ct.EventTypeRuntimeProfile,
 	}, p)
@@ -158,7 +158,7 @@ func (r *RuntimeProfileRepo) UpdateSettings(s *ct.RuntimeSettings) error {
 	if err := r.db.Exec("app_sync_gc_keep", strconv.Itoa(s.BlobGCKeep)); err != nil {
 		return err
 	}
-	return CreateEvent(r.db.Exec, &ct.Event{
+	return CreateEvent(r.db, &ct.Event{
 		ObjectID:   "runtime-settings",
 		ObjectType: ct.EventTypeRuntimeSettings,
 		Op:         ct.EventOpUpdate,

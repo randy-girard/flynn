@@ -1892,6 +1892,9 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(121,
 		`ALTER TABLE tenant_backup_dumps ADD COLUMN notes text[] NOT NULL DEFAULT '{}'`,
 	)
+	// The stored secrets can be encrypted (CORE-69).
+	migrations.Add(122, migrateSecrets...)
+	migrations.Add(123, migrateSecretColumns...)
 }
 
 func MigrateDB(db *postgres.DB) error {

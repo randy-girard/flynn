@@ -27,9 +27,12 @@ func (r *SinkRepo) Add(s *ct.Sink) error {
 	if err != nil {
 		return err
 	}
-	var config []byte
+	var config interface{} // NULL
 	if s.Config != nil {
-		config = []byte(*s.Config)
+		if config, err = sealOne(tx, secretSinkConfig, s.ID, s.Config); err != nil {
+			tx.Rollback()
+			return err
+		}
 	}
 	var appID *string
 	if s.AppID != "" {
@@ -41,7 +44,7 @@ func (r *SinkRepo) Add(s *ct.Sink) error {
 		return err
 	}
 	// create sink event
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      s.AppID,
 		ObjectID:   s.ID,
 		ObjectType: ct.EventTypeSink,
@@ -52,10 +55,10 @@ func (r *SinkRepo) Add(s *ct.Sink) error {
 	return tx.Commit()
 }
 
-func scanSinks(rows *pgx.Rows) ([]*ct.Sink, error) {
+func scanSinks(secrets *Secrets, rows *pgx.Rows) ([]*ct.Sink, error) {
 	var sinks []*ct.Sink
 	for rows.Next() {
-		sink, err := scanSink(rows)
+		sink, err := scanSink(secrets, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -64,14 +67,18 @@ func scanSinks(rows *pgx.Rows) ([]*ct.Sink, error) {
 	return sinks, rows.Err()
 }
 
-func scanSink(s postgres.Scanner) (*ct.Sink, error) {
+func scanSink(secrets *Secrets, s postgres.Scanner) (*ct.Sink, error) {
 	sink := &ct.Sink{}
+	var config []byte
 	var appID *string
-	err := s.Scan(&sink.ID, &sink.Kind, &sink.Config, &appID, &sink.CreatedAt, &sink.UpdatedAt)
+	err := s.Scan(&sink.ID, &sink.Kind, &config, &appID, &sink.CreatedAt, &sink.UpdatedAt)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			err = ErrNotFound
 		}
+		return nil, err
+	}
+	if err := secrets.openJSON(secretSinkConfig, sink.ID, config, &sink.Config); err != nil {
 		return nil, err
 	}
 	if appID != nil {
@@ -82,7 +89,7 @@ func scanSink(s postgres.Scanner) (*ct.Sink, error) {
 
 func (r *SinkRepo) Get(id string) (*ct.Sink, error) {
 	row := r.db.QueryRow("sink_select", id)
-	return scanSink(row)
+	return scanSink(secretsOf(r.db), row)
 }
 
 func (r *SinkRepo) List() ([]*ct.Sink, error) {
@@ -91,7 +98,7 @@ func (r *SinkRepo) List() ([]*ct.Sink, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanSinks(rows)
+	return scanSinks(secretsOf(r.db), rows)
 }
 
 // ListSince is the first list of the sink stream, bounded on the server by
@@ -107,7 +114,7 @@ func (r *SinkRepo) ListSince(since time.Time) ([]*ct.Sink, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanSinks(rows)
+	return scanSinks(secretsOf(r.db), rows)
 }
 
 func (r *SinkRepo) Remove(id string) error {
@@ -125,7 +132,7 @@ func (r *SinkRepo) Remove(id string) error {
 		return err
 	}
 	// create sink remove event
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      sink.AppID,
 		ObjectID:   sink.ID,
 		ObjectType: ct.EventTypeSinkDeletion,

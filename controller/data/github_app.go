@@ -18,7 +18,7 @@ func NewGitHubAppRepo(db *postgres.DB) *GitHubAppRepo {
 	return &GitHubAppRepo{db: db}
 }
 
-func scanGitHubAppConfig(s postgres.Scanner) (*ct.GitHubAppConfig, error) {
+func scanGitHubAppConfig(secrets *Secrets, s postgres.Scanner) (*ct.GitHubAppConfig, error) {
 	cfg := &ct.GitHubAppConfig{}
 	var slug, privateKey, webhookSecret, clientID, clientSecret, apiURL *string
 	err := s.Scan(&cfg.AppID, &slug, &privateKey, &webhookSecret, &clientID, &clientSecret, &apiURL, &cfg.CreatedAt, &cfg.UpdatedAt)
@@ -28,20 +28,27 @@ func scanGitHubAppConfig(s postgres.Scanner) (*ct.GitHubAppConfig, error) {
 	if slug != nil {
 		cfg.Slug = *slug
 	}
-	if privateKey != nil {
-		cfg.PrivateKey = *privateKey
-	}
-	if webhookSecret != nil {
-		cfg.WebhookSecret = *webhookSecret
-	}
 	if clientID != nil {
 		cfg.ClientID = *clientID
 	}
-	if clientSecret != nil {
-		cfg.ClientSecret = *clientSecret
-	}
 	if apiURL != nil {
 		cfg.APIURL = *apiURL
+	}
+	for _, v := range []struct {
+		col    secretColumn
+		stored *string
+		clear  *string
+	}{
+		{secretGitHubKey, privateKey, &cfg.PrivateKey},
+		{secretGitHubWebhook, webhookSecret, &cfg.WebhookSecret},
+		{secretGitHubClient, clientSecret, &cfg.ClientSecret},
+	} {
+		if v.stored == nil {
+			continue
+		}
+		if *v.clear, err = secrets.openText(v.col, configRow, *v.stored); err != nil {
+			return nil, err
+		}
 	}
 	cfg.HasPrivateKey = strings.TrimSpace(cfg.PrivateKey) != ""
 	cfg.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
@@ -50,19 +57,43 @@ func scanGitHubAppConfig(s postgres.Scanner) (*ct.GitHubAppConfig, error) {
 }
 
 func (r *GitHubAppRepo) GetConfig() (*ct.GitHubAppConfig, error) {
-	return scanGitHubAppConfig(r.db.QueryRow("github_app_config_select"))
+	return scanGitHubAppConfig(secretsOf(r.db), r.db.QueryRow("github_app_config_select"))
 }
 
 func (r *GitHubAppRepo) UpdateConfig(cfg *ct.GitHubAppConfig) error {
-	return r.db.QueryRow("github_app_config_update",
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	w, err := newSealer(tx)
+	if err != nil {
+		return err
+	}
+	privateKey, err := w.text(secretGitHubKey, configRow, cfg.PrivateKey)
+	if err != nil {
+		return err
+	}
+	webhookSecret, err := w.text(secretGitHubWebhook, configRow, cfg.WebhookSecret)
+	if err != nil {
+		return err
+	}
+	clientSecret, err := w.text(secretGitHubClient, configRow, cfg.ClientSecret)
+	if err != nil {
+		return err
+	}
+	if err := tx.QueryRow("github_app_config_update",
 		cfg.AppID,
 		nullIfEmpty(cfg.Slug),
-		nullIfEmpty(cfg.PrivateKey),
-		nullIfEmpty(cfg.WebhookSecret),
+		nullIfEmpty(privateKey),
+		nullIfEmpty(webhookSecret),
 		nullIfEmpty(cfg.ClientID),
-		nullIfEmpty(cfg.ClientSecret),
+		nullIfEmpty(clientSecret),
 		nullIfEmpty(cfg.APIURL),
-	).Scan(&cfg.CreatedAt, &cfg.UpdatedAt)
+	).Scan(&cfg.CreatedAt, &cfg.UpdatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanGitHubRepo(s postgres.Scanner) (*ct.GitHubRepoConnection, error) {

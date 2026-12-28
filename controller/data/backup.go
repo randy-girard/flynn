@@ -34,7 +34,7 @@ func (r *BackupRepo) Add(b *ct.ClusterBackup) error {
 		tx.Rollback()
 		return err
 	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		ObjectID:   b.ID,
 		ObjectType: ct.EventTypeClusterBackup,
 	}, b); err != nil {
@@ -53,7 +53,7 @@ func (r *BackupRepo) Update(b *ct.ClusterBackup) error {
 		tx.Rollback()
 		return err
 	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		ObjectID:   b.ID,
 		ObjectType: ct.EventTypeClusterBackup,
 	}, b); err != nil {

@@ -47,7 +47,7 @@ func (r *VolumeRepo) Add(vol *ct.Volume) error {
 		return err
 	}
 
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      vol.AppID,
 		ObjectID:   vol.ID,
 		ObjectType: ct.EventTypeVolume,
@@ -148,7 +148,7 @@ func (r *VolumeRepo) Decommission(appID string, vol *ct.Volume) error {
 		return err
 	}
 
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		AppID:      appID,
 		ObjectID:   vol.ID,
 		ObjectType: ct.EventTypeVolume,
@@ -176,7 +176,7 @@ func DecommissionAppVolumes(tx *postgres.DBTx, appID string) ([]*ct.Volume, erro
 		return nil, err
 	}
 	for _, vol := range vols {
-		if err := CreateEvent(tx.Exec, &ct.Event{
+		if err := CreateEvent(tx, &ct.Event{
 			AppID:      appID,
 			ObjectID:   vol.ID,
 			ObjectType: ct.EventTypeVolume,

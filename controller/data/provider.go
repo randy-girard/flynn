@@ -37,7 +37,7 @@ func (r *ProviderRepo) Add(data interface{}) error {
 		tx.Rollback()
 		return err
 	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		ObjectID:   p.ID,
 		ObjectType: ct.EventTypeProvider,
 	}, p); err != nil {
@@ -106,7 +106,7 @@ func (r *ProviderRepo) Update(id string, tenantSafe *bool, url *string) (*ct.Pro
 		}
 		return nil, err
 	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		ObjectID:   p.ID,
 		ObjectType: ct.EventTypeProvider,
 	}, p); err != nil {
@@ -141,7 +141,7 @@ func (r *ProviderRepo) Remove(id string) error {
 	if err := tx.Exec("provider_delete", p.ID); err != nil {
 		return err
 	}
-	if err := CreateEvent(tx.Exec, &ct.Event{
+	if err := CreateEvent(tx, &ct.Event{
 		ObjectID:   p.ID,
 		ObjectType: ct.EventTypeProviderDeletion,
 	}, p); err != nil {

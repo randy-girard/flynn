@@ -6,11 +6,11 @@ import (
 
 	"github.com/flynn/que-go"
 	"github.com/jackc/pgx"
-	"github.com/randy-girard/flynn/pkg/instanceport"
 )
 
 var preparedStatements = map[string]string{
 	"ping":                                     pingQuery,
+	"secrets_write_key":                        secretsWriteKeyQuery,
 	"app_list":                                 appListQuery,
 	"app_list_by_refs":                         appListByRefsQuery,
 	"app_list_service_owners":                  appListServiceOwnersQuery,
@@ -277,6 +277,8 @@ func PrepareStatements(conn *pgx.Conn) error {
 const (
 	// misc
 	pingQuery = `SELECT 1`
+	// How to write a stored secret, until the transaction ends: see newSealer.
+	secretsWriteKeyQuery = `SELECT secrets_write_key()`
 	// app build locks (EDGE-09): the insert takes a free or expired lease, or
 	// renews the caller's own; it returns no row while another holder's
 	// lease is live.
@@ -362,11 +364,10 @@ FROM apps WHERE deleted_at IS NULL AND (app_id = ANY($1::text[]::uuid[]) OR name
 SELECT app_id, name, meta, strategy, release_id, deploy_timeout, created_at, updated_at, owner_account, created_by, NULL AS serves
 FROM apps WHERE deleted_at IS NULL AND name = ANY($1::text[])
 UNION ALL
-SELECT a.app_id, a.name, a.meta, a.strategy, a.release_id, a.deploy_timeout, a.created_at, a.updated_at, a.owner_account, a.created_by, btrim(e.value)
-FROM apps a JOIN releases r ON r.release_id = a.release_id,
-jsonb_each_text(CASE jsonb_typeof(r.env) WHEN 'object' THEN r.env ELSE '{}' END) e
+SELECT a.app_id, a.name, a.meta, a.strategy, a.release_id, a.deploy_timeout, a.created_at, a.updated_at, a.owner_account, a.created_by, s.name
+FROM apps a JOIN releases r ON r.release_id = a.release_id, unnest(r.service_aliases) s(name)
 WHERE a.deleted_at IS NULL AND a.meta->>'flynn-system-app' = 'true'
-AND right(e.key, 14) = '_SERVICE_ALIAS' AND btrim(e.value) = ANY($1::text[])
+AND s.name = ANY($1::text[])
 UNION ALL
 SELECT a.app_id, a.name, a.meta, a.strategy, a.release_id, a.deploy_timeout, a.created_at, a.updated_at, a.owner_account, a.created_by, f.name
 FROM apps a, unnest(a.former_names) f(name)
@@ -516,8 +517,8 @@ SELECT r.release_id, r.app_id,
   ), r.env, r.processes, r.meta, r.created_at
 FROM releases r WHERE r.release_id = $1 AND r.deleted_at IS NULL`
 	releaseInsertQuery = `
-INSERT INTO releases (release_id, app_id, env, processes, meta)
-VALUES ($1, $2, $3, $4, $5) RETURNING created_at`
+INSERT INTO releases (release_id, app_id, env, processes, meta, service_aliases)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING created_at`
 	// A dot is what comes after a dash, so this is every service that starts with "$2-".
 	// The LIMIT keeps it one look into the index for each app.
 	appsDeclareServiceQuery = `
@@ -1114,8 +1115,8 @@ ORDER BY created_at DESC`
 	// attached resource. The app-deletion datastore guard reads this once
 	// per delete instead of one release per app.
 	datastoreGuardAppRefsQuery = `
-SELECT a.app_id, a.name, COALESCE(a.owner_account, ''), r.env,
-  (SELECT jsonb_agg(res.env)
+SELECT a.app_id, a.name, COALESCE(a.owner_account, ''), r.release_id, r.env,
+  (SELECT jsonb_agg(jsonb_build_object('id', res.resource_id, 'env', res.env))
    FROM app_resources ar
    JOIN resources res USING (resource_id)
    WHERE ar.app_id = a.app_id AND ar.deleted_at IS NULL
@@ -1124,7 +1125,7 @@ FROM apps a
 LEFT JOIN releases r ON r.release_id = a.release_id AND r.deleted_at IS NULL
 WHERE a.deleted_at IS NULL`
 	resourceEnvListByAppsQuery = `
-SELECT a.app_id, r.env, COALESCE(p.name, ''), COALESCE(p.url, '')
+SELECT a.app_id, r.resource_id, r.env, COALESCE(p.name, ''), COALESCE(p.url, '')
 FROM app_resources a
 JOIN resources r USING (resource_id)
 LEFT JOIN providers p USING (provider_id)
@@ -1163,10 +1164,10 @@ SELECT resource_id, provider_id, external_id, env,
 FROM resources r
 WHERE resource_id = $1 AND deleted_at IS NULL`
 	resourceInsertQuery = `
-INSERT INTO resources (resource_id, provider_id, external_id, env, owner_account, owner_app, instance_port)
-VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at`
+INSERT INTO resources (resource_id, provider_id, external_id, env, owner_account, owner_app, instance_port, env_instance_port)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING created_at`
 	resourceUpdateQuery = `
-UPDATE resources SET env = $2, external_id = $3, instance_port = $4
+UPDATE resources SET env = $2, external_id = $3, instance_port = $4, env_instance_port = $5
 WHERE resource_id = $1 AND deleted_at IS NULL
 RETURNING created_at`
 	// The instance ports live resources hold, with the external id of the
@@ -1177,7 +1178,7 @@ WHERE instance_port IS NOT NULL AND deleted_at IS NULL`
 	resourceHoldQuery = `
 SELECT 1 FROM resources WHERE resource_id = $1 FOR UPDATE`
 	resourceInstancePortForUpdateQuery = `
-SELECT env->>'` + instanceport.EnvPort + `', instance_port FROM resources
+SELECT env_instance_port, instance_port FROM resources
 WHERE resource_id = $1 AND deleted_at IS NULL FOR UPDATE`
 	// When the holder of a port is deleted, the oldest live resource whose
 	// env still names that port (one that shared it before allocation was
@@ -1188,7 +1189,7 @@ UPDATE resources SET instance_port = $1
 WHERE resource_id = (
   SELECT resource_id FROM resources
   WHERE deleted_at IS NULL AND instance_port IS NULL
-    AND ` + instancePortFromEnvSQL + ` = $1
+    AND env_instance_port = $1
   ORDER BY created_at, resource_id LIMIT 1
 )`
 	resourceSetOwnerAppQuery = `
@@ -1213,7 +1214,7 @@ DELETE FROM app_resources WHERE resource_id = $1 AND app_id = (
 	SELECT app_id FROM apps WHERE (app_id = $2 OR name = $3) AND deleted_at IS NULL
 )`
 	domainMigrationInsert = `
-INSERT INTO domain_migrations (old_domain, domain, old_tls_cert, tls_cert) VALUES ($1, $2, $3, $4) RETURNING migration_id, created_at`
+INSERT INTO domain_migrations (migration_id, old_domain, domain, old_tls_cert, tls_cert) VALUES ($1, $2, $3, $4, $5) RETURNING created_at`
 	backupInsert = `
 INSERT INTO backups (status, sha512, size, error, completed_at) VALUES ($1, $2, $3, $4, $5) RETURNING backup_id, created_at, updated_at`
 	backupUpdate = `
@@ -1445,9 +1446,9 @@ RETURNING id, parent_ref, service, port, leader, drain_backends, domain, tls_mod
 UPDATE tcp_routes SET deleted_at = now()
 WHERE id = $1`
 	certificateInsertQuery = `
-INSERT INTO certificates (cert, key, cert_sha256)
-VALUES ($1, $2, $3)
-ON CONFLICT (cert_sha256) WHERE deleted_at IS NULL DO UPDATE SET cert_sha256 = $3
+INSERT INTO certificates (id, cert, key, cert_sha256)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (cert_sha256) WHERE deleted_at IS NULL DO UPDATE SET cert_sha256 = $4
 RETURNING id, created_at, updated_at`
 	routeCertificateDeleteByRouteIDQuery = `
 DELETE FROM route_certificates
@@ -1576,7 +1577,7 @@ WHERE state IN ('pending', 'blocked', 'starting', 'up')
   )
 ORDER BY created_at ASC, job_id ASC`
 	buildSpecSelectQuery = `
-SELECT env::text, artifact, resources, args, app_name, timeout_seconds FROM build_specs WHERE job_id = $1`
+SELECT env, artifact, resources, args, app_name, timeout_seconds FROM build_specs WHERE job_id = $1`
 	dbRuntimeListQuery = `
 SELECT engine, name, cpu, memory, disk, builtin, dedicated, tags FROM db_runtimes ORDER BY engine, name`
 	dbRuntimeInsertQuery = `

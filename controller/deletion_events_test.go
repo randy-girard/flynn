@@ -21,7 +21,7 @@ func (s *S) TestDeletionEventsGiveNoSecrets(c *C) {
 	env := map[string]string{"TOKEN": secret}
 	app := s.createTestApp(c, &ct.App{Name: "new249-" + random.String(8)})
 	add := func(objectID string, typ ct.EventType, payload interface{}) {
-		c.Assert(data.CreateEvent(s.hc.db.Exec, &ct.Event{AppID: app.ID, ObjectID: objectID, ObjectType: typ}, payload), IsNil)
+		c.Assert(data.CreateEvent(s.hc.db, &ct.Event{AppID: app.ID, ObjectID: objectID, ObjectType: typ}, payload), IsNil)
 	}
 	add(app.ID, ct.EventTypeAppDeletion, &ct.AppDeletionEvent{Error: "try again", AppDeletion: &ct.AppDeletion{
 		AppID:            app.ID,

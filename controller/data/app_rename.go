@@ -214,7 +214,7 @@ func setRouteService(tx *postgres.DBTx, r appRoute, service string) error {
 	if r.typ == "tcp" {
 		scan = scanTCPRoute
 	}
-	route, err := scan(tx.QueryRow(r.typ+"_route_select", r.id))
+	route, err := scan(secretsOf(tx), tx.QueryRow(r.typ+"_route_select", r.id))
 	if err != nil {
 		return err
 	}

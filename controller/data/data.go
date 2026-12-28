@@ -93,10 +93,12 @@ const idleTxTimeout = 5 * time.Minute
 func Conf() *postgres.Conf {
 	conf := postgres.ConfFromEnv()
 	conf.IdleTxTimeout = idleTxTimeout
+	conf.AppName = secretsAppName
 	return conf
 }
 
 func OpenAndMigrateDB(conf *postgres.Conf) *postgres.DB {
+	conf.AppName = secretsAppName
 	db := postgres.Wait(conf, nil)
 
 	if err := MigrateDB(db); err != nil {
@@ -110,9 +112,30 @@ func OpenAndMigrateDB(conf *postgres.Conf) *postgres.DB {
 	return db
 }
 
-func CreateEvent(dbExec func(string, ...interface{}) error, e *ct.Event, data interface{}) error {
+// eventDB is the database, or the transaction that the event belongs to.
+type eventDB interface {
+	rowQueryer
+	Exec(query string, args ...interface{}) error
+}
+
+func CreateEvent(db eventDB, e *ct.Event, data interface{}) error {
+	var id interface{}
+	if secretEventTypes[e.ObjectType] {
+		tx, ok := db.(*postgres.DBTx)
+		if !ok {
+			return createSecretEvent(db.(*postgres.DB), e, data)
+		}
+		var err error
+		if id, data, err = sealEventData(tx, data); err != nil {
+			return err
+		}
+	}
 	args := []interface{}{e.ObjectID, string(e.ObjectType), data}
 	fields := []string{"object_id", "object_type", "data"}
+	if id != nil {
+		fields = append(fields, "event_id")
+		args = append(args, id)
+	}
 	if e.AppID != "" {
 		fields = append(fields, "app_id")
 		args = append(args, e.AppID)
@@ -140,8 +163,38 @@ func CreateEvent(dbExec func(string, ...interface{}) error, e *ct.Event, data in
 		query += fmt.Sprintf("$%d", i+1)
 	}
 	query += ")"
-	return dbExec(query, args...)
+	return db.Exec(query, args...)
 }
+
+// createSecretEvent is CreateEvent for an event that has no other transaction.
+func createSecretEvent(db *postgres.DB, e *ct.Event, data interface{}) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := CreateEvent(tx, e, data); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// sealEventData is the data of an event as it is stored. A sealed one is for one row, so it
+// comes with the id of the event. id is nil for a clear one.
+func sealEventData(tx *postgres.DBTx, data interface{}) (id, stored interface{}, err error) {
+	w, err := newSealer(tx)
+	if err != nil || !w.sealed() {
+		return nil, data, err
+	}
+	var next int64
+	if err := tx.QueryRow("SELECT nextval('event_ids')").Scan(&next); err != nil {
+		return nil, nil, err
+	}
+	stored, err = w.json(secretEventData, eventRow(next), data)
+	return next, stored, err
+}
+
+func eventRow(id int64) string { return strconv.FormatInt(id, 10) }
 
 func split(s string, sep string) []string {
 	if s == "" {
