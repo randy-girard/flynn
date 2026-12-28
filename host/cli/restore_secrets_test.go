@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/flynn/go-docopt"
 	"github.com/randy-girard/flynn/host/secretskey"
 	"github.com/randy-girard/flynn/pkg/secretbox"
 )
@@ -167,6 +168,30 @@ func TestOpenBackup(t *testing.T) {
 	store := secretskey.NewStore(testKeyFile(t, "x"), t.TempDir())
 	if _, _, err := openBackup(clear, "", store, io.Discard); err == nil {
 		t.Error("a broken key file of this host is ignored")
+	}
+}
+
+func TestCheckBackup(t *testing.T) {
+	key := testSecretsKey(t)
+	set := secretskey.NewSet(key)
+	for _, c := range []struct{ file, want string }{
+		{testBackupFile(t, key, key.ID()), "flynn.json\npostgres.sql.gz\nThe backup is good. A restore needs the secrets key " + key.ID()},
+		{testBackupFile(t, nil, ""), "flynn.json\npostgres.sql.gz\nThe backup is good. It needs no secrets key"},
+	} {
+		var out bytes.Buffer
+		if err := checkBackup(c.file, testKeyFile(t, string(set.Encode())), testKeyStore(t, nil), &out); err != nil || !strings.Contains(out.String(), c.want) {
+			t.Errorf("it says %q, %v, want %q", &out, err, c.want)
+		}
+	}
+	if err := checkBackup(testBackupFile(t, key, key.ID()), "", testKeyStore(t, nil), io.Discard); err == nil || !strings.Contains(err.Error(), key.ID()) {
+		t.Errorf("without the key: %v", err)
+	}
+	// Both forms of the command.
+	for _, argv := range []string{"backup", "backup --file=x", "backup --check --file=x", "backup --check --file=x --secrets-key-file=y"} {
+		args, err := docopt.Parse(commands["backup"].usage, strings.Fields(argv), false, "", false, false)
+		if err != nil || args.Bool["--check"] != strings.Contains(argv, "--check") || strings.Contains(argv, "--file") && args.String["--file"] != "x" {
+			t.Errorf("%s: %v, %v", argv, args, err)
+		}
 	}
 }
 

@@ -25,6 +25,8 @@ type Archive struct {
 	tr      *tar.Reader
 	// MasterKeyID is the secrets key that a restore needs, "" for none.
 	MasterKeyID string
+	// Files are the names of the files. Check fills it.
+	Files []string
 }
 
 // OpenArchive opens a backup, with keys when it is encrypted. A key that is missing is a
@@ -108,6 +110,7 @@ func (a *Archive) Check() error {
 	if err := a.rewind(); err != nil {
 		return err
 	}
+	a.Files = nil
 	var controllerDB string
 	for {
 		header, err := a.tr.Next()
@@ -118,6 +121,7 @@ func (a *Archive) Check() error {
 			return fmt.Errorf("error reading backup file: %w", err)
 		}
 		name := path.Base(header.Name)
+		a.Files = append(a.Files, name)
 		r, err := a.decompressed(name)
 		if err != nil {
 			return err

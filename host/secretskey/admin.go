@@ -35,16 +35,19 @@ type Admin struct {
 	Poll, Wait time.Duration
 }
 
-// SaveText is what to do with a new key.
-func SaveText(keyID string) string {
+// KeySavedCommand confirms that the key in use is saved.
+const KeySavedCommand = "flynn-host secrets:key-saved"
+
+// SaveText is what to do with a new key. confirm is the command that comes after it.
+func SaveText(keyID, confirm string) string {
 	return fmt.Sprintf(`The secrets of this cluster need the secrets key %s. Save it now, away from the cluster:
 
-    flynn-host secrets:export-key --file FILE    then move FILE to a safe place
-    flynn-host secrets:key-saved                 confirms that you did
+    flynn-host secrets:export-key --file=FILE    then move FILE to a safe place
+    %-44s confirms that you did
 
 Without the key nobody can restore a backup of this cluster. When every host is lost and there
 is no copy of it, the env of the apps, certificates and provider keys are lost too.
-`, keyID)
+`, keyID, confirm)
 }
 
 func (a *Admin) status() (*ct.SecretsStatus, error) {
@@ -56,24 +59,25 @@ func (a *Admin) status() (*ct.SecretsStatus, error) {
 }
 
 // Prepare makes the key of a cluster that has none, and gives it to every host. Nothing is
-// encrypted yet, so that the key can be saved first.
-func (a *Admin) Prepare() (keyID string, err error) {
+// encrypted yet, so that the key can be saved first. used is true when the controller encrypts
+// with it already.
+func (a *Admin) Prepare() (keyID string, used bool, err error) {
 	st, err := a.status()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	set, err := a.OwnSet()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	keyID = set.KeyIDs()[0]
 	if st.MasterKeyID != "" && st.MasterKeyID != keyID {
 		if !set.Has(st.MasterKeyID) {
-			return "", fmt.Errorf("the secrets are encrypted with the key %s, and this host does not have it: run the command on a host that has it (flynn-host secrets:status)", st.MasterKeyID)
+			return "", false, fmt.Errorf("the secrets are encrypted with the key %s, and this host does not have it: run the command on a host that has it (flynn-host secrets:status)", st.MasterKeyID)
 		}
 		keyID = st.MasterKeyID // it is being rotated
 	}
-	return keyID, a.Send(set)
+	return keyID, st.MasterKeyID != "", a.Send(set)
 }
 
 // OwnSet is the set of this host, and a new one when no host has a key.
@@ -323,7 +327,7 @@ func (a *Admin) KeySaved(file string) (keyID string, err error) {
 
 // HostInfo is what one host says about its keys.
 type HostInfo struct {
-	ID string
+	ID string `json:"id"`
 	*host.SecretsKeyInfo
 }
 

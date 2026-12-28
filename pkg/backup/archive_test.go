@@ -129,6 +129,9 @@ func TestArchiveFiles(t *testing.T) {
 		if a.MasterKeyID != master.ID() {
 			t.Errorf("%s: it needs the key %q, want %s", name, a.MasterKeyID, master.ID())
 		}
+		if got := strings.Join(a.Files, " "); got != "flynn.json plugins.json postgres.sql.gz mongodb.dump.gz mariadb.dump" {
+			t.Errorf("%s: it has the files %s", name, got)
+		}
 		// In the order of a restore, and one that is before the last one.
 		for _, f := range []struct{ name, want string }{
 			{"flynn.json", `{"controller"`}, {"plugins.json", "[]"}, {"postgres.sql.gz", sql}, {"mongodb.dump.gz", "mongo"}, {"mariadb.dump", "maria"}, {"plugins.json", "[]"},

@@ -58,12 +58,30 @@ func openBackup(file, keyFile string, local *secretskey.Store, out io.Writer) (*
 	return archive, set, nil
 }
 
+// checkBackup is what openBackup does before a restore, without the restore.
+func checkBackup(file, keyFile string, local *secretskey.Store, out io.Writer) error {
+	archive, _, err := openBackup(file, keyFile, local, out)
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	for _, name := range archive.Files {
+		fmt.Fprintln(out, name)
+	}
+	if archive.MasterKeyID == "" {
+		fmt.Fprintln(out, "The backup is good. It needs no secrets key.")
+	} else {
+		fmt.Fprintf(out, "The backup is good. A restore needs the secrets key %s.\n", archive.MasterKeyID)
+	}
+	return nil
+}
+
 // printSaveSecretsKey says what to do with the key of a new cluster.
 func printSaveSecretsKey(out io.Writer, store *secretskey.Store) error {
 	set, err := store.Load()
 	if err != nil || set == nil {
 		return err
 	}
-	_, err = fmt.Fprint(out, "\nIMPORTANT: "+secretskey.SaveText(set.KeyIDs()[0]))
+	_, err = fmt.Fprint(out, "\nIMPORTANT: "+secretskey.SaveText(set.KeyIDs()[0], secretskey.KeySavedCommand))
 	return err
 }

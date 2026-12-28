@@ -94,6 +94,14 @@ var subAliases = map[string]map[string]string{
 		"unset": "plugin:credentials:unset",
 		"show":  "plugin:credentials:show",
 	},
+	"secrets": {
+		"enable":     "secrets:enable",
+		"disable":    "secrets:disable",
+		"status":     "secrets:status",
+		"rotate":     "secrets:rotate",
+		"export-key": "secrets:export-key",
+		"key-saved":  "secrets:key-saved",
+	},
 	"tags": {
 		"set":           "tags:set",
 		"del":           "tags:del",
