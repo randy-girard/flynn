@@ -1799,6 +1799,25 @@ all hosts. The installed version of Flynn can be checked with `flynn-host
 version`, and the version to install can be specified by setting the `--version`
 CLI flag to the desired version when running the install script.
 
+# Old events
+
+The controller writes an event for each change of an app: `flynn events` and the
+dashboard show them. It keeps them for 90 days and then deletes them, once a day, in
+small steps with a pause between them, so that deployments go on meanwhile. The first time is ten
+minutes after the controller's worker starts, so an update of a cluster with older events
+deletes these. To keep them, set another number of days right after the update, or copy them before
+(`GET /events` of the controller, or a dump of the database).
+
+```text
+$ sudo flynn-host event-retention
+$ sudo flynn-host event-retention 365
+$ sudo flynn-host event-retention 0
+```
+
+`0` keeps all. These events stay for longer: the last one of each deployment, because it has the
+status of the deployment, and all of a deployment or a job that is not finished. A client
+that reads on from an old event ID gets what is left after it. The audit log is not part of this.
+
 # Replacing Hosts
 
 If a member of the cluster that is participating in the consensus set becomes

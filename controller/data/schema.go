@@ -1895,6 +1895,12 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	// The stored secrets can be encrypted (CORE-69).
 	migrations.Add(122, migrateSecrets...)
 	migrations.Add(123, migrateSecretColumns...)
+	// Old events are deleted (CORE-96), and deployment_status finds the ones of its deployment.
+	migrations.Add(124,
+		`ALTER TABLE cluster_settings ADD COLUMN event_retention_days integer NOT NULL DEFAULT 90`,
+		`ALTER TABLE cluster_settings ADD CONSTRAINT cluster_settings_event_retention_check CHECK (event_retention_days >= 0)`,
+		`CREATE INDEX events_deployment_idx ON events ((object_id::uuid), created_at DESC) WHERE object_type = 'deployment'`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

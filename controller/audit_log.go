@@ -73,7 +73,7 @@ func auditBodyLoggable(method, path string) bool {
 		return true
 	case p[0] == "cluster" && n == 2 && method == http.MethodPut:
 		switch p[1] {
-		case "policy", "runtime-settings", "db-runtime-settings", "app-domain", "region", "placement":
+		case "policy", "runtime-settings", "db-runtime-settings", "app-domain", "region", "placement", "event-retention":
 			return true
 		}
 		return strings.HasSuffix(p[1], "-availability")

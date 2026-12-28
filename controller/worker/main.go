@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"time"
@@ -85,6 +86,10 @@ func main() {
 	shutdown.BeforeExit(func() { workers.Shutdown() })
 
 	go scheduleDailyBlobGC(client, logger)
+
+	pruneCtx, stopPrune := context.WithCancel(context.Background())
+	shutdown.BeforeExit(stopPrune)
+	go pruneEvents(pruneCtx, data.NewTenancyRepo(db), data.NewEventRepo(db), eventPruneDelay, eventPruneEvery, logger)
 
 	select {} // block and keep running
 }

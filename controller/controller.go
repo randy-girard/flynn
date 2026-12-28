@@ -782,6 +782,8 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.GET("/tenancy", authz.AnyAuth(), httphelper.WrapHandler(api.GetTenancy))
 	rt.PUT("/tenancy", authz.ClusterOnly(), httphelper.WrapHandler(api.PutTenancy))
 	rt.GET("/cluster/placement", authz.AnyAuth(), httphelper.WrapHandler(api.GetClusterPlacement))
+	rt.GET("/cluster/event-retention", authz.ClusterOnly(), httphelper.WrapHandler(api.GetEventRetention))
+	rt.PUT("/cluster/event-retention", authz.ClusterOnly(), httphelper.WrapHandler(api.PutEventRetention))
 	rt.GET("/cluster/capacity", authz.ClusterOnly(), httphelper.WrapHandler(api.GetClusterCapacity))
 	rt.GET("/secrets", authz.ClusterOnly(), httphelper.WrapHandler(api.GetSecrets))
 	rt.POST("/secrets/enable", authz.ClusterOnly(), httphelper.WrapHandler(api.EnableSecrets))

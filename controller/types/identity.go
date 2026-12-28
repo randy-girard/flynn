@@ -26,6 +26,18 @@ type WorkloadPlacement struct {
 	Mode string `json:"mode"`
 }
 
+// DefaultEventRetentionDays is how long a cluster keeps its events when nobody set it.
+const DefaultEventRetentionDays = 90
+
+// MaxEventRetentionDays is the longest time that can be set, a hundred years.
+const MaxEventRetentionDays = 36500
+
+// EventRetention is cluster_settings.event_retention_days: the controller deletes older
+// events, apart from the ones that it still reads. 0 keeps all.
+type EventRetention struct {
+	Days int `json:"days"`
+}
+
 // PostgresAvailability is cluster_settings.postgres_continuous_availability.
 // system keeps one platform replica per primary. manual does not.
 // Tenancy mode does not change it after the initial default.
