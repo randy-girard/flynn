@@ -176,7 +176,7 @@ func formatHelpWith(name string, cat *plugin.Catalog) string {
 			b.WriteByte('\n')
 		}
 	} else if spec := owningPlugin(cat, name); spec != nil && !clihelp.HasChildren(all, name) {
-		if a := spec.ActionByName(pluginActionVerb(spec, name)); a != nil && a.EffectiveScope() == plugin.CLIScopeCluster {
+		if a := spec.ActionByName(pluginActionVerb(spec, name)); a != nil && spec.HostOnly(a.Name) {
 			return name + " is a flynn-host command; run `" + spec.HostRedirect(a) + "`\n"
 		}
 		help := spec.ActionHelp(name)

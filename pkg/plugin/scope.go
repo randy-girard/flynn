@@ -124,6 +124,21 @@ func (c *CLI) ActionByName(name string) *CLIAction {
 	return nil
 }
 
+// HostOnly reports whether only flynn-host has the command name. An action can
+// be there twice, for the cluster and for the instances of one app.
+func (c *CLI) HostOnly(name string) bool {
+	found := false
+	for i := range c.Actions {
+		if a := &c.Actions[i]; a.Name == name {
+			if a.EffectiveScope() != CLIScopeCluster {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
 // HostRedirect is the flynn-host equivalent of a cluster-scoped action.
 func (c *CLI) HostRedirect(action *CLIAction) string {
 	cmd := ""

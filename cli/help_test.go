@@ -371,3 +371,24 @@ Commands:
 		},
 	}
 }
+
+// A plugin has "maintenance" twice: for the whole cluster on flynn-host, and
+// for the instances of an app here. The help must not send the owner of an
+// app to flynn-host for the second one (NEW-260).
+func TestFormatHelpOfACommandWithAClusterAndAnAppVariant(t *testing.T) {
+	cat := &plugin.Catalog{Commands: []plugin.CLI{{
+		Command: "pg",
+		Doc:     "usage: flynn pg:maintenance [--all] [<instances>]\n\nCommands:\n  pg:maintenance  Run maintenance on resource instances\n",
+		Actions: []plugin.CLIAction{
+			{Name: "maintenance", Scope: plugin.CLIScopeCluster},
+			{Name: "maintenance", Scope: plugin.CLIScopeApp},
+			{Name: "settings", Scope: plugin.CLIScopeCluster},
+		},
+	}}}
+	if got := formatHelpWith("pg:maintenance", cat); strings.Contains(got, "flynn-host") || !strings.Contains(got, "usage: flynn pg:maintenance [--all]") {
+		t.Errorf("help of a command that flynn has too:\n%s", got)
+	}
+	if got := formatHelpWith("pg:settings", cat); !strings.Contains(got, "is a flynn-host command") {
+		t.Errorf("help of a command that only flynn-host has:\n%s", got)
+	}
+}
