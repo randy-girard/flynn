@@ -1293,6 +1293,12 @@ framing).
   HTTP basic, `Authorization: Bearer` or `Auth-Key`; `AuthTransport` adds the
   key to peer calls. The plugin API itself (`Key()`) still takes the cluster
   key.
+  The admin port takes TLS only: serve `RequireTLS(handler)` on
+  `TLSListener(ln, cert)` with the certificate of the instance. The health check
+  of the host comes without TLS, and only that gets an answer. The plugin
+  calls the port with `https` and `DialAdmin`, which checks the CA of the
+  instance before it sends the key, and uses plain HTTP only for an instance
+  that can still have an image from before.
 - `pkg/datastoreguard`: whether an instance app may be deleted (upgrade
   after-drop, orphan follower reap). `NewControllerSource(client)` gives the
   guard the plugin's controller client. It lists apps and resources once and
