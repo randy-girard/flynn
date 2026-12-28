@@ -470,12 +470,13 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 
 	timeout := time.After(*opts.Timeout)
 	var stall <-chan time.Time
-	if ct.ShouldProbeScaleStall(*opts.Timeout) {
+	if probeScaleStall(*opts.Timeout) {
 		tick := time.NewTicker(ct.ScaleStallPollInterval)
 		defer tick.Stop()
 		stall = tick.C
 	}
 	seenStarting := make(map[string]time.Time)
+	var loading string // the jobs that waited for image layers at the last look
 	satisfiedPolls := 0
 	for {
 		select {
@@ -516,7 +517,11 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 		case <-opts.Stop:
 			return ct.ErrScalingStopped
 		case <-timeout:
-			return fmt.Errorf("timed out waiting for scale to complete (waited %.f seconds)", opts.Timeout.Seconds())
+			err := fmt.Errorf("timed out waiting for scale to complete (waited %.f seconds)", opts.Timeout.Seconds())
+			if loading != "" {
+				err = fmt.Errorf("%s: a host took long to fetch or unpack the image layers of %s", err, loading)
+			}
+			return err
 		case <-stall:
 			jobs, err := c.jobListProbe(appID, ct.ScaleJobListProbeTimeout, c.JobList)
 			if err == errJobListTimeout {
@@ -528,6 +533,7 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 			if err := ct.ErrJobsStuckStarting(jobs, releaseID, time.Now(), seenStarting); err != nil {
 				return err
 			}
+			loading = ct.JobsLoadingLayers(jobs, releaseID)
 			if !ct.ScaleSatisfied(jobs, releaseID, opts.Processes) {
 				satisfiedPolls = 0
 				continue
@@ -538,6 +544,9 @@ func (c *Client) ScaleAppRelease(appID, releaseID string, opts ct.ScaleOptions) 
 		}
 	}
 }
+
+// probeScaleStall is ct.ShouldProbeScaleStall. Tests look at every scale.
+var probeScaleStall = ct.ShouldProbeScaleStall
 
 var errJobListTimeout = errors.New("job list probe timed out")
 

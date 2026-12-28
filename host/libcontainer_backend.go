@@ -195,6 +195,7 @@ type LibcontainerBackend struct {
 
 	defaultTmpfs    *Tmpfs
 	layerLoader     singleflight.Group
+	layerWork       layerWork
 	httpClient      *http.Client
 	discoverdClient *discoverd.Client
 
@@ -693,6 +694,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 	}
 
 	log.Info("setting up rootfs")
+	defer l.reportLayers(job.ID)()
 	rootPath := filepath.Join("/var/lib/flynn/image/mnt", job.ID)
 	tmpPath := filepath.Join("/var/lib/flynn/image/tmp", job.ID)
 	for _, path := range []string{rootPath, tmpPath} {
@@ -1410,7 +1412,9 @@ func (l *LibcontainerBackend) setupRootOverlay(rootPath, scratchPath string, job
 	if layerCount > maxDirectOverlayLayers {
 		log.Info("materializing image layers", "count", layerCount)
 	}
+	merged := l.layerWork.begin()
 	lowerdir, err := overlayLowerdir(dirs[1:], scratchPath)
+	merged()
 	if err != nil {
 		return "", err
 	}
@@ -1469,6 +1473,8 @@ func (l *LibcontainerBackend) mountSquashfs(m *host.Mountspec) (string, error) {
 			return "", err
 		}
 
+		fetched := l.layerWork.begin()
+		defer fetched()
 		var layer io.Reader
 		switch u.Scheme {
 		case "file":
@@ -1510,6 +1516,9 @@ func (l *LibcontainerBackend) mountSquashfs(m *host.Mountspec) (string, error) {
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 			return "", fmt.Errorf("error seeking squashfs layer temp file: %s", err)
 		}
+		// The volume manager counts from here on. It may have to wait for an operation of
+		// another kind first, and that is not the time of a layer.
+		fetched()
 		vol, err := l.VolManager.ImportFilesystem("default", &volume.Filesystem{
 			ID:         m.ID,
 			Data:       tmp,

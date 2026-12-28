@@ -140,6 +140,7 @@ SELECT COALESCE((
 		job.RunAt,
 		job.Restarts,
 		job.Args,
+		job.LayersAt,
 	).Scan(&job.CreatedAt, &job.UpdatedAt); err != nil {
 		return nil, err
 	}

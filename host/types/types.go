@@ -300,6 +300,11 @@ type ActiveJob struct {
 	EndedAt    time.Time `json:"ended_at,omitempty"`
 	ExitStatus *int      `json:"exit_status,omitempty"`
 	Error      *string   `json:"error,omitempty"`
+
+	// LayersAt is when the host last said that this job waits for image layers which the
+	// host still fetches or unpacks. It is nil when the job did not wait for them, and
+	// from a host that is older than the field.
+	LayersAt *time.Time `json:"layers_at,omitempty"`
 }
 
 func (j *ActiveJob) Dup() *ActiveJob {
@@ -427,6 +432,8 @@ const (
 	JobEventStop    JobEventType = "stop"
 	JobEventError   JobEventType = "error"
 	JobEventCleanup JobEventType = "cleanup"
+	// JobEventLayers says that a starting job still waits for image layers (LayersAt).
+	JobEventLayers JobEventType = "layers"
 )
 
 type ResourceCheck struct {

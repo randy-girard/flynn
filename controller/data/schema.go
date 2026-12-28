@@ -1901,6 +1901,10 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 		`ALTER TABLE cluster_settings ADD CONSTRAINT cluster_settings_event_retention_check CHECK (event_retention_days >= 0)`,
 		`CREATE INDEX events_deployment_idx ON events ((object_id::uuid), created_at DESC) WHERE object_type = 'deployment'`,
 	)
+	// When a host last said that a job waits for image layers (CORE-101).
+	migrations.Add(126,
+		`ALTER TABLE job_cache ADD COLUMN layers_at timestamptz`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

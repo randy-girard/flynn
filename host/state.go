@@ -703,6 +703,19 @@ func (s *State) SetForceStop(jobID string) {
 	s.persist(jobID)
 }
 
+// SetLayersAt records and sends that a starting job still waited for image layers at that time.
+func (s *State) SetLayersAt(jobID string, at time.Time) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	job, ok := s.jobs[jobID]
+	if !ok || job.Status != host.StatusStarting {
+		return
+	}
+	job.LayersAt = &at
+	s.sendEvent(job, host.JobEventLayers)
+}
+
 func (s *State) SetStatusRunning(jobID string) {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()

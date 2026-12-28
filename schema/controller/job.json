@@ -74,6 +74,11 @@
       "type": "integer",
       "description": "number of times this job has been restarted"
     },
+    "layers_at": {
+      "type": "string",
+      "description": "when the host last said that the job waits for image layers it still fetches or unpacks",
+      "format": "date-time"
+    },
     "created_at": {
       "$ref": "/schema/controller/common#/definitions/created_at"
     },

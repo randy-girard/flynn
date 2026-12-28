@@ -848,6 +848,11 @@ type Job struct {
 	Restarts   *int32            `json:"restarts,omitempty"`
 	CreatedAt  *time.Time        `json:"created_at,omitempty"`
 	UpdatedAt  *time.Time        `json:"updated_at,omitempty"`
+
+	// LayersAt is when the host last said that the job waits for image layers which it
+	// still fetches or unpacks. This time does not count as a start that is stuck. It is
+	// nil when the job did not wait, and with a host or a controller from before the field.
+	LayersAt *time.Time `json:"layers_at,omitempty"`
 }
 
 // BuildRequest is a cluster-key request to enqueue one compile.

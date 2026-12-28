@@ -909,7 +909,7 @@ LIMIT $6
 	jobListQuery = `
 SELECT
   cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta,
-  exit_status, host_error, run_at, restarts, created_at, updated_at, args,
+  exit_status, host_error, run_at, restarts, created_at, updated_at, args, layers_at,
   ARRAY(
     SELECT job_volumes.volume_id
     FROM job_volumes
@@ -920,7 +920,7 @@ FROM job_cache WHERE app_id = $1 ORDER BY created_at DESC`
 	jobListPageQuery = `
 SELECT
   cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta,
-  exit_status, host_error, run_at, restarts, created_at, updated_at, args,
+  exit_status, host_error, run_at, restarts, created_at, updated_at, args, layers_at,
   ARRAY(
     SELECT job_volumes.volume_id
     FROM job_volumes
@@ -950,7 +950,7 @@ LIMIT $4`
 	jobListActiveAppQuery = `
 SELECT
   cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta,
-  exit_status, host_error, run_at, restarts, created_at, updated_at, args,
+  exit_status, host_error, run_at, restarts, created_at, updated_at, args, layers_at,
   ARRAY(
     SELECT job_volumes.volume_id
     FROM job_volumes
@@ -963,7 +963,7 @@ ORDER BY created_at DESC, job_id DESC`
 	jobListActiveQuery = `
 SELECT
   cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta,
-  exit_status, host_error, run_at, restarts, created_at, updated_at, args,
+  exit_status, host_error, run_at, restarts, created_at, updated_at, args, layers_at,
   ARRAY(
     SELECT job_volumes.volume_id
     FROM job_volumes
@@ -977,7 +977,7 @@ FROM job_cache WHERE state IN ('pending', 'blocked', 'starting', 'up', 'stopping
 	jobListActivePageQuery = `
 SELECT
   cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta,
-  exit_status, host_error, run_at, restarts, created_at, updated_at, args,
+  exit_status, host_error, run_at, restarts, created_at, updated_at, args, layers_at,
   ARRAY(
     SELECT job_volumes.volume_id
     FROM job_volumes
@@ -1004,7 +1004,7 @@ LIMIT $3`
 	jobSelectQuery = `
 SELECT
   cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta,
-  exit_status, host_error, run_at, restarts, created_at, updated_at, args,
+  exit_status, host_error, run_at, restarts, created_at, updated_at, args, layers_at,
   ARRAY(
     SELECT job_volumes.volume_id
     FROM job_volumes
@@ -1016,9 +1016,9 @@ FROM job_cache WHERE job_id = $1`
 	// marking a job it no longer knows as stopped, from a job list read
 	// before the job exited) does not erase it (EDGE-80).
 	jobInsertQuery = `
-INSERT INTO job_cache (cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta, exit_status, host_error, run_at, restarts, args)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (job_id) DO UPDATE
-SET cluster_id = $1, host_id = $3, state = $7, exit_status = COALESCE($9, job_cache.exit_status), host_error = $10, run_at = $11, restarts = $12, args = $13, updated_at = now()
+INSERT INTO job_cache (cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta, exit_status, host_error, run_at, restarts, args, layers_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (job_id) DO UPDATE
+SET cluster_id = $1, host_id = $3, state = $7, exit_status = COALESCE($9, job_cache.exit_status), host_error = $10, run_at = $11, restarts = $12, args = $13, layers_at = GREATEST(job_cache.layers_at, $14), updated_at = now()
 WHERE job_cache.app_id = EXCLUDED.app_id
 RETURNING created_at, updated_at`
 	jobVolumeInsertQuery = `
@@ -1572,7 +1572,7 @@ WHERE id = 1 RETURNING updated_at`
 	buildPendingListQuery = `
 SELECT
   cluster_id, job_id, host_id, app_id, release_id, process_type, state, meta,
-  exit_status, host_error, run_at, restarts, created_at, updated_at, args,
+  exit_status, host_error, run_at, restarts, created_at, updated_at, args, layers_at,
   ARRAY(
     SELECT job_volumes.volume_id
     FROM job_volumes

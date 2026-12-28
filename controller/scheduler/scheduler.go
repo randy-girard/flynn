@@ -2906,7 +2906,13 @@ func (s *Scheduler) handleActiveJob(activeJob *host.ActiveJob) *Job {
 		return job
 	}
 
+	waits := job.noteLayers(activeJob.LayersAt)
+	previousState := job.State
 	s.handleJobStatus(job, activeJob.Status)
+	// A change of the state has stored the report with it.
+	if waits && job.State == JobStateStarting && previousState == JobStateStarting {
+		s.persistJob(job)
+	}
 
 	return job
 }

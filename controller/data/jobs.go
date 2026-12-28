@@ -97,6 +97,7 @@ func (r *JobRepo) Add(job *ct.Job) error {
 		job.RunAt,
 		job.Restarts,
 		job.Args,
+		job.LayersAt,
 	).Scan(&job.CreatedAt, &job.UpdatedAt)
 	if postgres.IsPostgresCode(err, postgres.CheckViolation) {
 		tx.Rollback()
@@ -182,6 +183,7 @@ func scanJob(s postgres.Scanner) (*ct.Job, error) {
 		&job.CreatedAt,
 		&job.UpdatedAt,
 		&job.Args,
+		&job.LayersAt,
 		&volumeIDs,
 	)
 	if err != nil {

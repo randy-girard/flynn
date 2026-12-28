@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/inconshreveable/log15"
@@ -33,6 +34,9 @@ type Manager struct {
 
 	// `map[volume.Id]volume`
 	volumes map[string]volume.Volume
+
+	// layers counts the image layers that are unpacked right now.
+	layers atomic.Int32
 
 	subscribers  map[chan *volume.Event]struct{}
 	subscribeMtx sync.RWMutex
@@ -294,6 +298,10 @@ func (m *Manager) GetVolume(id string) volume.Volume {
 	return m.volumes[id]
 }
 
+// ImportingLayer is whether an image layer is unpacked right now. All other volume
+// operations wait for it.
+func (m *Manager) ImportingLayer() bool { return m.layers.Load() > 0 }
+
 func (m *Manager) ImportFilesystem(providerID string, fs *volume.Filesystem) (volume.Volume, error) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
@@ -315,6 +323,10 @@ func (m *Manager) ImportFilesystem(providerID string, fs *volume.Filesystem) (vo
 	}
 	defer m.UnlockDB()
 
+	if fs.Type == volume.VolumeTypeSquashfs {
+		m.layers.Add(1)
+		defer m.layers.Add(-1)
+	}
 	vol, err := provider.ImportFilesystem(fs)
 	if err != nil {
 		return nil, err

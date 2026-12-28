@@ -93,6 +93,10 @@ type Job struct {
 	// loop
 	HostID string `json:"host_id"`
 
+	// layersAt is when the host last said that the job waits for image layers
+	// (host.ActiveJob.LayersAt).
+	layersAt *time.Time
+
 	// placedAt is when the scheduler loop assigned HostID/JobID. A job that
 	// is still pending a long time after placement never got a host event
 	// (see resolveInactiveJobs).
@@ -269,6 +273,16 @@ func (j *Job) IsInApp(appID string) bool {
 	return j.Formation != nil && j.Formation.key().AppID == appID
 }
 
+// noteLayers takes a report of the host that the job waits for image layers, and tells
+// whether it is a new one. Reports can arrive in another order than they were sent.
+func (j *Job) noteLayers(at *time.Time) bool {
+	if at == nil || j.layersAt != nil && !at.After(*j.layersAt) {
+		return false
+	}
+	j.layersAt = at
+	return true
+}
+
 func (j *Job) ControllerJob() *ct.Job {
 	job := &ct.Job{
 		ID:        j.JobID,
@@ -282,6 +296,7 @@ func (j *Job) ControllerJob() *ct.Job {
 		HostError: j.hostError,
 		RunAt:     j.RunAt,
 		Args:      j.Args,
+		LayersAt:  j.layersAt,
 	}
 	ct.EnsureJobName(job)
 

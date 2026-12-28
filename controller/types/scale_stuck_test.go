@@ -75,6 +75,9 @@ func TestErrJobsStuckStartingFailsAfterTimeout(t *testing.T) {
 	if !strings.Contains(err.Error(), "node1-abc") {
 		t.Fatalf("error %q must list the stuck job", err)
 	}
+	if strings.Contains(err.Error(), "layers") {
+		t.Fatalf("error %q: the host said nothing about layers", err)
+	}
 }
 
 func TestErrJobsStuckStartingDoesNotUseCreatedAt(t *testing.T) {
@@ -182,5 +185,53 @@ func TestJobIsRunning(t *testing.T) {
 		if got := JobIsRunning(&Job{State: state}); got != want {
 			t.Errorf("%s: %v, want %v", state, got, want)
 		}
+	}
+}
+
+// The host still fetches or unpacks the layers of the image: one layer of a big image took
+// 49 s and the update of the cluster ended (CORE-101). The clock starts when that is over.
+func TestErrJobsStuckStartingDoesNotCountTheTimeOfImageLayers(t *testing.T) {
+	now := time.Now()
+	seen := map[string]time.Time{}
+	job := &Job{ID: "node1-abc", UUID: "abc", HostID: "node1", ReleaseID: "rel-1", Type: "app", State: JobStateStarting}
+	check := func() error { return ErrJobsStuckStarting([]*Job{job}, "rel-1", now, seen) }
+	step := ScaleStartingStuckTimeout / 2
+	// The clock of the host is not the one of the client.
+	hostClock := now.Add(-time.Hour)
+	for i := 0; i < 10; i++ {
+		at := hostClock.Add(time.Duration(i) * step)
+		job.LayersAt = &at
+		if err := check(); err != nil {
+			t.Fatalf("after %s of layers: %v", time.Duration(i)*step, err)
+		}
+		now = now.Add(step)
+	}
+	if err := check(); err != nil {
+		t.Fatalf("%s after the last layer: %v", step, err)
+	}
+	now = now.Add(step)
+	err := check()
+	if err == nil {
+		t.Fatal("a start that hangs after its layers must fail too")
+	}
+	if !strings.Contains(err.Error(), "node1-abc") || !strings.Contains(err.Error(), "after its image layers") {
+		t.Fatalf("the error must name the job, and that the layers are not what hangs: %v", err)
+	}
+	if len(seen) != 1 {
+		t.Fatalf("one job has one clock: %v", seen)
+	}
+}
+
+func TestJobsLoadingLayers(t *testing.T) {
+	at := time.Now()
+	jobs := []*Job{
+		nil,
+		{ID: "n1-a", HostID: "n1", ReleaseID: "rel-1", Type: "web", State: JobStateStarting, LayersAt: &at},
+		{ID: "n1-b", HostID: "n1", ReleaseID: "rel-1", Type: "web", State: JobStateStarting},
+		{ID: "n1-c", HostID: "n1", ReleaseID: "rel-1", Type: "web", State: JobStateUp, LayersAt: &at},
+		{ID: "n1-d", HostID: "n1", ReleaseID: "rel-0", Type: "web", State: JobStateStarting, LayersAt: &at},
+	}
+	if got := JobsLoadingLayers(jobs, "rel-1"); got != "web n1-a host=n1" {
+		t.Fatalf("got %q", got)
 	}
 }

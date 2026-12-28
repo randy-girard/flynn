@@ -11,6 +11,9 @@ import (
 // ScaleRequest complete when running counts match the formation; starting
 // jobs never count, so without this check the client sits until Timeout
 // (10m for system apps). Pending jobs (no host yet) are not stuck-starting.
+// The time in which the host says that it still fetches or unpacks image
+// layers does not count either (Job.LayersAt): only the timeout of the scale
+// limits it.
 var ScaleStartingStuckTimeout = 30 * time.Second
 
 // ScaleJobListProbeTimeout is how long ScaleAppRelease waits for JobList
@@ -30,11 +33,26 @@ func ShouldProbeScaleStall(timeout time.Duration) bool {
 	return timeout > time.Duration(DefaultDeployTimeout)*time.Second
 }
 
+// jobStuckKey names one clock. A new report about image layers starts a new
+// one. The times are only compared for being the same: the clock of the host is
+// not that of the client.
 func jobStuckKey(j *Job) string {
-	if j.ID != "" {
-		return j.ID
+	key := j.ID
+	if key == "" {
+		key = j.UUID
 	}
-	return j.UUID
+	if key != "" && j.LayersAt != nil {
+		key += "@" + j.LayersAt.UTC().Format(time.RFC3339Nano)
+	}
+	return key
+}
+
+func describeStartingJob(j *Job) string {
+	id := j.ID
+	if id == "" {
+		id = j.UUID
+	}
+	return fmt.Sprintf("%s %s host=%s", j.Type, id, j.HostID)
 }
 
 func jobIsHostAcceptedStarting(j *Job) bool {
@@ -89,13 +107,25 @@ func ErrJobsStuckStarting(jobs []*Job, releaseID string, now time.Time, seen map
 	}
 	parts := make([]string, 0, len(stuck))
 	for _, j := range stuck {
-		id := j.ID
-		if id == "" {
-			id = j.UUID
+		part := describeStartingJob(j)
+		if j.LayersAt != nil {
+			part += " (after its image layers)"
 		}
-		parts = append(parts, fmt.Sprintf("%s %s host=%s", j.Type, id, j.HostID))
+		parts = append(parts, part)
 	}
 	return fmt.Errorf("scale failed: jobs stuck in starting for >%s (not waiting for the deploy timeout): %s", ScaleStartingStuckTimeout, strings.Join(parts, "; "))
+}
+
+// JobsLoadingLayers names the starting jobs of the release that waited for image layers.
+// A scale that times out says so: with a slow image a second try goes on.
+func JobsLoadingLayers(jobs []*Job, releaseID string) string {
+	var parts []string
+	for _, j := range jobs {
+		if j != nil && j.ReleaseID == releaseID && jobIsHostAcceptedStarting(j) && j.LayersAt != nil {
+			parts = append(parts, describeStartingJob(j))
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // ScaleSatisfied reports whether the up jobs of releaseID match processes
