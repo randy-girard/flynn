@@ -53,3 +53,37 @@ load "helper"
     grep -q '/var/lib/flynn' "${f}"
   done
 }
+
+@test "install --clean says that the secrets key of the host goes too" {
+  local key="${BATS_TEST_TMPDIR}/secrets-key"
+  for f in \
+    "${ROOT}/script/install-flynn" \
+    "${ROOT}/script/install-flynn.tmpl" \
+    "${ROOT}/script/install-flynn-release"
+  do
+    rm -f "${key}"*
+    eval "$(sed -n '/^secrets_key_note() {/,/^}/p' "${f}")"
+    warn() { echo "$*"; }
+
+    run secrets_key_note "${key}"
+    [ "${status}" -eq 0 ]
+    [ -z "${output}" ]
+
+    echo "the key" >"${key}"
+    run secrets_key_note "${key}"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"${key}"* ]]
+    [[ "${output}" == *"flynn-host secrets:export-key --file="* ]]
+    [[ "${output}" != *"the key" ]]
+
+    # A key of another cluster that the host keeps.
+    mv "${key}" "${key}.old-0123"
+    run secrets_key_note "${key}"
+    [[ "${output}" == *"${key}.old-0123"* ]]
+
+    # Before the question, and so before anything is stopped or deleted.
+    run sed -n '/^do_remove() {/,/^}/p' "${f}"
+    [[ "${output%%assume_yes; then*}" == *"secrets_key_note /etc/flynn/secrets-key"* ]]
+    unset -f secrets_key_note
+  done
+}

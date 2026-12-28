@@ -108,10 +108,22 @@ unmount_under_flynn() {
   done < <(awk '$2 ~ /^\/var\/lib\/flynn(\/|$)/ { print $2 }' /proc/mounts | sort -r)
 }
 
+# secrets_key_note says that the secrets key goes too, when this host has one: it can be the
+# only copy.
+secrets_key_note() {
+  local key="$1" file
+  for file in "${key}" "${key}".old-*; do
+    [[ -e "${file}" ]] || continue
+    warn "This also deletes this host's copy of the secrets key, ${file}"
+    warn "Without the key nobody can restore an encrypted backup of its cluster. If it is not saved and no other host has it, save it first: flynn-host secrets:export-key --file=FILE, or copy that file"
+  done
+}
+
 do_remove() {
   local assume_yes=$1
   warn "*** WARNING ***"
   warn "About to stop Flynn and remove all existing data"
+  secrets_key_note /etc/flynn/secrets-key
   if ! $assume_yes; then
     warn "Are you sure this is what you want?"
     echo -n "(yes/no): "
