@@ -64,6 +64,9 @@ type Conf struct {
 	// which gives its locks free. 0 is no limit.
 	IdleTxTimeout time.Duration
 
+	// AppName is the application_name of the connections, "" for none.
+	AppName string
+
 	// SingletonCluster is set by Wait from discoverd service meta when the
 	// cluster runs in Sirenia singleton mode (typical single-host Flynn). It is
 	// informational; leader host selection uses discoverd whenever leader.* DNS
@@ -208,7 +211,7 @@ func retryingLeaderDial(conf *Conf) pgx.DialFunc {
 }
 
 func New(connPool *pgx.ConnPool, conf *Conf) *DB {
-	return &DB{connPool, conf, ""}
+	return &DB{ConnPool: connPool, conf: conf}
 }
 
 func Wait(conf *Conf, afterConn func(*pgx.Conn) error) *DB {
@@ -305,13 +308,16 @@ func Open(conf *Conf, afterConn func(*pgx.Conn) error) (*DB, error) {
 		MaxConnections: MaxPoolConnections,
 		AcquireTimeout: 30 * time.Second,
 	})
-	db := &DB{connPool, conf, host}
+	db := &DB{ConnPool: connPool, conf: conf, dialHost: host, connConfig: &connConfig}
 	return db, err
 }
 
 // sessionSettings are what each connection of conf sets at its start.
 func sessionSettings(conf *Conf) map[string]string {
 	s := map[string]string{}
+	if conf.AppName != "" {
+		s["application_name"] = conf.AppName
+	}
 	if conf.IdleTxTimeout > 0 {
 		s["idle_in_transaction_session_timeout"] = strconv.FormatInt(conf.IdleTxTimeout.Milliseconds(), 10)
 	}
@@ -320,8 +326,38 @@ func sessionSettings(conf *Conf) map[string]string {
 
 type DB struct {
 	*pgx.ConnPool
-	conf     *Conf
-	dialHost string // TCP host baked into ConnPool ConnConfig.Host at Open()
+	conf       *Conf
+	dialHost   string // TCP host baked into ConnPool ConnConfig.Host at Open()
+	connConfig *pgx.ConnConfig
+
+	// Value belongs to whoever opened the database. Its transactions have it too.
+	Value interface{}
+}
+
+// QueryOutsidePool runs a query for somebody who may hold connections of the pool
+// already: were the pool empty, all of them could wait for each other. It uses a
+// connection of its own, or the pool when the database was not opened by Open.
+func (db *DB) QueryOutsidePool(query string, row func(*pgx.Rows) error) error {
+	q := db.Query
+	if db.connConfig != nil {
+		conn, err := pgx.Connect(*db.connConfig)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		q = conn.Query
+	}
+	rows, err := q(query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := row(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // DialHost returns the pg host this pool opens connections to (set at Open).
@@ -400,6 +436,9 @@ type DBTx struct {
 	*pgx.Tx
 	db *DB
 }
+
+// DB is the database of the transaction.
+func (tx *DBTx) DB() *DB { return tx.db }
 
 func (tx *DBTx) Exec(query string, args ...interface{}) error {
 	_, err := tx.Tx.Exec(query, args...)
