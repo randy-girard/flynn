@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/randy-girard/flynn/pkg/publicaddr"
 )
 
 // EDGE-02: submodule URLs come from the pushed .gitmodules, so they are
@@ -190,33 +192,12 @@ func validSSHUser(user string) bool {
 // address must be public: one private answer (DNS rebinding, split horizon)
 // refuses the host.
 func checkSubmoduleHost(raw string, lookup func(string) ([]netip.Addr, error)) (string, []netip.Addr, error) {
-	host := strings.TrimSuffix(strings.ToLower(raw), ".")
-	if host == "" {
-		return "", nil, errors.New("URL has no host")
+	host, ip, err := publicaddr.Host(raw)
+	if err != nil {
+		return "", nil, err
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if !publicSubmoduleAddr(ip) {
-			return "", nil, fmt.Errorf("address %s is not public", ip)
-		}
-		return host, []netip.Addr{ip.Unmap()}, nil
-	}
-	for _, label := range strings.Split(host, ".") {
-		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return "", nil, fmt.Errorf("bad host name %q", raw)
-		}
-		for _, r := range label {
-			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
-				return "", nil, fmt.Errorf("bad host name %q", raw)
-			}
-		}
-	}
-	if !strings.Contains(host, ".") {
-		return "", nil, fmt.Errorf("host %q is not a fully qualified name", raw)
-	}
-	for _, suffix := range []string{"discoverd", "localhost", "local", "internal"} {
-		if host == suffix || strings.HasSuffix(host, "."+suffix) {
-			return "", nil, fmt.Errorf("host %q is internal", raw)
-		}
+	if ip.IsValid() {
+		return host, []netip.Addr{ip}, nil
 	}
 	addrs, err := lookup(host)
 	if err != nil {
@@ -227,37 +208,12 @@ func checkSubmoduleHost(raw string, lookup func(string) ([]netip.Addr, error)) (
 	}
 	out := make([]netip.Addr, 0, len(addrs))
 	for _, a := range addrs {
-		if !publicSubmoduleAddr(a) {
+		if !publicaddr.Is(a) {
 			return "", nil, fmt.Errorf("%s resolves to non-public address %s", host, a)
 		}
 		out = append(out, a.Unmap())
 	}
 	return host, out, nil
-}
-
-var nonPublicPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT; Flynn's flannel overlay is 100.100.0.0/16
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"), // NAT64 maps to IPv4, including private ranges
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("fec0::/10"),
-}
-
-func publicSubmoduleAddr(a netip.Addr) bool {
-	a = a.Unmap()
-	if !a.IsValid() || a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() ||
-		a.IsLinkLocalMulticast() || a.IsInterfaceLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
-		return false
-	}
-	for _, p := range nonPublicPrefixes {
-		if p.Contains(a) {
-			return false
-		}
-	}
-	return true
 }
 
 func hostForURL(a netip.Addr) string {
