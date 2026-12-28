@@ -280,8 +280,8 @@ func (c *Client) Do(method string, path string, in, out interface{}, streamReq b
 			}
 			// If the pinned server failed to fulfill our request then update the pin
 			// We don't update the pin on leader requests
-			if hc.Host != pinned && !leaderReq {
-				c.updatePin(hc.Host)
+			if hc.URL != pinned && !leaderReq {
+				c.updatePin(hc.URL)
 			}
 			peers := rsp.Header.Get("Discoverd-Current-Peers")
 			idx := rsp.Header.Get("Discoverd-Current-Index")
