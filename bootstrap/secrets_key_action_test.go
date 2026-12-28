@@ -1,9 +1,11 @@
 package bootstrap
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -137,6 +139,23 @@ func (c *secretsController) EnableSecrets(id string) (*ct.SecretsStatus, error) 
 func (c *secretsController) SecretsKeySaved(id string) (*ct.SecretsStatus, error) {
 	c.calls = append(c.calls, "saved "+id)
 	return nil, nil
+}
+
+// The address that a host publishes can be one that no interface of it has (behind NAT). Such a
+// cluster could always be bootstrapped, so the key must not stop it.
+func TestSecretsKeyActionPublishedAddress(t *testing.T) {
+	a := newSecretsHost(t, "a")
+	real := a.Addr()
+	a.Host = cluster.NewHost("a", "203.0.113.9:1113", &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, network, real)
+		},
+	}}, nil)
+	s := secretsState(t, a)
+	if err := (&SecretsKeyAction{}).Run(s); err != nil {
+		t.Fatal(err)
+	}
+	keyOf(t, a)
 }
 
 func TestSecretsEnableAction(t *testing.T) {

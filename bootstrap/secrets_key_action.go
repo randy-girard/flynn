@@ -46,6 +46,11 @@ func secretsAdmin(s *State) *secretskey.Admin {
 			break
 		}
 	}
+	if a.HostID == "" && len(s.Hosts) > 0 {
+		// This host publishes an address that is not its own. Any order works: the hosts that
+		// have the key send it to one without it.
+		a.HostID = s.Hosts[0].ID()
+	}
 	a.Hosts = func() (hosts []secretskey.Host, err error) {
 		for _, h := range s.Hosts {
 			hosts = append(hosts, h)
