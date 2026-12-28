@@ -586,7 +586,7 @@ func upload(data io.Reader, url string) error {
 		}
 	}
 	blobstoreauth.Apply(req)
-	res, err := httphelper.RetryClient.Do(req)
+	res, err := httphelper.UploadClient.Do(req)
 	if err != nil {
 		return err
 	}

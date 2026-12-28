@@ -75,7 +75,8 @@ func ClientForStop(base *http.Client) *http.Client {
 }
 
 // UploadHeaderTimeout is how long tarreceive may convert and store a layer
-// before response headers. It answers only when the layer is stored.
+// before response headers, and the blobstore may store it. Both answer only when
+// the layer is stored.
 const UploadHeaderTimeout = 15 * time.Minute
 
 // UploadClient is RetryClient with UploadHeaderTimeout.
