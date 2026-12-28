@@ -111,7 +111,7 @@ func TestAnAdminTokenIsCheckedWithTheController(t *testing.T) {
 	}{{200, 200, true}, {200, 403, false}, {401, 401, false}, {403, 403, false}, {500, 503, false}} {
 		status, answer = tc.status, ct.CallerGrants{UserID: "u", ClusterAdmin: tc.admin}
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest("GET", "/layer/"+strings.Repeat("a", 64), nil)
+		req := httptest.NewRequest("GET", "/layer/"+strings.Repeat("a", 64)+"?app=app-1", nil)
 		req.Header.Set("Authorization", "Bearer "+adminTok)
 		s.ServeHTTP(rec, req)
 		if rec.Code != tc.want {

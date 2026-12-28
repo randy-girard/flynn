@@ -374,6 +374,64 @@ see it. A `flynn-host` from before this kind refuses it, so while a cluster is u
 the lines of jobs on an old host are not sent. It gets the sink within a minute after
 its update.
 
+### The images of an app
+
+`flynn docker:push` and `flynn release:add` send a Docker image to tarreceive
+(`images.$CLUSTER_DOMAIN`). It takes these callers:
+
+* the cluster key and cluster admins, for every app,
+* a build (`build:artifacts`), for its app,
+* a user with `app:deploy` on the app, the right of `git push`. The request names
+  the app by its ID (`?app=<id>`).
+
+A login token names the user and no rights, and only the controller knows a
+personal access token. So tarreceive asks the controller on every request what
+the user may do (`GET /whoami/grants`) and answers `503` when it does not say. A
+suspended user gets `403`, and the apps of a suspended account are not in the
+answer.
+
+tarreceive stores layers and registers images with the cluster key, and a host
+reads layers with it. So what a build or a user sends is checked:
+
+* The ID of a layer is the SHA-256 of its tar and nothing else, for every caller:
+  it becomes a part of a blobstore URL.
+* An image has one root file system of 1 to 127 layers, and tarreceive stored each
+  of them for this app. The length and the hash come from what is stored and not
+  from the request. `linux_capabilities` of an entrypoint are dropped. A manifest
+  can have 16 MiB.
+* A user sends a tar and never a file system image: tarreceive makes the squashfs
+  that a host mounts. The files may not be larger than the tar (a file with holes
+  has a size and no bytes), and `trusted.*` attributes, which belong to the
+  overlay file system of the host, are refused.
+* Users share half of the upload slots and half of the free disk, and one user
+  sends two layers at a time ([Production](production.html.md#upload-limits)).
+* All of it counts toward the `APP_QUOTA` of the app.
+
+An image that was sent does nothing yet. A release needs `app:env:write`.
+
+An image has no owner, and everybody who ever had a role on an app has seen the
+IDs of its images. So the controller checks each image that a caller other
+than a cluster admin names in a release (`artifacts` and `processes.*.artifact`
+of `POST /releases`) or in a one-off (`artifacts` of `POST /apps/:id/jobs`). It
+must be one of these:
+
+* an image of a release of this app that is not deleted, or of its current
+  release,
+* an image that a build, `flynn docker:push` or `flynn release:add` stored for
+  this app,
+* the slugrunner, which runs the slugs,
+* an image of a release of another app, when the caller has `app:activity:read`
+  and `app:env:read` on that app (View and above). A pipeline promotion copies
+  the image this way. A role with less cannot copy it, because who runs an image
+  reads everything in it.
+
+Every other ID is `400 validation_error` on `artifacts`, with the same words for an
+image that does not exist. `processes.*.artifact` must also be one of the
+`artifacts` of the release. The controller drops
+`flynn-controller.build-placeholder` from the `meta` of a user's release: that mark
+hides a release from the lists, and only a build has such releases. A build
+cannot register an image with a `flynn.*` mark.
+
 ## Plugin CLI jobs
 
 Plugin commands that start a job (`flynn redis:cli`, `redis:info`,
@@ -1632,29 +1690,6 @@ releases](production.html.md#cross-app-releases-left-by-older-controllers)). One
 app's release when the caller is cluster-admin, or when that release is
 the image of a resource attached to this app (`flynn redis:cli` and the
 other plugin consoles).
-
-An image has no owner, and everybody who ever had a role on an app has seen the
-IDs of its images. So the controller checks each image that a caller other
-than a cluster admin names in a release (`artifacts` and `processes.*.artifact`
-of `POST /releases`) or in a one-off (`artifacts` of `POST /apps/:id/jobs`). It
-must be one of these:
-
-* an image of a release of this app that is not deleted, or of its current
-  release,
-* an image that a build, `flynn docker:push` or `flynn release:add` stored for
-  this app,
-* the slugrunner, which runs the slugs,
-* an image of a release of another app, when the caller has `app:activity:read`
-  and `app:env:read` on that app (View and above). A pipeline promotion copies
-  the image this way. A role with less cannot copy it, because who runs an image
-  reads everything in it.
-
-Every other ID is `400 validation_error` on `artifacts`, with the same words for an
-image that does not exist. `processes.*.artifact` must also be one of the
-`artifacts` of the release. The controller drops
-`flynn-controller.build-placeholder` from the `meta` of a user's release: that mark
-hides a release from the lists, and only a build has such releases. A build
-cannot register an image with a `flynn.*` mark.
 
 Resource routes check the owner and the provider. `GET
 /providers/:p/resources/:id` returns the resource env (database URLs and

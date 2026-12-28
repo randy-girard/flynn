@@ -261,7 +261,10 @@ func TestCreateArtifactUsesAppPrefix(t *testing.T) {
 	s.upload = up.upload
 	var created *ct.Artifact
 	s.createArtifact = func(a *ct.Artifact) error { created = a; return nil }
-	manifest := ct.ImageManifest{Type: ct.ImageManifestTypeV1, Rootfs: []*ct.ImageRootfs{{Layers: []*ct.ImageLayer{{ID: "abc", Type: ct.ImageLayerTypeSquashfs}}}}}
+	id := strings.Repeat("a", 64)
+	stored := &ct.ImageLayer{ID: id, Type: ct.ImageLayerTypeSquashfs}
+	s.fetchLayer = func(app, _ string) (*ct.ImageLayer, error) { return stored, nil }
+	manifest := ct.ImageManifest{Type: ct.ImageManifestTypeV1, Rootfs: []*ct.ImageRootfs{{Layers: []*ct.ImageLayer{stored}}}}
 	data := manifest.RawManifest()
 
 	rec := httptest.NewRecorder()
@@ -278,7 +281,7 @@ func TestCreateArtifactUsesAppPrefix(t *testing.T) {
 	if created.LayerURLTemplate != "http://blobstore.discoverd/tarreceive/apps/app-1/layers/{id}.squashfs" {
 		t.Fatalf("template = %s", created.LayerURLTemplate)
 	}
-	if got := created.LayerURL(manifest.Rootfs[0].Layers[0]); got != appLayerURL("app-1", "abc") {
+	if got := created.LayerURL(manifest.Rootfs[0].Layers[0]); got != appLayerURL("app-1", id) {
 		t.Fatalf("layer URL = %s", got)
 	}
 	if got := up.list(); len(got) != 1 || got[0] != wantURI {

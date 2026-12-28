@@ -68,11 +68,7 @@ func main() {
 	if err != nil {
 		log.Fatalln("error parsing MAX_CONCURRENT_LAYERS:", err)
 	}
-	if concurrency > 0 {
-		srv.sem = make(chan struct{}, concurrency)
-	} else {
-		srv.sem = nil
-	}
+	srv.setConcurrency(concurrency)
 	if err := srv.configureUploads(); err != nil {
 		log.Fatalln(err)
 	}
@@ -109,8 +105,8 @@ type server struct {
 	// maxLayerSize caps the layer tar a POST may send; 0 is no limit.
 	maxLayerSize int64
 	// sem bounds how many layers unpack and run mksquashfs at once; nil
-	// is no limit.
-	sem chan struct{}
+	// is no limit. Those of users take a slot of userSem first (CORE-90).
+	sem, userSem chan struct{}
 	// squash builds the squashfs at dst from the directory src.
 	squash func(src, dst string) error
 	// upload PUTs data to a blobstore URL.
@@ -122,6 +118,8 @@ type server struct {
 	// once; nil is no limit. slotWait is how long a layer waits for a slot.
 	uploads  chan struct{}
 	slotWait time.Duration
+	// users counts the uploads of users, who get a part of the slots.
+	users userUploads
 	// tempDir holds the layers in progress; "" is the system temp dir.
 	tempDir string
 	// disk refuses layers the temp filesystem cannot hold.
@@ -137,7 +135,6 @@ func newServer(auth *authorizer.Authorizer, client controller.Client) *server {
 		fetchLayer:   blobstoreLayer,
 		layerExists:  blobstoreHas,
 		maxLayerSize: defaultMaxLayerSize,
-		sem:          make(chan struct{}, defaultLayerConcurrency),
 		squash:       mksquashfs,
 		upload:       upload,
 		idleTimeout:  defaultUploadIdleTimeout,
@@ -145,6 +142,7 @@ func newServer(auth *authorizer.Authorizer, client controller.Client) *server {
 		slotWait:     defaultSlotWait,
 		disk:         &diskGuard{minFree: defaultMinFreeDisk, free: freeSpace, checkEvery: diskCheckEvery},
 	}
+	s.setConcurrency(defaultLayerConcurrency)
 	if client != nil {
 		s.createArtifact = client.CreateArtifact
 	}
@@ -160,37 +158,47 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok, err := s.auth.AuthorizeRequest(r)
-	if err != nil {
-		w.WriteHeader(401)
-		return
-	}
-	if tok, err = callergrants.Current(s.callers, r, tok); err != nil {
-		log.Printf("tarreceive: refused the credential for %q: %v", r.URL.Path, err)
+	if tok, err = callergrants.Caller(s.callers, r, tok, err); err != nil {
+		if r.Header.Get("Authorization") != "" {
+			log.Printf("tarreceive: refused the credential for %q: %v", r.URL.Path, err)
+		}
 		w.WriteHeader(callergrants.Status(err))
 		return
 	}
-	// tarreceive proxies layer/artifact uploads to the controller/blobstore
-	// using its own cluster key, so a non-admin caller must be an authorized
-	// builder: it must carry the build:artifacts scope plus an app grant.
-	// Otherwise a leaked app-scoped token could push arbitrary image layers.
-	if !authz.TarreceiveAllowed(tok) {
+	// tarreceive stores layers and registers images with its own cluster key.
+	// So a caller that is no admin is a build of the app (build:artifacts and a
+	// grant) or a user who may deploy it (CORE-90), and what they send is
+	// checked: see checkManifest and checkUserLayer.
+	user := authz.UserBound(tok) && !tok.HasClusterAdmin()
+	if !user && !authz.TarreceiveAllowed(tok) {
 		w.WriteHeader(403)
 		return
 	}
-	app, code, msg := requestApp(r, tok)
+	app, code, msg := requestApp(r, tok, user)
 	if code != 0 {
 		httphelper.JSON(w, code, httphelper.JSONError{Code: errorCodeFor(code), Message: msg})
 		return
 	}
-	s.router.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), appKey{}, app)))
+	c := caller{app: app, admin: tok.HasClusterAdmin()}
+	if user {
+		c.user = tok.UserID
+	}
+	s.router.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
 }
 
-type appKey struct{}
+// caller is who sent a request, and for which app its layers and manifest are
+// stored.
+type caller struct {
+	app   string
+	admin bool
+	user  string // "" is an admin or a build
+}
 
-// appOf is the app a request's layers and manifest are stored for.
-func appOf(r *http.Request) string {
-	app, _ := r.Context().Value(appKey{}).(string)
-	return app
+type callerKey struct{}
+
+func callerOf(r *http.Request) caller {
+	c, _ := r.Context().Value(callerKey{}).(caller)
+	return c
 }
 
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
@@ -199,15 +207,25 @@ var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 // manifests under (EDGE-35), from the app query parameter and the token: a
 // build token stores only under an app it has a grant for (the only one it
 // has when it names none), so every layer it pushes counts toward that app's
-// APP_QUOTA. The cluster key may name any app; naming none keeps the legacy
+// APP_QUOTA. A user names the app by its ID and needs the right of git push on
+// it. The cluster key may name any app; naming none keeps the legacy
 // shared /tarreceive/layers store that no quota counts (older CLIs and
 // operator imports). A non-zero code refuses the request.
-func requestApp(r *http.Request, tok *authorizer.Token) (string, int, string) {
+func requestApp(r *http.Request, tok *authorizer.Token, user bool) (string, int, string) {
 	app := r.URL.Query().Get("app")
 	if app != "" && !appIDPattern.MatchString(app) {
 		return "", http.StatusBadRequest, fmt.Sprintf("invalid app %q", app)
 	}
 	if tok.HasClusterAdmin() {
+		return app, 0, ""
+	}
+	if user {
+		if app == "" {
+			return "", http.StatusBadRequest, "name the app with ?app=<app id>"
+		}
+		if !authz.GitPushAllowed(tok, app, "") {
+			return "", http.StatusForbidden, fmt.Sprintf("you need the permission %s on app %s to push its images", authz.PermAppDeploy, app)
+		}
 		return app, 0, ""
 	}
 	grants := make(map[string]struct{}, len(tok.AppGrants))
@@ -249,8 +267,16 @@ func errorCodeFor(status int) httphelper.ErrorCode {
 	return httphelper.UnknownErrorCode
 }
 
+// layerIDPattern is the SHA256 of a tar. The ID becomes a part of a blobstore
+// URL, so nothing else may get there.
+var layerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 func (s *server) handleGetLayer(w http.ResponseWriter, r *http.Request, p httprouter.Params) {
-	layer, err := s.storedLayer(appOf(r), p.ByName("id"))
+	if !layerIDPattern.MatchString(p.ByName("id")) {
+		http.NotFound(w, r)
+		return
+	}
+	layer, err := s.storedLayer(callerOf(r).app, p.ByName("id"))
 	if err == ct.ErrNotFound {
 		http.NotFound(w, r)
 		return
@@ -356,6 +382,15 @@ func (s *server) layerTooLarge(w http.ResponseWriter) {
 func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p httprouter.Params) {
 	id := p.ByName("id")
 	flat := r.Header.Get("X-Flynn-Flattened-Layer") == "1"
+	if !layerIDPattern.MatchString(id) {
+		badRequest(w, "a layer is named by the SHA256 of its tar")
+		return
+	}
+	c := callerOf(r)
+	if c.user != "" && r.ContentLength < 0 {
+		refuse(w, http.StatusLengthRequired, "send the layer with its length (Content-Length)")
+		return
+	}
 
 	// EDGE-08: refuse a body over the limit before writing any of it.
 	if s.maxLayerSize > 0 && r.ContentLength > s.maxLayerSize {
@@ -372,7 +407,7 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 	// images that already name the old hash would no longer verify (NEW-05).
 	// Only this app's copy is reused (EDGE-35): a layer another app stored
 	// is stored again here and counts toward this app's quota.
-	app := appOf(r)
+	app := c.app
 	if existing, err := s.storedLayer(app, id); err == nil {
 		// Read the upload so the client sees the answer, not a reset.
 		io.Copy(ioutil.Discard, body)
@@ -390,12 +425,19 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 	// EDGE-36: the layer takes an upload slot and room on the temp disk
 	// before any of it is written, and keeps both until its temp files
 	// are removed.
+	if c.user != "" {
+		leave, ok := s.userSlot(w, c.user)
+		if !ok {
+			return
+		}
+		defer leave()
+	}
 	release, ok := s.uploadSlot(w, r)
 	if !ok {
 		return
 	}
 	defer release()
-	space, ok := s.disk.reserve(w, s.tempDir, r.ContentLength)
+	space, ok := s.disk.reserve(w, s.tempDir, r.ContentLength, c.user != "")
 	if !ok {
 		return
 	}
@@ -427,11 +469,24 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 			return nil, errors.New("SHA256 mismatch")
 		}
 
+		if c.user != "" {
+			if err := checkUserLayer(tarPath); err != nil {
+				return nil, err
+			}
+		}
+
 		// unpack and squash hold a slot: both use the disk and every CPU
-		if s.sem != nil {
+		sems := []chan struct{}{s.sem}
+		if c.user != "" {
+			sems = []chan struct{}{s.userSem, s.sem}
+		}
+		for _, sem := range sems {
+			if sem == nil {
+				continue
+			}
 			select {
-			case s.sem <- struct{}{}:
-				defer func() { <-s.sem }()
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
 			case <-r.Context().Done():
 				return nil, r.Context().Err()
 			}
@@ -541,15 +596,27 @@ func (s *server) uploadError(w http.ResponseWriter, err error) {
 }
 
 func (s *server) handleCreateArtifact(w http.ResponseWriter, r *http.Request, p httprouter.Params) {
-	var image ct.ImageManifest
-	if err := json.NewDecoder(r.Body).Decode(&image); err != nil {
+	image := &ct.ImageManifest{}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxManifest)).Decode(image); err != nil {
+		if e := new(http.MaxBytesError); errors.As(err, &e) {
+			refuse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the manifest of an image can have at most %d MiB", maxManifest>>20))
+			return
+		}
 		httphelper.Error(w, err)
 		return
 	}
-	rawManifest := image.RawManifest()
 	// the manifest and the layer template follow the app the layers were
 	// stored for (EDGE-35); no app is the legacy shared store
-	app := appOf(r)
+	app := callerOf(r).app
+	if !callerOf(r).admin {
+		checked, err := s.checkManifest(app, image)
+		if err != nil {
+			s.uploadError(w, err)
+			return
+		}
+		image = checked
+	}
+	rawManifest := image.RawManifest()
 	imageURL := blobstoreauth.TarreceiveImageURL(app, image.ID())
 	if err := s.upload(bytes.NewReader(rawManifest), imageURL); err != nil {
 		s.uploadError(w, err)

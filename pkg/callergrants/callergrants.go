@@ -113,7 +113,54 @@ func Current(l Lookup, r *http.Request, tok *authorizer.Token) (*authorizer.Toke
 	return now, nil
 }
 
-// Status is the HTTP status for an error of a Lookup or of Current. A client can
+// Caller is who sent r to a service that users call too: tok and authErr are what
+// the service itself found out about the credential. A user has the rights that the
+// controller gives now, whatever the token says; without an answer nobody gets in.
+// Only the controller knows personal access tokens. Every other token (a build, the
+// cluster key) stays as it is. An error means that the request must be refused; Status
+// is its status.
+func Caller(l Lookup, r *http.Request, tok *authorizer.Token, authErr error) (*authorizer.Token, error) {
+	if authErr != nil {
+		if !PresentsPAT(r) {
+			return nil, ErrUnauthorized
+		}
+		tok = &authorizer.Token{}
+	} else if !authz.UserBound(tok) {
+		return tok, nil
+	} else if tok.HasClusterAdmin() {
+		return Current(l, r, tok)
+	}
+	if l == nil {
+		return nil, errors.New("no controller to ask about the caller")
+	}
+	g, err := l.CallerGrants(r)
+	if err != nil {
+		return nil, err
+	}
+	if g.UserID == "" {
+		return nil, ErrUnauthorized
+	}
+	if tok.UserID != "" && g.UserID != tok.UserID {
+		return nil, fmt.Errorf("the controller answered for user %q, the token names %q", g.UserID, tok.UserID)
+	}
+	now := &authorizer.Token{UserID: g.UserID}
+	Apply(now, g)
+	return now, nil
+}
+
+// PresentsPAT reports whether the request carries a personal access token. A service
+// cannot check one itself; only the controller holds the hashes.
+func PresentsPAT(r *http.Request) bool {
+	secret := ""
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		secret = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	} else {
+		_, secret, _ = r.BasicAuth()
+	}
+	return strings.HasPrefix(secret, "flynn_pat_")
+}
+
+// Status is the HTTP status for an error of a Lookup of Current or of Caller. A client can
 // forget its credential after a 401, so a question without an answer is no 401.
 func Status(err error) int {
 	switch {

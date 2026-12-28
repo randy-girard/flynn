@@ -133,8 +133,9 @@ func (g *diskGuard) outstandingBytes() int64 {
 }
 
 // reserve makes room for a layer of length bytes (-1 is unknown) in dir. It
-// answers the request itself when it returns false.
-func (g *diskGuard) reserve(w http.ResponseWriter, dir string, length int64) (*reservation, bool) {
+// answers the request itself when it returns false. The layers of users leave
+// half of the free space to the builds and the admins.
+func (g *diskGuard) reserve(w http.ResponseWriter, dir string, length int64, user bool) (*reservation, bool) {
 	res := &reservation{g: g, dir: dir}
 	if g.minFree <= 0 || g.free == nil {
 		return res, true
@@ -151,6 +152,11 @@ func (g *diskGuard) reserve(w http.ResponseWriter, dir string, length int64) (*r
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if user && free-g.outstanding < need+max(g.minFree, free/2) && free-g.outstanding >= need+g.minFree {
+		refuse(w, http.StatusServiceUnavailable, fmt.Sprintf("the tarreceive temp disk has %s free, %s of it reserved by layers in progress; this layer needs %s (twice its size), and the layers of users can take half of the disk; try again later, or an administrator can push the image",
+			units.BytesSize(float64(free)), units.BytesSize(float64(g.outstanding)), units.BytesSize(float64(need))))
+		return nil, false
+	}
 	switch {
 	case free < need+g.minFree:
 		refuse(w, http.StatusInsufficientStorage, fmt.Sprintf("the tarreceive temp disk has %s free; this layer needs %s (twice its size, for the tar and its unpacked files) plus MIN_FREE_DISK=%s; free space on the tarreceive volume, or an operator can change the margin with `flynn -a tarreceive env:set MIN_FREE_DISK=<size>`",

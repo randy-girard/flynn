@@ -4,24 +4,11 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strings"
 
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/pkg/callergrants"
 )
-
-// presentsPAT reports whether the request carries a personal access token.
-// gitreceive cannot check one itself; only the controller holds the hashes.
-func presentsPAT(r *http.Request) bool {
-	secret := ""
-	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
-		secret = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-	} else {
-		_, secret, _ = r.BasicAuth()
-	}
-	return strings.HasPrefix(secret, "flynn_pat_")
-}
 
 // authorizeCaller returns the principal for a git request. The cluster key,
 // a cluster:admin token without a user, and an app-scoped token (dashboard,
@@ -34,7 +21,7 @@ func presentsPAT(r *http.Request) bool {
 func (h *gitHandler) authorizeCaller(r *http.Request) (*authorizer.Token, error) {
 	tok, err := h.auth.AuthorizeRequest(r)
 	if err != nil {
-		if h.callers == nil || !presentsPAT(r) {
+		if h.callers == nil || !callergrants.PresentsPAT(r) {
 			// git asks without a credential first.
 			if r.Header.Get("Authorization") != "" {
 				log.Printf("gitreceive: refused the credential for %q: %v", r.URL.Path, err)

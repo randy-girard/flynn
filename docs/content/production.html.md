@@ -873,9 +873,9 @@ images.
 | `MAX_PUSH_SIZE` | `gitreceive` | `8g` | The data one `git push` sends (the pack). |
 | `MAX_PUSH_DRAIN` | `gitreceive` | `1g` | How much of a refused push gitreceive still reads, and throws away, past `MAX_PUSH_SIZE`, so that git prints why it was refused (see below). It costs network and time, never disk. `0` turns it off. |
 | `MAX_LAYER_SIZE` | `tarreceive` | `32g` | The layer tar one upload sends. `flynn docker:push` sends the whole image as one uncompressed tar, so this is the largest image you can push. |
-| `MAX_CONCURRENT_LAYERS` | `tarreceive` | `2` | Layers that unpack and run `mksquashfs` at the same time. Others wait for a slot. |
-| `MAX_CONCURRENT_UPLOADS` | `tarreceive` | `8` | Layers received and kept on the tarreceive temp disk at the same time, from the first byte until their temp files are removed. Another layer waits up to 30 seconds for a slot, then gets `503 Service Unavailable` with `Retry-After: 30`; `flynn docker:push` sends the layer again after each `503`, up to 10 times. |
-| `MIN_FREE_DISK` | `tarreceive` | `1g` | Free space left on the tarreceive temp disk. A layer reserves twice its declared length (the tar, then its unpacked files) and is refused before anything is written when the free space, less what the layers in progress have reserved, would fall under this: `507 Insufficient Storage` when it does not fit even alone, a retryable `503` when it fits once the other layers finish. While a layer is written the free space is checked every 64 MiB, which also stops a layer sent without a length; it then fails with `507` and its temp file is removed. `0` turns the check off. |
+| `MAX_CONCURRENT_LAYERS` | `tarreceive` | `2` | Layers that unpack and run `mksquashfs` at the same time. Others wait for a slot. The layers of users take at most half of them (at least one). |
+| `MAX_CONCURRENT_UPLOADS` | `tarreceive` | `8` | Layers received and kept on the tarreceive temp disk at the same time, from the first byte until their temp files are removed. Another layer waits up to 30 seconds for a slot, then gets `503 Service Unavailable` with `Retry-After: 30`; `flynn docker:push` sends the layer again after each `503`, up to 10 times. The users of apps get half of the slots, and one user two of them, so that builds and admins always find one; a layer over that gets the `503` at once. |
+| `MIN_FREE_DISK` | `tarreceive` | `1g` | Free space left on the tarreceive temp disk. A layer reserves twice its declared length (the tar, then its unpacked files) and is refused before anything is written when the free space, less what the layers in progress have reserved, would fall under this: `507 Insufficient Storage` when it does not fit even alone, a retryable `503` when it fits once the other layers finish. While a layer is written the free space is checked every 64 MiB, which also stops a layer sent without a length; it then fails with `507` and its temp file is removed. The layers of users can reserve at most half of the free space, or they get the `503`. `0` turns the check off. |
 | `UPLOAD_IDLE_TIMEOUT` | `tarreceive` | `60s` | How long a layer body may send nothing. A stalled layer is cut off with `408 Request Timeout`, the connection is closed and its temp file removed. Unpack and `mksquashfs` after the body are not limited. |
 | `PUSH_IDLE_TIMEOUT` | `gitreceive` | `60s` | How long the pack of a `git push` (or the request of a fetch) may send nothing. A stalled push is cut off and refused (see below): git is stopped before the pre-receive hook runs, nothing is built, the repo cache is not stored and the app's build lock is released. The build after the pack is not limited. |
 | `MAX_OBJECT_SIZE` | `blobstore` | `32g` | One stored object: a slug, a squashfs layer, a build cache, a repo archive. An append counts the bytes already stored. |
@@ -965,8 +965,8 @@ tarreceive stores each app's layers under `/tarreceive/apps/<app>/layers/`, so
 the same image pushed to two apps is stored, and counted, once for each app,
 and a build token cannot store a layer that no app is charged for. Within one
 app a layer that is already stored is reused. A release that another app
-copies (`flynn release:add`, pipelines) keeps naming the first app's layers,
-which stay charged to that app. Layers pushed before this change, and pushes
+copies (a pipeline promotion) keeps naming the first app's layers, which stay
+charged to that app. Layers pushed before this change, and pushes
 with the cluster key that name no app (older CLIs, operator imports), stay in
 the shared `/tarreceive/layers/` store, which no quota counts.
 
