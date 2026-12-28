@@ -240,22 +240,36 @@ func (h *tcpSyncHandler) Set(data *router.Route) error {
 	// and leave the old socket taking a share of the connections.
 	existing := h.l.routes[data.ID]
 	holder := h.l.ports[r.Port]
-	ln, err := h.l.takePortLocked(r, holder)
-	if holder != nil && holder != existing {
-		// stopped accepting in takePortLocked, success or not
-		h.l.dropRouteLocked(holder)
-	}
-	if err != nil {
-		if existing != nil && existing == holder {
-			h.l.dropRouteLocked(existing)
+	closed := r.tlsConfig == nil && router.TerminatesTLS(r.TLSMode)
+	if closed {
+		// In plain text a password could be read (EDGE-150). The port stays closed until
+		// the route is set again with its certificate.
+		log.Printf("router: tcp route %s has no certificate yet, so port %d stays closed", r.ID, r.Port)
+		if holder != nil {
+			holder.closeListener(true)
+			delete(h.l.ports, r.Port)
+			if holder != existing {
+				h.l.dropRouteLocked(holder)
+			}
 		}
-		h.l.releaseService(service)
-		return err
-	}
-	r.rawL = ln
-	r.l = ln
-	if r.tlsConfig != nil {
-		r.l = tls.NewListener(ln, r.tlsConfig)
+	} else {
+		ln, err := h.l.takePortLocked(r, holder)
+		if holder != nil && holder != existing {
+			// stopped accepting in takePortLocked, success or not
+			h.l.dropRouteLocked(holder)
+		}
+		if err != nil {
+			if existing != nil && existing == holder {
+				h.l.dropRouteLocked(existing)
+			}
+			h.l.releaseService(service)
+			return err
+		}
+		r.rawL = ln
+		r.l = ln
+		if r.tlsConfig != nil {
+			r.l = tls.NewListener(ln, r.tlsConfig)
+		}
 	}
 	if existing != nil {
 		if existing != holder {
@@ -268,8 +282,10 @@ func (h *tcpSyncHandler) Set(data *router.Route) error {
 		h.l.releaseService(existing.service)
 	}
 	h.l.routes[data.ID] = r
-	h.l.ports[r.Port] = r
-	go r.Serve(r.l)
+	if !closed {
+		h.l.ports[r.Port] = r
+		go r.Serve(r.l)
+	}
 
 	h.l.wm.Send(&router.Event{Event: router.EventTypeRouteSet, ID: data.ID, Route: r.ToRoute()})
 	return nil

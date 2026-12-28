@@ -126,21 +126,10 @@ func runRouteList(_ *docopt.Args, client controller.Client) error {
 			protocol = "tcp"
 			service = k.TCPRoute().Service
 			tcp := k.TCPRoute()
-			switch router.NormalizeTLSMode(tcp.TLSMode) {
-			case router.TLSModeTerminate:
+			if router.TerminatesTLS(tcp.TLSMode) {
 				protocol = "tcp+tls"
-				if k.ManagedCertificateDomain != nil && *k.ManagedCertificateDomain != "" {
-					tlsStatus = "auto"
-				} else if tcp.Certificate != nil || tcp.LegacyTLSCert != "" {
-					tlsStatus = "manual"
-				} else {
-					tlsStatus = "terminate"
-				}
-			case router.TLSModePassthrough:
-				tlsStatus = "passthrough"
-			default:
-				tlsStatus = "none"
 			}
+			tlsStatus = tcpTLSStatus(k)
 			if tcp.Domain != "" {
 				route = tcp.Domain + ":" + port
 			}
@@ -171,6 +160,29 @@ func runRouteList(_ *docopt.Args, client controller.Client) error {
 		listRec(w, protocol+":"+route, service, k.FormattedID(), sticky, k.Leader, tlsStatus, path, included)
 	}
 	return nil
+}
+
+// tcpTLSStatus is what flynn route says about the TLS of a TCP route.
+func tcpTLSStatus(r *router.Route) string {
+	mode := router.NormalizeTLSMode(r.TLSMode)
+	if mode == router.TLSModeOff {
+		return "none"
+	}
+	if mode != router.TLSModeTerminate {
+		return mode
+	}
+	auto := r.ManagedCertificateDomain != nil && *r.ManagedCertificateDomain != ""
+	status := "terminate"
+	if auto {
+		status = "auto"
+	}
+	if r.Certificate == nil && r.LegacyTLSCert == "" {
+		return status + " (closed: no certificate yet)"
+	}
+	if !auto {
+		return "manual"
+	}
+	return status
 }
 
 func runRouteAddTCP(args *docopt.Args, client controller.Client) error {

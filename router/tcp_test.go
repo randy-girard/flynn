@@ -442,6 +442,75 @@ func (s *S) TestTCPRouteUpdateReplacesCertificate(c *C) {
 	}
 }
 
+// EDGE-150: until a route that ends TLS has its certificate, it was served in plain text, so
+// the password of a client that connected early could be read. Nothing listens until then.
+func (s *S) TestTCPTerminateWithoutACertificateRefuses(c *C) {
+	defer useReusePortListen()()
+	store := newTestStore()
+	l := &TCPListener{IP: "127.0.0.1", syncer: NewSyncer(store, "tcp"), discoverd: s.discoverd}
+	l.startPort, l.endPort = allocatePortRange(2)
+	c.Assert(l.Start(), IsNil)
+	defer l.Close()
+	srv := NewTCPTestServer("ok")
+	defer srv.Close()
+	pair, err := tlscert.Generate([]string{"tcp-wait.example.org"})
+	c.Assert(err, IsNil)
+	cert := &router.Certificate{Cert: pair.Cert, Key: pair.PrivateKey}
+
+	for _, port := range []int{l.startPort, allocatePort()} {
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		route := s.addTCPRouteToStore(c, l, store, router.TCPRoute{
+			Service: "tls-wait-tcp", Port: port, TLSMode: router.TLSModeTerminate,
+		}.ToRoute())
+		unregister := discoverdRegisterTCPService(c, l, "tls-wait-tcp", srv.Addr)
+		c.Assert(probeTCP(addr), Equals, "refused")
+
+		set := func(change func(r *router.Route)) {
+			next := *route
+			change(&next)
+			wait := waitForEvent(c, l, "set", route.ID)
+			store.update(&next)
+			wait()
+			route = &next
+		}
+		// each change goes from a route that listens to one that does not, or back
+		for i := 0; i < 2; i++ {
+			set(func(r *router.Route) { r.Certificate = cert })
+			c.Assert(peerCertFingerprint(c, addr), Equals, pemFingerprint(c, pair.Cert))
+			set(func(r *router.Route) { r.Certificate = nil })
+			c.Assert(probeTCP(addr), Equals, "refused")
+			set(func(r *router.Route) { r.TLSMode = router.TLSModeOff })
+			c.Assert(probeTCP(addr), Equals, "okping")
+			set(func(r *router.Route) { r.TLSMode = router.TLSModeTerminate })
+			c.Assert(probeTCP(addr), Equals, "refused")
+		}
+		l.mtx.RLock()
+		refs := l.services["tls-wait-tcp"].refs
+		l.mtx.RUnlock()
+		c.Assert(refs, Equals, 1)
+
+		unregister()
+		wait := waitForEvent(c, l, "remove", route.ID)
+		store.delete(route)
+		wait()
+		c.Assert(probeTCP(addr), Equals, "refused")
+		// the port is free for the next route
+		plain := s.addTCPRouteToStore(c, l, store, router.TCPRoute{Service: "tls-wait-tcp", Port: port}.ToRoute())
+		unregister = discoverdRegisterTCPService(c, l, "tls-wait-tcp", srv.Addr)
+		c.Assert(probeTCP(addr), Equals, "okping")
+		// and one that waits takes it from a route whose remove comes later
+		waiting := s.addTCPRouteToStore(c, l, store, router.TCPRoute{
+			Service: "tls-wait-tcp", Port: port, TLSMode: router.TLSModeTerminate,
+		}.ToRoute())
+		c.Assert(probeTCP(addr), Equals, "refused")
+		unregister()
+		store.delete(plain)
+		wait = waitForEvent(c, l, "remove", waiting.ID)
+		store.delete(waiting)
+		wait()
+	}
+}
+
 func peerCertFingerprint(c *C, addr string) string {
 	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
 	c.Assert(err, IsNil)

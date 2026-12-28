@@ -847,6 +847,8 @@ creates a TLS-capable TCP route (default **passthrough**) on the lowest free
 port in 10000–29999 and prints that the cluster firewall will open that port.
 `--auto-tls` on a TCP route sets
 **terminate** and attaches a Let's Encrypt cert (HTTP-01 still uses 80/443).
+Until the route has its certificate, its port refuses connections, and `flynn route`
+shows `closed: no certificate yet`.
 Do not terminate TLS for Postgres or MySQL. See
 [Databases — External TLS access](databases.html.md#external-tls-access).
 
