@@ -426,6 +426,11 @@ must be one of these:
   the image this way. A role with less cannot copy it, because who runs an image
   reads everything in it.
 
+Before this change nothing was asked about the other app. A custom role that promotes
+from an app, and has not both rights on it, gets `400` after the update. Give it
+`app:activity:read` and `app:env:read` on the app that it copies from. View, Deploy,
+Manage and Admin have both.
+
 Every other ID is `400 validation_error` on `artifacts`, with the same words for an
 image that does not exist. `processes.*.artifact` must also be one of the
 `artifacts` of the release. The controller drops

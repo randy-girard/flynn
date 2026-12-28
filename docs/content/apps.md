@@ -1112,6 +1112,13 @@ The stack and image names come from release and artifact metadata set by the
 deploy tools, so the allowlist limits which deploy paths are used; it is not a
 signature check on image contents.
 
+Before this change only the first image of a release was checked. So on a cluster
+with an `image_allowlist`, a release that passed before can be refused after the
+update: one with a second image, or with an image for a single process type, that is
+not in the list. Apps that run are not stopped, but their next release (also an
+`env:set`) is refused with `image "..." is not in the cluster image allowlist`. Add the
+image that the message names to the list, or take it out of the release.
+
 Host-level CPU/memory reservation is off per runtime. Enable it on the
 runtimes that must wait until a host has that much free Request; other
 runtimes keep sharing leftover capacity under the same maxes.
