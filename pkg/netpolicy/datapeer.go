@@ -35,10 +35,11 @@ func DatastoreJobSystem(job *host.Job) bool { return datastoreSystem(job) }
 // own app and replicates from its primary's app. Every listener here needs a
 // password, a client certificate or a key: Postgres 5432 and sirenia admin
 // 5433, MariaDB 3306 and admin 3307, Redis 6379, its TLS port 16379 and admin
-// 6380, MongoDB 27017 and admin 27018, ClickHouse 8123/8443/9000/9440 and
-// admin 9090, Kafka 9092 (mTLS) and admin 9095. Unauthenticated
-// cluster-internal listeners (ClickHouse interserver 9009 and Keeper
-// 9181/9234, Kafka KRaft 9093 and inter-broker 9094, metrics 9180) are open
+// 6380, MongoDB 27017 and admin 27018, ClickHouse 8443/9440 (8123/9000 before it
+// took TLS only) and admin 9090, Kafka 9092 (SCRAM) and admin 9095. The listeners
+// between the nodes of one instance (ClickHouse interserver 9010 and Keeper
+// 9281/9234, Kafka inter-broker 9096 and KRaft 9097, without TLS in older images
+// ClickHouse 9009/9181 and Kafka 9094/9093, metrics 9180) are open
 // only between engines of the same app. The engine of another plugin publishes
 // its own port (DatastoreClientPorts), which is open to the others too.
 var DatastorePeerTCPPorts = []string{

@@ -28,10 +28,12 @@ const DiscoverdHTTPPort = "1111"
 // flynn-net-data IPs (the hosts in DATABASE_URL / REDIS_URL / KAFKA_URL / …) that are
 // attached to their app (UserEngineAccess).
 // Admin HTTP is not listed: postgres :5433, mariadb :3307, mongodb :27018,
-// redis :6380, kafka :9095, clickhouse :9090. Kafka :9093/:9094 are the
-// KRaft controller and inter-broker listeners, not the client data plane
-// (9092). ClickHouse 8123/8443/9000/9440 are query listeners; 9009 is
-// interserver replication and stays blocked from user jobs.
+// redis :6380, kafka :9095, clickhouse :9090. Neither are the ports between the
+// nodes of one instance: kafka 9096 and 9097, clickhouse 9010, 9234 and 9281, and those
+// without TLS of older images (DatastorePeerTCPPorts).
+// Clickhouse 8123 and 9000 are only of an instance from before it took TLS only
+// (DATA-36). No other instance listens there. They can go from this list when every
+// instance has had its maintenance, together with the rules that a running host has.
 var UserDatastoreTCPPorts = []string{
 	"3306",  // MariaDB / MySQL
 	"5432",  // PostgreSQL

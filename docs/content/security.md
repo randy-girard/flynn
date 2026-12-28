@@ -733,7 +733,9 @@ datastores that are attached to **their app**, by name and by IP address (see
 [Attached datastores](#attached-datastores)), and only
 on the database protocol ports (Postgres
 5432, MariaDB 3306, MongoDB 27017, Redis 6379, Kafka 9092, ClickHouse
-9440/8443/8123/9000). Appliance admin HTTP on those same IPs (Postgres
+9440/8443, and 8123/9000 of an instance that still takes connections without TLS).
+Every MongoDB, Kafka and ClickHouse instance needs TLS for a connection from its next
+maintenance on. Appliance admin HTTP on those same IPs (Postgres
 5433, MariaDB 3307, MongoDB 27018, Redis 6380, Kafka 9095, ClickHouse
 9090) is blocked from user jobs. Those admin APIs (`/backup`, `/stop`,
 Kafka topic/group management, ClickHouse database management) require
@@ -752,11 +754,12 @@ what replication and service discovery need:
 - discoverd (`:1111`) on every cluster node and DNS (`:53`) on their own host;
 - any port on another engine of the **same** datastore app (Postgres and
   MariaDB replication and sirenia status, MongoDB replica sets, ClickHouse
-  interserver `:9009` and Keeper `:9181`/`:9234`, Kafka KRaft `:9093` and
-  inter-broker `:9094`, none of which ClickHouse or Kafka authenticate);
+  interserver `:9010` and Keeper `:9281`/`:9234`, which have TLS and no login, and Kafka
+  inter-broker `:9096` and KRaft `:9097`, which have TLS and a login. Older
+  images have ClickHouse `:9009`/`:9181`/`:9234` and Kafka `:9093`/`:9094` without TLS);
 - the authenticated data and admin ports of any engine (Postgres 5432/5433,
   MariaDB 3306/3307, Redis 6379/6380/16379, MongoDB 27017/27018, ClickHouse
-  8123/8443/9000/9440/9090, Kafka 9092/9095): a plugin follower is its own
+  8443/9440/9090 and 8123/9000 as above, Kafka 9092/9095): a plugin follower is its own
   app and replicates from its primary's app. Each of these needs a password,
   a client certificate or a key. An engine that Flynn does not know is open to
   other engines on its client port (`flynn-net-data-port`, see below) and on no

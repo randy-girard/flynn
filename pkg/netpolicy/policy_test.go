@@ -361,7 +361,7 @@ func TestUserDatastoreTCPPortsAreDataPlaneOnly(t *testing.T) {
 			t.Fatalf("missing data-plane port %s", p)
 		}
 	}
-	for _, p := range []string{"5433", "3307", "27018", "6380", "9090", "9093", "9094", "9095", "9009"} {
+	for _, p := range []string{"5433", "3307", "27018", "6380", "9090", "9093", "9094", "9095", "9096", "9097", "9009", "9010", "9181", "9234", "9281"} {
 		if seen[p] {
 			t.Fatalf("admin/internal port %s must not be reachable from user jobs", p)
 		}

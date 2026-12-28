@@ -147,7 +147,7 @@ func TestDatastorePeerTCPPortsAreAuthenticated(t *testing.T) {
 			t.Errorf("cross-app replication port %s missing", p)
 		}
 	}
-	for _, p := range []string{"9009", "9181", "9234", "9093", "9094", "9180"} {
+	for _, p := range []string{"9009", "9010", "9181", "9234", "9281", "9093", "9094", "9096", "9097", "9180"} {
 		if seen[p] {
 			t.Errorf("unauthenticated port %s must stay same-app only", p)
 		}
