@@ -921,3 +921,32 @@ func TestNoTextHasAKey(t *testing.T) {
 		t.Error("the output does not name the key")
 	}
 }
+
+// The values cannot be compressed after it, so the tables grow: somebody has to look for the
+// room before it starts.
+func TestEnableSaysHowMuchTheTablesHold(t *testing.T) {
+	c := newCluster(t, 1)
+	c.controller.st.Tables = []*ct.SecretsTable{{Table: "releases", Bytes: 1 << 20, Progress: 1}, {Table: "events", Bytes: 9 << 20, Progress: 1}}
+	for _, saved := range []bool{false, true} {
+		c.out.Reset()
+		id, _, err := c.Prepare(saved)
+		must(t, err)
+		for _, want := range []string{"hold 10 MiB, and events has 9 MiB of that", "about three times as large, 30 MiB", "flynn-host event-retention"} {
+			if !strings.Contains(c.out.String(), want) {
+				t.Errorf("it says %q, want %q", c.out, want)
+			}
+		}
+		if len(c.controller.calls) > 0 {
+			t.Errorf("calls %v before the text", c.controller.calls)
+		}
+		if saved {
+			must(t, c.Enable(id, true))
+		}
+	}
+	c.out.Reset()
+	_, _, err := c.Prepare(true)
+	must(t, err)
+	if c.out.Len() > 0 {
+		t.Errorf("it says %q while everything is encrypted", c.out)
+	}
+}

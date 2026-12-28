@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/docker/go-units"
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/secretbox"
@@ -49,6 +50,25 @@ func SaveText(keyID, confirm string) string {
 Without the key nobody can restore a backup of this cluster. When every host is lost and there
 is no copy of it, the env of the apps, certificates and provider keys are lost too.
 `, keyID, confirm)
+}
+
+// sizeText is what somebody has to know before the values are encrypted: Postgres compresses the
+// long ones, and an encrypted one cannot be compressed.
+func sizeText(tables []*ct.SecretsTable) string {
+	var all, events int64
+	for _, t := range tables {
+		all += t.Bytes
+		if t.Table == "events" {
+			events = t.Bytes
+		}
+	}
+	size := func(n int64) string { return units.BytesSize(float64(n)) }
+	return fmt.Sprintf(`The tables with secrets hold %s, and events has %s of that. Encrypted values cannot be
+compressed: the tables can become about three times as large, %s, and events grows most.
+Look first if the volume of the platform's Postgres has that room. Events are deleted after 90
+days, or after the time that is set with flynn-host event-retention.
+
+`, size(all), size(events), size(3*all))
 }
 
 var errOldController = errors.New("the controller runs an older version of Flynn, which cannot encrypt the stored secrets: run flynn-host update first")
@@ -128,6 +148,9 @@ func (a *Admin) Prepare(saved bool) (keyID string, ready bool, err error) {
 	set, replace, err := a.settle(st, set)
 	if err != nil {
 		return "", false, err
+	}
+	if st.State == ct.SecretsOff {
+		fmt.Fprint(a.Out, sizeText(st.Tables))
 	}
 	ready = st.MasterKeyID != "" || saved && before != nil && len(replace) == 0
 	return keyID, ready, a.deliver(set, replace)

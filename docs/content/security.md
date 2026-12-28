@@ -534,6 +534,14 @@ sudo flynn-host secrets:enable --key-saved  # encrypts, and waits until all is d
 sudo flynn-host secrets:status
 ```
 
+An encrypted value cannot be compressed, so the tables with secrets can become about
+three times as large. Most of that is the table of the events, which has the env of
+an app again for each of its releases. Before it starts, `secrets:enable` says how
+much the tables hold: look first if the volume of the platform's Postgres has the
+room. Events are deleted after 90 days, or after the time that you set with
+[`flynn-host event-retention`](production.html.md#old-events), and a shorter time
+makes the table smaller before you start.
+
 Nothing restarts, and the cluster works while the values are rewritten. The
 command is refused while a controller of an older version is still connected to the
 database, or when a running controller does not have the key. Once it is on, the

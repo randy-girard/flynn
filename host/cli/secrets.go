@@ -39,6 +39,10 @@ The first run makes a key and gives it to every host, and encrypts nothing yet.
 Save the key, then run the command again with --key-saved. The apps are not
 restarted, and nothing is off while the stored values are rewritten.
 
+An encrypted value cannot be compressed, so the tables with secrets can become
+about three times as large. Before it starts the command says how much they hold:
+the volume of the platform's Postgres needs the room.
+
 Every host must run this version of Flynn. An older one cannot use the database
 after it: see flynn-host help secrets:disable.
 
