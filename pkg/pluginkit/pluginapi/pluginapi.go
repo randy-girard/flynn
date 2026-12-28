@@ -167,6 +167,8 @@ func Maintenance(args []string, out io.Writer, client *http.Client, base string,
 			Target string `json:"target"`
 			App    string `json:"app"`
 			Status string `json:"status"`
+			// Note is what the user has to do, for example with the apps.
+			Note string `json:"note"`
 		} `json:"tasks"`
 		Skipped []string `json:"skipped"`
 		// Scrubbed says what became of followers with their leader's login.
@@ -188,9 +190,12 @@ func Maintenance(args []string, out io.Writer, client *http.Client, base string,
 		}
 		if task.ID == "" {
 			fmt.Fprintf(out, "maintenance started for %s\n", name)
-			continue
+		} else {
+			fmt.Fprintf(out, "maintenance task %s for %s (%s)\n", task.ID, name, task.Status)
 		}
-		fmt.Fprintf(out, "maintenance task %s for %s (%s)\n", task.ID, name, task.Status)
+		if task.Note != "" {
+			fmt.Fprintln(out, task.Note)
+		}
 	}
 	for _, skip := range result.Skipped {
 		fmt.Fprintf(out, "skipped\t%s\n", skip)

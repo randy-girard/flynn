@@ -141,6 +141,8 @@ func TestMaintenance(t *testing.T) {
 		{[]string{"a"}, `{"all":false,"instances":"a"}`, 202, `{"tasks":[{"app":"mongodb-a","order":["n1"]}]}`, "maintenance started for mongodb-a\n", ""},
 		{[]string{"a"}, `{"all":false,"instances":"a"}`, 202, `{"tasks":[{"id":"t1","target":"a","status":"running"}]}`,
 			"maintenance task t1 for a (running)\nwaited for t1\n", "t1 failed"},
+		{[]string{"a"}, `{"all":false,"instances":"a"}`, 202, `{"tasks":[{"id":"t1","target":"a","status":"running","note":"apps need TLS"},{"app":"b","note":"b too"}]}`,
+			"maintenance task t1 for a (running)\napps need TLS\nmaintenance started for b\nb too\n", ""},
 		{[]string{"a"}, `{"all":false,"instances":"a"}`, 202, `{"tasks":null,"skipped":null,"scrubbed":["a: has its own login","app b: deployed"]}`,
 			"a: has its own login\napp b: deployed\n", ""},
 		{[]string{"a"}, `{"all":false,"instances":"a"}`, 503, `{"code":"x","message":"not the discoverd leader"}`, "", "not the discoverd leader"},
