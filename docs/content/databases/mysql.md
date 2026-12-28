@@ -292,12 +292,9 @@ app does not already have it; attaching an existing resource does not. `DATABASE
 is utilized by some frameworks to configure database connections. Colors are assigned
 per app and instance and are not reused while the instance exists, so two apps on one
 instance never share a key. While the app is attached, the controller rejects
-`flynn env set` / `env unset` for that key. TLS on 3306 is on by
-default (`MYSQL_TLS_ENABLED=true`); the appliance CA is in
-`FLYNN_MYSQL_TRUSTED_CERT`, and `DATABASE_URL` carries `tls=skip-verify` so Go
-clients work with the private CA (pin `FLYNN_MYSQL_TRUSTED_CERT` to verify).
-Plaintext is still accepted inside the cluster for replication and older
-clients.
+`flynn env set` / `env unset` for that key. The server takes clients with TLS only,
+and most clients need a setting for that: see [TLS](#tls).
+
 The plugin's own connections to an instance (dashboard, dump and restore,
 metrics, failover checks) verify the server against that instance's
 `MYSQL_TLS_CA_CERT` and host name. The dashboard Databases, Users, Metrics
@@ -307,12 +304,54 @@ admin login, never to the shared `leader.mysql.discoverd`. Restore needs a
 writable instance; with two primaries pick one with `?instance=<name>`. A
 restore from the dashboard runs with the login of the app: a file that changes
 logins or server settings, or that has the schema `mysql`, fails. An instance whose release has no CA is
-reached with encryption only until `MYSQL_TLS_*` is set on its release.
+reached with encryption only until its maintenance gives it a certificate.
 
 The server private key is never published in discoverd metadata (only the
 public CA is). Instances created by older plugin releases published it under
-`flynn-tls-key`; treat that key as exposed and rotate the instance certificate
-(see the plugin README) after upgrading.
+`flynn-tls-key`. Run the maintenance of such an instance: it gets a new
+certificate and key.
+
+### TLS
+
+MySQL takes connections with TLS only. A client without TLS gets
+`Access denied for user … (using password: YES)`, error 1045, although its password is right.
+The `tls=skip-verify` in `DATABASE_URL` turns TLS on for Go. Other clients ignore it, or warn, and
+need this:
+
+```js
+// mysql2. It checks the name in the certificate only with verifyIdentity.
+mysql.createConnection({uri: process.env.DATABASE_URL, ssl: {ca: process.env.FLYNN_MYSQL_TRUSTED_CERT, verifyIdentity: true}})
+```
+
+The clients of the other languages want the CA as a file. Write it when the app starts:
+
+```sh
+printf '%s\n' "$FLYNN_MYSQL_TRUSTED_CERT" > /tmp/mysql-ca.pem
+```
+
+| Client | Setting |
+| --- | --- |
+| Python, PyMySQL | `ssl={"ca": "/tmp/mysql-ca.pem"}` |
+| Python, `mysqlclient` | the same. In Django: `"OPTIONS": {"ssl": {"ca": "/tmp/mysql-ca.pem"}}` |
+| Python, `mysql-connector-python` | uses TLS by itself. `ssl_ca="/tmp/mysql-ca.pem", ssl_verify_cert=True` also checks the certificate |
+| Ruby, `mysql2` (Rails) | `sslca: "/tmp/mysql-ca.pem"` |
+| Ruby, `trilogy` | `ssl: true, ssl_mode: Trilogy::SSL_VERIFY_IDENTITY, ssl_ca: "/tmp/mysql-ca.pem"` |
+| PHP, PDO | `PDO::MYSQL_ATTR_SSL_CA => "/tmp/mysql-ca.pem"` |
+| PHP, mysqli | `$db->ssl_set(null, null, "/tmp/mysql-ca.pem", null, null)`, and `MYSQLI_CLIENT_SSL` as the flag of `real_connect` |
+
+The CA stays the same after a failover, a promote and an upgrade.
+
+A MySQL from before TLS was required still takes clients without it. To end that:
+
+1. Update Flynn, and then the plugin. Nothing changes for the apps.
+2. Give the client in each app its setting, and deploy it.
+3. Run `flynn mysql:maintenance`. It gives each attached app the CA. When no client is
+   connected without TLS, the database requires TLS from then on. When one is, everything stays
+   as it is, and the command and the `tls` line of `flynn mysql:info` name its user and address.
+   Correct it, and run the maintenance again.
+
+The maintenance cannot see an app that is not connected at that time, for example one that is
+scaled to 0. Such an app gets the error 1045 later, so correct it first.
 
 ### Connecting to a console
 
@@ -420,9 +459,11 @@ flynn -a <instance-app> route:add tcp --service <instance-app> --leader --domain
 ```
 
 The host daemon opens that port. Do not open 10000–29999 as a range. Have external
-clients use TLS and trust `FLYNN_MYSQL_TRUSTED_CERT`. The port does not enforce it: a
-client without TLS is accepted, and its data crosses the network in clear text. In-cluster
-clients keep using the discoverd host in `DATABASE_URL`.
+clients use TLS with the CA in `FLYNN_MYSQL_TRUSTED_CERT`. The certificate has the name
+inside the cluster (`leader.<instance-app>.discoverd`), so tell the client to expect that one, or have it
+check the CA only. A database from before TLS was required takes clients without TLS on this
+port too, until its [maintenance](#tls). In-cluster clients keep using the discoverd host in
+`DATABASE_URL`.
 Remove with `flynn addons:unexpose mysql`. The daemon closes the port. See
 [Production — Firewalling](../production.html.md#firewalling).
 
