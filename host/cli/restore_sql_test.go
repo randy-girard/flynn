@@ -41,8 +41,8 @@ func restoreSQLConn(t *testing.T) *pgx.Conn {
 		`CREATE TABLE apps (app_id serial, name text, release_id int, deleted_at timestamptz)`,
 		`CREATE TABLE releases (release_id int, env jsonb, processes jsonb)`,
 		`CREATE TABLE formations (release_id int, processes jsonb)`,
-		`CREATE TABLE artifacts (artifact_id uuid, uri text, type text, manifest jsonb, hashes jsonb, size int, layer_url_template text, meta jsonb)`,
-		`CREATE TABLE release_artifacts (release_id int, artifact_id uuid)`,
+		`CREATE TABLE artifacts (artifact_id uuid, uri text, type text, manifest jsonb, hashes jsonb, size int, layer_url_template text, meta jsonb, deleted_at timestamptz)`,
+		`CREATE TABLE release_artifacts (release_id int, artifact_id uuid, index int, deleted_at timestamptz)`,
 		`CREATE TABLE events (object_type text, created_at timestamptz)`,
 		`CREATE TABLE job_cache (job_id int, created_at timestamptz)`,
 		`CREATE TABLE volumes (volume_id int, created_at timestamptz)`,
@@ -76,7 +76,7 @@ func TestRestoreArtifactSQLQuotesManifest(t *testing.T) {
 	for _, stmt := range []string{
 		`INSERT INTO apps (name, release_id) VALUES (` + sqlLiteralForTest(nasty) + `, 1), ('redis', 2)`,
 		`INSERT INTO artifacts (artifact_id, uri) VALUES ('11111111-1111-1111-1111-111111111111', 'old'), ('22222222-2222-2222-2222-222222222222', 'other')`,
-		`INSERT INTO release_artifacts VALUES (1, '11111111-1111-1111-1111-111111111111')`,
+		`INSERT INTO release_artifacts VALUES (1, '11111111-1111-1111-1111-111111111111', 0)`,
 	} {
 		if _, err := conn.Exec(stmt); err != nil {
 			t.Fatal(err)

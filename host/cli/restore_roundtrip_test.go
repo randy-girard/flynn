@@ -97,6 +97,12 @@ func testRestoreOfTheStoredSecrets(t *testing.T, encrypted bool) {
 		}
 		ids[name] = release.ID
 	}
+	if err := db.Exec(`WITH job AS (INSERT INTO job_cache (cluster_id, app_id, release_id, state) SELECT 'host1-' || app_id, app_id, release_id, 'up' FROM apps RETURNING job_id),
+		vol AS (INSERT INTO volumes (host_id, type, state) SELECT 'host1', 'data', 'created' FROM job RETURNING volume_id),
+		output AS (INSERT INTO job_output (job_id, body, plain_bytes) SELECT job_id, '', 0 FROM job)
+		INSERT INTO job_volumes (job_id, volume_id) SELECT job_id, volume_id FROM job, vol`); err != nil {
+		t.Fatal(err)
+	}
 	dump := pgTool(t, "", "pg_dump", src)
 	if got := strings.Contains(dump, "stored-secret-"); got == encrypted {
 		t.Fatalf("secrets in clear text in the dump: %v", got)
@@ -109,10 +115,10 @@ func testRestoreOfTheStoredSecrets(t *testing.T, encrypted bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The restore itself does not stop on an error of psql, so the test must.
 	pgTool(t, connect+dump+connect+controllerdata.RestoredEnvTable+
 		restoredEnvSQL("postgres", "SINGLETON", "true")+
 		dropProcessSingletonSQL("postgres", "postgres")+
+		formationScaleSQL("postgres", "postgres", 1)+
 		restoredEnvSQL("discoverd", "DISCOVERD_PEERS", nasty),
 		"psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "postgres")
 
@@ -126,6 +132,10 @@ func testRestoreOfTheStoredSecrets(t *testing.T, encrypted bool) {
 	}
 	if err := controllerdata.ApplyRestoredEnv(db); err != nil {
 		t.Fatal(err)
+	}
+	pgTool(t, removeStaleRecordsSQL(time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)), "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", dst)
+	if n := strings.TrimSpace(pgTool(t, "SELECT (SELECT count(*) FROM job_cache) + (SELECT count(*) FROM volumes)", "psql", "-XtA", dst)); n != "0" {
+		t.Errorf("%s old jobs and volumes are left", n)
 	}
 	// The bootstrap turns it on, also when it was on before.
 	repo = controllerdata.NewSecretsRepo(db)
@@ -158,5 +168,89 @@ func testRestoreOfTheStoredSecrets(t *testing.T, encrypted bool) {
 	}
 	if dump := pgTool(t, "", "pg_dump", dst); strings.Contains(dump, "stored-secret-") {
 		t.Error("a secret is in clear text after the restore")
+	}
+}
+
+// CORE-109: an error here stops the restore. Before, the app stayed on the image of the backup.
+func TestARestoreUsesTheImageOfTheTarball(t *testing.T) {
+	const dbname = "hostcli_restore_images"
+	if err := pgtestutils.SetupPostgres(dbname); err != nil {
+		t.Fatal(err)
+	}
+	db, err := controllerDB(t, dbname, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps, artifacts := controllerdata.NewAppRepo(db, "example.com", nil), controllerdata.NewArtifactRepo(db)
+	releases := controllerdata.NewReleaseRepo(db, artifacts, nil)
+	image := func(uri string) *ct.Artifact {
+		return &ct.Artifact{Type: ct.ArtifactTypeFlynn, URI: uri, RawManifest: []byte(`{"id": "` + uri + `"}`), Size: 1, LayerURLTemplate: "http://layers"}
+	}
+	release := func(app *ct.App, uris ...string) string {
+		r := &ct.Release{AppID: app.ID}
+		for _, uri := range uris {
+			a := image(uri)
+			if err := artifacts.Add(a); err != nil {
+				t.Fatal(err)
+			}
+			r.ArtifactIDs = append(r.ArtifactIDs, a.ID)
+		}
+		if err := releases.Add(r); err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	for name, x := range map[string]struct {
+		other   []string // the images of a release that is not the current one
+		current []string
+		want    []string
+	}{
+		"plain":                          {nil, []string{"old"}, []string{"new"}},
+		"same version":                   {nil, []string{"new"}, []string{"new"}},
+		"another release has the image":  {[]string{"new"}, []string{"old"}, []string{"new"}},
+		"more than one image":            {nil, []string{"old", "extra"}, []string{"new", "extra"}},
+		"more than one, and another has": {[]string{"new"}, []string{"old", "extra"}, []string{"new", "extra"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := &ct.App{Name: strings.NewReplacer(" ", "-", ",", "").Replace(name), Meta: map[string]string{"flynn-system-app": "true"}}
+			if err := apps.Add(app); err != nil {
+				t.Fatal(err)
+			}
+			uris := func(in []string) (out []string) {
+				for _, uri := range in {
+					out = append(out, "http://"+app.Name+"/"+uri)
+				}
+				return out
+			}
+			if x.other != nil {
+				release(app, uris(x.other)...)
+			}
+			current := release(app, uris(x.current)...)
+			if err := apps.SetRelease(app, current); err != nil {
+				t.Fatal(err)
+			}
+			fromTarball := image(uris([]string{"new"})[0])
+			fromTarball.RawManifest = []byte(`{"id": "from the tarball"}`)
+			pgTool(t, restoreArtifactSQL(app.Name, fromTarball), "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", dbname)
+
+			got, err := releases.Get(current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotURIs []string
+			for i, id := range got.(*ct.Release).ArtifactIDs {
+				a, err := artifacts.Get(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotURIs = append(gotURIs, a.(*ct.Artifact).URI)
+				if tarball := strings.Contains(string(a.(*ct.Artifact).RawManifest), "from the tarball"); tarball != (i == 0) {
+					t.Errorf("image %d has the manifest %s", i, a.(*ct.Artifact).RawManifest)
+				}
+			}
+			if want := uris(x.want); strings.Join(gotURIs, " ") != strings.Join(want, " ") {
+				t.Errorf("the app has the images %v, want %v", gotURIs, want)
+			}
+		})
 	}
 }

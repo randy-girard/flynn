@@ -56,12 +56,16 @@ func artifactSetSQL(a *ct.Artifact) string {
 		", meta = " + sqlJSON(a.Meta)
 }
 
-// restoreArtifactSQL points the artifact of app's current release at the
-// image this tarball ships.
+// restoreArtifactSQL points the first artifact of app's current release, which is its image, at
+// the image this tarball ships. When another artifact of the backup is that image already (the
+// cluster was rolled back, for example), the release gets that one: there cannot be two.
 func restoreArtifactSQL(app string, artifact *ct.Artifact) string {
+	image := "release_id = " + currentReleaseOf(app) + " AND index = 0 AND deleted_at IS NULL"
+	shipped := "(SELECT artifact_id FROM artifacts WHERE type = 'flynn' AND uri = " + sqlLiteral(artifact.URI) + " AND deleted_at IS NULL)"
 	return `
+UPDATE release_artifacts SET artifact_id = ` + shipped + ` WHERE ` + image + ` AND EXISTS ` + shipped + `;
 UPDATE artifacts SET ` + artifactSetSQL(artifact) + ` WHERE artifact_id = (
-  SELECT artifact_id FROM release_artifacts WHERE release_id = ` + currentReleaseOf(app) + `
+  SELECT artifact_id FROM release_artifacts WHERE ` + image + `
 );`
 }
 
