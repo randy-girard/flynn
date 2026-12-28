@@ -122,7 +122,8 @@ have `redis://` URLs. To move them:
 3. Run `flynn redis:maintenance`. It gives each attached app the `rediss://` URL and
    the CA in a new release, and looks whether the app connects. An app that does not
    connect within a minute gets its former release again, and the command names it.
-   Then the port 6379 closes.
+   If only some of its connections come back, the command says so: look at the log
+   of the app. Then the port 6379 closes.
 
 The port stays open while something needs it: an app that could not be moved, a
 `REDIS_HOST` with port 6379 or a copy of the URL in a variable of your own, or a client
