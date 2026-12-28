@@ -356,6 +356,15 @@ and restore, metrics, backups, failover checks) use `sslmode=verify-full`
 against that CA. Instances created before the CA existed keep
 `sslmode=require` until `pg:maintenance` replaces them.
 
+An isolated instance refuses every client that connects without TLS, from an app and
+through an exposed route. The client gets `no pg_hba.conf entry for host … no encryption`.
+An instance from before this rule starts with it at its next `pg:maintenance` or `pg:upgrade`,
+or when a follower that has the rule is promoted. Before that, `flynn pg:info` says `tls not
+required until pg:maintenance` and names the clients that are connected without TLS now.
+URLs from Flynn have `sslmode=require` and need no change. Change a URL with
+`sslmode=disable`, and a driver that uses no TLS unless you ask for it, such as `pg` for
+Node.js. The plugin's README says how.
+
 App `DATABASE_URL` connections use TCP 5432. The platform appliance admin HTTP
 API on :5433 (`/status`, `/stop`) requires the cluster controller key; `GET
 /.well-known/status` stays open for health checks. User jobs cannot open :5433.
@@ -373,11 +382,12 @@ flynn addons:expose postgres
 # The cluster firewall will open TCP 10000.
 ```
 
-Passthrough is required for Postgres: clients send an SSLRequest in plaintext
-before TLS, so router TLS terminate breaks `libpq`. Point DNS (or the cluster
-wildcard) at the hosts and connect with `sslmode=require`. The server does not
-refuse a client that uses `sslmode=disable`; such a connection sends its queries
-and rows over the public network in clear.
+Passthrough is the only mode for Postgres: clients send an SSLRequest in plaintext
+before TLS, so router TLS terminate breaks `libpq`, and the server refuses the plaintext
+connection of the router. Point DNS (or the cluster wildcard) at the hosts and connect with
+`sslmode=require`. The server refuses a client that uses `sslmode=disable`. An instance that
+`flynn pg:info` shows with `tls not required until pg:maintenance` does not refuse it yet; such
+a connection sends its queries and rows over the public network in clear.
 
 The platform appliance is a different discoverd service (`postgres`). Export
 that only from a host if you need operator access; tenant apps should not

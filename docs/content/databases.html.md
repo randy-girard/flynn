@@ -222,8 +222,8 @@ With passthrough, a route to Redis or ClickHouse leads to their plaintext port.
 
 In-cluster jobs keep using the `*.discoverd` names in `DATABASE_URL` /
 `REDIS_URL` / similar. Those names do not need a TCP route. New provisioned
-Postgres URLs use `sslmode=require`; plaintext `sslmode=disable` still works,
-also through a TCP route.
+Postgres URLs use `sslmode=require`. A Postgres instance refuses `sslmode=disable`,
+also through a TCP route, from its next `pg:maintenance` on.
 
 While a datastore is exposed, everybody who knows its password can connect on that port, also
 the jobs of apps that it is not attached to. They connect to the hostname and port of the

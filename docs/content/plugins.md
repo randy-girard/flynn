@@ -65,7 +65,7 @@ to run `flynn-host plugin:install <type>`.
     "wait": "pg:wait",
     "env": {"prefix": "FLYNN_POSTGRESQL_", "conventional": "DATABASE_URL"},
     "runtimes": {"source": "catalog", "engine": "postgres", "default": "small", "custom_sizing": true},
-    "expose": {"protocol": "tcp", "tls_modes": ["off", "passthrough", "terminate"], "default_tls": "passthrough", "hostname": "SERVICE.CLUSTERDOMAIN"},
+    "expose": {"protocol": "tcp", "tls_modes": ["passthrough"], "default_tls": "passthrough", "hostname": "SERVICE.CLUSTERDOMAIN"},
     "destroy": {"follower_env": ["FLYNN_POSTGRES_LEADER", "POSTGRES_LEADER"]},
     "requires": [{"flag": "--auto-failover", "needs": "--follow", "message": "--auto-failover requires --follow"}],
     "instance_port": true

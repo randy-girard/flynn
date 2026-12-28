@@ -40,9 +40,10 @@ host UFW rules; see [Production — Firewalling](production.html.md#firewalling)
 `flynn addons:expose` opens a TCP route on the lowest free port in 10000–29999.
 The cluster firewall opens that one port on every host. It does not open the
 rest of the window. Treat the allocated port as public; prefer TLS
-passthrough (backend certs) or terminate (`--auto-tls`). Postgres enables
-`ssl=on` with a cluster-generated certificate; in-cluster `sslmode=disable`
-clients still work.
+passthrough (backend certs) or terminate (`--auto-tls`). The platform's own
+Postgres enables `ssl=on` with a cluster-generated certificate; in-cluster
+`sslmode=disable` clients of it still work. The Postgres instances of the
+plugin refuse clients without TLS.
 
 The flynn-host HTTP API (`:1113`) uses `FLYNN_HOST_AUTH_KEY` (the `Auth-Key`
 header or HTTP Basic password). Bootstrap writes one cluster-wide key to
