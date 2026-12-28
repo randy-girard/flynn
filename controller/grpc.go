@@ -166,6 +166,22 @@ func (g *grpcAPI) subscribeEvents(ctx context.Context, appIDs []string, objectTy
 	return sub, nil
 }
 
+// storedEvents returns the ids of the events that are stored by now. A stream subscribes,
+// calls this and then reads its list: the listener can be behind, so these events can still
+// come, but the list has them already. A comparison of ids would lose events: see
+// streamEvents.
+func (g *grpcAPI) storedEvents() (map[int64]struct{}, error) {
+	ids, err := g.eventRepo.LastIDs(maxEventsBehind)
+	if err != nil {
+		return nil, api.NewError(err, "%s", err.Error())
+	}
+	stored := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		stored[id] = struct{}{}
+	}
+	return stored, nil
+}
+
 func (g *grpcAPI) grpcServer() *grpc.Server {
 	s := grpc.NewServer(
 		grpc.StatsHandler(&grpcStatsHandler{}),
@@ -349,6 +365,7 @@ func (g *grpcAPI) StreamApps(req *api.StreamAppsRequest, stream api.Controller_S
 	unary := !(req.StreamUpdates || req.StreamCreates)
 
 	var sub *data.EventSubscriber
+	var stored map[int64]struct{}
 	if !unary {
 		appIDs := api.ParseIDsFromNameFilters(req.GetNameFilters(), "apps")
 		var err error
@@ -357,6 +374,9 @@ func (g *grpcAPI) StreamApps(req *api.StreamAppsRequest, stream api.Controller_S
 			return api.NewError(err, "%s", err.Error())
 		}
 		defer sub.Close()
+		if stored, err = g.storedEvents(); err != nil {
+			return err
+		}
 	}
 
 	apps, nextPageToken, err := g.listApps(req)
@@ -393,6 +413,10 @@ outer:
 			if !ok {
 				err = sub.Err
 				break outer
+			}
+			if _, ok := stored[event.ID]; ok {
+				delete(stored, event.ID)
+				continue // the list has it
 			}
 			switch event.ObjectType {
 			case ct.EventTypeApp:
@@ -583,6 +607,10 @@ func (g *grpcAPI) StreamScales(req *api.StreamScalesRequest, stream api.Controll
 		return api.NewError(err, "%s", err.Error())
 	}
 	defer sub.Close()
+	stored, err := g.storedEvents()
+	if err != nil {
+		return err
+	}
 
 	// get all events up until now
 	stateFilters := make([]ct.ScaleRequestState, 0, len(req.StateFilters))
@@ -642,7 +670,6 @@ func (g *grpcAPI) StreamScales(req *api.StreamScalesRequest, stream api.Controll
 	}
 
 	// stream new events as they are created
-	var currID int64
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -653,11 +680,10 @@ func (g *grpcAPI) StreamScales(req *api.StreamScalesRequest, stream api.Controll
 				break
 			}
 
-			// avoid overlap between list and stream
-			if event.ID <= currID {
-				continue
+			if _, ok := stored[event.ID]; ok {
+				delete(stored, event.ID)
+				continue // the list has it
 			}
-			currID = event.ID
 
 			if !((req.StreamCreates && event.Op == ct.EventOpCreate) || (req.StreamUpdates && event.Op == ct.EventOpUpdate)) {
 				// EventOp doesn't match the stream type
@@ -733,6 +759,10 @@ func (g *grpcAPI) StreamReleases(req *api.StreamReleasesRequest, stream api.Cont
 		return api.NewError(err, "%s", err.Error())
 	}
 	defer sub.Close()
+	stored, err := g.storedEvents()
+	if err != nil {
+		return err
+	}
 
 	// get all releases up until now
 	ctReleases, nextPageToken, err := g.releaseRepo.ListPage(data.ListReleaseOptions{
@@ -790,18 +820,16 @@ func (g *grpcAPI) StreamReleases(req *api.StreamReleasesRequest, stream api.Cont
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		var currID int64
 		for {
 			event, ok := <-sub.Events
 			if !ok {
 				break
 			}
 
-			// avoid overlap between list and stream
-			if event.ID <= currID {
-				continue
+			if _, ok := stored[event.ID]; ok {
+				delete(stored, event.ID)
+				continue // the list has it
 			}
-			currID = event.ID
 
 			if release, ok := maybeAcceptRelease(event); ok {
 				stream.Send(&api.StreamReleasesResponse{
@@ -912,6 +940,21 @@ func (g *grpcAPI) StreamDeployments(req *api.StreamDeploymentsRequest, stream ap
 		deploymentsMtx.RUnlock()
 	}
 
+	// subscribe before the list is read: a change between the two would be lost
+	var sub *data.EventSubscriber
+	var stored map[int64]struct{}
+	if !unary {
+		var err error
+		sub, err = g.subscribeEvents(stream.Context(), appIDs, []ct.EventType{ct.EventTypeDeployment}, deploymentIDs)
+		if err != nil {
+			return api.NewError(err, "%s", err.Error())
+		}
+		defer sub.Close()
+		if stored, err = g.storedEvents(); err != nil {
+			return err
+		}
+	}
+
 	if err := refreshDeployments(); err != nil {
 		return api.NewError(err, "%s", err.Error())
 	}
@@ -922,13 +965,6 @@ func (g *grpcAPI) StreamDeployments(req *api.StreamDeploymentsRequest, stream ap
 	}
 
 	var wg sync.WaitGroup
-
-	sub, err := g.subscribeEvents(stream.Context(), appIDs, []ct.EventType{ct.EventTypeDeployment}, deploymentIDs)
-	if err != nil {
-		return api.NewError(err, "%s", err.Error())
-	}
-	defer sub.Close()
-
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -937,6 +973,11 @@ func (g *grpcAPI) StreamDeployments(req *api.StreamDeploymentsRequest, stream ap
 			event, ok := <-sub.Events
 			if !ok {
 				break
+			}
+
+			if _, ok := stored[event.ID]; ok {
+				delete(stored, event.ID)
+				continue // the list has it
 			}
 
 			if !((req.StreamCreates && event.Op == ct.EventOpCreate) || (req.StreamUpdates && event.Op == ct.EventOpUpdate)) {
