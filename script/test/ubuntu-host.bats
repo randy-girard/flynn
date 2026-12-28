@@ -99,5 +99,15 @@ load "helper"
     run bash -c "sed -n '/^do_remove() {/,/^}/p' '${f}' | sed -n '/^  .*rm -rf /,/flynn-host.service/p'"
     [[ "${output}" == *"/etc/flynn "* ]]
     [[ "${output}" == *"/run/flynn-secrets "* ]]
+    # flynn-host mounts it where /run is on a disk, and rm cannot delete a mount point.
+    awk_program="$(sed -n '/^unmount_under_flynn() {/,/^}/p' "${f}" | sed -n "s/.*awk '\\(.*\\)' \\/proc\\/mounts.*/\\1/p")"
+    run awk "${awk_program}" <<'MOUNTS'
+proc /proc proc rw 0 0
+overlay /var/lib/flynn/image/x overlay rw 0 0
+tmpfs /run/flynn-secrets tmpfs rw 0 0
+tmpfs /run/flynn-secrets-of-another tmpfs rw 0 0
+tmpfs /var/lib/flynn-other tmpfs rw 0 0
+MOUNTS
+    [ "${output}" = "$(printf '/var/lib/flynn/image/x\n/run/flynn-secrets')" ]
   done
 }

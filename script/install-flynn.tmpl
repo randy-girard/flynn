@@ -410,7 +410,7 @@ unmount_under_flynn() {
   while read -r mp; do
     [[ -z "${mp}" ]] && continue
     umount -l "${mp}" 2>/dev/null || umount "${mp}" 2>/dev/null || true
-  done < <(awk '$2 ~ /^\/var\/lib\/flynn(\/|$)/ { print $2 }' /proc/mounts | sort -r)
+  done < <(awk '$2 ~ /^\/var\/lib\/flynn(\/|$)/ || $2 == "/run/flynn-secrets" { print $2 }' /proc/mounts | sort -r)
 }
 
 # secrets_key_note says that the secrets key goes too, when this host has one: it can be the
