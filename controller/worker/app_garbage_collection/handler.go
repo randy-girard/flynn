@@ -22,12 +22,14 @@ type context struct {
 	logger       log15.Logger
 	artifactRepo *data.ArtifactRepo
 	releaseRepo  *data.ReleaseRepo
+	// releaseVolume is VolumeRepo.ReleaseLeftOver. Tests replace it.
+	releaseVolume func(appID string, vol *ct.Volume) (bool, error)
 }
 
 func JobHandler(db *postgres.DB, client controller.Client, logger log15.Logger) func(*que.Job) error {
 	artifacts := data.NewArtifactRepo(db)
 	releases := data.NewReleaseRepo(db, artifacts, que.NewClient(db.ConnPool))
-	return (&context{db, client, logger, artifacts, releases}).HandleAppGarbageCollection
+	return (&context{db, client, logger, artifacts, releases, data.NewVolumeRepo(db).ReleaseLeftOver}).HandleAppGarbageCollection
 }
 
 func (c *context) HandleAppGarbageCollection(job *que.Job) (err error) {
@@ -61,19 +63,24 @@ func (c *context) HandleAppGarbageCollection(job *que.Job) (err error) {
 	if err := c.collectBlobs(&gc, app, log); err != nil {
 		return err
 	}
-	switch err := c.releaseOldCopies(app); {
+	notReady, err = c.tryReleaseOldCopies(app, job.ErrorCount, log)
+	return err
+}
+
+// tryReleaseOldCopies says whether to try again later, after the job has failed errorCount times.
+func (c *context) tryReleaseOldCopies(app *ct.App, errorCount int32, log log15.Logger) (again bool, err error) {
+	err = c.releaseOldCopies(app)
+	switch {
+	case errors.Is(err, errCopiesNotReady) && errorCount >= oldCopiesTries:
+		log.Warn("keeping the volumes that the last deploy left", "err", err)
+		return false, nil
 	case errors.Is(err, errCopiesNotReady):
-		if job.ErrorCount >= oldCopiesTries {
-			log.Warn("keeping the volumes that the last deploy left", "err", err)
-			return nil
-		}
 		log.Info("not releasing the volumes that the last deploy left yet", "err", err)
-		notReady = true
+		return true, nil
 	case err != nil:
 		log.Error("error releasing the volumes that the last deploy left", "err", err)
-		return err
 	}
-	return nil
+	return false, err
 }
 
 func (c *context) collectBlobs(gc *ct.AppGarbageCollection, app *ct.App, log log15.Logger) error {

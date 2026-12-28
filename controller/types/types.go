@@ -671,6 +671,11 @@ type Volume struct {
 	DecommissionedAt *time.Time        `json:"decommissioned_at,omitempty"`
 }
 
+// VolumeMetaLeftOver is "true" on a volume that was decommissioned because a deploy left it and no
+// job had it. A job that got it at the same moment keeps it: VolumeRepo.Add takes the
+// decommission back. Other decommissions are final.
+const VolumeMetaLeftOver = "flynn-controller.left-over"
+
 type VolumeState string
 
 const (

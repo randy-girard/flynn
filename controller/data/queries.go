@@ -6,6 +6,7 @@ import (
 
 	"github.com/flynn/que-go"
 	"github.com/jackc/pgx"
+	ct "github.com/randy-girard/flynn/controller/types"
 )
 
 var preparedStatements = map[string]string{
@@ -160,6 +161,7 @@ var preparedStatements = map[string]string{
 	"volume_insert":                            volumeInsertQuery,
 	"volume_decommission":                      volumeDecommissionQuery,
 	"volume_decommission_app":                  volumeDecommissionAppQuery,
+	"volume_release_left_over":                 volumeReleaseLeftOverQuery,
 	"volume_list_orphaned":                     volumeListOrphanedQuery,
 	"http_route_list":                          httpRouteListQuery,
 	"http_route_list_by_ids":                   httpRouteListByIDsQuery,
@@ -1242,14 +1244,22 @@ SELECT volume_id, host_id, type, state, app_id, release_id, job_id, job_type, pa
 	// The scheduler persists state through this upsert. destroyed is final,
 	// so a late "created" from a stale scheduler view cannot bring a
 	// destroyed row back. A size of 0 (unknown) never clears a stored one,
-	// and a known size backfills rows from before migration 103.
+	// and a known size backfills rows from before migration 103. A job that has
+	// got a volume keeps it when it was released as left over at the same time.
 	volumeInsertQuery = `
 INSERT INTO volumes (volume_id, host_id, type, state, app_id, release_id, job_id, job_type, path, delete_on_stop, meta, size) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (volume_id) DO UPDATE SET job_id = $7,
   state = CASE WHEN volumes.state = 'destroyed' THEN volumes.state ELSE EXCLUDED.state END,
   size = CASE WHEN EXCLUDED.size > 0 THEN EXCLUDED.size ELSE volumes.size END,
+  decommissioned_at = CASE WHEN ` + volumeTakenBack + ` THEN NULL ELSE volumes.decommissioned_at END,
+  meta = CASE WHEN ` + volumeTakenBack + ` THEN volumes.meta - '` + ct.VolumeMetaLeftOver + `' ELSE volumes.meta END,
   updated_at = now()
 RETURNING created_at, updated_at`
+	volumeTakenBack            = `volumes.meta->>'` + ct.VolumeMetaLeftOver + `' = 'true' AND EXCLUDED.job_id IS NOT NULL AND EXCLUDED.job_id IS DISTINCT FROM volumes.job_id`
+	volumeReleaseLeftOverQuery = `
+UPDATE volumes SET updated_at = now(), decommissioned_at = now(), meta = COALESCE(NULLIF(meta, 'null'), '{}') || '{"` + ct.VolumeMetaLeftOver + `": "true"}'
+WHERE app_id = $1 AND volume_id = $2 AND job_id IS NOT DISTINCT FROM $3::uuid AND decommissioned_at IS NULL AND state = 'created'
+RETURNING volume_id, host_id, type, state, app_id, release_id, job_id, job_type, path, delete_on_stop, meta, size, created_at, updated_at, decommissioned_at`
 	volumeDecommissionAppQuery = `
 UPDATE volumes SET updated_at = now(), decommissioned_at = now()
 WHERE app_id = $1 AND decommissioned_at IS NULL AND state <> 'destroyed'

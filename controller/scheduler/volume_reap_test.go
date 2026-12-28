@@ -412,3 +412,71 @@ func TestScratchVolumesOfAJobPlacedAgainAreReaped(t *testing.T) {
 		})
 	}
 }
+
+// CORE-106: the garbage collection releases the volume that a deploy left, and at the same time the
+// next deploy starts a peer on it.
+func TestLeftOverVolumeStaysWithTheJobThatTookIt(t *testing.T) {
+	old := "old-peer"
+	for what, tc := range map[string]struct {
+		state JobState // of the job that has the volume now
+		meta  map[string]string
+		keeps bool
+	}{
+		"placed":                    {JobStatePending, map[string]string{ct.VolumeMetaLeftOver: "true"}, true},
+		"runs":                      {JobStateRunning, map[string]string{ct.VolumeMetaLeftOver: "true"}, true},
+		"has stopped again":         {JobStateStopped, map[string]string{ct.VolumeMetaLeftOver: "true"}, false},
+		"decommissioned on purpose": {JobStateRunning, nil, false},
+	} {
+		t.Run(what, func(t *testing.T) {
+			fx := newReapFixture(t)
+			s := fx.s
+			vol := fx.addDecommissioned(0)
+			vol.DecommissionedAt = nil
+			vol.JobType, vol.Path, vol.JobID = "postgres", "/data", &old
+			job := &Job{ID: "new-peer", AppID: "app1", Type: "postgres", State: JobStatePending}
+			s.jobs[job.ID] = job
+			req := ct.VolumeReq{Path: "/data"}
+			if got := s.findVolume(job, &req); got != vol {
+				t.Fatalf("the peer of the next deploy gets %v", got)
+			}
+			vol.JobID = &job.ID // as HandlePlacementRequest does
+			job.Volumes = []*Volume{vol}
+			job.State = tc.state
+
+			at := time.Now()
+			controller := ct.Volume{ID: vol.ID, JobID: &old, DecommissionedAt: &at, Meta: tc.meta}
+			s.HandleVolumeEvent(&VolumeEvent{Type: VolumeEventTypeController, Volume: &Volume{Volume: controller}})
+			if tc.keeps {
+				select {
+				case v := <-fx.persisted:
+					if v.ID != vol.ID || v.JobID == nil || *v.JobID != job.ID {
+						t.Errorf("tells the controller %+v", v)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("the controller does not hear that a job has the volume")
+				}
+			}
+
+			// A day later the peer restarts on its host.
+			job.State = JobStateStopped
+			next := &Job{ID: "next", AppID: "app1", Type: "postgres", State: JobStatePending}
+			s.jobs[next.ID] = next
+			if got := s.findVolume(next, &req) != nil; got != tc.keeps {
+				t.Errorf("the restarted peer gets its data back: %v, want %v", got, tc.keeps)
+			}
+		})
+	}
+}
+
+// Another scheduler that did not know of the job yet took the volume as decommissioned.
+func TestLeftOverVolumeComesBack(t *testing.T) {
+	for _, mark := range []string{"true", ""} {
+		s := newReapFixture(t).s
+		at := time.Now()
+		s.handleControllerVolume(&ct.Volume{ID: "v", DecommissionedAt: &at, Meta: map[string]string{ct.VolumeMetaLeftOver: mark}})
+		s.handleControllerVolume(&ct.Volume{ID: "v"})
+		if back := s.volumes["v"].DecommissionedAt == nil; back != (mark == "true") {
+			t.Errorf("mark %q: back in use: %v", mark, back)
+		}
+	}
+}

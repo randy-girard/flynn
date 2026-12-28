@@ -136,6 +136,98 @@ func TestDecommissionAppVolumes(t *testing.T) {
 	}
 }
 
+// CORE-106: a volume that a deploy left goes only as long as nobody has taken it again, and a job
+// that takes it later keeps it.
+func TestReleaseLeftOverVolume(t *testing.T) {
+	db := smallPoolDB(t, "controller_volume_lifecycle_3_test")
+	apps := NewAppRepo(db, "example.com", NewRouteRepo(db))
+	vols := NewVolumeRepo(db)
+	app := lifecycleApp(t, apps, nil)
+	job, next := random.UUID(), random.UUID()
+	add := func(jobID *string) *ct.Volume {
+		vol := lifecycleVolume(t, vols, app.ID)
+		vol.JobID = jobID
+		if err := vols.Add(vol); err != nil {
+			t.Fatal(err)
+		}
+		return vol
+	}
+	stored := func(vol *ct.Volume) *ct.Volume {
+		got, err := vols.Get(app.ID, vol.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	release := func(vol *ct.Volume, want bool) {
+		t.Helper()
+		seen := *vol
+		ok, err := vols.ReleaseLeftOver(app.ID, &seen)
+		if err != nil || ok != want {
+			t.Fatalf("released %v, %v, want %v", ok, err, want)
+		}
+		if got := stored(vol); (got.DecommissionedAt != nil) != want || (got.Meta[ct.VolumeMetaLeftOver] == "true") != want {
+			t.Fatalf("stored %v with %v, want released: %v", got.DecommissionedAt, got.Meta, want)
+		}
+	}
+
+	taken := add(&job)
+	seen := *taken
+	taken.JobID = &next
+	if err := vols.Add(taken); err != nil {
+		t.Fatal(err)
+	}
+	release(&seen, false)
+	destroyed := add(nil)
+	destroyed.State = ct.VolumeStateDestroyed
+	if err := vols.Add(destroyed); err != nil {
+		t.Fatal(err)
+	}
+	release(destroyed, false)
+	free := add(nil)
+	release(free, true)
+	vol := add(&job)
+	release(vol, true)
+	var event ct.Volume
+	if err := db.QueryRow("SELECT data FROM events WHERE object_type = 'volume' AND object_id = $1 ORDER BY event_id DESC LIMIT 1", vol.ID).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	if event.DecommissionedAt == nil || event.Meta[ct.VolumeMetaLeftOver] != "true" {
+		t.Fatalf("the scheduler gets %+v", event)
+	}
+
+	// What the scheduler stores late, about the job that is gone, changes nothing.
+	for _, id := range []*string{&job, nil} {
+		vol.JobID = id
+		if err := vols.Add(vol); err != nil {
+			t.Fatal(err)
+		}
+		if stored(vol).DecommissionedAt == nil {
+			t.Fatalf("a late write with job %v takes it back", id)
+		}
+	}
+	vol.JobID = &next
+	if err := vols.Add(vol); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(vol); got.DecommissionedAt != nil || got.Meta[ct.VolumeMetaLeftOver] != "" {
+		t.Fatalf("a job has it, and it stays decommissioned: %v %v", got.DecommissionedAt, got.Meta)
+	}
+
+	// The volume of a deleted app, or one that somebody decommissioned, never comes back.
+	other := add(&job)
+	if err := vols.Decommission(app.ID, other); err != nil {
+		t.Fatal(err)
+	}
+	other.JobID = &next
+	if err := vols.Add(other); err != nil {
+		t.Fatal(err)
+	}
+	if stored(other).DecommissionedAt == nil {
+		t.Fatal("a job took back a volume that was decommissioned on purpose")
+	}
+}
+
 func TestOrphanedVolumeList(t *testing.T) {
 	db := smallPoolDB(t, "controller_volume_lifecycle_2_test")
 	apps := NewAppRepo(db, "example.com", NewRouteRepo(db))

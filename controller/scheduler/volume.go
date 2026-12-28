@@ -27,6 +27,10 @@ type Volume struct {
 	// storedJobID is the job that the volume had when it was last sent to
 	// the controller. A placement sets JobID without sending it.
 	storedJobID string
+
+	// leftOver is whether DecommissionedAt is one that the controller can
+	// take back (ct.VolumeMetaLeftOver)
+	leftOver bool
 }
 
 // store returns what to send to the controller, and remembers the job.

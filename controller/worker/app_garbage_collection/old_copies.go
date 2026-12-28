@@ -36,7 +36,7 @@ var peerStatus = func(addr string) (*sireniaclient.Status, error) {
 	return sireniaclient.NewClient(addr).Status()
 }
 
-// releaseOldCopies decommissions the volumes that a deploy of a system database leaves
+// releaseOldCopies releases the volumes that a deploy of the platform Postgres leaves
 // (CORE-106). A new peer starts beside the old one, so it needs a volume of its own, and nobody
 // used the old one again before the next deploy: each host kept a second copy.
 //
@@ -44,8 +44,14 @@ var peerStatus = func(addr string) (*sireniaclient.Status, error) {
 // that the formation asks for, on the current release, with a known volume, and each standby has
 // what the primary has. The scheduler destroys the volumes after its grace, and none that a job
 // has.
+//
+// Only volumes from before the last deploy go. A younger one is not from a deploy: after a
+// restore of the platform on the same hosts it can have newer data than the database.
+//
+// The database of a user can be a system app with sirenia too (MongoDB). It must not get the key
+// of the cluster, which peerStatus sends.
 func (c *context) releaseOldCopies(app *ct.App) error {
-	if !ct.SystemAppMeta(app.Meta) {
+	if !ct.SystemAppMeta(app.Meta) || app.Name != "postgres" {
 		return nil
 	}
 	release, err := c.client.GetAppRelease(app.ID)
@@ -80,11 +86,22 @@ func (c *context) releaseOldCopies(app *ct.App) error {
 		return nil
 	}
 
+	deploys, err := c.client.DeploymentList(app.ID)
+	if err != nil {
+		return err
+	}
+	if len(deploys) == 0 || deploys[0].CreatedAt == nil {
+		return nil
+	}
+	if deploys[0].FinishedAt == nil {
+		return errCopiesNotReady // its peers can get the old volumes
+	}
+
 	s, err := clusterState(service)
 	if err != nil {
 		return err
 	}
-	jobs := jobsInSync(s, release.ID)
+	jobs := jobsInSync(s, release.ID, sireniaclient.ProcessIDKey(typ))
 	if len(jobs) != peers {
 		return errCopiesNotReady
 	}
@@ -98,33 +115,41 @@ func (c *context) releaseOldCopies(app *ct.App) error {
 		}
 	}
 	var old []*ct.Volume
+	used := 0
 	for _, vol := range volumes {
-		if vol.JobID == nil || !jobs[*vol.JobID] {
+		if vol.JobID != nil && jobs[*vol.JobID] {
+			used++
+		} else if vol.CreatedAt != nil && vol.CreatedAt.Before(*deploys[0].CreatedAt) {
 			old = append(old, vol)
 		}
 	}
-	if len(volumes)-len(old) != peers {
+	if used != peers {
 		return errCopiesNotReady
 	}
 	for _, vol := range old {
-		c.logger.Info("decommissioning a volume that an earlier deploy left", "app.id", app.ID, "vol.id", vol.ID, "host.id", vol.HostID)
-		if err := c.client.DecommissionVolume(app.ID, vol); err != nil {
+		ok, err := c.releaseVolume(app.ID, vol)
+		if err != nil {
 			return err
 		}
+		if !ok {
+			return errCopiesNotReady // another job has it by now
+		}
+		c.logger.Info("released a volume that an earlier deploy left", "app.id", app.ID, "vol.id", vol.ID, "host.id", vol.HostID)
 	}
 	return nil
 }
 
-// jobsInSync is the jobs of the peers when all of them run from the release and each standby has
-// what the primary has. Otherwise it is nil.
-func jobsInSync(s *state.State, releaseID string) map[string]bool {
+// jobsInSync is the jobs of the peers when all of them run from the release and each standby
+// follows the one before it and has what the primary has. Otherwise it is nil.
+func jobsInSync(s *state.State, releaseID, idKey string) map[string]bool {
 	if s == nil || s.Primary == nil {
 		return nil
 	}
-	up, err := peerStatus(s.Primary.Addr)
-	if err != nil || up.Database == nil || !up.Database.ReadWrite {
+	primary, err := peerStatus(s.Primary.Addr)
+	if err != nil || primary.Database == nil || !primary.Database.ReadWrite {
 		return nil
 	}
+	up := primary
 	jobs := make(map[string]bool)
 	for _, inst := range append([]*discoverd.Instance{s.Primary, s.Sync}, s.Async...) {
 		if inst == nil || inst.Meta["FLYNN_RELEASE_ID"] != releaseID {
@@ -135,9 +160,11 @@ func jobsInSync(s *state.State, releaseID string) map[string]bool {
 			return nil
 		}
 		if inst != s.Primary {
-			if down, err := peerStatus(inst.Addr); err != nil || !sireniaclient.CaughtUp(up, down) {
+			down, err := peerStatus(inst.Addr)
+			if err != nil || !sireniaclient.CaughtUp(primary, down) || !sireniaclient.ReplSynced(up, down, inst, idKey) {
 				return nil
 			}
+			up = down
 		}
 		jobs[id] = true
 	}

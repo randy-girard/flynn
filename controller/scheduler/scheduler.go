@@ -2727,6 +2727,19 @@ func (s *Scheduler) handleControllerVolume(volume *ct.Volume) {
 	if !ok {
 		vol = &Volume{Volume: *volume}
 		s.volumes[volume.ID] = vol
+		vol.leftOver = volume.Meta[ct.VolumeMetaLeftOver] == "true"
+	}
+	if volume.DecommissionedAt != nil && vol.DecommissionedAt == nil {
+		vol.leftOver = volume.Meta[ct.VolumeMetaLeftOver] == "true"
+		if vol.leftOver && s.volumeHeldByLiveJob(vol) && (volume.JobID == nil || *volume.JobID != *vol.JobID) {
+			// The job got it before we heard that nobody had it. The
+			// controller takes the decommission back when it knows the job.
+			s.persistVolume(vol)
+			return
+		}
+	}
+	if volume.DecommissionedAt == nil && vol.leftOver {
+		vol.DecommissionedAt, vol.leftOver = nil, false
 	}
 	// if this is the first time we are hearing about a
 	// decommissioned volume, mark it as decommissioned

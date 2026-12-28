@@ -383,7 +383,12 @@ func replSyncCaughtUp(up *Status, downstreamClient *Client, expected *discoverd.
 		return false
 	}
 	down, err := downstreamClient.Status()
-	if err != nil || down == nil || down.Database == nil || !down.Database.Running {
+	return err == nil && ReplSynced(up, down, expected, idKey)
+}
+
+// ReplSynced is replSyncCaughtUp for two answers that are there already.
+func ReplSynced(up, down *Status, expected *discoverd.Instance, idKey string) bool {
+	if up == nil || up.Database == nil || !up.Database.Running || down == nil || down.Database == nil || !down.Database.Running {
 		return false
 	}
 	if !downstreamFollowsUpstream(up, down, idKey) {

@@ -160,6 +160,31 @@ func (r *VolumeRepo) Decommission(appID string, vol *ct.Volume) error {
 	return tx.Commit()
 }
 
+// ReleaseLeftOver decommissions a volume that no job needs any more, as the caller has seen it:
+// ok is false when another job has the volume by now, or when it is gone. The scheduler gives a
+// volume to a job before it stores that, so the last word is with VolumeRepo.Add (CORE-106).
+func (r *VolumeRepo) ReleaseLeftOver(appID string, seen *ct.Volume) (ok bool, err error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	vol, err := scanVolume(tx.QueryRow("volume_release_left_over", appID, seen.ID, seen.JobID))
+	if err == ErrNotFound {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if err := CreateEvent(tx, &ct.Event{
+		AppID:      appID,
+		ObjectID:   vol.ID,
+		ObjectType: ct.EventTypeVolume,
+	}, vol); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // DecommissionAppVolumes marks every volume of appID that is neither
 // destroyed nor already decommissioned as decommissioned, in tx, and writes a
 // volume event for each so the scheduler learns of it from the stream. The
