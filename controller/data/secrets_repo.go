@@ -250,17 +250,22 @@ func (r *SecretsRepo) Rotate(masterID string, data bool) error {
 	})
 }
 
-// rewrapDataKeys wraps every data key with the master key, also the retired ones.
+// rewrapDataKeys wraps every data key with the master key, also the retired ones. No value
+// needs a retired one, so it stays as it is when its master key is gone.
 func rewrapDataKeys(tx *postgres.DBTx, s *Secrets, masterID string) error {
-	rows, err := tx.Query("SELECT key_id, master_key_id, wrapped FROM secrets_data_keys WHERE master_key_id <> $1", masterID)
+	rows, err := tx.Query("SELECT key_id, master_key_id, wrapped, retired_at IS NOT NULL FROM secrets_data_keys WHERE master_key_id <> $1", masterID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var keys []storedDataKey
+	type dataKey struct {
+		storedDataKey
+		retired bool
+	}
+	var keys []dataKey
 	for rows.Next() {
-		k, err := scanDataKey(rows)
-		if err != nil {
+		var k dataKey
+		if err := rows.Scan(&k.id, &k.masterID, &k.wrapped, &k.retired); err != nil {
 			return err
 		}
 		keys = append(keys, k)
@@ -270,6 +275,10 @@ func rewrapDataKeys(tx *postgres.DBTx, s *Secrets, masterID string) error {
 	}
 	for _, k := range keys {
 		key, err := secretbox.UnwrapDataKey(s.master, k.id, k.masterID, k.wrapped)
+		var missing *secretbox.MissingKeyError
+		if k.retired && errors.As(err, &missing) {
+			continue
+		}
 		if err != nil {
 			return &SecretError{err}
 		}

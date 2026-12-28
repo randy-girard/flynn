@@ -921,6 +921,40 @@ func TestRotate(t *testing.T) {
 	}
 }
 
+// After secrets:disable, or a restore, an older master key can be gone. The data key that it
+// opens is retired: no value needs it.
+func TestRotateWithoutTheMasterKeyOfARetiredDataKey(t *testing.T) {
+	const dbname = "controllertest_secrets_rotate_retired"
+	secretsDB(t, dbname)
+	gone, key, next := newMasterKey(t), newMasterKey(t), newMasterKey(t)
+	first := newController(t, dbname, secretbox.Keys{gone})
+	must(t, NewSecretsRepo(first).Enable(gone.ID()))
+	rewriteAll(t, first)
+	must(t, NewSecretsRepo(first).Disable())
+	rewriteAll(t, first)
+	must(t, secretsOf(first).leave())
+
+	db := newController(t, dbname, secretbox.Keys{key, next})
+	f := newSecretsFixture(t, db)
+	secrets := NewSecretsRepo(db)
+	must(t, secrets.Enable(key.ID()))
+	rewriteAll(t, db)
+	want := f.read(t, db)
+	must(t, secrets.Rotate(next.ID(), false))
+	if st := secretsStatus(t, db); st.MasterKeyID != next.ID() {
+		t.Fatalf("after rotate: %s", describe(st))
+	}
+	onlyNew := newController(t, dbname, secretbox.Keys{next})
+	sameReads(t, "with the new master key", want, f.read(t, onlyNew))
+	must(t, secretsOf(onlyNew).leave())
+
+	// One that values need is no such case.
+	execSQL(t, db, "UPDATE secrets_data_keys SET master_key_id = $1 WHERE retired_at IS NULL", gone.ID())
+	if err := secrets.Rotate(key.ID(), false); !isSecretError(err) || !strings.Contains(err.Error(), gone.ID()) {
+		t.Errorf("rotate without the key of a data key in use: %v", err)
+	}
+}
+
 func TestWhatSQLLooksForInASealedEnv(t *testing.T) {
 	const dbname = "controllertest_secrets_columns"
 	secretsDB(t, dbname)
