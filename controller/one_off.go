@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -293,5 +294,43 @@ func (c *controllerAPI) pickOneOffHost(app *ct.App, jobUUID string) (utils.HostC
 		}
 		return nil, nil, httphelper.JSONError{Code: httphelper.ServiceUnavailableErrorCode, Message: msg}
 	}
-	return c.pickOneOffHostBelowCap(allowed, app, jobUUID, random.Math.Intn)
+	return pickAnswering(allowed, func(hosts []utils.HostClient) (utils.HostClient, func(), error) {
+		return c.pickOneOffHostBelowCap(hosts, app, jobUUID, random.Math.Intn)
+	})
+}
+
+// oneOffHostWait is how long a host has to answer before a one-off job goes to another one.
+var oneOffHostWait = 3 * time.Second
+
+// pickAnswering picks one of hosts with pick, and another one when that host does not answer
+// (CORE-120): discoverd lists a host for some seconds after it was lost, and a user who runs
+// a command then often does so because of that. Nothing was sent to the host yet.
+func pickAnswering(hosts []utils.HostClient, pick func([]utils.HostClient) (utils.HostClient, func(), error)) (utils.HostClient, func(), error) {
+	for left := hosts; len(left) > 0; {
+		h, release, err := pick(left)
+		if err != nil {
+			return nil, nil, err
+		}
+		answer := make(chan error, 1)
+		go func() {
+			_, err := h.GetStatus()
+			answer <- err
+		}()
+		select {
+		case err = <-answer:
+		case <-time.After(oneOffHostWait):
+			err = fmt.Errorf("no answer in %s", oneOffHostWait)
+		}
+		if err == nil {
+			return h, release, nil
+		}
+		release()
+		logger.Warn("a one-off job goes to another host, because this one does not answer", "host.id", h.ID(), "err", err)
+		left = slices.DeleteFunc(slices.Clone(left), func(o utils.HostClient) bool { return o.ID() == h.ID() })
+	}
+	return nil, nil, httphelper.JSONError{
+		Code:    httphelper.ServiceUnavailableErrorCode,
+		Message: "no host that can run this job answers",
+		Retry:   true,
+	}
 }
