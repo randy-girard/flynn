@@ -24,6 +24,9 @@ type AppRef struct {
 	// provider or the cluster key writes resource rows, so a tenant cannot
 	// add one that points at another account's datastore.
 	ResourceEnvs []map[string]string
+	// AddOnOwners is the accounts of the add-ons that point at this datastore, as far as
+	// the source knows more of them than the apps that they are attached to.
+	AddOnOwners []string
 }
 
 // Source returns every live app with its current release env and the env of
@@ -54,8 +57,7 @@ func RefuseIfReferenced(src Source, appName string) error {
 // appName. The datastore's own release is ignored.
 //
 // Release env is tenant input, so an env match alone does not count. The app
-// must also be owned by the datastore's owner account (empty for the
-// operator and plugin apps, such as a follower datastore), or be attached to
+// must also be of an account of the datastore (accountsOf), or be attached to
 // a resource whose env points at the datastore. Otherwise any tenant could
 // hold back another account's delete by setting X=<datastore name>. When
 // appName is not in the snapshot its owner is unknown and every env match
@@ -90,11 +92,12 @@ func ReferencingApp(src Source, appName string) (string, error) {
 		}
 	}
 	served := target != nil && servedByLeader(*target, refs)
+	accounts := accountsOf(target, refs)
 	for _, ref := range refs {
 		if strings.EqualFold(ref.Name, appName) {
 			continue
 		}
-		if target != nil && usesServedName(ref, *target) {
+		if target != nil && usesServedName(ref, *target, accounts) {
 			return nameOf(ref), nil
 		}
 		if !References(ref.Env, appName) {
@@ -103,7 +106,7 @@ func ReferencingApp(src Source, appName string) (string, error) {
 		if served && (ref.OwnerAccount != target.OwnerAccount || !hasValue(ref.Env, "_LEADER", appName)) {
 			continue
 		}
-		if target != nil && ref.OwnerAccount != target.OwnerAccount && !attachedTo(ref, appName) {
+		if target != nil && !slices.Contains(accounts, ref.OwnerAccount) && !attachedTo(ref, appName) {
 			continue
 		}
 		if target != nil && len(ref.ResourceEnvs) > 0 && !attachedTo(ref, appName) && !References(withoutLeader(ref.Env), appName) {
@@ -112,6 +115,27 @@ func ReferencingApp(src Source, appName string) (string, error) {
 		return nameOf(ref), nil
 	}
 	return "", nil
+}
+
+// accountsOf is the accounts whose apps use ds when their env names it: its owner. A
+// plugin creates its instances with the controller key, so they have none. Then it is the
+// operator and the other instances (empty), and the accounts of the add-ons of ds.
+func accountsOf(ds *AppRef, refs []AppRef) []string {
+	if ds == nil {
+		return nil
+	}
+	accounts := []string{ds.OwnerAccount}
+	if ds.OwnerAccount != "" {
+		return accounts
+	}
+	accounts = append(accounts, ds.AddOnOwners...)
+	names := append(ServedNames(*ds), ds.Name)
+	for _, ref := range refs {
+		if slices.ContainsFunc(names, func(name string) bool { return attachedTo(ref, name) }) {
+			accounts = append(accounts, ref.OwnerAccount)
+		}
+	}
+	return accounts
 }
 
 // nameOf is never empty: ReferencingApp says with "" that nobody uses the datastore.
@@ -146,12 +170,12 @@ func ServedNames(ds AppRef) []string {
 }
 
 // usesServedName reports whether ref needs ds by a name of an old primary that ds
-// serves. The old primary has its own name too and is no user. The app has to have the
-// owner of ds or an add-on with that name, because release env is tenant input.
-func usesServedName(ref, ds AppRef) bool {
+// serves. The old primary has its own name too and is no user. The app has to be of one of
+// the accounts of ds or have an add-on with that name, because release env is tenant input.
+func usesServedName(ref, ds AppRef, accounts []string) bool {
 	return slices.ContainsFunc(ServedNames(ds), func(name string) bool {
 		return !strings.EqualFold(ref.Name, name) && References(ref.Env, name) &&
-			(ref.OwnerAccount == ds.OwnerAccount || attachedTo(ref, ds.Name) || attachedTo(ref, name))
+			(slices.Contains(accounts, ref.OwnerAccount) || attachedTo(ref, ds.Name) || attachedTo(ref, name))
 	})
 }
 

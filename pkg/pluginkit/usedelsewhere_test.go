@@ -116,7 +116,7 @@ func TestUsedElsewhereByAVariableOfItsOwn(t *testing.T) {
 		"a host":                        {env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}, says: []string{"shop-app", "DB_HOST", "of its own", "flynn -a shop-app env:unset DB_HOST"}, not: "other add-on"},
 		"a DSN and a JDBC URL":          {env: map[string]string{"MY_DSN": url + "/1", "SPRING_DATASOURCE": "jdbc:redis://leader." + db + ".discoverd/x"}, says: []string{"env:unset MY_DSN SPRING_DATASOURCE`"}},
 		"a name that no shell may see":  {env: map[string]string{"a;reboot": "leader." + db + ".discoverd"}, says: []string{"a;reboot"}, not: "env:unset"},
-		"an app of a tenant":            {owner: "user:o", env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}},
+		"an app of a tenant":            {owner: "user:o", env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}, says: []string{"of its own", "flynn -a shop-app env:unset DB_HOST"}},
 		"the app is being deleted":      {meta: map[string]string{ct.AppMetaDeleting: "now"}, env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}},
 		"its deletion was refused once": {meta: map[string]string{ct.AppMetaDeletionError: "x"}, env: map[string]string{"DB_HOST": "leader." + db + ".discoverd"}},
 		"an add-on of another database": {list: []*ct.Resource{{ID: "r2", Apps: []string{"shop"}, Env: map[string]string{"FLYNN_REDIS": "redis-pond-22222"}}}},
@@ -287,7 +287,8 @@ func TestUsedElsewhereByTheNameThatItServes(t *testing.T) {
 		"only its own add-on": {},
 		"a variable of its own": {more: map[string]string{"DB_HOST": "leader." + first + ".discoverd"},
 			says: []string{"shop-app", "(DB_HOST)", "flynn -a shop-app env:unset DB_HOST"}},
-		"a tenant's variable": {more: map[string]string{"DB_HOST": "leader." + first + ".discoverd"}, owner: "user:o"},
+		"a tenant's variable": {more: map[string]string{"DB_HOST": "leader." + first + ".discoverd"}, owner: "user:o",
+			says: []string{"flynn -a shop-app env:unset DB_HOST"}},
 	} {
 		ctl := &users{env: map[string]map[string]string{}}
 		ctl.add("db", "", map[string]string{"flynn-system-app": "true"}, map[string]string{"FLYNN_DB": db, "FLYNN_DB_ROLE": "primary", "FLYNN_DB_SERVICE_ALIAS": first})
@@ -304,6 +305,36 @@ func TestUsedElsewhereByTheNameThatItServes(t *testing.T) {
 			if !strings.Contains(err.Error(), part) {
 				t.Errorf("%s: no %q in %v", name, part, err)
 			}
+		}
+	}
+}
+
+// DATA-132: the second app of the person who destroys the add-on names the database in a
+// variable of its own. One of somebody else does not count, and nobody hears of it.
+func TestUsedElsewhereByAnotherAppOfTheSamePerson(t *testing.T) {
+	const db = "db-cove-11111"
+	names := map[string]string{"FLYNN_DB": db}
+	mine := map[string]string{"MY_URL": "db://u:p@leader." + db + ".discoverd:1/x"}
+	for _, row := range []*ct.Resource{
+		{ID: "r1", Env: names, Apps: []string{"shop"}},
+		{ID: "r1", Env: names, OwnerAccount: "user:o"},
+	} {
+		ctl := &users{env: map[string]map[string]string{}}
+		ctl.add("db", "", map[string]string{"flynn-system-app": "true"}, names)
+		ctl.apps[0].Name = db
+		ctl.add("shop", "user:o", nil, nil)
+		ctl.add("evil", "user:x", nil, mine)
+		destroy := func() error {
+			return AddOns{AppKey: "FLYNN_DB"}.Destroy([]*ct.Resource{row}, "r1").UsedElsewhere(ctl, db)
+		}
+		if err := destroy(); err != nil {
+			t.Errorf("held back by an app of somebody else: %v", err)
+		}
+		ctl.add("blog", "user:o", nil, mine)
+		err := destroy()
+		if err == nil || !strings.Contains(err.Error(), "The app blog-app, which does not have this add-on") ||
+			!strings.Contains(err.Error(), "flynn -a blog-app env:unset MY_URL") || strings.Contains(err.Error(), "evil") {
+			t.Errorf("%v, want how to change blog-app", err)
 		}
 	}
 }

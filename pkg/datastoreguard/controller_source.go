@@ -20,8 +20,8 @@ type Controller interface {
 // ControllerSource is the guard's view of the cluster through the controller
 // API, for plugins that cannot read the controller database. It lists apps
 // and resources once, then reads the release of the datastore and of only
-// those apps that can count as a reference: the datastore's own owner account,
-// or an app attached to a resource that points at the datastore.
+// those apps that can count as a reference: the ones of an account of the
+// datastore (accountsOf), or attached to a resource that points at it.
 type ControllerSource struct {
 	c Controller
 }
@@ -75,6 +75,7 @@ func (s *ControllerSource) refs(appName string) ([]AppRef, error) {
 		}
 	}
 	names := []string{appName}
+	var accounts []string
 	refs := make([]AppRef, 0, len(apps))
 	if target != nil {
 		// First: an app can be attached with a name that target serves only.
@@ -83,6 +84,18 @@ func (s *ControllerSource) refs(appName string) ([]AppRef, error) {
 			return nil, err
 		}
 		names = append(names, ServedNames(ref)...)
+		for _, r := range resources {
+			if r != nil && slices.ContainsFunc(names, func(name string) bool { return References(r.Env, name) }) {
+				ref.AddOnOwners = append(ref.AddOnOwners, r.OwnerAccount)
+			}
+		}
+		var users []AppRef
+		for _, app := range apps {
+			if app != nil {
+				users = append(users, AppRef{OwnerAccount: app.OwnerAccount, ResourceEnvs: resourceEnvs[app.ID]})
+			}
+		}
+		accounts = accountsOf(&ref, users)
 		refs = append(refs, ref)
 	}
 	for _, app := range apps {
@@ -91,7 +104,7 @@ func (s *ControllerSource) refs(appName string) ([]AppRef, error) {
 		}
 		ref := AppRef{ID: app.ID, Name: app.Name, OwnerAccount: app.OwnerAccount, Meta: app.Meta, ResourceEnvs: resourceEnvs[app.ID]}
 		attached := func(name string) bool { return attachedTo(ref, name) }
-		if target == nil || app.OwnerAccount == target.OwnerAccount || slices.ContainsFunc(names, attached) {
+		if target == nil || slices.Contains(accounts, app.OwnerAccount) || slices.ContainsFunc(names, attached) {
 			if ref.Env, err = s.releaseEnv(app.ID); err != nil {
 				return nil, err
 			}

@@ -235,7 +235,7 @@ func (d Destroy) UsedElsewhere(c datastoreguard.Controller, instance string) err
 	if stay := d.staying(apps[i], []string{instance}); d.row == nil && len(stay) == 1 {
 		d.row = stay[0] // The destroy names the instance, and this is its only add-on.
 	}
-	left := remainingUsers{Controller: c, instance: instance}
+	left := remainingUsers{Controller: c, instance: instance, all: apps}
 	for _, r := range d.list {
 		if r == d.row || slices.Contains(destroyedOf(apps[i]), r.ID) {
 			left.going = append(left.going, r)
@@ -374,12 +374,33 @@ func attached(r *ct.Resource, app *ct.App) bool {
 type remainingUsers struct {
 	datastoreguard.Controller
 	instance    string
-	apps        []*ct.App
+	apps        []*ct.App // the ones that can hold the instance back
+	all         []*ct.App
 	list, going []*ct.Resource
 }
 
-func (c remainingUsers) AppList() ([]*ct.App, error)              { return c.apps, nil }
-func (c remainingUsers) ResourceListAll() ([]*ct.Resource, error) { return c.list, nil }
+func (c remainingUsers) AppList() ([]*ct.App, error) { return c.apps, nil }
+
+// ResourceListAll is the add-ons that stay. One that goes is attached to nobody any more,
+// but the apps of its accounts still count.
+func (c remainingUsers) ResourceListAll() ([]*ct.Resource, error) {
+	list := slices.Clone(c.list)
+	for _, r := range c.going {
+		if r == nil {
+			continue
+		}
+		owners := []string{r.OwnerAccount}
+		for _, app := range c.all {
+			if app != nil && attached(r, app) {
+				owners = append(owners, app.OwnerAccount)
+			}
+		}
+		for _, owner := range owners {
+			list = append(list, &ct.Resource{ID: r.ID, Env: r.Env, OwnerAccount: owner})
+		}
+	}
+	return list, nil
+}
 
 func (c remainingUsers) GetAppRelease(id string) (*ct.Release, error) {
 	release, err := c.Controller.GetAppRelease(id)
