@@ -3,10 +3,12 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx"
+	controllerdata "github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
 	pgtestutils "github.com/randy-girard/flynn/pkg/testutils/postgres"
 )
@@ -45,7 +47,7 @@ func restoreSQLConn(t *testing.T) *pgx.Conn {
 		`CREATE TABLE job_cache (job_id int, created_at timestamptz)`,
 		`CREATE TABLE volumes (volume_id int, created_at timestamptz)`,
 		`CREATE TABLE job_volumes (job_id int, volume_id int)`,
-		restoreSQLFunctions,
+		controllerdata.RestoredEnvTable,
 	} {
 		if _, err := conn.Exec(stmt); err != nil {
 			t.Fatalf("%s: %s", stmt, err)
@@ -73,8 +75,7 @@ func TestRestoreArtifactSQLQuotesManifest(t *testing.T) {
 	conn := restoreSQLConn(t)
 	for _, stmt := range []string{
 		`INSERT INTO apps (name, release_id) VALUES (` + sqlLiteralForTest(nasty) + `, 1), ('redis', 2)`,
-		`INSERT INTO releases VALUES (1, '{}', '{}'), (2, '{"REDIS_IMAGE_URI": "old"}', '{}')`,
-		`INSERT INTO artifacts (artifact_id, uri) VALUES ('11111111-1111-1111-1111-111111111111', 'old'), ('22222222-2222-2222-2222-222222222222', 'old')`,
+		`INSERT INTO artifacts (artifact_id, uri) VALUES ('11111111-1111-1111-1111-111111111111', 'old'), ('22222222-2222-2222-2222-222222222222', 'other')`,
 		`INSERT INTO release_artifacts VALUES (1, '11111111-1111-1111-1111-111111111111')`,
 	} {
 		if _, err := conn.Exec(stmt); err != nil {
@@ -94,8 +95,7 @@ func TestRestoreArtifactSQLQuotesManifest(t *testing.T) {
 		LayerURLTemplate: "http://blobstore.discoverd/layers/{id}.squashfs?" + nasty,
 		Meta:             map[string]string{"k'; --": nasty},
 	}
-	redis := &ct.Artifact{URI: "redis-" + nasty, RawManifest: manifest, Hashes: art.Hashes, Size: art.Size, LayerURLTemplate: art.LayerURLTemplate, Meta: art.Meta}
-	execRestoreSQL(t, conn, restoreArtifactSQL(nasty, art)+restoreRedisArtifactSQL(redis))
+	execRestoreSQL(t, conn, restoreArtifactSQL(nasty, art))
 
 	var uri, tmpl string
 	var gotManifest, hashes, meta []byte
@@ -118,12 +118,9 @@ func TestRestoreArtifactSQLQuotesManifest(t *testing.T) {
 	if gotHashes["sha512_256"] != nasty || gotMeta["k'; --"] != nasty {
 		t.Fatalf("hashes=%s meta=%s", hashes, meta)
 	}
-	var redisURI, redisEnv string
-	if err := conn.QueryRow(`SELECT a.uri, r.env->>'REDIS_IMAGE_ID' FROM artifacts a, releases r WHERE a.artifact_id = '22222222-2222-2222-2222-222222222222' AND r.release_id = 2`).Scan(&redisURI, &redisEnv); err != nil {
-		t.Fatal(err)
-	}
-	if redisURI != redis.URI || redisEnv != "22222222-2222-2222-2222-222222222222" {
-		t.Fatalf("redis uri=%q env=%q", redisURI, redisEnv)
+	var other string
+	if err := conn.QueryRow(`SELECT uri FROM artifacts WHERE artifact_id = '22222222-2222-2222-2222-222222222222'`).Scan(&other); err != nil || other != "other" {
+		t.Fatalf("the artifact of another app = %q, %v", other, err)
 	}
 }
 
@@ -135,7 +132,7 @@ func TestRestoreReleaseSQLQuotesNames(t *testing.T) {
 		args []interface{}
 	}{
 		{`INSERT INTO apps (name, release_id) VALUES ($1, 1), ('discoverd', 2)`, []interface{}{nasty}},
-		{`INSERT INTO releases VALUES (1, '{"SINGLETON": "false"}', $1::jsonb), (2, '{"A": "b"}', '{}')`, []interface{}{procsJSON}},
+		{`INSERT INTO releases VALUES (1, '"sealed"', $1::jsonb), (2, '{}', '{}')`, []interface{}{procsJSON}},
 		{`INSERT INTO formations VALUES (1, '{}')`, nil},
 		{`INSERT INTO events VALUES ('job', '2000-01-01'), ('job', '2100-01-01')`, nil},
 		{`INSERT INTO job_cache VALUES (1, '2000-01-01')`, nil},
@@ -149,20 +146,18 @@ func TestRestoreReleaseSQLQuotesNames(t *testing.T) {
 		}
 	}
 	sql := dropProcessSingletonSQL(nasty, nasty) +
-		setSingletonSQL("true", []string{"postgres", nasty}) +
 		formationScaleSQL(nasty, nasty, 1) +
-		releaseEnvKeySQL("discoverd", "DISCOVERD_PEERS", nasty) +
-		releaseEnvJSONSetSQL(nasty, "TELEMETRY_CLUSTER_ID", nasty) +
+		restoredEnvSQL("discoverd", "DISCOVERD_PEERS", nasty) +
+		restoredEnvSQL(nasty, nasty, "1") +
 		removeStaleRecordsSQL("2050-01-01T00:00:00Z")
 	execRestoreSQL(t, conn, sql)
 
-	var env, procs, formation, peers string
+	var env, procs, formation, envs string
 	if err := conn.QueryRow(`SELECT env::text, processes::text FROM releases WHERE release_id = 1`).Scan(&env, &procs); err != nil {
 		t.Fatal(err)
 	}
-	var gotEnv map[string]string
-	json.Unmarshal([]byte(env), &gotEnv)
-	if gotEnv["SINGLETON"] != "true" || gotEnv["TELEMETRY_CLUSTER_ID"] != nasty {
+	// CORE-69: the env can be encrypted, so only the controller changes it.
+	if env != `"sealed"` {
 		t.Fatalf("env = %s", env)
 	}
 	var gotProcs map[string]map[string]map[string]string
@@ -178,8 +173,13 @@ func TestRestoreReleaseSQLQuotesNames(t *testing.T) {
 	if gotFormation[nasty] != 1 || len(gotFormation) != 1 {
 		t.Fatalf("formation = %s", formation)
 	}
-	if err := conn.QueryRow(`SELECT env->>'DISCOVERD_PEERS' FROM releases WHERE release_id = 2`).Scan(&peers); err != nil || peers != nasty {
-		t.Fatalf("peers = %q, %v", peers, err)
+	if err := conn.QueryRow(`SELECT json_agg(json_build_array(app, key, value) ORDER BY id)::text FROM restored_env`).Scan(&envs); err != nil {
+		t.Fatal(err)
+	}
+	var gotEnvs [][]string
+	json.Unmarshal([]byte(envs), &gotEnvs)
+	if want := [][]string{{"discoverd", "DISCOVERD_PEERS", nasty}, {nasty, nasty, "1"}}; !reflect.DeepEqual(gotEnvs, want) {
+		t.Fatalf("restored_env = %s", envs)
 	}
 	var events, jobs, vols, jobVols int
 	if err := conn.QueryRow(`SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM job_cache), (SELECT count(*) FROM volumes), (SELECT count(*) FROM job_volumes)`).Scan(&events, &jobs, &vols, &jobVols); err != nil {

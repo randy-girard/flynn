@@ -375,7 +375,7 @@ func TestRestoreGeneratesMissingAccessTokenKeypair(t *testing.T) {
 					t.Fatalf("changed the controller's keys: %v, %d bytes of SQL", envNames(env), sql.Len())
 				}
 			} else if !generated || !tokensigner.KeyPairValid(pub, priv) || pub == valid ||
-				sql.String() != releaseEnvJSONSetSQL("controller", "ACCESS_TOKEN_KEY", pub)+releaseEnvJSONSetSQL("controller", "ACCESS_TOKEN_SIGNING_KEY", priv) {
+				sql.String() != restoredEnvSQL("controller", "ACCESS_TOKEN_KEY", pub)+restoredEnvSQL("controller", "ACCESS_TOKEN_SIGNING_KEY", priv) {
 				t.Fatalf("no new pair in the release and the SQL (generated %v)", generated)
 			}
 			assertNoSecrets(t, out.String(), env)

@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"text/template"
@@ -42,6 +39,8 @@ Options:
   -t, --timeout=SECS   seconds to wait for hosts to come online [default: 120]
   --json               format log output as json
   --from-backup=FILE   bootstrap from backup file
+  --secrets-key-file=FILE  the saved secrets key of the backup. Without it the
+                       backup must need no key, or one in /etc/flynn/secrets-key
   --discovery=TOKEN    use discovery token to connect to cluster
   --peer-ips=IPLIST    use IP address list to connect to cluster
   --steps=STEPS        only run the given STEPS (comma separated)
@@ -53,6 +52,11 @@ Options:
 Bootstrap layer 1 using the provided manifest. After a fresh bootstrap, creates
 the first cluster_admin user. --from-backup does not create a new admin.
 Omitted or empty --region stores US. --from-backup keeps the region in the backup.
+
+The secrets in the database of the cluster are encrypted with a new key, which every
+host has in /etc/flynn/secrets-key. Save it when the bootstrap is over: see
+flynn-host help secrets:export-key. --from-backup reads the whole backup, and checks
+that it can be decrypted, before it changes anything.
 `)
 }
 
@@ -151,8 +155,9 @@ func runBootstrap(args *docopt.Args) error {
 	}
 
 	cfg.ClusterURL = args.String["--discovery"]
+	keyFile := args.String["--secrets-key-file"]
 	if bf := args.String["--from-backup"]; bf != "" {
-		err = runBootstrapBackup(manifest, bf, ch, cfg)
+		err = runBootstrapBackup(manifest, bf, keyFile, ch, cfg)
 	} else {
 		err = bootstrap.Run(manifest, ch, cfg, steps)
 	}
@@ -169,49 +174,24 @@ func runBootstrap(args *docopt.Args) error {
 			return err
 		}
 	}
-	return createBootstrapAdmin(admin)
+	if err := createBootstrapAdmin(admin); err != nil {
+		return err
+	}
+	if keyFile == "" && args.String["--steps"] == "" {
+		return printSaveSecretsKey(os.Stderr, hostSecretsKey())
+	}
+	return nil
 }
 
-func runBootstrapBackup(manifest []byte, backupFile string, ch chan *bootstrap.StepInfo, cfg bootstrap.Config) error {
+func runBootstrapBackup(manifest []byte, backupFile, keyFile string, ch chan *bootstrap.StepInfo, cfg bootstrap.Config) error {
 	startedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	defer close(ch)
-	f, err := os.Open(backupFile)
+	archive, secretsKey, err := openBackup(backupFile, keyFile, hostSecretsKey(), os.Stderr)
 	if err != nil {
-		return fmt.Errorf("error opening backup file: %s", err)
+		return err
 	}
-	defer f.Close()
-	tr := tar.NewReader(f)
-
-	getFile := func(name string) (io.Reader, error) {
-		rewound := false
-		var res io.Reader
-		for {
-			header, err := tr.Next()
-			if err == io.EOF && !rewound {
-				if _, err := f.Seek(0, io.SeekStart); err != nil {
-					return nil, fmt.Errorf("error seeking in backup file: %s", err)
-				}
-				rewound = true
-				tr = tar.NewReader(f)
-				continue
-			} else if err != nil {
-				return nil, fmt.Errorf("error finding %s in backup file: %s", name, err)
-			}
-			if path.Base(header.Name) != name {
-				continue
-			}
-			if strings.HasSuffix(name, ".gz") {
-				res, err = gzip.NewReader(tr)
-				if err != nil {
-					return nil, fmt.Errorf("error opening %s from backup file: %s", name, err)
-				}
-			} else {
-				res = tr
-			}
-			break
-		}
-		return res, nil
-	}
+	defer archive.Close()
+	getFile := archive.File
 
 	data := map[string]*ct.ExpandedFormation{}
 
@@ -262,7 +242,7 @@ func runBootstrapBackup(manifest []byte, backupFile string, ch chan *bootstrap.S
 		return err
 	}
 	sqlBuf.WriteString(connectLine)
-	sqlBuf.WriteString(restoreSQLFunctions)
+	sqlBuf.WriteString(controllerdata.RestoredEnvTable)
 
 	type manifestStep struct {
 		ID        string
@@ -336,12 +316,12 @@ func runBootstrapBackup(manifest []byte, backupFile string, ch chan *bootstrap.S
 
 	// set TELEMETRY_CLUSTER_ID
 	telemetryClusterID := random.UUID()
-	sqlBuf.WriteString(releaseEnvJSONSetSQL("controller", "TELEMETRY_CLUSTER_ID", telemetryClusterID))
+	sqlBuf.WriteString(restoredEnvSQL("controller", "TELEMETRY_CLUSTER_ID", telemetryClusterID))
 	controllerApp.Release.Env["TELEMETRY_CLUSTER_ID"] = telemetryClusterID
 
 	// set TELEMETRY_BOOTSTRAP_ID if unset
 	if controllerApp.Release.Env["TELEMETRY_BOOTSTRAP_ID"] == "" {
-		sqlBuf.WriteString(releaseEnvJSONSetSQL("controller", "TELEMETRY_BOOTSTRAP_ID", telemetryClusterID))
+		sqlBuf.WriteString(restoredEnvSQL("controller", "TELEMETRY_BOOTSTRAP_ID", telemetryClusterID))
 		controllerApp.Release.Env["TELEMETRY_BOOTSTRAP_ID"] = telemetryClusterID
 	}
 
@@ -424,7 +404,9 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 			}
 			sqlBuf.WriteString(dropProcessSingletonSQL(proc, p.Name))
 		}
-		sqlBuf.WriteString(setSingletonSQL(singleton, sireniaApps))
+		for _, app := range sireniaApps {
+			sqlBuf.WriteString(restoredEnvSQL(app, "SINGLETON", singleton))
+		}
 
 		webN, dataN := 1, 1
 		scale := map[string]map[string]int{
@@ -480,6 +462,7 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 			DiscoverdKey:  restoreDiscoverdKey,
 			ControllerKey: restoreControllerKey,
 		}),
+		step("secrets-key", "secrets-key", &bootstrap.SecretsKeyAction{Set: secretsKey}),
 		step("discoverd", "run-app", &bootstrap.RunAppAction{
 			ExpandedFormation: discoverdApp,
 		}),
@@ -501,7 +484,7 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 	}
 
 	// set DISCOVERD_PEERS in release
-	sqlBuf.WriteString(releaseEnvKeySQL("discoverd", "DISCOVERD_PEERS", state.StepData["discoverd"].(*bootstrap.RunAppState).Release.Env["DISCOVERD_PEERS"]))
+	sqlBuf.WriteString(restoredEnvSQL("discoverd", "DISCOVERD_PEERS", state.StepData["discoverd"].(*bootstrap.RunAppState).Release.Env["DISCOVERD_PEERS"]))
 
 	// load data into postgres
 	cmd := exec.JobUsingHost(state.Hosts[0], artifacts["postgres"], nil)
@@ -584,6 +567,13 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 	}
 	state.SetControllerKey(controllerKey)
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "done", Timestamp: time.Now().UTC()}
+
+	// A backup from before CORE-69 is encrypted from here on too.
+	if _, err := (bootstrap.Manifest{
+		step("secrets-enable", "secrets-enable", &bootstrap.SecretsEnableAction{Saved: keyFile != ""}),
+	}).RunWithState(ch, state); err != nil {
+		return err
+	}
 
 	// A backup from before these releases carried keys restores a blobstore
 	// that refuses every object request (EDGE-12) and router/logaggregator
@@ -706,12 +696,6 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 
 		// update current artifact in database for service
 		sqlBuf.WriteString(restoreArtifactSQL(step.ID, artifact))
-	}
-
-	// update redis artifacts from a restored backup only when this tarball
-	// still ships a redis image (plugin-managed redis uses blobstore layers).
-	if redisImage := artifacts["redis-image"]; redisImage != nil {
-		sqlBuf.WriteString(restoreRedisArtifactSQL(redisImage))
 	}
 
 	// remove job and volume records created by previous clusters

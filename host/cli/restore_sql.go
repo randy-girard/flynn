@@ -17,28 +17,6 @@ import (
 // standard_conforming_strings on (the default, and what pg_dumpall sets), so
 // a backslash in a literal is an ordinary character.
 
-// restoreSQLFunctions defines the helper the restore SQL uses to set one key
-// of a release env.
-const restoreSQLFunctions = `
-CREATE FUNCTION pg_temp.json_object_update_key(
-  "json"          jsonb,
-  "key_to_set"    TEXT,
-  "value_to_set"  TEXT
-)
-  RETURNS jsonb
-  LANGUAGE sql
-  IMMUTABLE
-  STRICT
-AS $function$
-     SELECT ('{' || string_agg(to_json("key") || ':' || "value", ',') || '}')::jsonb
-       FROM (SELECT *
-               FROM json_each("json"::json)
-              WHERE "key" <> "key_to_set"
-              UNION ALL
-             SELECT "key_to_set", to_json("value_to_set")) AS "fields"
-$function$;
-`
-
 // sqlLiteral is s as a standard-conforming SQL string literal: in single
 // quotes with every single quote doubled. Nothing else is special in such a
 // literal (standard_conforming_strings is on), so a semicolon, comment,
@@ -87,18 +65,6 @@ UPDATE artifacts SET ` + artifactSetSQL(artifact) + ` WHERE artifact_id = (
 );`
 }
 
-// restoreRedisArtifactSQL points the restored redis image artifact (by
-// REDIS_IMAGE_ID or REDIS_IMAGE_URI) at the image this tarball ships and
-// sets REDIS_IMAGE_ID on every release that names a REDIS_IMAGE_URI.
-func restoreRedisArtifactSQL(redisImage *ct.Artifact) string {
-	return `
-UPDATE artifacts SET ` + artifactSetSQL(redisImage) + `
-WHERE artifact_id = (SELECT (env->>'REDIS_IMAGE_ID')::uuid FROM releases WHERE release_id = ` + currentReleaseOf("redis") + `)
-OR uri = (SELECT env->>'REDIS_IMAGE_URI' FROM releases WHERE release_id = ` + currentReleaseOf("redis") + `);
-UPDATE releases SET env = jsonb_set(env, '{REDIS_IMAGE_ID}', to_jsonb((SELECT artifact_id::text FROM artifacts WHERE uri = ` + sqlLiteral(redisImage.URI) + `)), true)
-WHERE env->>'REDIS_IMAGE_URI' IS NOT NULL;`
-}
-
 // removeStaleRecordsSQL deletes the job and volume records of the clusters
 // the backup came from (everything created before startedAt). The run
 // request idempotency keys (EDGE-80) go with the jobs they name: a key that
@@ -128,18 +94,6 @@ UPDATE releases SET processes = jsonb_set(processes, ARRAY[` + p + `, 'env'], (p
 WHERE release_id IN ` + currentReleaseOf(app) + ` AND processes->` + p + ` ? 'env';`
 }
 
-// setSingletonSQL sets SINGLETON to value on the current release of apps.
-func setSingletonSQL(value string, apps []string) string {
-	names := make([]string, len(apps))
-	for i, a := range apps {
-		names[i] = sqlLiteral(a)
-	}
-	return `
-UPDATE releases SET env = jsonb_set(env, '{SINGLETON}', ` + sqlJSON(value) + `)
-WHERE release_id IN (SELECT release_id FROM apps WHERE name IN (` + strings.Join(names, ", ") + `));
-`
-}
-
 // formationScaleSQL sets process type typ to count in the formation of app's
 // current release.
 func formationScaleSQL(app, typ string, count int) string {
@@ -149,20 +103,8 @@ WHERE release_id = ` + currentReleaseOf(app) + `;
 `
 }
 
-// releaseEnvKeySQL sets env key to value on app's current release (with the
-// pg_temp.json_object_update_key helper).
-func releaseEnvKeySQL(app, key, value string) string {
-	return `
-UPDATE releases SET env = pg_temp.json_object_update_key(env, ` + sqlLiteral(key) + `, ` + sqlLiteral(value) + `)
-WHERE release_id = ` + currentReleaseOf(app) + `;
-`
-}
-
-// releaseEnvJSONSetSQL sets env key to value on app's current release with
-// jsonb_set.
-func releaseEnvJSONSetSQL(app, key, value string) string {
-	return `
-UPDATE releases SET env = jsonb_set(env, ARRAY[` + sqlLiteral(key) + `], ` + sqlJSON(value) + `)
-WHERE release_id = ` + currentReleaseOf(app) + `;
-`
+// restoredEnvSQL sets env key to value on app's current release. SQL cannot do that: the env can
+// be encrypted (CORE-69). The controller does it at its start, before the scheduler starts.
+func restoredEnvSQL(app, key, value string) string {
+	return "INSERT INTO restored_env (app, key, value) VALUES (" + sqlLiteral(app) + ", " + sqlLiteral(key) + ", " + sqlLiteral(value) + ");\n"
 }

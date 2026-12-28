@@ -16,7 +16,7 @@ type SecretsKeyAction struct {
 }
 
 // SecretsEnableAction turns the encryption of the stored secrets on. It runs before anything
-// is in the database, or after a restore.
+// is in the database, or after a restore, which does not wait for the end of it.
 type SecretsEnableAction struct {
 	// Saved is true when somebody has the key: a restore was started with it.
 	Saved bool `json:"-"`
@@ -82,7 +82,7 @@ func (a *SecretsEnableAction) Run(s *State) error {
 	}
 	admin := secretsAdmin(s)
 	admin.Controller = client
-	if err := admin.Enable(info.KeyID, a.Saved); err != nil {
+	if err := admin.Start(info.KeyID, a.Saved); err != nil {
 		return fmt.Errorf("bootstrap: error encrypting the stored secrets: %w", err)
 	}
 	return nil

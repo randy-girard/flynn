@@ -68,7 +68,7 @@ func restoreControllerTokenKeys(env map[string]string, sql, out io.Writer) (bool
 	}
 	env["ACCESS_TOKEN_KEY"], env["ACCESS_TOKEN_SIGNING_KEY"] = pub, priv
 	for _, k := range []string{"ACCESS_TOKEN_KEY", "ACCESS_TOKEN_SIGNING_KEY"} {
-		if _, err := io.WriteString(sql, releaseEnvJSONSetSQL("controller", k, env[k])); err != nil {
+		if _, err := io.WriteString(sql, restoredEnvSQL("controller", k, env[k])); err != nil {
 			return false, err
 		}
 	}

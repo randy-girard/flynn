@@ -135,21 +135,29 @@ func (a *Admin) Send(set *Set) error {
 	return nil
 }
 
-// Enable encrypts the stored secrets with a key that every host has. saved is true when
-// somebody has saved it.
+// Enable is Start, and waits until every stored secret is encrypted.
 func (a *Admin) Enable(keyID string, saved bool) error {
+	if err := a.Start(keyID, saved); err != nil {
+		return err
+	}
+	return a.waitFor(ct.SecretsOn)
+}
+
+// Start encrypts the stored secrets with a key that every host has. New ones are encrypted
+// from now on, and the controller goes on with the others. saved is true when somebody has
+// saved the key.
+func (a *Admin) Start(keyID string, saved bool) error {
 	if err := a.controllersHave(keyID); err != nil {
 		return err
 	}
 	if _, err := a.Controller.EnableSecrets(keyID); err != nil {
 		return err
 	}
-	if saved {
-		if _, err := a.Controller.SecretsKeySaved(keyID); err != nil {
-			return err
-		}
+	if !saved {
+		return nil
 	}
-	return a.waitFor(ct.SecretsOn)
+	_, err := a.Controller.SecretsKeySaved(keyID)
+	return err
 }
 
 // controllersHave waits until each running controller has the key.
