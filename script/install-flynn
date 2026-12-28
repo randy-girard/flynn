@@ -532,6 +532,7 @@ do_remove() {
     /usr/local/bin/flynn* \
     /var/lib/flynn \
     /etc/flynn \
+    /run/flynn-secrets \
     /etc/init/flynn-host.conf \
     /lib/systemd/system/flynn-host.service
 

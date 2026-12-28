@@ -153,7 +153,7 @@ do_remove() {
   fi
   unmount_under_flynn
   info "removing Flynn files and directories"
-  rm -rf /usr/local/bin/flynn* /var/lib/flynn /etc/flynn \
+  rm -rf /usr/local/bin/flynn* /var/lib/flynn /etc/flynn /run/flynn-secrets \
     /etc/init/flynn-host.conf /lib/systemd/system/flynn-host.service
   info "Flynn successfully removed"
 }

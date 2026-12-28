@@ -87,3 +87,17 @@ load "helper"
     unset -f secrets_key_note
   done
 }
+
+# The daemon keeps the key in memory for the controller's jobs. It stayed there until the next
+# reboot, although the installer says that the key is deleted (seen 2026-12-28).
+@test "a clean install deletes the secrets key in memory too" {
+  for f in \
+    "${ROOT}/script/install-flynn" \
+    "${ROOT}/script/install-flynn.tmpl" \
+    "${ROOT}/script/install-flynn-release"
+  do
+    run bash -c "sed -n '/^do_remove() {/,/^}/p' '${f}' | sed -n '/^  .*rm -rf /,/flynn-host.service/p'"
+    [[ "${output}" == *"/etc/flynn "* ]]
+    [[ "${output}" == *"/run/flynn-secrets "* ]]
+  done
+}
