@@ -240,7 +240,8 @@ func TestRefuseVersionWithoutSecrets(t *testing.T) {
 		{target: "v20261114.0", st: off},
 		{target: "v20261114.0", err: ct.ErrNotFound},
 		{target: "v20261114.0", err: errors.New("no controller"), warning: true},
-		{target: "v20261227.0", st: on},
+		{target: "v20261227.0", st: on, refuse: true}, // test clusters have it, without CORE-69
+		{target: secretsVersion, st: on},
 		{target: "v20270101.3", st: on},
 		{target: "", st: on}, // the latest release
 	} {

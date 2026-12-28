@@ -458,12 +458,12 @@ in to `auth.<domain>` signs in again. Personal access tokens, the cluster key
 and CLI logins issued by the dashboard are not affected. Login tokens (JWT
 access tokens) are not stored at all.
 
-This does not make a database dump or a cluster backup safe to share. It
-still holds the cluster key, the login token signing key and every app's
-environment in release rows, and the dashboard keeps its own sessions and
-refresh tokens in the same Postgres cluster. Guard a backup like the cluster
-key. A backup taken before migration 104 also holds the old refresh tokens,
-which work again if it is restored onto a release older than the migration.
+This alone does not make a database dump or a cluster backup safe to share.
+While the [stored secrets](#stored-secrets) are not encrypted, it still holds the
+cluster key, the login token signing key and every app's environment in release
+rows. The dashboard keeps its own sessions and refresh tokens in the same Postgres
+cluster in both cases. Guard a backup like the cluster key. A backup taken before
+migration 104 also holds the old refresh tokens, which work again if it is restored onto a release older than the migration.
 
 ## Stored secrets
 

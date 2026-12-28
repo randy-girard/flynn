@@ -180,7 +180,7 @@ func runUpdate(args *docopt.Args) error {
 }
 
 // secretsVersion is the first day of which a release can read encrypted secrets.
-const secretsVersion = "v20261227.0"
+const secretsVersion = "v20261228.0"
 
 // refuseVersionWithoutSecrets stops before a version is installed whose controller could not
 // start, because the stored secrets are encrypted (CORE-69).
