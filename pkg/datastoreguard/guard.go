@@ -5,6 +5,7 @@ package datastoreguard
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -62,7 +63,8 @@ func RefuseIfReferenced(src Source, appName string) error {
 // database of its own. That counts only while one of its resources says so too.
 //
 // While the primary that appName follows serves its name (servedByLeader), only
-// another follower of appName counts: the others reach that primary.
+// another follower of appName counts: the others reach that primary. They count for that
+// primary, as if they had its own name (usesServedName).
 func ReferencingApp(src Source, appName string) (string, error) {
 	appName = strings.TrimSpace(appName)
 	if src == nil || appName == "" {
@@ -90,6 +92,9 @@ func ReferencingApp(src Source, appName string) (string, error) {
 		if strings.EqualFold(ref.Name, appName) {
 			continue
 		}
+		if target != nil && usesServedName(ref, *target) {
+			return nameOf(ref), nil
+		}
 		if !References(ref.Env, appName) {
 			continue
 		}
@@ -102,12 +107,44 @@ func ReferencingApp(src Source, appName string) (string, error) {
 		if target != nil && len(ref.ResourceEnvs) > 0 && !attachedTo(ref, appName) && !References(withoutLeader(ref.Env), appName) {
 			continue
 		}
-		if ref.Name != "" {
-			return ref.Name, nil
-		}
-		return ref.ID, nil
+		return nameOf(ref), nil
 	}
 	return "", nil
+}
+
+// nameOf is never empty: ReferencingApp says with "" that nobody uses the datastore.
+func nameOf(ref AppRef) string {
+	if ref.Name != "" {
+		return ref.Name
+	}
+	return ref.ID
+}
+
+// ServedNames is the names of other instances that an instance with env serves as their
+// primary, sorted. An app with one of them has its data in this instance. A follower and
+// a retired primary serve nobody: another instance has the data.
+func ServedNames(env map[string]string) []string {
+	if hasValue(env, "_ROLE", "follower") || hasValue(env, "_ROLE", "deposed") {
+		return nil
+	}
+	var names []string
+	for k, v := range env {
+		if v = strings.TrimSpace(v); v != "" && isServiceAlias(k) {
+			names = append(names, v)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// usesServedName reports whether ref needs ds by a name of an old primary that ds
+// serves. The old primary has its own name too and is no user. The app has to have the
+// owner of ds or an add-on with that name, because release env is tenant input.
+func usesServedName(ref, ds AppRef) bool {
+	return slices.ContainsFunc(ServedNames(ds.Env), func(name string) bool {
+		return !strings.EqualFold(ref.Name, name) && References(ref.Env, name) &&
+			(ref.OwnerAccount == ds.OwnerAccount || attachedTo(ref, ds.Name) || attachedTo(ref, name))
+	})
 }
 
 // servedByLeader reports whether another primary serves the name of ds, so that the

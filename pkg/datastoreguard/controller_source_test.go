@@ -133,8 +133,8 @@ func TestControllerSourceReadsReleasesOnlyForCandidates(t *testing.T) {
 	if _, err := ReferencingApp(NewControllerSource(c), harbor); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(c.relCalls, ",") != "a" {
-		t.Fatalf("releases read for %v, want only the attached app", c.relCalls)
+	if strings.Join(c.relCalls, ",") != "ds,a" {
+		t.Fatalf("releases read for %v, want only the instance, for the names that it serves, and the attached app", c.relCalls)
 	}
 }
 

@@ -269,14 +269,24 @@ func (d Destroy) UsedElsewhere(c datastoreguard.Controller, instance string) err
 	if err != nil {
 		return fmt.Errorf("read the release of the app %s: %w", who, err)
 	}
-	return &InUseError{d.usedBy(left, apps, left.apps[k], release.Env)}
+	names := []string{instance}
+	if own, err := left.GetAppRelease(apps[i].ID); err != nil {
+		return fmt.Errorf("read the release of %s: %w", instance, err)
+	} else if own != nil {
+		names = append(names, datastoreguard.ServedNames(own.Env)...)
+	}
+	return &InUseError{d.usedBy(left, apps, left.apps[k], release.Env, names)}
 }
 
-// usedBy is the answer about app, which keeps env. all is every app.
-func (d Destroy) usedBy(left remainingUsers, all []*ct.App, app *ct.App, env map[string]string) string {
+// usedBy is the answer about app, which keeps env. all is every app, and names is the
+// names under which apps reach the instance.
+func (d Destroy) usedBy(left remainingUsers, all []*ct.App, app *ct.App, env map[string]string, names []string) string {
+	named := func(env map[string]string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return datastoreguard.References(env, name) })
+	}
 	var keys, others []string
 	for _, key := range slices.Sorted(maps.Keys(env)) {
-		if datastoreguard.References(map[string]string{key: env[key]}, left.instance) {
+		if named(map[string]string{key: env[key]}) {
 			keys = append(keys, key)
 		}
 	}
@@ -286,7 +296,7 @@ func (d Destroy) usedBy(left remainingUsers, all []*ct.App, app *ct.App, env map
 			continue
 		}
 		rows = append(rows, r.Env)
-		if datastoreguard.References(r.Env, left.instance) {
+		if named(r.Env) {
 			others = append(others, r.ID)
 		}
 	}

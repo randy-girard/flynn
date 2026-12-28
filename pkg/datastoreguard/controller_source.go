@@ -3,6 +3,7 @@ package datastoreguard
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -18,9 +19,9 @@ type Controller interface {
 
 // ControllerSource is the guard's view of the cluster through the controller
 // API, for plugins that cannot read the controller database. It lists apps
-// and resources once, then reads the release of only those apps that can
-// count as a reference: the datastore's own owner account, or an app
-// attached to a resource that points at the datastore.
+// and resources once, then reads the release of the datastore and of only
+// those apps that can count as a reference: the datastore's own owner account,
+// or an app attached to a resource that points at the datastore.
 type ControllerSource struct {
 	c Controller
 }
@@ -36,9 +37,9 @@ func (s *ControllerSource) AppRefs() ([]AppRef, error) {
 	return s.refs("")
 }
 
-// AppRefsFor is AppRefs with Env filled only for apps that could reference
-// appName, and for appName itself when one of them serves its name. The others
-// keep a nil Env, which ReferencingApp skips anyway.
+// AppRefsFor is AppRefs with Env filled only for appName, which says what names it
+// serves, and for apps that could reference one of those. The others keep a nil Env,
+// which ReferencingApp skips anyway.
 func (s *ControllerSource) AppRefsFor(appName string) ([]AppRef, error) {
 	return s.refs(strings.TrimSpace(appName))
 }
@@ -73,30 +74,29 @@ func (s *ControllerSource) refs(appName string) ([]AppRef, error) {
 			}
 		}
 	}
+	names := []string{appName}
 	refs := make([]AppRef, 0, len(apps))
-	self, served := -1, false
+	if target != nil {
+		// First: an app can be attached with a name that target serves only.
+		ref := AppRef{ID: target.ID, Name: target.Name, OwnerAccount: target.OwnerAccount, Meta: target.Meta, ResourceEnvs: resourceEnvs[target.ID]}
+		if ref.Env, err = s.releaseEnv(target.ID); err != nil {
+			return nil, err
+		}
+		names = append(names, ServedNames(ref.Env)...)
+		refs = append(refs, ref)
+	}
 	for _, app := range apps {
-		if app == nil {
+		if app == nil || app == target {
 			continue
 		}
 		ref := AppRef{ID: app.ID, Name: app.Name, OwnerAccount: app.OwnerAccount, Meta: app.Meta, ResourceEnvs: resourceEnvs[app.ID]}
-		if appName != "" && strings.EqualFold(app.Name, appName) {
-			self = len(refs)
-			refs = append(refs, ref)
-			continue
-		}
-		if appName == "" || target == nil || app.OwnerAccount == target.OwnerAccount || attachedTo(ref, appName) {
+		attached := func(name string) bool { return attachedTo(ref, name) }
+		if target == nil || app.OwnerAccount == target.OwnerAccount || slices.ContainsFunc(names, attached) {
 			if ref.Env, err = s.releaseEnv(app.ID); err != nil {
 				return nil, err
 			}
-			served = served || target != nil && servesName(ref, target.OwnerAccount, target.Name)
 		}
 		refs = append(refs, ref)
-	}
-	if served && self >= 0 {
-		if refs[self].Env, err = s.releaseEnv(refs[self].ID); err != nil {
-			return nil, err
-		}
 	}
 	return refs, nil
 }

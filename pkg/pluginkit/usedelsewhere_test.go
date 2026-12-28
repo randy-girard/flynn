@@ -272,3 +272,38 @@ func TestRequestOfADeletion(t *testing.T) {
 		t.Errorf("a client without the plain DELETE: %v, deleted %v", err, plain.deleted)
 	}
 }
+
+// After a failover the variables have the name of the first primary. The last destroy of
+// the promoted one asks for them, and says which.
+func TestUsedElsewhereByTheNameThatItServes(t *testing.T) {
+	const first, db = "db-cove-11111", "db-pond-22222"
+	url := "db://u:p@leader." + first + ".discoverd:1/x"
+	row := map[string]string{"FLYNN_DB": db, "DB_URL": url}
+	for name, c := range map[string]struct {
+		more  map[string]string
+		owner string
+		says  []string
+	}{
+		"only its own add-on": {},
+		"a variable of its own": {more: map[string]string{"DB_HOST": "leader." + first + ".discoverd"},
+			says: []string{"shop-app", "(DB_HOST)", "flynn -a shop-app env:unset DB_HOST"}},
+		"a tenant's variable": {more: map[string]string{"DB_HOST": "leader." + first + ".discoverd"}, owner: "user:o"},
+	} {
+		ctl := &users{env: map[string]map[string]string{}}
+		ctl.add("db", "", map[string]string{"flynn-system-app": "true"}, map[string]string{"FLYNN_DB": db, "FLYNN_DB_ROLE": "primary", "FLYNN_DB_SERVICE_ALIAS": first})
+		ctl.apps[0].Name = db
+		env := maps.Clone(row)
+		maps.Copy(env, c.more)
+		ctl.add("shop", c.owner, nil, env)
+		err := AddOns{AppKey: "FLYNN_DB"}.Destroy([]*ct.Resource{{ID: "r1", Apps: []string{"shop"}, Env: row}}, "r1").UsedElsewhere(ctl, db)
+		if (err == nil) != (c.says == nil) {
+			t.Errorf("%s: %v, want %q", name, err, c.says)
+			continue
+		}
+		for _, part := range c.says {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("%s: no %q in %v", name, part, err)
+			}
+		}
+	}
+}
