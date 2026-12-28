@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +18,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/cluster"
+	"github.com/randy-girard/flynn/pkg/httpclient"
 	"github.com/randy-girard/flynn/pkg/random"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -318,4 +322,40 @@ func (s *S) TestAnAttachedRunKeepsItsExitStatus(c *C) {
 		c.Fatal("no end")
 	}
 	c.Assert(run.out.String(), Equals, "bye")
+}
+
+// endedJob is a job that takes no more input: flynn-host has closed the connection, and what
+// the job said before is still on its way.
+type endedJob struct {
+	refused chan struct{}
+	said    io.Reader
+}
+
+func (j *endedJob) Write([]byte) (int, error) {
+	close(j.refused)
+	return 0, io.ErrClosedPipe
+}
+
+func (j *endedJob) Read(p []byte) (int, error) {
+	<-j.refused
+	time.Sleep(50 * time.Millisecond)
+	return j.said.Read(p)
+}
+
+// A caller who still sends input when the job ends gets the last output and the exit status.
+func (s *S) TestAnAttachedRunEndsWithItsStatusWhileInputComes(c *C) {
+	job := &endedJob{refused: make(chan struct{}), said: bytes.NewReader(append(outFrame("bye"), host.AttachExit, 0, 0, 0, 7))}
+	stream := &attachStream{client: tu.NewFakeHostClient(fakeHostID(), false), jobID: "job", conn: io.NopCloser(nil), lost: make(chan struct{})}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { stream.serve(w, job) }))
+	defer srv.Close()
+	conn, err := (&httpclient.Client{URL: srv.URL, HTTP: srv.Client()}).Hijack("POST", "/", nil, nil)
+	c.Assert(err, IsNil)
+	defer conn.Close()
+	_, err = conn.Write([]byte("input"))
+	c.Assert(err, IsNil)
+	out := &safeBuffer{}
+	status, err := cluster.NewAttachClient(conn).Receive(out, out)
+	c.Assert(err, IsNil)
+	c.Assert(status, Equals, 7)
+	c.Assert(out.String(), Equals, "bye")
 }

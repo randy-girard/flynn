@@ -18,7 +18,7 @@ import (
 )
 
 // attachEndGrace is how long an attached run whose caller lost the access may finish the
-// frame that it is in.
+// frame that it is in, and how long the last output of a job that takes no more input may take.
 var attachEndGrace = 5 * time.Second
 
 // attachStream is the output of an attached run, from flynn-host to the caller. When the
@@ -126,6 +126,18 @@ func writeAttachError(w io.Writer, err error) {
 	w.Write(append(binary.BigEndian.AppendUint32([]byte{host.AttachError}, uint32(len(msg))), msg...))
 }
 
+// jobInput is the input of a job. It notes when the job takes no more.
+type jobInput struct {
+	job     io.Writer
+	refused bool
+}
+
+func (i *jobInput) Write(p []byte) (int, error) {
+	n, err := i.job.Write(p)
+	i.refused = i.refused || err != nil
+	return n, err
+}
+
 // serve connects the caller with the job until one of them ends or the access is lost.
 func (s *attachStream) serve(w http.ResponseWriter, job io.ReadWriter) {
 	w.Header().Set("Connection", "upgrade")
@@ -138,6 +150,7 @@ func (s *attachStream) serve(w http.ResponseWriter, job io.ReadWriter) {
 	defer conn.Close()
 
 	out, in := make(chan struct{}), make(chan struct{})
+	input := &jobInput{job: job}
 	go func() {
 		defer close(out)
 		s.copyTo(conn, job)
@@ -147,7 +160,7 @@ func (s *attachStream) serve(w http.ResponseWriter, job io.ReadWriter) {
 		// Read through the hijack's bufio.Reader: net/http may already have
 		// buffered (or pulled in via its background read) the first stdin bytes
 		// a client sent right after the 101, and the raw conn would drop them.
-		io.Copy(job, rw.Reader)
+		io.Copy(input, rw.Reader)
 	}()
 
 	// Wait for one of the connections to be closed or interrupted. EOF is
@@ -156,6 +169,15 @@ func (s *attachStream) serve(w http.ResponseWriter, job io.ReadWriter) {
 	select {
 	case <-out:
 	case <-in:
+		if input.refused {
+			// The job has ended, not the caller: its last output and its exit status can
+			// still be on their way.
+			select {
+			case <-out:
+			case <-s.lost:
+			case <-time.After(attachEndGrace):
+			}
+		}
 	case <-s.lost:
 	}
 	if !s.stopWithAccess() {
