@@ -111,7 +111,7 @@ short name such as `AMBER`). A new provision also sets `KAFKA_URL` when that key
 is free; attaching an existing resource does not.
 
 * `KAFKA_URL` / `KAFKA_BROKER_URLS` — connection URL(s) for the cluster. The
-  scheme is `kafka+ssl://` when TLS is enabled and `kafka://` otherwise.
+  scheme is `kafka+ssl://`.
 * `FLYNN_KAFKA_BOOTSTRAP_SERVERS` — `host:port` bootstrap list for Kafka clients.
 * `KAFKA_HOST`, `KAFKA_PORT` — the discoverd host and client port.
 
@@ -126,18 +126,15 @@ certificate covers `leader.<cluster>.discoverd`.
 
 The app release also receives `FLYNN_KAFKA_TLS_ENABLED`, `FLYNN_KAFKA_TRUSTED_CERT`,
 `FLYNN_KAFKA_CLIENT_CERT`, `FLYNN_KAFKA_CLIENT_CERT_KEY`, `FLYNN_KAFKA_SASL_MECHANISM`,
-`FLYNN_KAFKA_SASL_USERNAME`, and `FLYNN_KAFKA_SASL_PASSWORD`. The CLIENT listener
-is mutual TLS plus SCRAM, so a URL alone cannot connect. Topic and group names
+`FLYNN_KAFKA_SASL_USERNAME`, and `FLYNN_KAFKA_SASL_PASSWORD`. A client needs TLS and
+this SCRAM login (`SASL_SSL`), so a URL alone cannot connect. Topic and group names
 are not prefixed.
-
-When TLS is enabled (the default), the following are also injected so your app
-can authenticate with mutual TLS:
 
 * `FLYNN_KAFKA_TRUSTED_CERT` — the cluster CA certificate (PEM). Use this as your
   client's trust store.
-* `FLYNN_KAFKA_CLIENT_CERT`, `FLYNN_KAFKA_CLIENT_CERT_KEY` — the client certificate and
-  private key (PEM) presented to the brokers.
-* `FLYNN_KAFKA_TLS_ENABLED` — set to `true`.
+* `FLYNN_KAFKA_CLIENT_CERT`, `FLYNN_KAFKA_CLIENT_CERT_KEY` — a client certificate and
+  private key (PEM). A client can present them. A broker does not ask for them.
+* `FLYNN_KAFKA_TLS_ENABLED` — always `true`.
 
 Because brokers advertise dynamic per-node IP addresses, clients validate the
 broker certificate against the cluster CA rather than by hostname. Set
@@ -202,20 +199,14 @@ Kafka is configured with three listeners:
 
 | Traffic | Listener | Protocol |
 | --- | --- | --- |
-| KRaft controller quorum | `CONTROLLER` (9093) | PLAINTEXT (internal only) |
-| Broker ↔ broker | `INTERNAL` (9094) | PLAINTEXT (internal only) |
-| Application / external clients | `CLIENT` (9092) | SSL (default) or PLAINTEXT |
+| Application / external clients | `CLIENT` (9092) | SASL_SSL |
+| Broker ↔ broker | `INTERNAL_TLS` (9096) | SASL_SSL (internal only) |
+| KRaft controller quorum | `CONTROLLER_TLS` (9097) | SASL_SSL (internal only) |
 
-Only the client-facing `CLIENT` listener uses TLS. Inter-broker and controller
-traffic stays on the private cluster network in plaintext, which keeps the
-quorum robust and avoids per-broker certificate distribution.
-
-TLS is enabled by default. To disable it cluster-wide, set
-`KAFKA_TLS_ENABLED=false` on the `kafka-plugin` system app before provisioning:
-
-```text
-flynn -a kafka-plugin env:set KAFKA_TLS_ENABLED=false
-```
+Every connection needs TLS, and nothing turns that off. A broker without certificates
+does not start. The brokers log in to each other with a password that no app gets. A
+cluster from before December 2026 requires TLS
+[after its next maintenance](#a-cluster-from-before-tls-was-required).
 
 ## Managing topics
 
@@ -276,8 +267,8 @@ committed offsets for the topic's partitions to register the group. The default 
 to choose a different reset, the same flags as `kafka-consumer-groups.sh`.
 
 All `flynn kafka` commands run inside a container on the Flynn cluster, so they
-require no local Kafka installation and no firewall or security changes. When
-TLS is enabled they transparently use the cluster's client certificate.
+require no local Kafka installation and no firewall or security changes. They
+use TLS and the login of the cluster by themselves.
 
 ### External access
 
@@ -289,10 +280,10 @@ flynn addons:expose kafka
 # The cluster firewall will open that one port. Do not open 10000–29999 as a range.
 ```
 
-Keep **passthrough** (the default): brokers already speak TLS on the client
-listener, and clients must present `FLYNN_KAFKA_CLIENT_CERT` /
-`FLYNN_KAFKA_CLIENT_CERT_KEY` and trust `FLYNN_KAFKA_TRUSTED_CERT`. Router terminate would
-break that mutual TLS.
+The TLS mode is **passthrough**, and there is no other: the broker shows its own
+certificate, and clients use `SASL_SSL` and trust `FLYNN_KAFKA_TRUSTED_CERT`. A route that
+ends TLS could not work, because a client goes on to the addresses of the brokers after
+the first answer.
 
 You can still create the route yourself:
 
@@ -379,6 +370,25 @@ gives it to every process without limits.
 When an instance is not brought up to date, the answer says why, for example
 because the runtimes could not be read. Run maintenance again then.
 `already current` means that nothing is left to do.
+
+#### A cluster from before TLS was required
+
+Older brokers have ports without TLS for each other, 9093 and 9094. When
+`KAFKA_TLS_ENABLED` was not `true` on the plugin, the port for clients, 9092, had no TLS
+either. Such a cluster changes with its next `kafka:maintenance`. A plugin update alone
+changes nothing.
+
+- An app that was attached with TLS, the default, needs no change.
+- When 9092 had no TLS, a client without TLS cannot connect to a broker that has the new
+  image. Run `flynn addons:attach` for each app again after maintenance. It sets
+  `FLYNN_KAFKA_TRUSTED_CERT`, the client certificate, and one more
+  `FLYNN_KAFKA_<COLOR>_URL` with `kafka+ssl://`. `KAFKA_URL` keeps the old value, so the
+  app must use the new variable.
+
+A cluster of several brokers needs three rolls of one broker at a time, and maintenance
+does all three. It takes about three times as long as before. A producer with retries
+loses nothing. A single broker restarts once. A maintenance that stops half way goes on
+where it was. A cluster that requires TLS cannot go back to an older image.
 
 ## Dashboard
 

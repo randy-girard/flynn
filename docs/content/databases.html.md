@@ -58,7 +58,7 @@ add-on is attached or detached keep what they had: `flynn addons:attach` and
 | [`mysql`](databases/mysql.md) | MariaDB 10.11 | One node, own app and volume. Optional async follower. A third host does not add peers |
 | [`mongodb`](databases/mongodb.md) | MongoDB 7.0 | One node, own app and volume. `mongodb:availability system` grows that set one member at a time up to three on three hosts |
 | [`redis`](databases/redis.md) | Redis (Ubuntu 24.04 package) | Single process; AOF on a volume, no replicas, not in cluster backup |
-| [`kafka`](databases/kafka.md) | Apache Kafka 3.9 (KRaft, no ZooKeeper) | One broker until `kafka:scale` or `kafka:availability system`. TLS to clients by default |
+| [`kafka`](databases/kafka.md) | Apache Kafka 3.9 (KRaft, no ZooKeeper) | One broker until `kafka:scale` or `kafka:availability system` |
 | [`clickhouse`](databases/clickhouse.md) | ClickHouse with ClickHouse Keeper | One replica until `clickhouse:scale` or `clickhouse:availability system` |
 
 The tenant Postgres plugin, MySQL, Redis, Kafka, and ClickHouse do not use the

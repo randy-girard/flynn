@@ -74,14 +74,13 @@ open a verified TLS connection. The other names stay on the resource:
 
 * `FLYNN_CLICKHOUSE` — the name of the ClickHouse app.
 * `CLICKHOUSE_URL` — native protocol connection URL for ClickHouse clients.
-  With TLS (the default) this is a clickhouse-go DSN:
+  Every connection needs TLS, and nothing turns that off. This is a clickhouse-go DSN:
   `clickhouse://<user>:<pass>@leader.<app>.discoverd:9440/<database>?secure=true`.
   The `clickhouses` scheme is not treated as TLS by clickhouse-go (the client
   then fails the handshake with `unexpected packet [21]`). Verify the server
   with `FLYNN_CLICKHOUSE_TRUSTED_CERT`. `leader.<app>.discoverd` is on the certificate.
-* `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT` — the discoverd host and native port
-  (9440 with TLS; 9000 when `CLICKHOUSE_TLS_ENABLED=false`).
-* `CLICKHOUSE_HTTP_PORT` — the HTTP port (8443 with TLS; 8123 without). The HTTP
+* `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT` — the discoverd host and the native port, 9440.
+* `CLICKHOUSE_HTTP_PORT` — the HTTPS port, 8443. The HTTP
   interface URL is derived from `CLICKHOUSE_HOST` and `CLICKHOUSE_HTTP_PORT`;
   there is no `CLICKHOUSE_HTTP_URL` variable, because the controller keeps only
   the attachment `*_URL` keys on a resource record.
@@ -89,10 +88,13 @@ open a verified TLS connection. The other names stay on the resource:
 * `CLICKHOUSE_DATABASE` — the built-in `default` database.
 * `CLICKHOUSE_CLUSTER` — the cluster name (`flynn`) used for `ON CLUSTER` DDL.
 * `CLICKHOUSE_REPLICA_COUNT` — the number of replicas in the cluster.
-* `FLYNN_CLICKHOUSE_TLS_ENABLED`, `FLYNN_CLICKHOUSE_TRUSTED_CERT` — TLS flag and the
-  appliance CA (PEM). Replication between replicas uses the plaintext
-  `interserver_http_port` 9009 on the overlay network; the plaintext client
-  ports 9000/8123 remain open next to the TLS ports.
+* `FLYNN_CLICKHOUSE_TLS_ENABLED`, `FLYNN_CLICKHOUSE_TRUSTED_CERT` — always `true`, and
+  the CA of the instance (PEM).
+
+A node opens no port without TLS. The nodes of a resource use TLS with each other too:
+9010 for copies of data, 9281 for Keeper clients and 9234 for Raft. A resource from
+before December 2026 requires TLS
+[after its next maintenance](#a-resource-from-before-tls-was-required).
 
 ### Scaling the cluster
 
@@ -307,14 +309,13 @@ flynn addons:expose clickhouse
 # The cluster firewall will open that one port. Do not open 10000–29999 as a range.
 ```
 
-This route carries no TLS. It leads to the plaintext native port 9000, so external
-clients use `clickhouse-client --port PORT` without `--secure`, and the password
-and the rows cross the network in clear text. Limit the port to trusted networks
-or use a VPN. Jobs in the cluster use TLS on 9440.
+The route leads to the native TLS port 9440. Clients use `clickhouse-client --secure
+--port PORT` and the CA in `FLYNN_CLICKHOUSE_TRUSTED_CERT`. The certificate does not
+name the domain of the route, so a client must check the chain and not the host name.
 
-For TLS, let the router do it: `flynn addons:expose clickhouse --auto-tls` (needs
-ACME), or `--tls-mode terminate` with `-c` and `-k`. Clients then
-use `--secure`.
+With `flynn addons:expose clickhouse --auto-tls` (needs ACME), or `--tls-mode terminate`
+with `-c` and `-k`, clients see the certificate of the domain, and the router speaks TLS
+to the node.
 
 You can still create the route yourself:
 
@@ -394,6 +395,30 @@ gives it to every process without limits.
 When an instance is not brought up to date, the answer says why, for example
 because the runtimes could not be read. Run maintenance again then.
 `already current` means that nothing is left to do.
+
+#### A resource from before TLS was required
+
+Older images also opened ports without TLS: 9000 and 8123 for clients, and 9009, 9181 and
+9234 between the nodes. Such a resource changes with its next `clickhouse:maintenance`. A
+plugin update alone changes nothing. As soon as that maintenance starts, a client without
+TLS cannot connect any more, so look at your apps first:
+
+- An app that uses `CLICKHOUSE_URL` or `CLICKHOUSE_PORT` already has the TLS address. It
+  needs the CA in `FLYNN_CLICKHOUSE_TRUSTED_CERT`, as today.
+- An app that connects to port 9000 or 8123 by its own setting must change to 9440 with
+  TLS, or to `https` on 8443.
+- A client of an exposed route must use TLS from then on. The route and its port stay, but
+  the route leads to 9440 instead of 9000.
+- A resource that was made with TLS off gave its apps addresses without TLS. Run
+  `flynn addons:attach` for each app again after maintenance. It sets the CA and one more
+  `FLYNN_CLICKHOUSE_<COLOR>_URL` with the new address. `CLICKHOUSE_URL` keeps the old one,
+  so the app must use the new variable.
+
+The nodes get the new image one at a time and then close the ports without TLS, one node at
+a time. The resource keeps its rows and takes inserts, except for some seconds at each
+restart, so a client must repeat an insert that fails. When maintenance says that a node
+still has a port without TLS, run it again. A resource of several nodes cannot go back to
+an older image after that.
 
 ## Dashboard
 

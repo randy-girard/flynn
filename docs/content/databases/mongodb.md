@@ -72,12 +72,12 @@ color short name such as `AMBER`). A new provision also sets `DATABASE_URL`
 when that key is free; attaching an existing resource does not. It is utilized
 by some frameworks to configure database connections. It
 points at `leader.<app>.discoverd` and stays the same across scaling and
-failover. TLS is on by default
-(`MONGO_TLS_ENABLED=true`). The URL carries `tls=true` and
+failover. Every connection needs TLS (`mongod` runs in `requireTLS` mode), and nothing
+turns that off. The URL carries `tls=true` and
 `directConnection=true`. The app release also receives `FLYNN_MONGODB_TRUSTED_CERT`,
-the appliance CA, and clients must use it to verify the server certificate.
-`leader.<app>.discoverd` is on that certificate. `mongod` runs in `preferTLS`
-mode, so replication and older in-cluster clients can still connect without TLS.
+the CA of the instance, and clients must use it to verify the server certificate.
+`leader.<app>.discoverd` is on that certificate. A resource from before December 2026
+requires TLS [after its next maintenance](#a-resource-from-before-tls-was-required).
 
 The server private key is never published in discoverd metadata (only the
 public CA is). Instances created by older plugin releases published it under
@@ -202,9 +202,11 @@ flynn addons:expose mongodb
 ```
 
 Default TLS mode is passthrough so `mongod` completes the TLS handshake
-itself. It does not refuse a client without TLS, so external clients must
-connect with `tls=true` and trust `FLYNN_MONGODB_TRUSTED_CERT` (skip hostname verification if the route hostname is not
-on the certificate).
+itself. External clients connect with `tls=true` and trust
+`FLYNN_MONGODB_TRUSTED_CERT` (skip hostname verification if the route hostname is not
+on the certificate). With `--auto-tls` (needs ACME), or `--tls-mode terminate` with `-c`
+and `-k`, clients see the certificate of the domain instead, and the router speaks TLS
+to `mongod`.
 
 You can still create the route yourself, on the instance app (the value of
 `FLYNN_MONGO`), not on an app named `mongodb`:
@@ -277,6 +279,21 @@ because the runtimes could not be read. Run maintenance again then.
 A replica set without a key cannot get one this way: its members refuse to be
 replaced one at a time. Maintenance leaves it running and says so. Back it up,
 make a new resource and restore the backup there. A set of one member works.
+
+#### A resource from before TLS was required
+
+Older images ran `mongod` in `preferTLS` mode, which also takes a client without TLS.
+Such a resource changes with its next `mongodb:maintenance`. A plugin update alone
+changes nothing. Before you run maintenance, look at your apps:
+
+- An app that uses `DATABASE_URL` or `FLYNN_MONGODB_<COLOR>_URL` needs no change.
+- An app that builds its own connection string from `MONGO_HOST`, `MONGO_USER` and
+  `MONGO_PWD` needs `tls=true` and the CA in `FLYNN_MONGODB_TRUSTED_CERT`. Without that
+  it cannot connect any more.
+- The same holds for clients of an exposed route. The route and its port stay.
+
+Members change one at a time, the primary last. The set keeps a primary and takes
+writes. Afterwards the resource needs a plugin of the same version or a later one.
 
 ## Dashboard
 
