@@ -1239,11 +1239,12 @@ INSERT INTO sinks (sink_id, kind, config, app_id) VALUES ($1, $2, $3, $4) RETURN
 SELECT sink_id, kind, config, app_id, created_at, updated_at FROM sinks WHERE app_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC`
 	sinkCountAppQuery = `
 SELECT count(*) FROM sinks WHERE app_id = $1 AND kind = $2 AND deleted_at IS NULL`
-	// now() is the time of the deletion for the stream: see deleteSinks.
+	// The config has a secret, and nobody needs it any more. now() is the time of the deletion
+	// for the stream: see deleteSinks.
 	sinkDeleteQuery = `
-UPDATE sinks SET deleted_at = now() WHERE sink_id = $1 AND deleted_at IS NULL RETURNING sink_id, kind, app_id, created_at, now()`
+UPDATE sinks SET deleted_at = now(), config = NULL WHERE sink_id = $1 AND deleted_at IS NULL RETURNING sink_id, kind, app_id, created_at, now()`
 	sinkDeleteAppQuery = `
-UPDATE sinks SET deleted_at = now() WHERE app_id = $1 AND deleted_at IS NULL RETURNING sink_id, kind, app_id, created_at, now()`
+UPDATE sinks SET deleted_at = now(), config = NULL WHERE app_id = $1 AND deleted_at IS NULL RETURNING sink_id, kind, app_id, created_at, now()`
 	// The sinks of an app are added one after the other, and none while the app is deleted.
 	appHoldSinksQuery = `
 SELECT 1 FROM apps WHERE app_id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`

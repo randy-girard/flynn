@@ -1909,11 +1909,16 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(127,
 		`CREATE INDEX events_app_idx ON events (app_id, event_id)`,
 	)
-	// The log sink that a user of an app made (CORE-90). The sinks of a deleted app stayed.
+	// The log sink that a user of an app made (CORE-90). The sinks of a deleted app stayed. A
+	// deleted sink has no config: that has a secret. (It is NULL, because the trigger of migration
+	// 122 refuses each other value that is not encrypted.)
 	migrations.Add(128,
 		`INSERT INTO sink_kinds (name) VALUES ('app_syslog')`,
 		`UPDATE sinks SET deleted_at = now() FROM apps
 		 WHERE apps.app_id = sinks.app_id AND apps.deleted_at IS NOT NULL AND sinks.deleted_at IS NULL`,
+		`ALTER TABLE sinks ALTER COLUMN config DROP NOT NULL`,
+		`UPDATE sinks SET config = NULL WHERE deleted_at IS NOT NULL`,
+		`ALTER TABLE sinks ADD CONSTRAINT sinks_config_check CHECK (config IS NOT NULL OR deleted_at IS NOT NULL)`,
 	)
 }
 

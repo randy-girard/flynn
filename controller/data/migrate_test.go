@@ -1347,7 +1347,7 @@ func (MigrateSuite) TestMigrateOwnersInLowerCase(c *C) {
 }
 
 // TestMigrateAppSinks: CORE-90, a user can make a log sink for an app, and the ones of an app that
-// was deleted before go away.
+// was deleted before go away. A deleted sink has no config, because that has a secret.
 func (MigrateSuite) TestMigrateAppSinks(c *C) {
 	db := setupTestDB(c, "controllertest_app_sinks")
 	var before, rest postgres.Migrations
@@ -1368,11 +1368,15 @@ func (MigrateSuite) TestMigrateAppSinks(c *C) {
 		want[id] = stays
 		c.Assert(db.Exec(`INSERT INTO sinks (sink_id, kind, config, app_id) VALUES ($1, 'syslog', '{}', NULLIF($2, '')::uuid)`, id, app), IsNil)
 	}
+	before128 := random.UUID() // somebody deleted it
+	want[before128] = false
+	c.Assert(db.Exec(`INSERT INTO sinks (sink_id, kind, config, deleted_at) VALUES ($1, 'syslog', '{}', now())`, before128), IsNil)
 	c.Assert(rest.Migrate(db), IsNil)
 	for id, stays := range want {
-		var got bool
-		c.Assert(db.QueryRow(`SELECT deleted_at IS NULL FROM sinks WHERE sink_id = $1`, id).Scan(&got), IsNil)
+		var got, config bool
+		c.Assert(db.QueryRow(`SELECT deleted_at IS NULL, config IS NOT NULL FROM sinks WHERE sink_id = $1`, id).Scan(&got, &config), IsNil)
 		c.Assert(got, Equals, stays)
+		c.Assert(config, Equals, stays)
 	}
 	c.Assert(db.Exec(`INSERT INTO sinks (kind, config, app_id) VALUES ('app_syslog', '{}', $1)`, live), IsNil)
 }

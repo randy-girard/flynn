@@ -354,7 +354,9 @@ it does not trust the sink:
   env of the job. No answer and no event for a user has the prefix again, and
   `flynn-host log-sink` does not print it. A URL with a login, a path or a query is
   refused. The database keeps the settings encrypted when the
-  [stored secrets](#stored-secrets) are.
+  [stored secrets](#stored-secrets) are, and they are deleted with the sink. The event of
+  its creation, which only cluster admins see in full, has them until
+  [old events](production.html.md#old-events) are deleted.
 
 A sink belongs to the app, like a route. It stays when the user who made it loses their
 role or is deleted, and when the app is transferred: look at `flynn log-sink` then. It is
