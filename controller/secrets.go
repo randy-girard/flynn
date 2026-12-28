@@ -14,8 +14,18 @@ import (
 // answer has a master key or a data key: a key is named by its id, and the controller reads
 // it from its file. Only BackupKey answers with a key, for one new file.
 
+// GetSecrets answers at once. With count=true it reads every value, which can take minutes.
 func (c *controllerAPI) GetSecrets(ctx context.Context, w http.ResponseWriter, req *http.Request) {
-	c.respondWithSecrets(w, nil)
+	if req.FormValue("count") != "true" {
+		c.respondWithSecrets(w, nil)
+		return
+	}
+	status, err := data.NewSecretsRepo(c.config.db).Count()
+	if err != nil {
+		respondWithError(w, secretsErr(err))
+		return
+	}
+	httphelper.JSON(w, 200, status)
 }
 
 func (c *controllerAPI) EnableSecrets(ctx context.Context, w http.ResponseWriter, req *http.Request) {

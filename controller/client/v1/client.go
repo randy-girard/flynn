@@ -1791,6 +1791,14 @@ func (c *Client) GetSecrets() (*ct.SecretsStatus, error) {
 	return out, c.Get("/secrets", out)
 }
 
+// CountSecrets is GetSecrets with the number of the values in each form. The controller reads
+// every value for it, so it waits minutes for the answer.
+func (c *Client) CountSecrets() (*ct.SecretsStatus, error) {
+	out := &ct.SecretsStatus{}
+	_, err := c.RawReqWithHTTP("GET", "/secrets?count=true", http.Header{"Accept": []string{"application/json"}}, nil, out, httphelper.ClientForProvision(c.HTTP))
+	return out, err
+}
+
 // EnableSecrets encrypts the stored secrets with a master key that the controllers have.
 func (c *Client) EnableSecrets(masterKeyID string) (*ct.SecretsStatus, error) {
 	out := &ct.SecretsStatus{}

@@ -68,10 +68,13 @@ type fakeController struct {
 	st        ct.SecretsStatus
 	err       error
 	calls     []string
-	rewrite   int // values that each look at the state finds rewritten
+	rewrite   float64 // the part that each look at the state finds rewritten
 	refuse    map[string]error
 	afterCall func(call string)
 	old       bool // a controller that an older flynn-host started
+	silent    int  // so many looks at the state get no answer
+	lost      bool // the answers of changes get lost
+	checks    int  // so many looks at the state find the last check of the values
 }
 
 func (c *fakeController) call(name string) error {
@@ -86,6 +89,10 @@ func (c *fakeController) GetSecrets() (*ct.SecretsStatus, error) {
 	if c.err != nil {
 		return nil, c.err
 	}
+	if c.silent > 0 {
+		c.silent--
+		return nil, errors.New("no answer in time")
+	}
 	st := c.st
 	st.Tables = slices.Clone(st.Tables)
 	for _, h := range c.hosts {
@@ -96,8 +103,13 @@ func (c *fakeController) GetSecrets() (*ct.SecretsStatus, error) {
 	if c.old {
 		st.Controllers = append(st.Controllers, &ct.SecretsController{Name: "worker"})
 	}
-	if left := c.st.Tables[0].Remaining; left > 0 {
-		c.st.Tables[0] = &ct.SecretsTable{Table: "releases", Remaining: max(0, left-c.rewrite)}
+	if done := c.st.Tables[0].Progress; done < 1 {
+		t := *c.st.Tables[0]
+		t.Progress = min(1, done+c.rewrite)
+		c.st.Tables[0] = &t
+	} else if c.checks > 0 {
+		c.checks--
+		st.Checking = true
 	} else {
 		c.st.State = map[string]string{ct.SecretsEnabling: ct.SecretsOn, ct.SecretsRotating: ct.SecretsOn, ct.SecretsDisabling: ct.SecretsOff}[c.st.State]
 		if c.st.State == "" {
@@ -105,6 +117,14 @@ func (c *fakeController) GetSecrets() (*ct.SecretsStatus, error) {
 		}
 	}
 	return &st, nil
+}
+
+func (c *fakeController) CountSecrets() (*ct.SecretsStatus, error) {
+	st, err := c.GetSecrets()
+	if err == nil {
+		st.Tables[0] = &ct.SecretsTable{Table: "releases", Count: &ct.SecretsCount{Values: 7}}
+	}
+	return st, err
 }
 
 func (c *fakeController) everyoneHas(keyID string) error {
@@ -119,7 +139,14 @@ func (c *fakeController) everyoneHas(keyID string) error {
 func (c *fakeController) start(state, keyID string) (*ct.SecretsStatus, error) {
 	c.st.State, c.st.MasterKeyID = state, keyID
 	c.st.KeySaved = false
-	c.st.Tables[0] = &ct.SecretsTable{Table: "releases", Remaining: 5}
+	c.st.Tables[0] = &ct.SecretsTable{Table: "releases"}
+	return c.answer()
+}
+
+func (c *fakeController) answer() (*ct.SecretsStatus, error) {
+	if c.lost {
+		return nil, errors.New("the answer got lost")
+	}
 	return &c.st, nil
 }
 
@@ -146,7 +173,7 @@ func (c *fakeController) RotateSecrets(keyID string, data bool) (*ct.SecretsStat
 	c.everyoneHas(c.st.MasterKeyID)
 	if !data {
 		c.st.MasterKeyID, c.st.KeySaved = keyID, false
-		return &c.st, nil
+		return c.answer()
 	}
 	return c.start(ct.SecretsRotating, keyID)
 }
@@ -177,7 +204,7 @@ func newCluster(t *testing.T, n int) *fakeCluster {
 		must(t, h.store.Publish())
 		c.hosts = append(c.hosts, h)
 	}
-	c.controller = &fakeController{t: t, hosts: c.hosts, rewrite: 2, refuse: map[string]error{}, st: ct.SecretsStatus{State: ct.SecretsOff, Tables: []*ct.SecretsTable{{Table: "releases"}}}}
+	c.controller = &fakeController{t: t, hosts: c.hosts, rewrite: 0.4, refuse: map[string]error{}, st: ct.SecretsStatus{State: ct.SecretsOff, Tables: []*ct.SecretsTable{{Table: "releases", Progress: 1}}}}
 	c.Admin = &Admin{Store: c.hosts[0].store, HostID: "node1", Controller: c.controller, Out: c.out, Poll: time.Millisecond, Wait: 50 * time.Millisecond}
 	c.Hosts = func() ([]Host, error) {
 		var all []Host
@@ -230,6 +257,7 @@ func TestEnable(t *testing.T) {
 	if err != nil || again != id {
 		t.Fatalf("the second run made another key: %s, %v", again, err)
 	}
+	c.controller.checks = 2
 	must(t, c.Enable(id, true))
 	if _, on, err := c.Prepare(); err != nil || used || usedAgain || !on {
 		t.Errorf("in use: %v and %v before, %v after, %v", used, usedAgain, on, err)
@@ -237,7 +265,7 @@ func TestEnable(t *testing.T) {
 	if want := []string{"enable", "saved"}; !reflect.DeepEqual(c.controller.calls, want) {
 		t.Errorf("calls %v, want %v", c.controller.calls, want)
 	}
-	if got := c.out.String(); !strings.Contains(got, "enabling: 5 values left\nenabling: 3 values left\nenabling: 1 values left\n") {
+	if got := c.out.String(); !strings.Contains(got, "enabling: 0% done\nenabling: 40% done\nenabling: 80% done\nenabling: looking at every value once more\n") {
 		t.Errorf("the progress is %q", got)
 	}
 	if c.controller.st.State != ct.SecretsOn {
@@ -335,9 +363,57 @@ func TestRotateWaitsForTheControllers(t *testing.T) {
 func TestALongProgress(t *testing.T) {
 	c := newCluster(t, 1)
 	c.controller.st.State = ct.SecretsEnabling
-	c.controller.st.Tables[0].Remaining = 200
-	c.controller.rewrite = 1
+	c.controller.st.Tables[0].Progress = 0
+	c.controller.rewrite = 0.004 // less than one percent each time
 	must(t, c.waitFor(ct.SecretsOn))
+	if n := strings.Count(c.out.String(), "\n"); n < 90 || n > 101 {
+		t.Errorf("%d lines for 101 percents", n)
+	}
+	// The last look at every value has no progress to show.
+	c.controller.st.State = ct.SecretsEnabling
+	c.controller.checks = 200
+	must(t, c.waitFor(ct.SecretsOn))
+}
+
+// A controller that is busy, or that is started again, does not answer for a while.
+func TestAnswersThatDoNotCome(t *testing.T) {
+	c := newCluster(t, 2)
+	id, _, err := c.Prepare()
+	must(t, err)
+	c.controller.silent = 3
+	must(t, c.controllersHave(id))
+	must(t, c.Enable(id, true))
+	c.controller.st.State, c.controller.silent = ct.SecretsEnabling, 3
+	must(t, c.waitFor(ct.SecretsOn))
+
+	// The change was made, and its answer got lost.
+	c.controller.lost = true
+	next, err := c.Rotate(false)
+	must(t, err)
+	c.same(t, next)
+	must(t, c.Disable())
+	must(t, c.Enable(next, true))
+	if c.controller.st.State != ct.SecretsOn || c.controller.st.MasterKeyID != next {
+		t.Errorf("%+v", c.controller.st)
+	}
+	// The change was not made.
+	c.controller.lost = false
+	for _, call := range []string{"enable", "disable", "rotate false"} {
+		c.controller.refuse[call] = errors.New("the controller is busy")
+	}
+	_, err = c.Rotate(false)
+	wantErr(t, err, "the controller is busy")
+	wantErr(t, c.Disable(), "the controller is busy")
+	c.controller.st.MasterKeyID = ""
+	wantErr(t, c.Enable(next, true), "the controller is busy")
+
+	// It never comes, and an older controller cannot learn it.
+	c.controller.silent = 1 << 30
+	wantErr(t, c.controllersHave(next), "no answer in time")
+	c.controller.silent = 0
+	c.Wait = time.Hour
+	c.controller.err = ct.ErrNotFound
+	wantErr(t, c.waitFor(ct.SecretsOn), "older version of Flynn")
 }
 
 func TestAProgressThatStops(t *testing.T) {
@@ -345,9 +421,9 @@ func TestAProgressThatStops(t *testing.T) {
 	id, _, err := c.Prepare()
 	must(t, err)
 	c.controller.rewrite = 0
-	wantErr(t, c.Enable(id, true), "5 values are left")
+	wantErr(t, c.Enable(id, true), "0% is done")
 	c.controller.afterCall = func(string) {}
-	c.controller.st.Tables[0] = &ct.SecretsTable{Table: "sinks", Remaining: 1, Failed: 1, Error: "cannot decrypt"}
+	c.controller.st.Tables[0] = &ct.SecretsTable{Table: "sinks", Failed: 1, Error: "cannot decrypt"}
 	wantErr(t, c.waitFor(ct.SecretsOn), "1 values of the table sinks could not be read")
 }
 
@@ -427,6 +503,12 @@ func TestRotateGoesOnAfterAStop(t *testing.T) {
 			if !slices.Contains(jobKeys(t, h.store), c.controller.st.MasterKeyID) {
 				t.Errorf("stop %d: %s has no key for the controller", stop, h.id)
 			}
+		}
+		if stop == 4 {
+			// The controller made the change, and only its answer was lost: nothing stops.
+			must(t, err)
+			c.same(t, c.controller.st.MasterKeyID)
+			continue
 		}
 		if err == nil {
 			// The key is changed, and only the old one was left on a host.
@@ -533,8 +615,11 @@ func TestStatus(t *testing.T) {
 	c, id := enabledCluster(t, 3)
 	c.hosts[1].err = cluster.ErrNotFound
 	must(t, os.WriteFile(c.hosts[2].store.path, []byte("x"), 0600))
-	st, hosts, err := c.Status()
+	st, hosts, err := c.Status(false)
 	must(t, err)
+	if counted, _, err := c.Status(true); err != nil || st.Tables[0].Count != nil || counted.Tables[0].Count == nil {
+		t.Errorf("the values are counted: %+v and %+v, %v", st.Tables[0], counted.Tables[0], err)
+	}
 	if st.MasterKeyID != id || len(hosts) != 3 || hosts[0].ID != "node1" || !reflect.DeepEqual(hosts[0].KeyIDs, []string{id}) || hosts[0].Error != "" {
 		t.Errorf("%+v, %+v", st, hosts)
 	}

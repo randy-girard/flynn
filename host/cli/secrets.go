@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/docker/go-units"
 	"github.com/flynn/go-docopt"
 	"github.com/inconshreveable/log15"
 	ct "github.com/randy-girard/flynn/controller/types"
@@ -58,14 +59,19 @@ back to a version that cannot encrypt them. The key stays on the hosts, because
 the backups that you have need it. A new backup is not encrypted.
 `)
 	Register("secrets:status", runSecretsStatus, `
-usage: flynn-host secrets:status [--json]
+usage: flynn-host secrets:status [--count] [--json]
 
 Show if the stored secrets are encrypted, with which key, if that key is saved,
 and which hosts and controllers have it. It prints the ID of a key and never the
 key.
 
+Before the state becomes "on" or "off", the controller has looked at every stored
+value. --count looks at each of them again.
+
 Options:
-	--json  print the status as JSON
+	--count  count the values of each table: all, in clear text, and not yet in the
+	         wanted form. The controller reads all of them, which can take minutes
+	--json   print the status as JSON
 `)
 	Register("secrets:rotate", runSecretsRotate, `
 usage: flynn-host secrets:rotate [--data]
@@ -193,7 +199,7 @@ func runSecretsStatus(args *docopt.Args, client *cluster.Client) error {
 	if err != nil {
 		return err
 	}
-	st, hosts, err := a.Status()
+	st, hosts, err := a.Status(args.Bool["--count"])
 	if err != nil {
 		return err
 	}
@@ -218,9 +224,16 @@ func writeSecretsStatus(out io.Writer, st *ct.SecretsStatus, hosts []secretskey.
 		}
 		fmt.Fprintf(w, "secrets key:\t%s\nkey saved:\t%s\n", st.MasterKeyID, saved)
 	}
-	fmt.Fprint(w, "\nTABLE\tVALUES\tCLEAR\tLEFT\tFAILED\tERROR\n")
+	if st.Checking {
+		fmt.Fprint(w, "\t(the controller looks at every value once more)\n")
+	}
+	fmt.Fprint(w, "\nTABLE\tSIZE\tDONE\tVALUES\tCLEAR\tLEFT\tFAILED\tERROR\n")
 	for _, t := range st.Tables {
-		fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%s\n", t.Table, t.Values, t.Clear, t.Remaining, t.Failed, orDash(t.Error))
+		counts := "-\t-\t-"
+		if t.Count != nil {
+			counts = fmt.Sprintf("%d\t%d\t%d", t.Count.Values, t.Count.Clear, t.Count.Remaining)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d%%\t%s\t%d\t%s\n", t.Table, units.BytesSize(float64(t.Bytes)), int(100*t.Progress), counts, t.Failed, orDash(t.Error))
 	}
 	fmt.Fprint(w, "\nCONTROLLER\tKEYS\tERROR\n")
 	for _, c := range st.Controllers {

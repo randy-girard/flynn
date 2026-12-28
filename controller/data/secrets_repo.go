@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,8 +29,8 @@ const (
 )
 
 // secretsChangeWait is how long a change of the key waits for the transactions that write a
-// secret now.
-var secretsChangeWait = 30 * time.Second
+// secret now. The clients wait 10 or 15 seconds for the answer.
+var secretsChangeWait = 8 * time.Second
 
 // secretTable is a table whose rows are rewritten. filter leaves out the rows without a secret.
 type secretTable struct {
@@ -373,21 +374,73 @@ func wrongForm(value, keyID string) string {
 }
 
 // count reads every value: it does not trust the progress of the rewrite.
-func (t *secretTable) count(q rowQueryer, keyID string) (*ct.SecretsTable, error) {
+func (t *secretTable) count(q rowQueryer, keyID string) (*ct.SecretsCount, error) {
 	var all, clear, wrong []string
 	for _, c := range t.columns {
 		all = append(all, "count("+t.text(c)+")")
 		clear = append(clear, "count(*) FILTER (WHERE left("+t.text(c)+", 10) <> '"+secretbox.Prefix+"')")
 		wrong = append(wrong, "count(*) FILTER (WHERE "+wrongForm(t.text(c), keyID)+")")
 	}
-	out := &ct.SecretsTable{Table: t.name}
+	out := &ct.SecretsCount{}
 	err := q.QueryRow(fmt.Sprintf("SELECT (%s)::int, (%s)::int, (%s)::int FROM %s%s",
 		strings.Join(all, " + "), strings.Join(clear, " + "), strings.Join(wrong, " + "), t.name, t.where())).Scan(&out.Values, &out.Clear, &out.Remaining)
 	return out, err
 }
 
-// Status reads how the secrets are stored. It needs no key.
-func (r *SecretsRepo) Status() (*ct.SecretsStatus, error) {
+// tableRewrite is a table and its row of secrets_rewrites. rewriting is false without one.
+type tableRewrite struct {
+	*ct.SecretsTable
+	position        string
+	rewriting, done bool
+}
+
+func listRewrites(q rowsQuerier) ([]*tableRewrite, error) {
+	names := make([]string, len(secretTables))
+	for i, t := range secretTables {
+		names[i] = t.name
+	}
+	rows, err := q.Query(`SELECT t.name, pg_total_relation_size(t.name::regclass), r.table_name IS NOT NULL, COALESCE(r.position, ''),
+		COALESCE(r.done, true), COALESCE(r.failed, 0), COALESCE(r.error, '')
+		FROM unnest($1::text[]) WITH ORDINALITY t (name, n) LEFT JOIN secrets_rewrites r ON r.table_name = t.name ORDER BY t.n`, names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*tableRewrite
+	for rows.Next() {
+		t := &tableRewrite{SecretsTable: &ct.SecretsTable{}}
+		if err := rows.Scan(&t.Table, &t.Bytes, &t.rewriting, &t.position, &t.done, &t.Failed, &t.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// progress is how far a rewrite is that is at position, from 0 to 1. It reads no value.
+func (t *secretTable) progress(q rowQueryer, position string) (n float64, err error) {
+	if position == "" {
+		return 0, nil
+	}
+	if t.keyType == "uuid" {
+		// The keys are random, and the rewrite takes them in their order.
+		n, err := strconv.ParseUint(strings.ReplaceAll(position, "-", "")[:12], 16, 64)
+		return float64(n) / (1 << 48), err
+	}
+	// The index has the ends of the table.
+	err = q.QueryRow(fmt.Sprintf("SELECT COALESCE(($1::text::bigint - min(%[1]s))::float8 / NULLIF(max(%[1]s) - min(%[1]s), 0), 0) FROM %[2]s", t.key, t.name), position).Scan(&n)
+	return min(max(n, 0), 1), err // the row at position can be deleted since
+}
+
+// Status reads how the secrets are stored. It needs no key. The commands ask for it every
+// second, so it reads no value.
+func (r *SecretsRepo) Status() (*ct.SecretsStatus, error) { return r.status(false) }
+
+// Count is Status with the number of the values in each form. It reads every value, which
+// takes minutes in a big database.
+func (r *SecretsRepo) Count() (*ct.SecretsStatus, error) { return r.status(true) }
+
+func (r *SecretsRepo) status(count bool) (*ct.SecretsStatus, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, err
@@ -397,23 +450,41 @@ func (r *SecretsRepo) Status() (*ct.SecretsStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &ct.SecretsStatus{MasterKeyID: st.masterID, DataKeyID: st.keyID, KeySaved: st.keyID != "" && st.savedID == st.masterID}
+	out := &ct.SecretsStatus{MasterKeyID: st.masterID, DataKeyID: st.keyID, SavedKeyID: st.savedID,
+		KeySaved: st.keyID != "" && st.savedID == st.masterID, KnownKeyIDs: []string{}}
 	var keys int
-	if err := tx.QueryRow("SELECT count(*)::int FROM secrets_data_keys WHERE retired_at IS NULL").Scan(&keys); err != nil {
+	var known string
+	if err := tx.QueryRow(`SELECT count(*) FILTER (WHERE retired_at IS NULL)::int, COALESCE(string_agg(DISTINCT master_key_id, ','), '')
+		FROM secrets_data_keys`).Scan(&keys, &known); err != nil {
 		return nil, err
 	}
-	var clear int
-	for _, t := range secretTables {
-		row, err := t.count(tx, st.keyID)
-		if err != nil {
-			return nil, err
+	if known != "" {
+		out.KnownKeyIDs = strings.Split(known, ",")
+	}
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = $1::bigint::oid)`, secretsCheckLock).Scan(&out.Checking); err != nil {
+		return nil, err
+	}
+	rows, err := listRewrites(tx)
+	if err != nil {
+		return nil, err
+	}
+	rewriting, clear := false, 0
+	for i, t := range secretTables {
+		row := rows[i]
+		rewriting = rewriting || row.rewriting
+		row.Progress = 1
+		if !row.done {
+			if row.Progress, err = t.progress(tx, row.position); err != nil {
+				return nil, err
+			}
 		}
-		clear += row.Clear
-		err = tx.QueryRow("SELECT failed, error FROM secrets_rewrites WHERE table_name = $1", t.name).Scan(&row.Failed, &row.Error)
-		if err != nil && err != pgx.ErrNoRows {
-			return nil, err
+		if count {
+			if row.Count, err = t.count(tx, st.keyID); err != nil {
+				return nil, err
+			}
+			clear += row.Count.Clear
 		}
-		out.Tables = append(out.Tables, row)
+		out.Tables = append(out.Tables, row.SecretsTable)
 	}
 	switch {
 	case st.keyID == "" && keys == 0:
@@ -422,10 +493,14 @@ func (r *SecretsRepo) Status() (*ct.SecretsStatus, error) {
 		out.State = ct.SecretsDisabling
 	case clear > 0:
 		out.State = ct.SecretsEnabling
+	case !rewriting:
+		// The end of the rewrite looked at every value, and none in clear text can come later:
+		// see refuse_clear_secret.
+		out.State = ct.SecretsOn
 	case keys > 1:
 		out.State = ct.SecretsRotating
 	default:
-		out.State = ct.SecretsOn
+		out.State = ct.SecretsEnabling
 	}
 	if out.Controllers, err = listControllers(tx); err != nil {
 		return nil, err
@@ -456,7 +531,10 @@ func (r *SecretsRepo) RewriteBatch(size int) (more bool, err error) {
 	}
 	err = tx.QueryRow("SELECT table_name, position FROM secrets_rewrites WHERE NOT done ORDER BY array_position($1::text[], table_name) LIMIT 1", names).Scan(&name, &position)
 	if err == pgx.ErrNoRows {
-		return false, r.finish(tx)
+		if err := tx.Rollback(); err != nil {
+			return false, err
+		}
+		return false, r.finish()
 	}
 	if err != nil {
 		return false, err
@@ -598,33 +676,63 @@ func rowKey(t *secretTable, key string) interface{} {
 	return n
 }
 
+// rewriteEnd is what a rewrite that is over left behind. keys are the data keys in use: a change
+// of the key always makes another one, or takes the one in use away.
+type rewriteEnd struct {
+	tables, done, failed int
+	keyID, keys          string
+}
+
+func selectRewriteEnd(q rowQueryer) (e rewriteEnd, err error) {
+	err = q.QueryRow(`SELECT (SELECT count(*) FROM secrets_rewrites)::int, (SELECT count(*) FROM secrets_rewrites WHERE done)::int,
+		(SELECT count(*) FROM secrets_rewrites WHERE failed > 0)::int, COALESCE((SELECT key_id FROM secrets_state), ''),
+		COALESCE((SELECT string_agg(key_id, ',' ORDER BY key_id) FROM secrets_data_keys WHERE retired_at IS NULL), '')`).
+		Scan(&e.tables, &e.done, &e.failed, &e.keyID, &e.keys)
+	return e, err
+}
+
 // finish ends a rewrite, whose rows in secrets_rewrites are all done: it looks at every value,
-// and then retires the data keys that none of them needs.
-func (r *SecretsRepo) finish(tx *postgres.DBTx) error {
-	var tables, failed int
-	if err := tx.QueryRow("SELECT count(*)::int, count(*) FILTER (WHERE failed > 0)::int FROM secrets_rewrites").Scan(&tables, &failed); err != nil {
-		return err
-	}
-	if tables == 0 || failed > 0 {
-		return nil
-	}
-	st, err := selectSecretsState(tx)
+// and then retires the data keys that none of them needs. The look takes long in a big
+// database, so it holds up no change of the key. After one it counts for nothing.
+func (r *SecretsRepo) finish() error {
+	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
+	var ok bool
+	if err := tx.QueryRow("SELECT pg_try_advisory_xact_lock($1)", secretsCheckLock).Scan(&ok); err != nil || !ok {
+		return err // another process looks
+	}
+	before, err := selectRewriteEnd(tx)
+	if err != nil || before.tables == 0 || before.done < before.tables || before.failed > 0 {
+		return err
+	}
+	var table string
+	var left int
 	for _, t := range secretTables {
-		n, err := t.count(tx, st.keyID)
+		n, err := t.count(tx, before.keyID)
 		if err != nil {
 			return err
 		}
 		if n.Remaining > 0 {
-			if err := tx.Exec("UPDATE secrets_rewrites SET failed = $2, error = 'values were left in the old form: start again' WHERE table_name = $1", t.name, n.Remaining); err != nil {
-				return err
-			}
-			return tx.Commit()
+			table, left = t.name, n.Remaining
+			break
 		}
 	}
-	if err := tx.Exec("UPDATE secrets_data_keys SET retired_at = now() WHERE retired_at IS NULL AND key_id <> $1", st.keyID); err != nil {
+	if err := tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", secretsRewriteLock).Scan(new(string)); err != nil {
+		return err
+	}
+	if after, err := selectRewriteEnd(tx); err != nil || after != before {
+		return err
+	}
+	if left > 0 {
+		if err := tx.Exec("UPDATE secrets_rewrites SET failed = $2, error = 'values were left in the old form: start again' WHERE table_name = $1", table, left); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err := tx.Exec("UPDATE secrets_data_keys SET retired_at = now() WHERE retired_at IS NULL AND key_id <> $1", before.keyID); err != nil {
 		return err
 	}
 	if err := tx.Exec("DELETE FROM secrets_rewrites"); err != nil {

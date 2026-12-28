@@ -91,6 +91,11 @@ func (s *S) TestSecretsAPI(c *C) {
 	}
 	c.Assert(st.State, Equals, ct.SecretsOn)
 	c.Assert(st.KeySaved, Equals, false)
+	c.Assert(st.Tables[0].Count, IsNil)
+	st, err = client.CountSecrets()
+	c.Assert(err, IsNil)
+	c.Assert(st.State, Equals, ct.SecretsOn)
+	c.Assert(*st.Tables[0].Count, Equals, ct.SecretsCount{Values: 1})
 	backup, err = client.SecretsBackupKey()
 	c.Assert(err, IsNil)
 	c.Assert(backup.MasterKeyID, Equals, key.ID())

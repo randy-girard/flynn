@@ -47,6 +47,10 @@ func (c *oneHostCluster) GetSecrets() (*ct.SecretsStatus, error) {
 	st.Controllers = []*ct.SecretsController{{Name: "web", MasterKeyIDs: info.KeyIDs}}
 	return &st, nil
 }
+func (c *oneHostCluster) CountSecrets() (*ct.SecretsStatus, error) {
+	c.calls = append(c.calls, "count")
+	return c.GetSecrets()
+}
 func (c *oneHostCluster) EnableSecrets(id string) (*ct.SecretsStatus, error) {
 	c.calls = append(c.calls, "enable")
 	c.st.State, c.st.MasterKeyID = ct.SecretsOn, id
@@ -140,6 +144,7 @@ func TestSecretsCommands(t *testing.T) {
 	step([]string{"secrets:enable", "--key-saved"}, "", "enable, saved", "encrypted with the key "+id)
 	step([]string{"secrets:enable"}, "", "enable", "encrypted with the key "+id) // it starts again what failed
 	step([]string{"secrets:status"}, "", "", ct.SecretsOn, id, "key saved:    yes")
+	step([]string{"secrets:status", "--count"}, "", "count", ct.SecretsOn)
 	step([]string{"secrets:rotate"}, "", "rotate", "flynn-host secrets:key-saved", "Keep the file of the old one")
 	if keyID() == id {
 		t.Error("the key is the same after the rotation")
@@ -165,8 +170,9 @@ func TestSecretsCommands(t *testing.T) {
 
 func TestSecretsStatusShowsProblems(t *testing.T) {
 	var out bytes.Buffer
-	err := writeSecretsStatus(&out, &ct.SecretsStatus{State: "enabling", MasterKeyID: "k1", OldControllers: 2,
-		Tables:      []*ct.SecretsTable{{Table: "releases", Values: 9, Clear: 8, Remaining: 7, Failed: 6, Error: "no key"}},
+	err := writeSecretsStatus(&out, &ct.SecretsStatus{State: "enabling", MasterKeyID: "k1", OldControllers: 2, Checking: true,
+		Tables: []*ct.SecretsTable{{Table: "releases", Bytes: 3 << 20, Progress: 0.429, Failed: 6, Error: "no key", Count: &ct.SecretsCount{Values: 9, Clear: 8, Remaining: 7}},
+			{Table: "events", Progress: 1}},
 		Controllers: []*ct.SecretsController{{Name: "worker", Error: "no file"}},
 	}, []secretskey.HostInfo{{ID: "host2", SecretsKeyInfo: &host.SecretsKeyInfo{Error: "refused"}}})
 	if err != nil {
@@ -176,7 +182,7 @@ func TestSecretsStatusShowsProblems(t *testing.T) {
 	for _, l := range strings.Split(out.String(), "\n") {
 		lines[strings.Join(strings.Fields(l), " ")] = true
 	}
-	for _, want := range []string{"releases 9 8 7 6 no key", "worker - no file", "2 of an older version - cannot read an encrypted secret", "host2 - refused"} {
+	for _, want := range []string{"releases 3 MiB 42% 9 8 7 6 no key", "events 0 B 100% - - - 0 -", "(the controller looks at every value once more)", "worker - no file", "2 of an older version - cannot read an encrypted secret", "host2 - refused"} {
 		if !lines[want] {
 			t.Errorf("no line %q in\n%s", want, &out)
 		}

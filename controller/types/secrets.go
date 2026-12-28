@@ -11,7 +11,7 @@ const (
 	SecretsOff       = "off"       // clear text
 	SecretsEnabling  = "enabling"  // new values are encrypted, the stored ones follow
 	SecretsOn        = "on"        // everything is encrypted
-	SecretsRotating  = "rotating"  // as on, and the stored values get a new data key
+	SecretsRotating  = "rotating"  // as enabling, and values had another data key before
 	SecretsDisabling = "disabling" // new values are in clear text, the stored ones follow
 )
 
@@ -21,25 +21,56 @@ type SecretsStatus struct {
 	// MasterKeyID and DataKeyID are what new values are encrypted with.
 	MasterKeyID string `json:"master_key_id,omitempty"`
 	DataKeyID   string `json:"data_key_id,omitempty"`
-	// KeySaved: an admin has saved the master key outside of the cluster.
-	KeySaved    bool                 `json:"key_saved"`
+	// SavedKeyID is the last master key that an admin has saved outside of the cluster, and
+	// KeySaved is true when that is MasterKeyID.
+	SavedKeyID string `json:"saved_key_id,omitempty"`
+	KeySaved   bool   `json:"key_saved"`
+	// KnownKeyIDs are the master keys that the database has a data key of, also of a data key
+	// that no value needs now.
+	KnownKeyIDs []string             `json:"known_key_ids"`
 	Tables      []*SecretsTable      `json:"tables"`
 	Controllers []*SecretsController `json:"controllers"`
+	// Checking: the values are rewritten, and the controller looks at each of them once more.
+	Checking bool `json:"checking,omitempty"`
 	// OldControllers are the connections of controllers that cannot read an encrypted value.
 	OldControllers int `json:"old_controllers"`
 }
 
-// SecretsTable is the progress of the values of one table.
+// Progress is how much of the tables has the wanted form, from 0 to 1. It counts their size.
+func (s *SecretsStatus) Progress() float64 {
+	var done, all float64
+	for _, t := range s.Tables {
+		size := float64(max(t.Bytes, 1))
+		all += size
+		done += size * t.Progress
+	}
+	if all == 0 {
+		return 1
+	}
+	return done / all
+}
+
+// SecretsTable is the state of the values of one table.
 type SecretsTable struct {
 	Table string `json:"table"`
+	// Bytes is the size on the disk, with the indexes.
+	Bytes int64 `json:"bytes"`
+	// Progress is how far the rewrite is in the table, from 0 to 1. 1 when there is none.
+	Progress float64 `json:"progress"`
+	// Failed could not be decrypted. They stay as they are.
+	Failed int    `json:"failed,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Count is nil unless somebody asked for it: it takes a look at every value.
+	Count *SecretsCount `json:"count,omitempty"`
+}
+
+// SecretsCount are the values of one table.
+type SecretsCount struct {
 	// Values are the stored secrets, Clear those in clear text, and Remaining those that do
 	// not have the wanted form yet.
 	Values    int `json:"values"`
 	Clear     int `json:"clear"`
 	Remaining int `json:"remaining"`
-	// Failed could not be decrypted. They stay as they are.
-	Failed int    `json:"failed,omitempty"`
-	Error  string `json:"error,omitempty"`
 }
 
 // SecretsController is a running process of the controller.

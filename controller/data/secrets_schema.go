@@ -7,10 +7,12 @@ import (
 
 // The transaction advisory locks of the stored secrets. Whoever writes a secret has the
 // first one shared until it commits (secrets_write_key), and a change of the key takes it
-// alone: so no value of the old form or key comes after the change.
+// alone: so no value of the old form or key comes after the change. Whoever has the last one
+// looks at every value at the end of a rewrite.
 const (
 	secretsWriteLock   int64 = 83420192
 	secretsRewriteLock int64 = 83420193
+	secretsCheckLock   int64 = 83420194
 )
 
 // secretsAppName is the application_name of the connections of a controller that reads

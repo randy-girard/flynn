@@ -26,7 +26,7 @@ func (a secretsAPI) Get(path string, out interface{}) error {
 func TestSecretsLine(t *testing.T) {
 	on := func(change func(*ct.SecretsStatus)) secretsAPI {
 		st := &ct.SecretsStatus{State: ct.SecretsOn, MasterKeyID: "k1", KeySaved: true,
-			Tables:      []*ct.SecretsTable{{Table: "releases"}, {Table: "resources"}},
+			Tables:      []*ct.SecretsTable{{Table: "releases", Bytes: 10, Progress: 1}, {Table: "events", Bytes: 30, Progress: 1}},
 			Controllers: []*ct.SecretsController{{Name: "web", MasterKeyIDs: []string{"k0", "k1"}}}}
 		if change != nil {
 			change(st)
@@ -43,8 +43,8 @@ func TestSecretsLine(t *testing.T) {
 		{"off", secretsAPI{st: &ct.SecretsStatus{State: ct.SecretsOff, Controllers: []*ct.SecretsController{{Name: "web"}}}}, "warn", "clear text", "flynn-host secrets:enable"},
 		{"half", on(func(st *ct.SecretsStatus) {
 			st.State = "enabling"
-			st.Tables[0].Remaining, st.Tables[1].Remaining = 3, 4
-		}), "warn", "enabling, 7 values", "secrets:status"},
+			st.Tables[1].Progress = 0.5
+		}), "warn", "enabling, 62% done", "secrets:status"},
 		{"a value that cannot be read", on(func(st *ct.SecretsStatus) { st.State = "enabling"; st.Tables[1].Failed = 2 }), "fail", "2 values", "secrets:status"},
 		{"a controller without the key", on(func(st *ct.SecretsStatus) {
 			st.Controllers = append(st.Controllers, &ct.SecretsController{Name: "worker", MasterKeyIDs: []string{"k0"}})

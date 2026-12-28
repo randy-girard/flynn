@@ -95,10 +95,21 @@ func rewriteAll(t *testing.T, db *postgres.DB) {
 	}
 }
 
+// secretsStatus is the status with a count of the values. The state is that of the quick one.
 func secretsStatus(t *testing.T, db *postgres.DB) *ct.SecretsStatus {
 	t.Helper()
-	st, err := NewSecretsRepo(db).Status()
+	quick, err := NewSecretsRepo(db).Status()
 	must(t, err)
+	st, err := NewSecretsRepo(db).Count()
+	must(t, err)
+	if quick.State != st.State {
+		t.Errorf("the state is %s without a look at the values, and %s with one", quick.State, st.State)
+	}
+	for _, table := range quick.Tables {
+		if table.Count != nil {
+			t.Error("the quick status counts the values")
+		}
+	}
 	return st
 }
 
@@ -346,8 +357,8 @@ func TestSecretsAreSealedEverywhereAndReadAsBefore(t *testing.T) {
 		t.Fatalf("after the rewrite: %s", describe(st))
 	}
 	for _, table := range st.Tables {
-		if table.Values == 0 || table.Remaining != 0 || table.Clear != 0 || table.Failed != 0 {
-			t.Errorf("%+v", table)
+		if table.Count.Values == 0 || table.Count.Remaining != 0 || table.Count.Clear != 0 || table.Failed != 0 || table.Progress != 1 || table.Bytes < 8192 {
+			t.Errorf("%+v, %+v", table, table.Count)
 		}
 	}
 	sameReads(t, "sealed", clear, f.read(t, db))
@@ -445,7 +456,7 @@ func TestASealedValueInAnotherRowIsAnErrorEverywhere(t *testing.T) {
 		t.Error("a value that does not open was written back")
 	}
 	st := secretsStatus(t, db)
-	if st.State != ct.SecretsDisabling || st.Tables[0].Failed != 1 || st.Tables[0].Remaining != 1 || !strings.Contains(st.Tables[0].Error, "cannot decrypt releases.env of row") {
+	if st.State != ct.SecretsDisabling || st.Tables[0].Failed != 1 || st.Tables[0].Count.Remaining != 1 || !strings.Contains(st.Tables[0].Error, "cannot decrypt releases.env of row") {
 		t.Errorf("state %s, %+v", st.State, st.Tables[0])
 	}
 	if v, err := f.releases.Get(victim.ID); err != nil || v.(*ct.Release).Env["A"] != "victim" {
@@ -723,7 +734,7 @@ func TestTheRewriteStopsAndGoesOn(t *testing.T) {
 		must(t, f.releases.Add(&ct.Release{AppID: f.app.ID, Env: map[string]string{"I": fmt.Sprint(i)}}))
 	}
 	must(t, NewSecretsRepo(db).Enable(key.ID()))
-	clear := func(db *postgres.DB) int { return secretsStatus(t, db).Tables[0].Clear }
+	clear := func(db *postgres.DB) int { return secretsStatus(t, db).Tables[0].Count.Clear }
 	start := clear(db)
 	if more, err := NewSecretsRepo(db).RewriteBatch(4); err != nil || !more {
 		t.Fatal(more, err)
@@ -753,8 +764,42 @@ func TestTheRewriteStopsAndGoesOn(t *testing.T) {
 	if got := clear(other); got != n {
 		t.Fatalf("%d clear values, want %d", got, n)
 	}
-	rewriteAll(t, other)
-	if st := secretsStatus(t, db); st.State != ct.SecretsOn {
+	seen := map[string]bool{}
+	last := map[string]float64{}
+	for more := true; more; {
+		st, err := NewSecretsRepo(db).Status()
+		must(t, err)
+		for _, table := range st.Tables {
+			if table.Progress < last[table.Table] || table.Progress > 1 || st.Checking {
+				t.Errorf("after %v: %s", last, describe(st))
+			}
+			last[table.Table] = table.Progress
+		}
+		seen[fmt.Sprint(last)] = true
+		more, err = NewSecretsRepo(other).RewriteBatch(4)
+		must(t, err)
+	}
+	for _, c := range []struct {
+		table, position string
+		want            float64
+	}{
+		{"releases", "", 0},
+		{"releases", "80000000-0000-4000-8000-000000000000", 0.5},
+		{"events", "", 0},
+		{"events", "-5", 0}, // the first rows and the last ones were deleted since
+		{"events", "999999999", 1},
+		{"acme_config", "1", 0}, // the only row
+	} {
+		i := slices.IndexFunc(secretTables, func(t *secretTable) bool { return t.name == c.table })
+		if got, err := secretTables[i].progress(db, c.position); err != nil || got-c.want > 0.001 || c.want-got > 0.001 {
+			t.Errorf("%s at %q: %v, %v, want %v", c.table, c.position, got, err, c.want)
+		}
+	}
+	// Ten tables, and those with more than one batch.
+	if len(seen) < 14 {
+		t.Errorf("the progress has only %d steps", len(seen))
+	}
+	if st := secretsStatus(t, db); st.State != ct.SecretsOn || st.Progress() != 1 {
 		t.Fatalf("%s", describe(st))
 	}
 }
@@ -788,6 +833,171 @@ func TestTheRewriteLooksAtEveryValueAtTheEnd(t *testing.T) {
 	rewriteAll(t, db)
 	if st := secretsStatus(t, db); st.State != ct.SecretsOn {
 		t.Fatal(describe(st))
+	}
+}
+
+// The commands ask for the status every second while the values are rewritten, and give up when
+// an answer takes long: it may not read the values (CORE-69, review 8).
+func TestTheStatusReadsNoValue(t *testing.T) {
+	const dbname = "controllertest_secrets_status"
+	secretsDB(t, dbname)
+	key := newMasterKey(t)
+	db := newController(t, dbname, secretbox.Keys{key})
+	tx, err := db.Begin()
+	must(t, err)
+	defer tx.Rollback()
+	must(t, tx.Exec("SET LOCAL session_replication_role = replica")) // no triggers: it is only the size that counts
+	must(t, tx.Exec(`INSERT INTO events (object_id, object_type, data)
+		SELECT 'x', 'release', jsonb_build_object('env', jsonb_build_object('A', repeat(md5(g::text), 8))) FROM generate_series(1, 200000) g`))
+	must(t, tx.Commit())
+	fastest := func(fn func() error) time.Duration {
+		best := time.Hour
+		for i := 0; i < 5; i++ {
+			start := time.Now()
+			must(t, fn())
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	r := NewSecretsRepo(db)
+	for _, when := range []string{"off", "enabling"} {
+		all := fastest(func() error { _, err := r.Count(); return err })
+		status := fastest(func() error { _, err := r.Status(); return err })
+		if status > all/4 {
+			t.Errorf("%s: the status took %s, and one with a count %s", when, status, all)
+		}
+		if when == "off" {
+			must(t, r.Enable(key.ID()))
+			for i := 0; i < 15; i++ {
+				_, err := r.RewriteBatch(1000)
+				must(t, err)
+			}
+		}
+	}
+}
+
+// The last look at every value takes long in a big database. Meanwhile the key can be changed,
+// and then what it found counts for nothing.
+func TestTheLastLookHoldsUpNothing(t *testing.T) {
+	const dbname = "controllertest_secrets_look"
+	secretsDB(t, dbname)
+	key := newMasterKey(t)
+	db := newController(t, dbname, secretbox.Keys{key})
+	newSecretsFixture(t, db)
+	secrets := NewSecretsRepo(db)
+	must(t, secrets.Enable(key.ID()))
+	// A change can come after the last batch and before the look: then there is nothing to look at.
+	must(t, secrets.finish())
+	if st := secretsStatus(t, db); st.State != ct.SecretsEnabling || st.Tables[0].Failed != 0 {
+		t.Fatal(describe(st))
+	}
+	for {
+		var left int
+		must(t, db.QueryRow("SELECT count(*)::int FROM secrets_rewrites WHERE NOT done").Scan(&left))
+		if left == 0 {
+			break
+		}
+		_, err := secrets.RewriteBatch(100)
+		must(t, err)
+	}
+	// One process looks, and the status says so.
+	look, err := db.Begin()
+	must(t, err)
+	must(t, look.QueryRow("SELECT pg_advisory_xact_lock($1)::text", secretsCheckLock).Scan(new(string)))
+	if more, err := secrets.RewriteBatch(100); err != nil || more {
+		t.Fatal(more, err)
+	}
+	if st := secretsStatus(t, db); st.State != ct.SecretsEnabling || !st.Checking || st.Progress() != 1 {
+		t.Errorf("while a process looks: %s", describe(st))
+	}
+	must(t, look.Rollback())
+
+	// It stops at this table. A new connection would too, so they are all there before.
+	var open []*postgres.DBTx
+	for i := 0; i < 5; i++ {
+		tx, err := db.Begin()
+		must(t, err)
+		open = append(open, tx)
+	}
+	for _, tx := range open {
+		must(t, tx.Rollback())
+	}
+	tx, err := db.Begin()
+	must(t, err)
+	defer tx.Rollback()
+	must(t, tx.Exec("LOCK TABLE sinks IN ACCESS EXCLUSIVE MODE"))
+	end := make(chan error, 1)
+	go func() {
+		_, err := secrets.RewriteBatch(100)
+		end <- err
+	}()
+	waits := func() bool {
+		var n int
+		must(t, db.QueryRow("SELECT count(*)::int FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'", dbname).Scan(&n))
+		return n == 1
+	}
+	waitFor(t, waits)
+	var free bool
+	must(t, db.QueryRow("SELECT pg_try_advisory_xact_lock($1)", secretsRewriteLock).Scan(&free))
+	if !free {
+		t.Fatal("the rewrite is locked while all values are read")
+	}
+	must(t, secrets.Rotate(key.ID(), true))
+	must(t, tx.Rollback())
+	must(t, <-end)
+	var keys int
+	must(t, db.QueryRow("SELECT count(*)::int FROM secrets_data_keys WHERE retired_at IS NULL").Scan(&keys))
+	if keys != 2 {
+		t.Fatalf("%d data keys are in use: the values still need the old one", keys)
+	}
+	for more := true; more; {
+		must(t, db.QueryRow("SELECT count(*) > 0 FROM secrets_rewrites WHERE NOT done").Scan(&more))
+		if more {
+			_, err := secrets.RewriteBatch(100)
+			must(t, err)
+		}
+	}
+
+	// It waits for a change that is at work now, before it takes a data key away.
+	tx, err = db.Begin()
+	must(t, err)
+	must(t, tx.QueryRow("SELECT pg_advisory_xact_lock($1)::text", secretsRewriteLock).Scan(new(string)))
+	go func() { end <- secrets.finish() }()
+	waitFor(t, waits)
+	must(t, tx.Rollback())
+	must(t, <-end)
+	if st := secretsStatus(t, db); st.State != ct.SecretsOn {
+		t.Fatal(describe(st))
+	}
+
+	// Each controller asks every ten seconds if there is something to do. That reads no value.
+	tx, err = db.Begin()
+	must(t, err)
+	must(t, tx.Exec("LOCK TABLE sinks IN ACCESS EXCLUSIVE MODE"))
+	go func() {
+		_, err := secrets.RewriteBatch(100)
+		end <- err
+	}()
+	select {
+	case err := <-end:
+		must(t, err)
+	case <-time.After(10 * time.Second):
+		t.Error("the values are read while there is nothing to rewrite")
+	}
+	must(t, tx.Rollback())
+
+	// A value that somebody put there past the triggers is found by a count, and only by that.
+	tx, err = db.Begin()
+	must(t, err)
+	must(t, tx.Exec("SET LOCAL session_replication_role = replica"))
+	must(t, tx.Exec(`UPDATE releases SET env = '{"A": "b"}'`))
+	must(t, tx.Commit())
+	quick, err := secrets.Status()
+	must(t, err)
+	counted, err := secrets.Count()
+	must(t, err)
+	if quick.State != ct.SecretsOn || counted.State != ct.SecretsEnabling || counted.Tables[0].Count.Clear == 0 {
+		t.Errorf("a clear value: %s, and with a count %s", quick.State, describe(counted))
 	}
 }
 
@@ -864,8 +1074,8 @@ func TestRotate(t *testing.T) {
 	rewriteAll(t, db)
 	want := f.read(t, db)
 	must(t, secrets.KeySaved(key.ID()))
-	if !secretsStatus(t, db).KeySaved {
-		t.Error("the key is not noted as saved")
+	if st := secretsStatus(t, db); !st.KeySaved || st.SavedKeyID != key.ID() || !reflect.DeepEqual(st.KnownKeyIDs, []string{key.ID()}) {
+		t.Errorf("after the key is saved: %s", describe(st))
 	}
 	if err := secrets.KeySaved(next.ID()); err == nil {
 		t.Error("a key that is not in use is noted as saved")
@@ -882,7 +1092,7 @@ func TestRotate(t *testing.T) {
 	must(t, secretsOf(joined).leave())
 	must(t, secrets.Rotate(next.ID(), false))
 	st := secretsStatus(t, db)
-	if st.State != ct.SecretsOn || st.MasterKeyID != next.ID() || st.KeySaved {
+	if st.State != ct.SecretsOn || st.MasterKeyID != next.ID() || st.KeySaved || st.SavedKeyID != key.ID() {
 		t.Fatalf("after rotate: %s", describe(st))
 	}
 	if _, err := UseSecrets(secretsPool(t, dbname, secretsAppName, PrepareStatements), secretbox.Keys{key}, "web"); err == nil {
@@ -937,6 +1147,9 @@ func TestRotateWithoutTheMasterKeyOfARetiredDataKey(t *testing.T) {
 	db := newController(t, dbname, secretbox.Keys{key, next})
 	f := newSecretsFixture(t, db)
 	secrets := NewSecretsRepo(db)
+	if st := secretsStatus(t, db); st.State != ct.SecretsOff || !reflect.DeepEqual(st.KnownKeyIDs, []string{gone.ID()}) {
+		t.Errorf("after disable: %s", describe(st))
+	}
 	must(t, secrets.Enable(key.ID()))
 	rewriteAll(t, db)
 	want := f.read(t, db)

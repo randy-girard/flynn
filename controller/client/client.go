@@ -114,6 +114,7 @@ type Client interface {
 	Backup() (io.ReadCloser, error)
 	GetBackupMeta() (*ct.ClusterBackup, error)
 	GetSecrets() (*ct.SecretsStatus, error)
+	CountSecrets() (*ct.SecretsStatus, error)
 	EnableSecrets(masterKeyID string) (*ct.SecretsStatus, error)
 	DisableSecrets() (*ct.SecretsStatus, error)
 	RotateSecrets(masterKeyID string, data bool) (*ct.SecretsStatus, error)

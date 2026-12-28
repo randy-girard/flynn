@@ -16,6 +16,7 @@ import (
 // Controller is the API of the stored secrets, a part of controller.Client.
 type Controller interface {
 	GetSecrets() (*ct.SecretsStatus, error)
+	CountSecrets() (*ct.SecretsStatus, error)
 	EnableSecrets(keyID string) (*ct.SecretsStatus, error)
 	DisableSecrets() (*ct.SecretsStatus, error)
 	RotateSecrets(keyID string, data bool) (*ct.SecretsStatus, error)
@@ -50,12 +51,55 @@ is no copy of it, the env of the apps, certificates and provider keys are lost t
 `, keyID, confirm)
 }
 
-func (a *Admin) status() (*ct.SecretsStatus, error) {
-	st, err := a.Controller.GetSecrets()
+var errOldController = errors.New("the controller runs an older version of Flynn, which cannot encrypt the stored secrets: run flynn-host update first")
+
+func (a *Admin) status() (*ct.SecretsStatus, error) { return knownStatus(a.Controller.GetSecrets()) }
+
+func knownStatus(st *ct.SecretsStatus, err error) (*ct.SecretsStatus, error) {
 	if errors.Is(err, ct.ErrNotFound) {
-		return nil, errors.New("the controller runs an older version of Flynn, which cannot encrypt the stored secrets: run flynn-host update first")
+		return nil, errOldController
 	}
 	return st, err
+}
+
+// wait looks at the state until look says that it is done. A busy or restarting controller may
+// not answer for a while, so that ends the wait only when nothing came for as long as a.Wait.
+// news starts that time again.
+func (a *Admin) wait(look func(st *ct.SecretsStatus) (done, news bool, err error), late func() error) error {
+	for end := time.Now().Add(a.Wait); ; time.Sleep(a.Poll) {
+		st, err := a.status()
+		if err == errOldController {
+			return err
+		}
+		if err == nil {
+			done, news, err := look(st)
+			if done || err != nil {
+				return err
+			}
+			if news {
+				end = time.Now().Add(a.Wait)
+			}
+		}
+		if time.Now().After(end) {
+			if err != nil {
+				return err
+			}
+			return late()
+		}
+	}
+}
+
+// change asks the controller for a change. The answer can come too late or get lost: then the
+// state says if the change was made.
+func (a *Admin) change(ask func() (*ct.SecretsStatus, error), made func(*ct.SecretsStatus) bool) error {
+	_, err := ask()
+	if err == nil {
+		return nil
+	}
+	if st, serr := a.status(); serr == nil && made(st) {
+		return nil
+	}
+	return err
 }
 
 // Prepare makes the key of a cluster that has none, and gives it to every host. Nothing is
@@ -154,7 +198,8 @@ func (a *Admin) Start(keyID string, saved bool) error {
 	if err := a.controllersHave(keyID); err != nil {
 		return err
 	}
-	if _, err := a.Controller.EnableSecrets(keyID); err != nil {
+	if err := a.change(func() (*ct.SecretsStatus, error) { return a.Controller.EnableSecrets(keyID) },
+		func(st *ct.SecretsStatus) bool { return st.MasterKeyID == keyID }); err != nil {
 		return err
 	}
 	if !saved {
@@ -166,52 +211,47 @@ func (a *Admin) Start(keyID string, saved bool) error {
 
 // controllersHave waits until each running controller has the key.
 func (a *Admin) controllersHave(keyID string) error {
-	for end := time.Now().Add(a.Wait); ; time.Sleep(a.Poll) {
-		st, err := a.status()
-		if err != nil {
-			return err
-		}
-		var without []string
+	var without []string
+	return a.wait(func(st *ct.SecretsStatus) (done, news bool, err error) {
+		without = nil
 		for _, c := range st.Controllers {
 			if !slices.Contains(c.MasterKeyIDs, keyID) {
 				without = append(without, c.Name)
 			}
 		}
-		if without == nil {
-			return nil
-		}
-		if time.Now().After(end) {
-			return fmt.Errorf("a controller (%s) does not have the secrets key %s: was it started by an older flynn-host? Run flynn-host update, and then this command again", strings.Join(without, ", "), keyID)
-		}
-	}
+		return without == nil, false, nil
+	}, func() error {
+		return fmt.Errorf("a controller (%s) does not have the secrets key %s: was it started by an older flynn-host? Run flynn-host update, and then this command again", strings.Join(without, ", "), keyID)
+	})
 }
 
 // waitFor shows the progress until the stored secrets have the wanted form.
 func (a *Admin) waitFor(state string) error {
-	last := -1
-	for end := time.Now().Add(a.Wait); ; time.Sleep(a.Poll) {
-		st, err := a.status()
-		if err != nil {
-			return err
-		}
+	last, said, percent := -1.0, "", 0
+	return a.wait(func(st *ct.SecretsStatus) (done, news bool, err error) {
 		if st.State == state {
-			return nil
+			return true, false, nil
 		}
-		left := 0
 		for _, t := range st.Tables {
-			left += t.Remaining
 			if t.Failed > 0 {
-				return fmt.Errorf("%d values of the table %s could not be read, and stay as they are: %s", t.Failed, t.Table, t.Error)
+				return false, false, fmt.Errorf("%d values of the table %s could not be read, and stay as they are: %s", t.Failed, t.Table, t.Error)
 			}
 		}
-		if left != last {
-			fmt.Fprintf(a.Out, "%s: %d values left\n", st.State, left)
-			last, end = left, time.Now().Add(a.Wait)
+		progress := st.Progress()
+		news = progress != last || st.Checking
+		last, percent = progress, int(100*progress)
+		say := fmt.Sprintf("%s: %d%% done", st.State, percent)
+		if st.Checking {
+			say = st.State + ": looking at every value once more"
 		}
-		if time.Now().After(end) {
-			return fmt.Errorf("the controller works on it no more, and %d values are left: see flynn-host secrets:status and the log of the controller", left)
+		if say != said {
+			fmt.Fprintln(a.Out, say)
+			said = say
 		}
-	}
+		return false, news, nil
+	}, func() error {
+		return fmt.Errorf("the controller works on it no more, and %d%% is done: see flynn-host secrets:status and the log of the controller", percent)
+	})
 }
 
 // Disable writes the stored secrets in clear text again. The key stays on the hosts: older
@@ -220,7 +260,7 @@ func (a *Admin) Disable() error {
 	if _, err := a.status(); err != nil {
 		return err
 	}
-	if _, err := a.Controller.DisableSecrets(); err != nil {
+	if err := a.change(a.Controller.DisableSecrets, func(st *ct.SecretsStatus) bool { return st.MasterKeyID == "" }); err != nil {
 		return err
 	}
 	return a.waitFor(ct.SecretsOff)
@@ -276,7 +316,8 @@ func (a *Admin) Rotate(data bool) (keyID string, err error) {
 	if err := a.controllersHave(keyID); err != nil {
 		return "", err
 	}
-	if _, err := a.Controller.RotateSecrets(keyID, data); err != nil {
+	if err := a.change(func() (*ct.SecretsStatus, error) { return a.Controller.RotateSecrets(keyID, data) },
+		func(st *ct.SecretsStatus) bool { return st.MasterKeyID == keyID }); err != nil {
 		return "", err
 	}
 	if err := a.dropOldKey(set); err != nil {
@@ -331,9 +372,14 @@ type HostInfo struct {
 	*host.SecretsKeyInfo
 }
 
-// Status is the state of the controller and of each host.
-func (a *Admin) Status() (*ct.SecretsStatus, []HostInfo, error) {
-	st, err := a.status()
+// Status is the state of the controller and of each host. With count the controller reads every
+// value, which can take minutes.
+func (a *Admin) Status(count bool) (*ct.SecretsStatus, []HostInfo, error) {
+	ask := a.Controller.GetSecrets
+	if count {
+		ask = a.Controller.CountSecrets
+	}
+	st, err := knownStatus(ask())
 	if err != nil {
 		return nil, nil, err
 	}

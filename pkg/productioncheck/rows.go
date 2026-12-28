@@ -860,9 +860,9 @@ func addSecretsLine(add func(Row), api API) {
 		row("fail", "error="+err.Error(), "Fix the controller, then rerun.")
 		return
 	}
-	left, failed := 0, 0
+	failed := 0
 	for _, t := range st.Tables {
-		left, failed = left+t.Remaining, failed+t.Failed
+		failed += t.Failed
 	}
 	var without []string
 	for _, c := range st.Controllers {
@@ -878,7 +878,7 @@ func addSecretsLine(add func(Row), api API) {
 	case st.State == ct.SecretsOff:
 		row("warn", "the stored secrets are in clear text", "Run flynn-host secrets:enable.")
 	case st.State != ct.SecretsOn:
-		row("warn", fmt.Sprintf("%s, %d values left", st.State, left), "The controller works on it. Run flynn-host secrets:status.")
+		row("warn", fmt.Sprintf("%s, %d%% done", st.State, int(100*st.Progress())), "The controller works on it. Run flynn-host secrets:status.")
 	case !st.KeySaved:
 		row("warn", "nobody has confirmed that the key "+st.MasterKeyID+" is saved", "Without it no backup can be restored. Run flynn-host secrets:export-key, move the file away from the cluster, then run flynn-host secrets:key-saved.")
 	default:
