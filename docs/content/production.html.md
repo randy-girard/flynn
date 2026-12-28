@@ -1179,7 +1179,10 @@ The tarball holds the cluster root secrets (`flynn.json` release env and the
 Postgres dump), so `flynn-host backup --file` and `flynn cluster backup --file`
 write it owner-only (mode 0600, tar entries 0600). The file is written to a
 temp file beside the destination, synced, and renamed into place, so a failed
-backup never replaces an earlier one. Keep it off shared storage.
+backup never replaces an earlier one. A backup that is interrupted (`Ctrl-C`,
+`kill`, or a lost SSH connection) removes its temp file and exits with an error.
+After a crash or a `kill -9`, delete the file `.backup.tar.tmp-<number>` beside the
+destination by hand: it has the same secrets. Keep the backup off shared storage.
 
 When the [stored secrets](security.md#stored-secrets) are encrypted, which is so on
 a new cluster, the whole file is encrypted too, and the command prints the ID of

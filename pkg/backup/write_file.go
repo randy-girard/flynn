@@ -4,11 +4,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/shutdown"
 )
 
 // TenantDumpNotice is printed for every cluster backup. Tenant dumps live in
@@ -30,7 +34,9 @@ func WriteFile(client controller.Client, path string, stderr io.Writer, progress
 	}
 	fmt.Fprint(stderr, keyNotice(key))
 	if path == "" {
+		finish := onInterrupt(func() {})
 		err = run(client, key, os.Stdout, progress)
+		finish()
 	} else {
 		err = WriteFileAtomic(path, func(w io.Writer) error {
 			return run(client, key, w, progress)
@@ -58,10 +64,21 @@ func keyNotice(key *ct.SecretsBackupKey) string {
 // WriteFileAtomic writes a file that may hold secrets (a cluster backup, an
 // app export). write gets a 0600 temp file beside path; the temp file is then
 // synced, closed and renamed over path, with every error returned. When write
-// or any later step fails, the temp file is removed and an existing file at
-// path is left as it was. A path that names a device, a pipe, or an open fd
+// or any later step fails, or the process is told to stop, the temp file is
+// removed and an existing file at path is left as it was. A path that names a device, a pipe, or an open fd
 // (/dev/stdout, /dev/fd/N, /proc/self/fd/N) is written in place instead.
 func WriteFileAtomic(path string, write func(io.Writer) error) error {
+	var temp *os.File
+	var mtx sync.Mutex
+	finish := onInterrupt(func() {
+		mtx.Lock() // for good, so that no file is made between here and the exit
+		if temp != nil {
+			temp.Close()
+			os.Remove(temp.Name())
+		}
+	})
+	defer finish()
+
 	// A device or pipe (for example /dev/stdout) cannot be renamed over, and
 	// an fd path (/dev/stdout redirected to a file) resolves to a regular file
 	// whose directory is /dev. Both are written in place, as os.Create did.
@@ -78,7 +95,10 @@ func WriteFileAtomic(path string, write func(io.Writer) error) error {
 	}
 
 	// CreateTemp opens with O_CREATE|O_EXCL and mode 0600.
+	mtx.Lock()
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	temp = f
+	mtx.Unlock()
 	if err != nil {
 		return err
 	}
@@ -107,6 +127,43 @@ func WriteFileAtomic(path string, write func(io.Writer) error) error {
 	}
 	done = true
 	return nil
+}
+
+// onInterrupt calls abort when the process is told to stop (Ctrl-C, SIGTERM, or the terminal is
+// gone) before finish is called. The process then exits with an error, not with the 0 of a server
+// that was asked to stop.
+func onInterrupt(abort func()) (finish func()) {
+	var mtx sync.Mutex
+	finished := false
+	shutdown.BeforeExit(func() {
+		mtx.Lock()
+		defer mtx.Unlock()
+		if finished {
+			return
+		}
+		abort()
+		fmt.Fprintln(os.Stderr, "\ninterrupted, the file is not complete")
+		shutdown.Fail()
+	})
+	// pkg/shutdown leaves SIGHUP alone. With nohup it is ignored, and has to stay so.
+	hup, done := make(chan os.Signal, 1), make(chan struct{})
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(hup, syscall.SIGHUP)
+	}
+	go func() {
+		select {
+		case <-hup:
+			shutdown.Exit()
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(hup)
+		close(done)
+		mtx.Lock()
+		finished = true
+		mtx.Unlock()
+	}
 }
 
 // isFdPath reports whether path names an already open file through /dev

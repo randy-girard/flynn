@@ -14,6 +14,7 @@ var h = newHandler()
 
 type handler struct {
 	active atomic.Value
+	failed atomic.Bool
 	mtx    sync.Mutex
 	stack  []func()
 }
@@ -34,6 +35,10 @@ func BeforeExit(f func()) {
 	h.stack = append(h.stack, f)
 	h.mtx.Unlock()
 }
+
+// Fail makes an exit without an error end with the code 1. A function of BeforeExit calls it
+// when it had to give up work that was not finished.
+func Fail() { h.failed.Store(true) }
 
 func Exit() {
 	h.exit(nil, 0, recover())
@@ -69,6 +74,9 @@ func (h *handler) exit(err error, code int, serious interface{}) {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
+	}
+	if code == 0 && h.failed.Load() {
+		code = 1
 	}
 	os.Exit(code)
 }
