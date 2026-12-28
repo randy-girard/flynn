@@ -2,6 +2,7 @@ package app_garbage_collection
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -40,11 +41,15 @@ func (c *context) HandleAppGarbageCollection(job *que.Job) (err error) {
 	}
 
 	log = log.New("app.id", gc.AppID)
+	notReady := false
 	defer func() {
 		if err := c.createEvent(&gc, err); err != nil {
 			log.Error("error creating garbage collection event", "err", err)
 		}
 		log.Info("garbage collection finished")
+		if notReady {
+			err = errCopiesNotReady // no failure for the event, but que runs the job again
+		}
 	}()
 
 	log.Info("getting app")
@@ -53,7 +58,25 @@ func (c *context) HandleAppGarbageCollection(job *que.Job) (err error) {
 		log.Error("error getting app", "err", err)
 		return err
 	}
+	if err := c.collectBlobs(&gc, app, log); err != nil {
+		return err
+	}
+	switch err := c.releaseOldCopies(app); {
+	case errors.Is(err, errCopiesNotReady):
+		if job.ErrorCount >= oldCopiesTries {
+			log.Warn("keeping the volumes that the last deploy left", "err", err)
+			return nil
+		}
+		log.Info("not releasing the volumes that the last deploy left yet", "err", err)
+		notReady = true
+	case err != nil:
+		log.Error("error releasing the volumes that the last deploy left", "err", err)
+		return err
+	}
+	return nil
+}
 
+func (c *context) collectBlobs(gc *ct.AppGarbageCollection, app *ct.App, log log15.Logger) error {
 	keep := ct.DefaultBlobGCKeep
 	var maxAge time.Duration
 	if s, err := data.NewRuntimeProfileRepo(c.db).Settings(); err == nil {
