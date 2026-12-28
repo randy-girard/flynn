@@ -85,6 +85,39 @@ func TestApplyClusterPolicyImageAllowlist(t *testing.T) {
 	}
 }
 
+// CORE-90: a user writes the meta of a release and brings images. Neither makes an image one of
+// the list.
+func TestTheImageAllowlistDoesNotBelieveTheRelease(t *testing.T) {
+	slugrunner := &ct.Artifact{Meta: map[string]string{"flynn.component": "slugrunner-24"}}
+	slug := &ct.Artifact{URI: "http://blobstore.discoverd/slugs/apps/a/images/1.json"}
+	pushed := &ct.Artifact{URI: "http://blobstore.discoverd/tarreceive/apps/a/images/1.json", Meta: map[string]string{"blobstore": "true"}}
+	stack := func(name string) map[string]string { return map[string]string{"slugrunner.stack": name} }
+	for name, tc := range map[string]struct {
+		allow  string
+		meta   map[string]string
+		images []*ct.Artifact
+		ok     bool
+	}{
+		"a slug":                               {"heroku-24", stack("heroku-24"), []*ct.Artifact{slugrunner, slug}, true},
+		"a pushed image that says it is one":   {"heroku-24", stack("heroku-24"), []*ct.Artifact{pushed}, false},
+		"a pushed image over the slugrunner":   {"heroku-24", stack("heroku-24"), []*ct.Artifact{slugrunner, pushed}, false},
+		"a pushed image over a slug":           {"slugrunner", nil, []*ct.Artifact{slugrunner, slug, pushed}, false},
+		"a container":                          {"container", stack("container"), []*ct.Artifact{pushed}, true},
+		"two containers":                       {"container", stack("container"), []*ct.Artifact{pushed, pushed}, true},
+		"a slug that says it is a container":   {"container", stack("container"), []*ct.Artifact{slugrunner, slug}, false},
+		"a slug when only containers may run":  {"container", nil, []*ct.Artifact{slugrunner, slug}, false},
+		"a pushed image of docker:push":        {"heroku-24", map[string]string{"docker-receive": "true"}, []*ct.Artifact{pushed}, false},
+		"a slug without the slugrunner":        {"slugrunner", stack("heroku-24"), []*ct.Artifact{slug}, false},
+		"docker:push when containers may run":  {"container", map[string]string{"docker-receive": "true", "slugrunner.stack": "container"}, []*ct.Artifact{pushed}, false},
+		"a pushed image that says docker:push": {"container", map[string]string{"docker-receive": "true"}, []*ct.Artifact{slugrunner, pushed}, false},
+	} {
+		err := applyClusterPolicy(&ct.ClusterPolicy{ImageAllowlist: []string{tc.allow}}, &ct.Release{Meta: tc.meta}, tc.images...)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want ok=%v", name, err, tc.ok)
+		}
+	}
+}
+
 func TestEnforceClusterPolicySkipsSystemApps(t *testing.T) {
 	api := &controllerAPI{}
 	sys := &ct.App{Name: "router", Meta: map[string]string{"flynn-system-app": "true"}}
@@ -160,6 +193,11 @@ func (s *S) TestClusterPolicy(c *C) {
 	other := s.createTestArtifact(c, &ct.Artifact{})
 	rel = &ct.Release{ArtifactIDs: []string{other.ID}, Processes: map[string]ct.ProcessType{"web": {}}}
 	c.Assert(hh.IsValidationError(s.c.CreateRelease(app.ID, rel)), Equals, true)
+
+	// Not only the first image counts.
+	pushed := s.createTestArtifact(c, &ct.Artifact{URI: "http://blobstore.discoverd/tarreceive/apps/" + app.ID + "/images/1.json"})
+	c.Assert(hh.IsValidationError(s.c.CreateRelease(app.ID, &ct.Release{ArtifactIDs: []string{slug.ID, pushed.ID}})), Equals, true)
+	c.Assert(hh.IsValidationError(s.c.CreateRelease(app.ID, &ct.Release{ArtifactIDs: []string{slug.ID}, Processes: map[string]ct.ProcessType{"web": {Artifact: pushed.ID}}})), Equals, true)
 
 	uninstall()
 	s.getJSON(c, "/cluster/policy", &got)

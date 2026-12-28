@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/randy-girard/flynn/controller/data"
@@ -121,29 +122,36 @@ func (c *controllerAPI) enforceClusterPolicy(app *ct.App, release *ct.Release) e
 	if !pol.Enforced {
 		return nil
 	}
-	var image *ct.Artifact
+	var images []*ct.Artifact
 	if len(pol.ImageAllowlist) > 0 {
-		id := release.LegacyArtifactID
-		if len(release.ArtifactIDs) > 0 {
-			id = release.ArtifactIDs[0]
+		ids := slices.Clone(release.ArtifactIDs)
+		if len(ids) == 0 && release.LegacyArtifactID != "" {
+			ids = append(ids, release.LegacyArtifactID)
 		}
-		if id != "" {
+		for _, proc := range release.Processes {
+			if proc.Artifact != "" && !slices.Contains(ids, proc.Artifact) {
+				ids = append(ids, proc.Artifact)
+			}
+		}
+		for _, id := range ids {
 			a, err := c.artifactRepo.Get(id)
-			if err != nil && err != data.ErrNotFound {
+			if err == data.ErrNotFound {
+				continue // the insert of the release refuses it
+			}
+			if err != nil {
 				return err
 			}
-			if err == nil {
-				image = a.(*ct.Artifact)
-			}
+			images = append(images, a.(*ct.Artifact))
 		}
 	}
-	return applyClusterPolicy(pol, release, image)
+	return applyClusterPolicy(pol, release, images...)
 }
 
 // applyClusterPolicy sets the default runtime on new process types and
-// rejects custom limits or images outside the allowlist. image is the
-// release's first (runtime) artifact.
-func applyClusterPolicy(pol *ct.ClusterPolicy, release *ct.Release, image *ct.Artifact) error {
+// rejects custom limits or images outside the allowlist. images are all that
+// the release has: a slug belongs to the slugrunner under it, and each other
+// one must be in the list, or a user puts an image over one that is (CORE-90).
+func applyClusterPolicy(pol *ct.ClusterPolicy, release *ct.Release, images ...*ct.Artifact) error {
 	if pol == nil {
 		return nil
 	}
@@ -165,30 +173,40 @@ func applyClusterPolicy(pol *ct.ClusterPolicy, release *ct.Release, image *ct.Ar
 			}
 		}
 	}
-	if len(pol.ImageAllowlist) == 0 || image == nil {
+	if len(pol.ImageAllowlist) == 0 {
 		return nil
 	}
-	names := releaseImageNames(release, image)
-	for _, n := range names {
-		for _, allowed := range pol.ImageAllowlist {
-			if n == allowed {
-				return nil
-			}
+	overSlugrunner := slices.ContainsFunc(images, (*ct.Artifact).IsSlugrunner)
+	for _, image := range images {
+		if overSlugrunner && isSlug(image) {
+			continue
+		}
+		names := releaseImageNames(release, image)
+		if slices.ContainsFunc(names, func(n string) bool { return slices.Contains(pol.ImageAllowlist, n) }) {
+			continue
+		}
+		desc := image.URI
+		if len(names) > 0 {
+			desc = names[0]
+		}
+		return ct.ValidationError{
+			Field:   "artifacts",
+			Message: fmt.Sprintf("image %q is not in the cluster image allowlist", desc),
 		}
 	}
-	desc := image.URI
-	if len(names) > 0 {
-		desc = names[0]
-	}
-	return ct.ValidationError{
-		Field:   "artifacts",
-		Message: fmt.Sprintf("image %q is not in the cluster image allowlist", desc),
-	}
+	return nil
+}
+
+// isSlug reports whether slugbuilder stored the image. Nobody else can write under /slugs/.
+func isSlug(image *ct.Artifact) bool {
+	return strings.HasPrefix(image.URI, "http://blobstore.discoverd/slugs/")
 }
 
 // releaseImageNames lists the stack and image names an allowlist entry can
 // match: the artifact's flynn.component (with and without a version
-// suffix), its docker-receive.repository, and the release's build stack.
+// suffix), its docker-receive.repository, and its stack. The user writes the
+// meta of the release, so it can only say that an image is a container. The
+// stack of a slug comes from the slugrunner.
 func releaseImageNames(release *ct.Release, image *ct.Artifact) []string {
 	var names []string
 	add := func(v string) {
@@ -204,12 +222,14 @@ func releaseImageNames(release *ct.Release, image *ct.Artifact) []string {
 		}
 		add(image.Meta["docker-receive.repository"])
 	}
-	if release.Meta["docker-receive"] != "true" {
-		stack := release.Meta["slugrunner.stack"]
-		if stack == "" && image.IsSlugrunner() {
-			stack = "heroku-24"
+	if image.IsSlugrunner() {
+		version := strings.TrimPrefix(image.Meta["flynn.component"], "slugrunner-")
+		if !isDigits(version) {
+			version = "24" // the old name has none
 		}
-		add(stack)
+		add("heroku-" + version)
+	} else if release.Meta["docker-receive"] != "true" && release.Meta["slugrunner.stack"] == "container" {
+		add("container")
 	}
 	return names
 }
