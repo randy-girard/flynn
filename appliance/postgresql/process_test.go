@@ -819,6 +819,52 @@ func (PostgresSuite) TestADivergedSyncWithoutRoomFollowsAgain(c *C) {
 	}
 }
 
+// A sync that lost its power and is only behind needs no repair. The attempt must not add to its
+// WAL: the primary has other WAL there, and then neither streaming nor pg_rewind works again.
+func (PostgresSuite) TestARefusedRepairLeavesASyncThatIsOnlyBehind(c *C) {
+	primary, standby := NewTestProcess(c, 60), NewTestProcess(c, 61)
+	c.Assert(primary.Reconfigure(pgConfig(state.RolePrimary, nil, standby)), IsNil)
+	c.Assert(primary.Start(), IsNil)
+	defer primary.Stop()
+	c.Assert(standby.Reconfigure(pgConfig(state.RoleSync, primary, nil)), IsNil)
+	c.Assert(standby.Start(), IsNil)
+	conn := connect(c, primary, "postgres")
+	defer conn.Close()
+	waitReadWrite(c, conn)
+	createTable(c, conn)
+	down := connect(c, standby, "postgres")
+	waitRow(c, down, 1)
+	down.Close()
+	standby.expectExit.Store(true)
+	c.Assert(standby.runCmd(exec.Command(standby.binPath("pg_ctl"), "stop", "-m", "immediate", "-D", standby.dataDir)), IsNil)
+	standby.killDaemon()
+	_, err := conn.Exec("SET synchronous_commit = local")
+	c.Assert(err, IsNil)
+	for id := 100; id < 140; id++ {
+		insertRow(c, conn, id)
+	}
+
+	standby.upstreamStatus = func(string) (*client.Status, error) {
+		info, err := primary.Info()
+		return &client.Status{Peer: &state.PeerInfo{Role: state.RolePrimary}, Database: info}, err
+	}
+	size, err := standby.upstreamDatabaseSize(instance(primary))
+	c.Assert(err, IsNil)
+	standby.statfs = func(_ string, fs *unix.Statfs_t) error {
+		fs.Bsize, fs.Blocks, fs.Bavail = 1, uint64(size+copyWALRoom), uint64(copyWALRoom)
+		return nil
+	}
+	mark := standby.dataPath("not-a-copy")
+	c.Assert(os.WriteFile(mark, nil, 0600), IsNil)
+	standby.wantedRole.Store(int64(state.RoleSync))
+	_, err = standby.makeRoomForCopy(standby.log, instance(primary), nil)
+	c.Assert(err, ErrorMatches, ".*it has not parted from the upstream.*")
+
+	assertFollowsAgain(c, 61, primary, standby)
+	c.Assert(fileExists(mark), Equals, true)
+	c.Assert(standby.Stop(), IsNil)
+}
+
 // Data of an image without wal_log_hints cannot be repaired. The async has a copy.
 func (PostgresSuite) TestADivergedSyncOfAnOldImageCopiesWhenTheAsyncHasData(c *C) {
 	setting := []byte("\nwal_log_hints = on\n")

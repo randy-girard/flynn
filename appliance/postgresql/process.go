@@ -155,6 +155,9 @@ type Process struct {
 	// databaseSize and statfs are for makeRoomForCopy. Tests replace them.
 	databaseSize func(upstream *discoverd.Instance) (int64, error)
 	statfs       func(path string, buf *unix.Statfs_t) error
+	// replayedTo is for finishRecovery and copyRetryDelay for retryCopy. Tests replace them.
+	replayedTo     func() (lsn string, err error)
+	copyRetryDelay time.Duration
 	// wantedRole is the state.Role of the last call of Reconfigure, also while that
 	// call still waits for mtx.
 	wantedRole atomic.Int64
@@ -201,6 +204,8 @@ func NewProcess(c Config) *Process {
 		stallCheckInterval: standbyStallCheckInterval,
 	}
 	p.databaseSize = p.upstreamDatabaseSize
+	p.replayedTo = p.localReplay
+	p.copyRetryDelay = copyRetryDelay
 	p.statfs = unix.Statfs
 	p.setRunning(false)
 	p.setConfig(nil)
@@ -2033,6 +2038,22 @@ func (p *Process) runCmd(cmd *exec.Cmd) error {
 // returns an error, which is then returned. abort is polled every
 // checkInterval.
 func (p *Process) runCmdUntil(cmd *exec.Cmd, abort func() error) error {
+	return p.runCmdToTheEnd(cmd, func() error {
+		// pg_basebackup and initdb run while p.mtx is held. /stop sets stopped
+		// before it takes the lock; kill the child so Stop can proceed instead of
+		// waiting out a basebackup the deploy client will abandon after 10s.
+		if p.stopped() {
+			return errors.New("stopped")
+		}
+		if abort != nil {
+			return abort()
+		}
+		return nil
+	})
+}
+
+// runCmdToTheEnd is runCmdUntil for a command that a stop of the process must not kill.
+func (p *Process) runCmdToTheEnd(cmd *exec.Cmd, abort func() error) error {
 	p.log.Debug("running command", "fn", "runCmd", "cmd", redactCmdArgs(cmd.Args))
 	cmd.Stdout = os.Stdout
 	if cmd.Stderr == nil {
@@ -2057,9 +2078,6 @@ func (p *Process) runCmdUntil(cmd *exec.Cmd, abort func() error) error {
 		<-done
 		return reason
 	}
-	// pg_basebackup and initdb run while p.mtx is held. /stop sets stopped
-	// before it takes the lock; kill the child so Stop can proceed instead of
-	// waiting out a basebackup the deploy client will abandon after 10s.
 	tick := time.NewTicker(checkInterval)
 	defer tick.Stop()
 	for {
@@ -2067,14 +2085,9 @@ func (p *Process) runCmdUntil(cmd *exec.Cmd, abort func() error) error {
 		case err := <-done:
 			return err
 		case <-tick.C:
-			if p.stopped() {
-				return kill(errors.New("stopped"))
-			}
-			if abort != nil {
-				if err := abort(); err != nil {
-					p.log.Error("killing command", "fn", "runCmd", "cmd", cmd.Path, "err", err)
-					return kill(err)
-				}
+			if err := abort(); err != nil {
+				p.log.Error("killing command", "fn", "runCmd", "cmd", cmd.Path, "err", err)
+				return kill(err)
 			}
 		}
 	}

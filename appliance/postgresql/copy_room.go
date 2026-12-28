@@ -21,7 +21,7 @@ import (
 const copyWALRoom = 1 << 30
 
 // copyRetryDelay is the pause before a copy into an emptied data directory runs again.
-var copyRetryDelay = 10 * time.Second
+const copyRetryDelay = 10 * time.Second
 
 // makeRoomForCopy empties the data directory when the volume cannot hold it and the new
 // copy at once (NEW-251): each copy failed when the volume was full, and began again, so no
@@ -122,7 +122,7 @@ func (p *Process) retryCopy() {
 		return
 	}
 	p.setNeedsReseed(true)
-	time.AfterFunc(copyRetryDelay, func() {
+	time.AfterFunc(p.copyRetryDelay, func() {
 		p.mtx.Lock()
 		empty := !p.dataDirInitialized()
 		p.mtx.Unlock()

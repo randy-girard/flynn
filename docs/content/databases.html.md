@@ -320,8 +320,10 @@ sync is stopped and sirenia promotes the async, which is the same window a
 sync failure already causes.
 
 A peer whose data is too old to catch up makes a new copy next to it. When the volume
-has no room for both, an async deletes its old data first; a sync keeps it, says so in
-its log and does not catch up.
+has no room for both, an async deletes its old data first. A sync takes its data back to
+where it parted from the primary (`pg_rewind`) and follows from there. When that is not
+possible, it deletes its data only when the async has a copy. Without one it keeps the
+data, says so in its log and does not catch up until the volume has more room.
 
 A peer is identified by the ID stored on its data volume, not by its address.
 When a job is replaced and the new job reuses the volume, discoverd can list

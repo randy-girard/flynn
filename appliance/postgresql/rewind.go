@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/inconshreveable/log15"
@@ -26,27 +27,15 @@ import (
 // changes files in place, so data that it left half done is of no use. enough is asked
 // first, with the most that it can write in MiB. pg_rewind refuses data that Postgres wrote
 // without wal_log_hints.
-func (p *Process) rewind(log log15.Logger, upstream *discoverd.Instance, superseded <-chan struct{}, enough func(mib int64) error) (err error) {
+func (p *Process) rewind(log log15.Logger, upstream *discoverd.Instance, superseded <-chan struct{}, enough func(mib int64) error) error {
 	log = log.New("fn", "rewind")
 	p.basebackup.Store(&client.BasebackupProgress{UpdatedAt: time.Now().UTC()})
 	defer p.basebackup.Store(nil)
 
-	// A single-user server does not run on a standby's data. Whoever starts Postgres on
-	// this data again needs the file.
-	if err := p.removeStandbySignal(); err != nil {
+	if err := p.finishRecovery(log, superseded); err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil && p.dataDirInitialized() {
-			if signalErr := p.createStandbySignal(); signalErr != nil {
-				log.Error("error creating standby.signal", "err", signalErr)
-			}
-		}
-	}()
-	if err := p.finishRecovery(log); err != nil {
-		return err
-	}
-	out, err := p.runRewind(upstream, superseded, "--dry-run")
+	out, err := p.runRewind(p.runCmdUntil, upstream, superseded, "--dry-run")
 	if err != nil {
 		return fmt.Errorf("pg_rewind cannot repair the data: %s", err)
 	}
@@ -66,13 +55,14 @@ func (p *Process) rewind(log log15.Logger, upstream *discoverd.Instance, superse
 	}
 
 	log.Warn("no room for a copy next to the old data, so the old data is taken back to where it parted from the upstream")
-	// Without the marker nothing starts on the data. The upstream's own one comes with the
-	// rewind, and the caller writes ours. From here a new upstream does not end the command:
-	// the data would be lost, and one that is away ends it by itself.
+	// Without the marker no standby starts on the data. The upstream's own one comes with the
+	// rewind, and the caller writes ours. From here neither a new upstream nor a stop ends the
+	// command: the data would be lost, and an upstream that is away ends it by itself. A host
+	// that kills the job first leaves data without a marker, and then the next start copies.
 	if err := os.Remove(p.sireniaIDMarkerPath()); err != nil {
 		return err
 	}
-	if _, err := p.runRewind(upstream, nil); err != nil {
+	if _, err := p.runRewind(p.runCmdToTheEnd, upstream, nil); err != nil {
 		if clearErr := p.clearDataDir(); clearErr != nil {
 			log.Error("error deleting the data that pg_rewind left half done", "err", clearErr)
 		}
@@ -85,7 +75,7 @@ func (p *Process) rewind(log log15.Logger, upstream *discoverd.Instance, superse
 // rewindSize is the line that pg_rewind --progress prints before it changes something.
 var rewindSize = regexp.MustCompile(`need to copy (\d+) MB`)
 
-func (p *Process) runRewind(upstream *discoverd.Instance, superseded <-chan struct{}, args ...string) (string, error) {
+func (p *Process) runRewind(run func(*exec.Cmd, func() error) error, upstream *discoverd.Instance, superseded <-chan struct{}, args ...string) (string, error) {
 	cmd := exec.Command(p.binPath("pg_rewind"), append([]string{
 		"--target-pgdata", p.dataDir,
 		"--source-server", fmt.Sprintf("host=%s port=%s user=flynn dbname=postgres %s", upstream.Host(), upstream.Port(), basebackupConnTimeouts),
@@ -96,7 +86,7 @@ func (p *Process) runRewind(upstream *discoverd.Instance, superseded <-chan stru
 	activity := &activityWriter{}
 	activity.touch()
 	cmd.Stderr = io.MultiWriter(os.Stderr, activity, &out)
-	err := p.runCmdUntil(cmd, func() error {
+	err := run(cmd, func() error {
 		select {
 		case <-superseded:
 			return errBasebackupSuperseded
@@ -115,26 +105,94 @@ func (p *Process) runRewind(upstream *discoverd.Instance, superseded <-chan stru
 	return out.String(), err
 }
 
+// recoverySettled is how long the replay must stand still to be at the end of the WAL.
+var recoverySettled = 2 * time.Second
+
+// finishRecoveryTimeout is for all of it. The next attempt goes on where this one ended.
+const finishRecoveryTimeout = 30 * time.Minute
+
 // finishRecovery replays what a server that did not stop cleanly left in its WAL. pg_rewind
 // asks for that, and does it itself only when it is not a dry run.
-func (p *Process) finishRecovery(log log15.Logger) error {
+//
+// The server that does it is a standby without an upstream, because a standby adds nothing to
+// the WAL. pg_rewind, and every other server, writes a checkpoint at the end. Data that is only
+// behind has not parted from the upstream before that, and could not follow it afterwards.
+func (p *Process) finishRecovery(log log15.Logger, superseded <-chan struct{}) error {
+	data, err := p.controlData()
+	if err != nil {
+		return err
+	}
+	if s := data["Database cluster state"]; s == "shut down" || s == "shut down in recovery" {
+		return nil
+	}
+	log.Info("replaying the WAL of a server that did not stop cleanly")
+	if err := p.createStandbySignal(); err != nil {
+		return err
+	}
+	// Not the latest one, which is perhaps the timeline of the upstream: this data has parted
+	// from it. What the standby followed last can be newer than its last checkpoint.
+	timeline := "current"
+	if last := data["Min recovery ending loc's timeline"]; last != "" && last != "0" && last != data["Latest checkpoint's TimeLineID"] {
+		timeline = last
+	}
+	os.Remove(p.dataPath("postmaster.pid"))
+	cmd := exec.Command(p.binPath("postgres"), "-D", p.dataDir,
+		"-c", "listen_addresses=127.0.0.1", "-c", "hot_standby=on",
+		"-c", "primary_conninfo=", "-c", "restore_command=", "-c", "recovery_target_timeline="+timeline)
+	var last string
+	var moved time.Time
+	start, done := time.Now(), false
+	err = p.runCmdUntil(cmd, func() error {
+		select {
+		case <-superseded:
+			return errBasebackupSuperseded
+		default:
+		}
+		if time.Since(start) > finishRecoveryTimeout {
+			return fmt.Errorf("not done after %s", finishRecoveryTimeout)
+		}
+		if done {
+			return nil
+		}
+		// It takes connections when the data is consistent, and reads the rest of the WAL then.
+		if lsn, err := p.replayedTo(); err != nil || lsn != last {
+			last, moved = lsn, time.Now()
+		} else if time.Since(moved) >= recoverySettled {
+			done = true
+			return cmd.Process.Signal(syscall.SIGINT) // a fast shutdown
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cannot replay the WAL: %s", err)
+	}
+	return nil
+}
+
+// controlData is what pg_controldata prints, by name.
+func (p *Process) controlData() (map[string]string, error) {
 	cmd := exec.Command(p.binPath("pg_controldata"), "-D", p.dataDir)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("cannot read the state of the data: %s", err)
+		return nil, fmt.Errorf("cannot read the state of the data: %s", err)
 	}
+	data := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
-		if name, value, _ := strings.Cut(line, ":"); name == "Database cluster state" {
-			if s := strings.TrimSpace(value); s == "shut down" || s == "shut down in recovery" {
-				return nil
-			}
+		if name, value, ok := strings.Cut(line, ":"); ok {
+			data[name] = strings.TrimSpace(value)
 		}
 	}
-	log.Info("replaying the WAL of a server that did not stop cleanly")
-	os.Remove(p.dataPath("postmaster.pid"))
-	if err := p.runCmd(exec.Command(p.binPath("postgres"), "--single", "-D", p.dataDir, "template1")); err != nil {
-		return fmt.Errorf("cannot replay the WAL: %s", err)
+	return data, nil
+}
+
+// localReplay is how far the standby of this process has replayed its WAL.
+func (p *Process) localReplay() (lsn string, err error) {
+	pool, err := newLocalPool(p.port)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	defer pool.Close()
+	err = pool.QueryRow("SELECT COALESCE(pg_last_wal_replay_lsn()::text, '')").Scan(&lsn)
+	return lsn, err
 }

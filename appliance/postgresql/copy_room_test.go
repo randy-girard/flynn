@@ -2,6 +2,7 @@ package postgresql
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,20 +102,29 @@ func TestCopyMakesRoomOnTheVolume(t *testing.T) {
 
 // rewindTools gives the peer a pg_controldata that reports the cluster state and a
 // pg_rewind that writes its arguments to calls and then runs script, with $dry set in a
-// dry run. The single-user server writes "replay" to calls.
+// dry run. A server that only replays its WAL writes "replay" to calls.
 func rewindTools(t *testing.T, p *Process, cluster, script string) (calls string) {
 	t.Helper()
 	calls = filepath.Join(t.TempDir(), "calls")
 	for name, body := range map[string]string{
 		"pg_controldata": `echo "pg_control version number:            1300"; echo "Database cluster state:               ` + cluster + `"`,
-		"postgres":       `[ "$1" = --single ] && echo replay >> ` + calls,
+		"postgres": `echo replay >> ` + calls + `
+[ -e ` + p.standbySignalPath() + ` ] || { echo "it would write WAL" >&2; exit 1; }
+trap "exit 0" INT; while :; do sleep 0.05; done`,
 		"pg_rewind": `dry=; for a; do [ "$a" = --dry-run ] && dry=yes; done; echo "${dry:+dry }rewind" >> ` + calls + `
-[ -e ` + p.standbySignalPath() + ` ] && { echo "standby mode is not supported by single-user servers" >&2; exit 1; }
 ` + script,
 	} {
 		if err := os.WriteFile(filepath.Join(p.binDir, name), []byte("#!/bin/sh\n"+body+"\n"), 0755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	lsn := 0
+	p.replayedTo = func() (string, error) { // it moves on for a time
+		if !fileExists(calls) {
+			return "", errors.New("refused")
+		}
+		lsn++
+		return fmt.Sprint(min(lsn, 3)), nil
 	}
 	return calls
 }
@@ -137,6 +147,7 @@ func TestSyncWithoutRoomRepairsOrCopies(t *testing.T) {
 		upstream  state.Role
 		async     *client.DatabaseInfo // nil: there is none
 		supersede bool                 // the peer gets another upstream during the dry run
+		stop      bool                 // the peer is told to stop during the repair
 		lost      bool                 // the primary goes away during the repair
 		calls     string
 		result    string // rewound, copied, kept, or empty
@@ -155,6 +166,8 @@ func TestSyncWithoutRoomRepairsOrCopies(t *testing.T) {
 		"little room, an async":     {script: done, free: 4 * gib, async: &online, calls: "dry rewind,rewind", result: "rewound"},
 		"broken halfway":            {script: broken, calls: "dry rewind,rewind", result: "copied"},
 		"broken, primary is away":   {script: broken, lost: true, calls: "dry rewind,rewind", result: "empty", err: "unreachable"},
+		"a stop during the repair":  {script: size + `[ -n "$dry" ] || { sleep 1; : > "$2/rewound"; echo upstream > "$2/` + sireniaIDMarker + `"; }`, stop: true, calls: "dry rewind,rewind", result: "rewound"},
+		"another one in the replay": {script: done, cluster: "in archive recovery", supersede: true, async: &online, calls: "replay", result: "kept", err: "superseded"},
 		"another upstream":          {script: size + `sleep 5`, supersede: true, async: &online, calls: "dry rewind", result: "kept", err: "superseded"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -193,7 +206,19 @@ func TestSyncWithoutRoomRepairsOrCopies(t *testing.T) {
 					p.cancelSupersededBasebackup(&state.Config{Role: state.RoleSync, Upstream: peerInst("127.0.0.1:2", "next")})
 				}()
 			}
+			if tc.stop {
+				go func() {
+					for b := []byte(nil); !strings.Contains(string(b), "\nrewind"); b, _ = os.ReadFile(calls) {
+						time.Sleep(10 * time.Millisecond)
+					}
+					p.setStopped(true)
+				}()
+			}
+			start := time.Now()
 			err := p.pullBasebackup(p.log, up)
+			if took := time.Since(start); tc.supersede && took >= recoverySettled {
+				t.Errorf("noticed the other upstream after %s", took)
+			}
 			if (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("error %v, want %q", err, tc.err)
 			}
@@ -229,8 +254,6 @@ func TestSyncWithoutRoomRepairsOrCopies(t *testing.T) {
 
 // Without the old data nothing runs, so sirenia waits: a failed copy runs again.
 func TestFailedCopyWithoutOldDataRunsAgain(t *testing.T) {
-	defer func(d time.Duration) { copyRetryDelay = d }(copyRetryDelay)
-	copyRetryDelay = 10 * time.Millisecond
 	for name, tc := range map[string]struct {
 		free int64
 		want int
@@ -238,6 +261,7 @@ func TestFailedCopyWithoutOldDataRunsAgain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			calls := filepath.Join(t.TempDir(), "calls")
 			p, _ := roomPeer(t, state.RoleAsync, `echo x >> `+calls+`; [ $(wc -l < `+calls+`) -ge 3 ] || exit 1; echo 17 > "$2/PG_VERSION"`)
+			p.copyRetryDelay = 10 * time.Millisecond
 			p.volume(20*gib, tc.free)
 			p.setNeedsReseed(true)
 			p.reseedAfterWALRecycle()
