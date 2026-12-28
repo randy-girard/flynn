@@ -106,7 +106,7 @@ func ReferencingApp(src Source, appName string) (string, error) {
 		if served && (ref.OwnerAccount != target.OwnerAccount || !hasValue(ref.Env, "_LEADER", appName)) {
 			continue
 		}
-		if target != nil && !slices.Contains(accounts, ref.OwnerAccount) && !attachedTo(ref, appName) {
+		if target != nil && !slices.Contains(accounts, ref.OwnerAccount) && (tenants(*target) || !attachedTo(ref, appName)) {
 			continue
 		}
 		if target != nil && len(ref.ResourceEnvs) > 0 && !attachedTo(ref, appName) && !References(withoutLeader(ref.Env), appName) {
@@ -116,6 +116,10 @@ func ReferencingApp(src Source, appName string) (string, error) {
 	}
 	return "", nil
 }
+
+// tenants is whether app surely is no datastore of a plugin but the app of a tenant. An
+// add-on that has its name in some value means something else (…_ROLE=primary).
+func tenants(app AppRef) bool { return app.OwnerAccount != "" && !ct.SystemAppMeta(app.Meta) }
 
 // accountsOf is the accounts whose apps use ds when their env names it: its owner. A
 // plugin creates its instances with the controller key, so they have none. Then it is the
