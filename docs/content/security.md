@@ -732,9 +732,9 @@ cannot open connections to other user jobs or to internal Flynn services
 datastores that are attached to **their app**, by name and by IP address (see
 [Attached datastores](#attached-datastores)), and only
 on the database protocol ports (Postgres
-5432, MariaDB 3306, MongoDB 27017, Redis 6379, Kafka 9092, ClickHouse
-9440/8443, and 8123/9000 of an instance that still takes connections without TLS).
-Every MongoDB, Kafka and ClickHouse instance needs TLS for a connection from its next
+5432, MariaDB 3306, MongoDB 27017, Redis 16379, Kafka 9092, ClickHouse
+9440/8443, and Redis 6379 and ClickHouse 8123/9000 of an instance that still takes
+connections without TLS). Every instance needs TLS for a connection from its next
 maintenance on. Appliance admin HTTP on those same IPs (Postgres
 5433, MariaDB 3307, MongoDB 27018, Redis 6380, Kafka 9095, ClickHouse
 9090) is blocked from user jobs. Those admin APIs (`/backup`, `/stop`,

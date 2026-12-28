@@ -37,7 +37,8 @@ const DiscoverdHTTPPort = "1111"
 var UserDatastoreTCPPorts = []string{
 	"3306",  // MariaDB / MySQL
 	"5432",  // PostgreSQL
-	"6379",  // Redis
+	"6379",  // Redis, from before it took TLS only (DATA-36)
+	"16379", // Redis TLS
 	"8123",  // ClickHouse HTTP
 	"8443",  // ClickHouse HTTPS
 	"9000",  // ClickHouse native

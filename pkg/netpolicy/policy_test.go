@@ -356,7 +356,7 @@ func TestUserDatastoreTCPPortsAreDataPlaneOnly(t *testing.T) {
 		}
 		seen[p] = true
 	}
-	for _, p := range []string{"5432", "3306", "27017", "6379", "9092", "9440", "8443", "8123", "9000"} {
+	for _, p := range []string{"5432", "3306", "27017", "6379", "16379", "9092", "9440", "8443", "8123", "9000"} {
 		if !seen[p] {
 			t.Fatalf("missing data-plane port %s", p)
 		}

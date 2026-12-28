@@ -150,7 +150,7 @@ name of the instance's app. For an engine other than the six this needs:
   `mongo-`, `kafka-`, `clickhouse-`.
 
 If all add-ons share one instance, the same rules hold for its app. The ports of
-the six (3306, 5432, 6379, 8123, 8443, 9000, 9092, 9440, 27017) are open to apps on
+the six (3306, 5432, 6379, 8123, 8443, 9000, 9092, 9440, 16379, 27017) are open to apps on
 every engine, so do not put an admin port on one of them. A release that is
 running gets the name on its next deploy. During a cluster update the instance
 can be reached when the controller and every host have the new version.
