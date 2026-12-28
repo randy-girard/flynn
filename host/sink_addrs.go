@@ -20,9 +20,10 @@ const sinkAddrsFor = 15 * time.Second
 // (logmux.AppSink), besides all that are not public. A host with a public address lets its
 // peers in where it stops the internet, and this host is a peer.
 //
-// It does not know an address that no host has registered, such as a load balancer in front of
-// the cluster. There a sink is a client like any other in the internet. The operator can add
-// one with FLYNN_JOB_EGRESS_DENY.
+// It does not know an address that no host has registered. A second public address of another
+// host is open to this one on every port, because the firewall there allows a peer by the address
+// that it comes from (hostfw.UFWBackend). At a load balancer in front of the cluster a sink is a
+// client like any other in the internet. The operator has to add both to FLYNN_JOB_EGRESS_DENY.
 type sinkAddrs struct {
 	self   string // the address with which this host is registered
 	deny   string // FLYNN_JOB_EGRESS_DENY

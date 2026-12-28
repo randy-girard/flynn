@@ -342,10 +342,14 @@ it does not trust the sink:
   are refused. So are the addresses of the hosts of the cluster, the networks of their
   jobs and what is in `FLYNN_JOB_EGRESS_DENY`. This is checked for the address that DNS
   gave, at each connection. While discoverd does not say which hosts there are, no new
-  connection is made. A host does not know the address of a load balancer in front of
-  the cluster, or a second public address of another host: there a sink is like any
-  client in the internet. Add such an address to `FLYNN_JOB_EGRESS_DENY` if that is not
-  good enough. An IPv6 target is refused.
+  connection is made. An IPv6 target is refused.
+* **Addresses that a host does not know.** A second public address of another host is not
+  refused. The firewall of a host lets its peers in by the address that they come from, to
+  every address and port, so a sink can connect there to ports that are closed to the
+  internet. If your hosts have such addresses, add them to
+  [`FLYNN_JOB_EGRESS_DENY`](production.html.md#job-egress-deny-list) on every host. The
+  address of a load balancer in front of the cluster is not known either: there a sink is
+  like any client in the internet, and the same setting refuses it.
 * **Load.** An app can have five. A host keeps at most 512 KiB of lines for each, or
   32 KiB when all of them together have 64 MiB, and sends at most 1 MiB a second to
   each. More lines are dropped, and the target gets a line that says how many. No job,
