@@ -162,6 +162,11 @@ func (c *controllerAPI) ProvisionResource(ctx context.Context, w http.ResponseWr
 		}
 		config = body
 	}
+	appEnv, err := c.appReleaseEnv(target) // before there is something to roll back
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
 	data, err := resource.Provision(p.URL, config)
 	if err != nil {
 		respondWithError(w, err)
@@ -175,7 +180,7 @@ func (c *controllerAPI) ProvisionResource(ctx context.Context, w http.ResponseWr
 			}
 		}
 	}
-	data.Env = engines.ResourceEnv(c.appReleaseEnv(target), data.Env, provisionAs(config))
+	data.Env = engines.ResourceEnv(appEnv, data.Env, provisionAs(config))
 
 	res := &ct.Resource{
 		ProviderID:   p.ID,
@@ -338,19 +343,22 @@ func provisionConfigWithOwner(config []byte, app *ct.App, owner string, clusterK
 	return out
 }
 
-func (c *controllerAPI) appReleaseEnv(app *ct.App) map[string]string {
+func (c *controllerAPI) appReleaseEnv(app *ct.App) (map[string]string, error) {
 	if app == nil || app.ReleaseID == "" || c.releaseRepo == nil {
-		return nil
+		return nil, nil
 	}
 	rel, err := c.releaseRepo.Get(app.ReleaseID)
-	if err != nil || rel == nil {
-		return nil
+	if err == ErrNotFound || err == nil && rel == nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	release, ok := rel.(*ct.Release)
 	if !ok || release == nil {
-		return nil
+		return nil, nil
 	}
-	return release.Env
+	return release.Env, nil
 }
 
 func (c *controllerAPI) GetProviderResources(ctx context.Context, w http.ResponseWriter, req *http.Request) {

@@ -166,10 +166,15 @@ func (c *controllerAPI) AppLog(ctx context.Context, w http.ResponseWriter, req *
 	// (and per-process env) are stripped. app:env:read, cluster-admin, and
 	// the cluster key still see the raw lines.
 	if !mayReadReleaseEnv(ctx, app) {
-		if rel, err := c.appRepo.GetRelease(app.ID); err == nil {
-			if secrets := releaseLogSecrets(rel); len(secrets) > 0 {
-				rc = redactLogSecrets(rc, secrets)
-			}
+		rel, err := c.appRepo.GetRelease(app.ID)
+		if err != nil && err != ErrNotFound {
+			// Its env values would stay in the log.
+			rc.Close()
+			respondWithError(w, err)
+			return
+		}
+		if secrets := releaseLogSecrets(rel); len(secrets) > 0 {
+			rc = redactLogSecrets(rc, secrets)
 		}
 	}
 

@@ -141,7 +141,7 @@ func (c *controllerAPI) GetJobOutput(ctx context.Context, w http.ResponseWriter,
 		respondWithError(w, err)
 		return
 	}
-	writePlainOutput(w, c.redactOutput(ctx, app, text, job.ReleaseID))
+	c.writeRedacted(ctx, w, app, text, job.ReleaseID)
 }
 
 func (c *controllerAPI) GetReleaseOutput(ctx context.Context, w http.ResponseWriter, req *http.Request) {
@@ -156,7 +156,7 @@ func (c *controllerAPI) GetReleaseOutput(ctx context.Context, w http.ResponseWri
 		respondWithError(w, err)
 		return
 	}
-	writePlainOutput(w, c.redactOutput(ctx, app, text, rel.ID))
+	c.writeRedacted(ctx, w, app, text, rel.ID)
 }
 
 func (c *controllerAPI) PutReleaseOutput(ctx context.Context, w http.ResponseWriter, req *http.Request) {
@@ -203,11 +203,21 @@ func writePlainOutput(w http.ResponseWriter, text string) {
 	_, _ = io.WriteString(w, text)
 }
 
+func (c *controllerAPI) writeRedacted(ctx context.Context, w http.ResponseWriter, app *ct.App, text, releaseID string) {
+	text, err := c.redactOutput(ctx, app, text, releaseID)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	writePlainOutput(w, text)
+}
+
 // redactOutput applies the same env redaction as the live log. Callers who
 // can read release env, including the cluster key, get the stored text unchanged.
-func (c *controllerAPI) redactOutput(ctx context.Context, app *ct.App, text string, releaseIDs ...string) string {
+// A release that cannot be read is an error: its env values would stay in the text.
+func (c *controllerAPI) redactOutput(ctx context.Context, app *ct.App, text string, releaseIDs ...string) (string, error) {
 	if text == "" || c == nil || mayReadReleaseEnv(ctx, app) {
-		return text
+		return text, nil
 	}
 	seen := make(map[string]struct{})
 	var secrets []string
@@ -225,14 +235,20 @@ func (c *controllerAPI) redactOutput(ctx context.Context, app *ct.App, text stri
 			continue
 		}
 		data, err := c.releaseRepo.Get(id)
-		if err != nil {
+		if err == ErrNotFound {
 			continue
+		}
+		if err != nil {
+			return "", err
 		}
 		add(data.(*ct.Release))
 	}
 	if c.appRepo != nil && app != nil {
-		if rel, err := c.appRepo.GetRelease(app.ID); err == nil {
+		rel, err := c.appRepo.GetRelease(app.ID)
+		if err == nil {
 			add(rel)
+		} else if err != ErrNotFound {
+			return "", err
 		}
 	}
 	sort.Slice(secrets, func(i, j int) bool {
@@ -243,7 +259,7 @@ func (c *controllerAPI) redactOutput(ctx context.Context, app *ct.App, text stri
 	})
 	rep := logSecretReplacer(secrets)
 	if rep == nil {
-		return text
+		return text, nil
 	}
-	return rep.Replace(text)
+	return rep.Replace(text), nil
 }
