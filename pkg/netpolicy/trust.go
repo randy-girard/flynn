@@ -30,6 +30,9 @@ import host "github.com/randy-girard/flynn/host/types"
 //	marker, anything else (incl. plugin web APIs) system     yes    -           -            -         yes         -
 //
 // "marker" means Partition=="system" or flynn-system-app=="true".
+//
+// SecretsKey is yes only for a HostTrusted web or worker job of the app
+// controller that is no one-off.
 type Trust struct {
 	// Class is the overlay firewall class.
 	Class Class
@@ -52,6 +55,9 @@ type Trust struct {
 	// profile, a writable private cgroup, the 12 GiB build memory cap and
 	// the build capabilities). Tenant builders and the image builder.
 	Build bool
+	// SecretsKey: gets the master keys of the stored secrets as a file
+	// (CORE-69). Only the jobs that read the encrypted columns do.
+	SecretsKey bool
 }
 
 // Classify returns the host-trust decision for job. A nil job is an
@@ -79,6 +85,12 @@ func Classify(job *host.Job) Trust {
 		}
 	}
 	t.HostTrusted = !t.Datastore
+	if t.HostTrusted && job.Metadata["flynn-controller.app_name"] == "controller" && !isOneOffJob(job) {
+		switch job.Metadata["flynn-controller.type"] {
+		case "web", "worker":
+			t.SecretsKey = true
+		}
+	}
 	return t
 }
 
@@ -105,3 +117,7 @@ func IsSystemJob(job *host.Job) bool { return Classify(job).System }
 // job capabilities and lose host-escape settings, whatever their network
 // class.
 func DatastoreAppJob(job *host.Job) bool { return Classify(job).Datastore }
+
+// GetsSecretsKey reports whether a job gets the master keys of the stored
+// secrets.
+func GetsSecretsKey(job *host.Job) bool { return Classify(job).SecretsKey }

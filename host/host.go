@@ -23,6 +23,7 @@ import (
 	"github.com/randy-girard/flynn/host/cli"
 	"github.com/randy-girard/flynn/host/config"
 	"github.com/randy-girard/flynn/host/logmux"
+	"github.com/randy-girard/flynn/host/secretskey"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/host/volume"
 	volumeapi "github.com/randy-girard/flynn/host/volume/api"
@@ -410,6 +411,7 @@ func runDaemon(args *docopt.Args) {
 		authKey:           authKey,
 		joinToken:         joinToken,
 		configFile:        configFile,
+		secretsKey:        secretskey.NewStore(secretskey.DefaultPath, secretskey.MemoryDir),
 		webhookDispatcher: webhookDisp,
 		maxJobConcurrency: maxJobConcurrency,
 		zpoolName:         zpoolName,
@@ -508,6 +510,11 @@ func runDaemon(args *docopt.Args) {
 		return
 	}
 
+	// Before a job starts: a controller gets the directory only at its start.
+	if err := host.secretsKey.Publish(); err != nil {
+		log.Error("cannot give the secrets key to the controller", "err", err)
+	}
+
 	log.Info("restoring state")
 	resurrect, err := state.Restore(backend, buffers)
 	if err != nil {
@@ -529,6 +536,7 @@ func runDaemon(args *docopt.Args) {
 	log.Info("serving HTTP requests")
 	host.ServeHTTP()
 	go host.maintainAutoMaxProcesses()
+	go host.syncSecretsKey()
 	webhookDisp.Send("D10", "Daemon started", "info", "", nil, nil)
 	host.startDiskWatch()
 	host.startContainerMetricsLogs()

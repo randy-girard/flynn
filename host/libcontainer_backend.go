@@ -995,6 +995,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 			config.Mounts = append(config.Mounts, bindMount(hostPath, secret.Path, false))
 		}
 	}
+	config.Mounts = append(config.Mounts, l.host.secretsKeyMounts(job)...)
 	for _, m := range job.Config.Mounts {
 		if m.Target == "" {
 			return errors.New("host: invalid empty mount target")

@@ -24,6 +24,7 @@ import (
 	"github.com/randy-girard/flynn/host/config"
 	"github.com/randy-girard/flynn/host/downloader"
 	"github.com/randy-girard/flynn/host/logmux"
+	"github.com/randy-girard/flynn/host/secretskey"
 	host "github.com/randy-girard/flynn/host/types"
 	volumeapi "github.com/randy-girard/flynn/host/volume/api"
 	volumemanager "github.com/randy-girard/flynn/host/volume/manager"
@@ -70,6 +71,9 @@ type Host struct {
 	joinToken string
 	// configFile is host.json (config.DefaultPath when empty).
 	configFile string
+
+	// secretsKey has the master keys of the stored secrets (CORE-69).
+	secretsKey *secretskey.Store
 
 	webhookDispatcher *WebhookDispatcher
 
@@ -1246,6 +1250,8 @@ func (h *jobAPI) RegisterRoutes(r *httprouter.Router) error {
 	r.POST("/host/update", h.Update)
 	r.POST("/host/systemctl-restart", h.SystemctlRestart)
 	r.POST("/host/auth-key", h.ConfigureAuthKey)
+	r.GET("/host/secrets-key", h.GetSecretsKey)
+	r.PUT("/host/secrets-key", h.PutSecretsKey)
 	r.POST("/host/tags", h.UpdateTags)
 	r.POST("/host/webhooks", h.AddWebhook)
 	r.GET("/host/webhooks", h.ListWebhooks)

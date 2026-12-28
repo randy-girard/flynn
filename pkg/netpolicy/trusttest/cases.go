@@ -46,6 +46,18 @@ func Cases() []Case {
 			"flynn-controller.app_name": "builder", "flynn-controller.type": "ubuntu-noble"}}},
 		{"system app web (controller)", &host.Job{Partition: "system", Metadata: map[string]string{
 			"flynn-system-app": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "controller", "flynn-controller.type": "web", "flynn-controller.formation": "true"}}},
+		{"system app worker (controller)", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "controller", "flynn-controller.type": "worker", "flynn-controller.formation": "true"}}},
+		{"system app scheduler (controller)", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "controller", "flynn-controller.type": "scheduler", "flynn-controller.formation": "true"}}},
+		{"one-off in the controller app", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "controller", "flynn-controller.type": "runner"}}},
+		{"one-off in the controller app, type web", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "controller", "flynn-controller.type": "web"}}},
+		{"tenant app named controller", &host.Job{Partition: "user", Metadata: map[string]string{
+			"flynn-controller.app": appID, "flynn-controller.app_name": "controller", "flynn-controller.type": "web", "flynn-controller.formation": "true"}}},
+		{"system app web (gitreceive)", &host.Job{Partition: "system", Metadata: map[string]string{
+			"flynn-system-app": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "gitreceive", "flynn-controller.type": "web", "flynn-controller.formation": "true"}}},
 		{"system partition, nil metadata", &host.Job{Partition: "system"}},
 		{"system postgres engine", &host.Job{Partition: "system", Metadata: map[string]string{
 			"flynn-system-app": "true", "flynn-controller.app": appID, "flynn-controller.app_name": "postgres", "flynn-controller.type": "postgres", "flynn-controller.formation": "true"}}},

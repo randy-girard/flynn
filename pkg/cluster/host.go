@@ -276,6 +276,18 @@ func (c *Host) ConfigureHostSecretsWithJoinToken(key, joinToken string, env map[
 	return c.c.Post("/host/auth-key", body, nil)
 }
 
+// GetSecretsKey names the master keys of the stored secrets that the host has.
+func (c *Host) GetSecretsKey() (*host.SecretsKeyInfo, error) {
+	info := &host.SecretsKeyInfo{}
+	return info, c.c.Get("/host/secrets-key", info)
+}
+
+// PutSecretsKey gives the master keys of the stored secrets to the host.
+func (c *Host) PutSecretsKey(file *host.SecretsKeyFile) (*host.SecretsKeyInfo, error) {
+	info := &host.SecretsKeyInfo{}
+	return info, c.c.Put("/host/secrets-key", file, info)
+}
+
 // CleanupImageData removes orphaned image tmp/mnt dirs and unreferenced
 // downloaded layer-cache files on the target host's local filesystem.
 func (c *Host) CleanupImageData() error {

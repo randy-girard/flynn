@@ -1,0 +1,328 @@
+package secretskey
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	ct "github.com/randy-girard/flynn/controller/types"
+	host "github.com/randy-girard/flynn/host/types"
+	"github.com/randy-girard/flynn/pkg/secretbox"
+)
+
+// Controller is the API of the stored secrets.
+type Controller interface {
+	GetSecrets() (*ct.SecretsStatus, error)
+	EnableSecrets(keyID string) (*ct.SecretsStatus, error)
+	DisableSecrets() (*ct.SecretsStatus, error)
+	RotateSecrets(keyID string, data bool) (*ct.SecretsStatus, error)
+	SecretsKeySaved(keyID string) (*ct.SecretsStatus, error)
+}
+
+// Admin is the work of the flynn-host secrets:* commands. Each one can be run again after a
+// stop at any point. No text of it has a key.
+type Admin struct {
+	// Store is the keys of the host that runs the command, and HostID its id.
+	Store      *Store
+	HostID     string
+	Hosts      func() ([]Host, error)
+	Controller Controller
+	Out        io.Writer
+	// Poll is the pause between two looks at the state, and Wait how long nothing may change.
+	Poll, Wait time.Duration
+}
+
+// SaveText is what to do with a new key.
+func SaveText(keyID string) string {
+	return fmt.Sprintf(`The secrets of this cluster need the secrets key %s. Save it now, away from the cluster:
+
+    flynn-host secrets:export-key --file FILE    then move FILE to a safe place
+    flynn-host secrets:key-saved                 confirms that you did
+
+Without the key nobody can restore a backup of this cluster. When every host is lost and there
+is no copy of it, the env of the apps, certificates and provider keys are lost too.
+`, keyID)
+}
+
+func (a *Admin) status() (*ct.SecretsStatus, error) {
+	st, err := a.Controller.GetSecrets()
+	if errors.Is(err, ct.ErrNotFound) {
+		return nil, errors.New("the controller runs an older version of Flynn, which cannot encrypt the stored secrets: run flynn-host update first")
+	}
+	return st, err
+}
+
+// Prepare makes the key of a cluster that has none, and gives it to every host. Nothing is
+// encrypted yet, so that the key can be saved first.
+func (a *Admin) Prepare() (keyID string, err error) {
+	st, err := a.status()
+	if err != nil {
+		return "", err
+	}
+	set, err := a.Store.Load()
+	if err != nil {
+		return "", err
+	}
+	hosts, err := a.Hosts()
+	if err != nil {
+		return "", err
+	}
+	if set == nil {
+		if err := nobodyIsAhead(hosts, nil); err != nil {
+			return "", err
+		}
+		key, err := secretbox.NewMasterKey()
+		if err != nil {
+			return "", err
+		}
+		set = NewSet(key)
+	}
+	keyID = set.KeyIDs()[0]
+	if st.MasterKeyID != "" && st.MasterKeyID != keyID {
+		if !set.Has(st.MasterKeyID) {
+			return "", fmt.Errorf("the secrets are encrypted with the key %s, and this host does not have it: run the command on a host that has it (flynn-host secrets:status)", st.MasterKeyID)
+		}
+		keyID = st.MasterKeyID // it is being rotated
+	}
+	return keyID, a.send(hosts, set)
+}
+
+// nobodyIsAhead: a new key is made on a host that knows the newest ones. Two keys at the same
+// time would shut out a part of the hosts.
+func nobodyIsAhead(hosts []Host, set *Set) error {
+	own := set.Info()
+	for _, h := range hosts {
+		info, err := h.GetSecretsKey()
+		if err != nil {
+			return hostError(h, err)
+		}
+		if info.Error != "" {
+			return fmt.Errorf("host %s cannot read its secrets key: %s", h.ID(), info.Error)
+		}
+		if info.Generation > own.Generation {
+			return fmt.Errorf("host %s has a newer secrets key, and sends it to this host in less than a minute: try again then", h.ID())
+		}
+	}
+	return nil
+}
+
+// send gives set to every host, to this one first: a run that is stopped goes on from here.
+func (a *Admin) send(hosts []Host, set *Set) error {
+	own := slices.IndexFunc(hosts, func(h Host) bool { return h.ID() == a.HostID })
+	if own < 0 {
+		return errors.New("this machine is not a host of the cluster: run the command on one")
+	}
+	err := Send(hosts[own:own+1], set)
+	if err == nil {
+		err = Send(slices.Delete(slices.Clone(hosts), own, own+1), set)
+	}
+	if err != nil {
+		return fmt.Errorf("not every host has the secrets key now, so the controller was not asked to use it. Run the command again when this is solved:\n%w", err)
+	}
+	return nil
+}
+
+// Enable encrypts the stored secrets with the key of Prepare, which somebody has saved.
+func (a *Admin) Enable(keyID string) error {
+	if err := a.controllersHave(keyID); err != nil {
+		return err
+	}
+	if _, err := a.Controller.EnableSecrets(keyID); err != nil {
+		return err
+	}
+	if _, err := a.Controller.SecretsKeySaved(keyID); err != nil {
+		return err
+	}
+	return a.waitFor(ct.SecretsOn)
+}
+
+// controllersHave waits until each running controller has the key.
+func (a *Admin) controllersHave(keyID string) error {
+	for end := time.Now().Add(a.Wait); ; time.Sleep(a.Poll) {
+		st, err := a.status()
+		if err != nil {
+			return err
+		}
+		var without []string
+		for _, c := range st.Controllers {
+			if !slices.Contains(c.MasterKeyIDs, keyID) {
+				without = append(without, c.Name)
+			}
+		}
+		if without == nil {
+			return nil
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("a controller (%s) does not have the secrets key %s: was it started by an older flynn-host? Run flynn-host update, and then this command again", strings.Join(without, ", "), keyID)
+		}
+	}
+}
+
+// waitFor shows the progress until the stored secrets have the wanted form.
+func (a *Admin) waitFor(state string) error {
+	last := -1
+	for end := time.Now().Add(a.Wait); ; time.Sleep(a.Poll) {
+		st, err := a.status()
+		if err != nil {
+			return err
+		}
+		left := 0
+		for _, t := range st.Tables {
+			left += t.Remaining
+			if t.Failed > 0 {
+				return fmt.Errorf("%d values of the table %s could not be read, and stay as they are: %s", t.Failed, t.Table, t.Error)
+			}
+		}
+		if st.State == state {
+			return nil
+		}
+		if left != last {
+			fmt.Fprintf(a.Out, "%s: %d values left\n", st.State, left)
+			last, end = left, time.Now().Add(a.Wait)
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("the controller works on it no more, and %d values are left: see flynn-host secrets:status and the log of the controller", left)
+		}
+	}
+}
+
+// Disable writes the stored secrets in clear text again. The key stays on the hosts: older
+// backups need it.
+func (a *Admin) Disable() error {
+	if _, err := a.status(); err != nil {
+		return err
+	}
+	if _, err := a.Controller.DisableSecrets(); err != nil {
+		return err
+	}
+	return a.waitFor(ct.SecretsOff)
+}
+
+// Rotate gives the cluster a new key, and returns its id. Every host gets the new key beside
+// the old one, then the controller changes to it, and then the old one is deleted. When an
+// earlier run was stopped, this one ends it, and makes no other key.
+func (a *Admin) Rotate(data bool) (keyID string, err error) {
+	st, err := a.status()
+	if err != nil {
+		return "", err
+	}
+	if st.MasterKeyID == "" {
+		return "", errors.New("the stored secrets are not encrypted: there is no key to rotate")
+	}
+	set, err := a.Store.Load()
+	if err != nil {
+		return "", err
+	}
+	if set == nil || !set.Has(st.MasterKeyID) {
+		return "", fmt.Errorf("this host does not have the secrets key %s: run the command on a host that has it (flynn-host secrets:status)", st.MasterKeyID)
+	}
+	hosts, err := a.Hosts()
+	if err != nil {
+		return "", err
+	}
+	keyID = set.KeyIDs()[0]
+	switch {
+	case keyID != st.MasterKeyID:
+		fmt.Fprintf(a.Out, "An earlier rotation to the key %s was stopped: going on with it.\n", keyID)
+	case len(set.Keys) > 1:
+		fmt.Fprintf(a.Out, "An earlier rotation to the key %s was stopped at its end: ending it. For another key run the command again.\n", keyID)
+		return keyID, a.dropOldKey(hosts, set)
+	default:
+		// The old key leaves the hosts, and older backups need it.
+		if !st.KeySaved {
+			return "", fmt.Errorf("nobody has confirmed that the present key %s is saved, and the backups that you have need it. Save it first: flynn-host secrets:export-key, then flynn-host secrets:key-saved", keyID)
+		}
+		if err := nobodyIsAhead(hosts, set); err != nil {
+			return "", err
+		}
+		key, err := secretbox.NewMasterKey()
+		if err != nil {
+			return "", err
+		}
+		set = set.Next(key, set.Keys[0])
+		keyID = key.ID()
+	}
+	if err := a.send(hosts, set); err != nil {
+		return "", err
+	}
+	if err := a.controllersHave(keyID); err != nil {
+		return "", err
+	}
+	if _, err := a.Controller.RotateSecrets(keyID, data); err != nil {
+		return "", err
+	}
+	if err := a.dropOldKey(hosts, set); err != nil {
+		return "", err
+	}
+	if data {
+		return keyID, a.waitFor(ct.SecretsOn)
+	}
+	return keyID, nil
+}
+
+// dropOldKey leaves only the first key of set. A host that does not answer now loses the old
+// key later: the other hosts send it the new set.
+func (a *Admin) dropOldKey(hosts []Host, set *Set) error {
+	next := set.Next(set.Keys[0])
+	err := a.send(hosts, next)
+	if err == nil {
+		return nil
+	}
+	if own, lerr := a.Store.Load(); lerr == nil && own.equal(next) {
+		fmt.Fprintf(a.Out, "The key is changed. Some hosts have the old one too, until they answer again:\n%s\n", errors.Unwrap(err))
+		return nil
+	}
+	return err
+}
+
+// KeySaved confirms that the key in use is saved. With a file it looks if the key is in it.
+func (a *Admin) KeySaved(file string) (keyID string, err error) {
+	st, err := a.status()
+	if err != nil {
+		return "", err
+	}
+	if st.MasterKeyID == "" {
+		return "", errors.New("the stored secrets are not encrypted: there is no key to save")
+	}
+	if file != "" {
+		saved, err := ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		if !saved.Has(st.MasterKeyID) {
+			return "", fmt.Errorf("%s has the key %s, and the cluster uses %s", file, strings.Join(saved.KeyIDs(), ", "), st.MasterKeyID)
+		}
+	}
+	_, err = a.Controller.SecretsKeySaved(st.MasterKeyID)
+	return st.MasterKeyID, err
+}
+
+// HostInfo is what one host says about its keys.
+type HostInfo struct {
+	ID string
+	*host.SecretsKeyInfo
+}
+
+// Status is the state of the controller and of each host.
+func (a *Admin) Status() (*ct.SecretsStatus, []HostInfo, error) {
+	st, err := a.status()
+	if err != nil {
+		return nil, nil, err
+	}
+	hosts, err := a.Hosts()
+	if err != nil {
+		return nil, nil, err
+	}
+	var infos []HostInfo
+	for _, h := range hosts {
+		info, err := h.GetSecretsKey()
+		if err != nil {
+			info = &host.SecretsKeyInfo{Error: hostError(h, err).Error()}
+		}
+		infos = append(infos, HostInfo{h.ID(), info})
+	}
+	return st, infos, nil
+}
