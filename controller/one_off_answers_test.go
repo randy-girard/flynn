@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tu "github.com/randy-girard/flynn/controller/testutils"
+	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 )
@@ -39,5 +40,19 @@ func TestOneOffGoesToAHostThatAnswers(t *testing.T) {
 	}
 	if hosts[0] != utils.HostClient(lost) || hosts[1] != utils.HostClient(refuses) {
 		t.Fatal("the list of the caller was changed")
+	}
+}
+
+// The request itself asks the host: every pick lands on the one that answers.
+func TestPickOneOffHostAsksTheHost(t *testing.T) {
+	down, up := tu.NewFakeHostClient("down", false), tu.NewFakeHostClient("up", false)
+	down.Healthy = false
+	c := &controllerAPI{clusterClient: tu.NewFakeClusterWithHosts(map[string]utils.HostClient{"down": down, "up": up})}
+	for range 20 {
+		h, release, err := c.pickOneOffHost(&ct.App{ID: "app"}, "job")
+		if err != nil || h.ID() != "up" {
+			t.Fatalf("got %v, %v", h, err)
+		}
+		release()
 	}
 }
