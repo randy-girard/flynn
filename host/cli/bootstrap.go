@@ -491,19 +491,22 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 		"PGUSER":     "flynn",
 		"PGDATABASE": "postgres",
 		"PGPASSWORD": postgresApp.Release.Env["PGPASSWORD"],
-	}, "psql")
-	cmd.Stdin = db
+	}, restorePsqlArgs...)
 	meta := bootstrap.StepMeta{ID: "restore", Action: "restore-postgres"}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}
-	out, err := cmd.CombinedOutput()
+	var debug io.Writer
 	if os.Getenv("DEBUG") == "true" {
-		fmt.Println(string(out))
+		debug = os.Stdout
 	}
+	err = runRestorePsql(func(stdin io.Reader, stdout, stderr io.Writer) error {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+		return cmd.Run()
+	}, db, debug)
 	if err != nil {
 		ch <- &bootstrap.StepInfo{
 			StepMeta:  meta,
 			State:     "error",
-			Error:     fmt.Sprintf("error running psql restore: %s - %q", err, string(out)),
+			Error:     fmt.Sprintf("error running psql restore: %s", err),
 			Err:       err,
 			Timestamp: time.Now().UTC(),
 		}
@@ -520,7 +523,7 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 	cmd.Stdin = bytes.NewReader(script)
 	meta = bootstrap.StepMeta{ID: "migrate-router-db", Action: "migrate-router-db"}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}
-	out, err = cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
 	if os.Getenv("DEBUG") != "" {
 		fmt.Println(string(out))
 	}
@@ -700,7 +703,7 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 		"PGUSER":     controllerApp.Release.Env["PGUSER"],
 		"PGDATABASE": controllerApp.Release.Env["PGDATABASE"],
 		"PGPASSWORD": controllerApp.Release.Env["PGPASSWORD"],
-	}, "psql", "--echo-queries")
+	}, "psql", "-v", "ON_ERROR_STOP=1", "--echo-queries")
 	cmd.Stdin = sqlBuf
 	meta = bootstrap.StepMeta{ID: "migrate-artifacts", Action: "migrate-artifacts"}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}

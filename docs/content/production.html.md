@@ -1249,6 +1249,13 @@ still need it, and delete the file on each host. A backup in clear text, for exa
 from an older version, restores without a key. The new cluster makes a key and
 encrypts the secrets after the restore, so save its key as for a new cluster.
 
+The restore stops when Postgres refuses a statement of the backup, for example when a
+table or its rows cannot be loaded. The error names the database, the statement and the
+reason with its Postgres error code, but not the values in the statement, because they can
+be secrets. Data of the backup is missing then, so do not use that cluster. Two errors about
+the empty database `postgres` come with every good backup and are not reported;
+`DEBUG=true flynn-host bootstrap …` prints them with the other output of `psql`.
+
 A backup taken before system releases carried their keys is filled on
 restore, before the blobstore starts and before the scheduler starts the
 rest. A blobstore release with no `AUTH_KEY`/`CONTROLLER_KEY` gets `AUTH_KEY`
