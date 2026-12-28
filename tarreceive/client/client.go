@@ -48,7 +48,7 @@ func (c *Client) path(p string) string {
 }
 
 func NewClient(url, key string) *Client {
-	return newClient(url, key, httphelper.RetryClient)
+	return newClient(url, key, httphelper.UploadClient)
 }
 
 func NewClientWithHTTP(url string, client *http.Client) *Client {
@@ -59,7 +59,7 @@ func NewClientWithHTTP(url string, client *http.Client) *Client {
 // AccessToken JWT (Authorization: Bearer) rather than the cluster-wide
 // controller key, for use by app-scoped build jobs.
 func NewClientWithToken(url, token string) *Client {
-	c := newClient(url, "", httphelper.RetryClient)
+	c := newClient(url, "", httphelper.UploadClient)
 	c.Token = token
 	return c
 }

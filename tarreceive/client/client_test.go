@@ -10,6 +10,7 @@ import (
 	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
 // EDGE-08: a layer read from a file is sent with its length, so tarreceive
@@ -226,3 +227,28 @@ type closeFunc struct {
 }
 
 func (c closeFunc) Close() error { c.close(); return nil }
+
+// EDGE-151: tarreceive answers an upload only after it has converted and
+// stored the layer, which takes longer than the 10 seconds that a cluster RPC
+// waits for its headers when the disk is busy.
+func TestAnUploadWaitsForASlowConversion(t *testing.T) {
+	for name, c := range map[string]*Client{
+		"cluster key": NewClient("http://tarreceive.discoverd", "key"),
+		"build token": NewClientWithToken("http://tarreceive.discoverd", "token"),
+		"no pin":      NewClientWithConfig("http://tarreceive.discoverd", "key", Config{}),
+	} {
+		tr, ok := c.HTTP.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("%s: transport is %T", name, c.HTTP.Transport)
+		}
+		if tr.ResponseHeaderTimeout != httphelper.UploadHeaderTimeout {
+			t.Errorf("%s: waits %s for the answer to an upload, want %s", name, tr.ResponseHeaderTimeout, httphelper.UploadHeaderTimeout)
+		}
+	}
+	if httphelper.UploadHeaderTimeout < 10*time.Minute {
+		t.Errorf("an upload may wait only %s", httphelper.UploadHeaderTimeout)
+	}
+	if got := httphelper.RetryClient.Transport.(*http.Transport).ResponseHeaderTimeout; got != httphelper.RetryResponseHeaderTimeout {
+		t.Errorf("the shared client waits %s, want %s", got, httphelper.RetryResponseHeaderTimeout)
+	}
+}
