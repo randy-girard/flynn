@@ -98,3 +98,8 @@ func (repo *DomainMigrationRepo) SetTLSCert(dm *ct.DomainMigration) error {
 	}
 	return tx.Commit()
 }
+
+// Finish notes that the migration is done.
+func (repo *DomainMigrationRepo) Finish(dm *ct.DomainMigration) error {
+	return repo.db.QueryRow("UPDATE domain_migrations SET finished_at = now() WHERE migration_id = $1 RETURNING finished_at", dm.ID).Scan(&dm.FinishedAt)
+}

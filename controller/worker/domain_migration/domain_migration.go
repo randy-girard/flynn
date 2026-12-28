@@ -178,7 +178,7 @@ func (m *migration) Run() error {
 		return err
 	}
 
-	if err := m.db.QueryRow("UPDATE domain_migrations SET finished_at = now() RETURNING finished_at").Scan(&dm.FinishedAt); err != nil {
+	if err := data.NewDomainMigrationRepo(m.db).Finish(dm); err != nil {
 		log.Error("error setting finished_at", "err", err)
 		m.createEvent(err)
 		return err
