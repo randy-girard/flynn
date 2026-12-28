@@ -972,7 +972,10 @@ kernel keeps the set. When discoverd does not answer, flynn-host keeps the engin
 The controller refuses to delete an app while another app still points at
 it (a consumer's `REDIS_URL`, a follower's `FLYNN_REDIS_LEADER`). Release env
 is tenant input, so only an app of the same owner account, or one attached
-to a resource whose env names the datastore, can hold back that delete.
+to a resource whose env names the datastore, can hold back that delete. A
+datastore that a plugin created has no owner: then the accounts of its add-ons
+and of the apps attached to them count. After a failover, an app that has the
+name of the first primary counts for the primary that now serves that name.
 Another tenant setting `X=redis-harbor-48291` in its own env does not block
 your `addons:destroy` or `flynn delete`. The check reads every app's owner,
 current release env and attachments in one database query.
