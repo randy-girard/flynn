@@ -1784,6 +1784,37 @@ func (c *Client) GetClusterCapacity() (*ct.ClusterCapacity, error) {
 	return out, c.Get("/cluster/capacity", out)
 }
 
+// GetSecrets reads how the controller stores the secrets of its database. This and the
+// calls that change it need the cluster key or a cluster admin.
+func (c *Client) GetSecrets() (*ct.SecretsStatus, error) {
+	out := &ct.SecretsStatus{}
+	return out, c.Get("/secrets", out)
+}
+
+// EnableSecrets encrypts the stored secrets with a master key that the controllers have.
+func (c *Client) EnableSecrets(masterKeyID string) (*ct.SecretsStatus, error) {
+	out := &ct.SecretsStatus{}
+	return out, c.Post("/secrets/enable", &ct.SecretsKeyRequest{MasterKeyID: masterKeyID}, out)
+}
+
+// DisableSecrets decrypts the stored secrets.
+func (c *Client) DisableSecrets() (*ct.SecretsStatus, error) {
+	out := &ct.SecretsStatus{}
+	return out, c.Post("/secrets/disable", &ct.SecretsKeyRequest{}, out)
+}
+
+// RotateSecrets changes the master key. With data it also encrypts every value again.
+func (c *Client) RotateSecrets(masterKeyID string, data bool) (*ct.SecretsStatus, error) {
+	out := &ct.SecretsStatus{}
+	return out, c.Post("/secrets/rotate", &ct.SecretsKeyRequest{MasterKeyID: masterKeyID, Data: data}, out)
+}
+
+// SecretsKeySaved notes that the master key was saved outside of the cluster.
+func (c *Client) SecretsKeySaved(masterKeyID string) (*ct.SecretsStatus, error) {
+	out := &ct.SecretsStatus{}
+	return out, c.Post("/secrets/key-saved", &ct.SecretsKeyRequest{MasterKeyID: masterKeyID}, out)
+}
+
 func (c *Client) ListRuntimeProfiles() ([]*ct.RuntimeProfile, error) {
 	var list []*ct.RuntimeProfile
 	return list, c.Get("/runtimes", &list)

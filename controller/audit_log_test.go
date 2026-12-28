@@ -223,6 +223,8 @@ func TestAuditHTTPAction(t *testing.T) {
 		{"PUT", "/cluster/kafka-availability", "cluster.kafka_availability.set", ""},
 		{"PUT", "/cluster/clickhouse-availability", "cluster.clickhouse_availability.set", ""},
 		{"PUT", "/github/app", "github.app.set", ""},
+		{"POST", "/secrets/enable", "secrets.enable", ""},
+		{"POST", "/secrets/key-saved", "secrets.key_saved", ""},
 	} {
 		action, ref, ok := auditHTTPAction(tc.method, tc.path)
 		if !ok || action != tc.action || ref != tc.ref {

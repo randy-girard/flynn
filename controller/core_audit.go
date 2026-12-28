@@ -87,6 +87,10 @@ func auditHTTPAction(method, path string) (action, appRef string, ok bool) {
 		if n == 2 && method == http.MethodPut && p[1] != "policy" {
 			return "cluster." + strings.ReplaceAll(p[1], "-", "_") + ".set", "", true
 		}
+	case "secrets":
+		if n == 2 && method == http.MethodPost {
+			return "secrets." + strings.ReplaceAll(p[1], "-", "_"), "", true
+		}
 	case "acme", "github":
 		if n == 2 && method == http.MethodPut && (p[1] == "config" || p[1] == "app") {
 			return p[0] + "." + p[1] + ".set", "", true

@@ -42,6 +42,13 @@ func main() {
 
 	shutdown.BeforeExit(func() { db.Close() })
 
+	stopSecrets, err := data.StartSecrets(db, "worker", logger)
+	if err != nil {
+		log.Error("error reading the secrets keys", "err", err)
+		shutdown.Fatal(err)
+	}
+	shutdown.BeforeExit(stopSecrets)
+
 	go func() {
 		status.AddHandler(func() status.Status {
 			_, err := db.ConnPool.Exec("ping")

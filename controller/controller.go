@@ -91,6 +91,13 @@ func main() {
 	db := data.OpenAndMigrateDB(data.Conf())
 	shutdown.BeforeExit(func() { db.Close() })
 
+	// Before anything reads the database: it can have encrypted secrets.
+	stopSecrets, err := data.StartSecrets(db, "web", logger)
+	if err != nil {
+		shutdown.Fatal(err)
+	}
+	shutdown.BeforeExit(stopSecrets)
+
 	tokenSigner, err := tokenSignerFromEnvAndDB(db)
 	if err != nil {
 		log.Fatalln("error decoding ACCESS_TOKEN_SIGNING_KEY:", err)
@@ -773,6 +780,11 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.PUT("/tenancy", authz.ClusterOnly(), httphelper.WrapHandler(api.PutTenancy))
 	rt.GET("/cluster/placement", authz.AnyAuth(), httphelper.WrapHandler(api.GetClusterPlacement))
 	rt.GET("/cluster/capacity", authz.ClusterOnly(), httphelper.WrapHandler(api.GetClusterCapacity))
+	rt.GET("/secrets", authz.ClusterOnly(), httphelper.WrapHandler(api.GetSecrets))
+	rt.POST("/secrets/enable", authz.ClusterOnly(), httphelper.WrapHandler(api.EnableSecrets))
+	rt.POST("/secrets/disable", authz.ClusterOnly(), httphelper.WrapHandler(api.DisableSecrets))
+	rt.POST("/secrets/rotate", authz.ClusterOnly(), httphelper.WrapHandler(api.RotateSecrets))
+	rt.POST("/secrets/key-saved", authz.ClusterOnly(), httphelper.WrapHandler(api.SecretsKeySaved))
 	rt.GET("/cluster/orphan-routes", authz.ClusterOnly(), httphelper.WrapHandler(api.ListOrphanRoutes))
 	rt.GET("/cluster/tenancy-leftovers", authz.ClusterOnly(), httphelper.WrapHandler(api.ListTenancyLeftovers))
 	rt.GET("/cluster/cross-app-releases", authz.ClusterOnly(), httphelper.WrapHandler(api.ListCrossAppReleases))
