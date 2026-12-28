@@ -25,6 +25,7 @@ func TLSListener(ln net.Listener, cert tls.Certificate) net.Listener {
 		Listener: ln,
 		config:   &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 		conns:    make(chan net.Conn), closed: make(chan struct{}),
+		firstByte: firstByteTimeout,
 	}
 	go l.run()
 	return l
@@ -36,6 +37,8 @@ type tlsListener struct {
 	conns  chan net.Conn
 	closed chan struct{} // no more connections, for the reason in err
 	err    error
+	// firstByte is firstByteTimeout.
+	firstByte time.Duration
 }
 
 func (l *tlsListener) run() {
@@ -58,7 +61,7 @@ func (l *tlsListener) run() {
 // HTTP. Each connection does that for itself, so that a silent one holds up no other.
 func (l *tlsListener) sort(conn net.Conn) {
 	first := make([]byte, 1)
-	conn.SetReadDeadline(time.Now().Add(firstByteTimeout))
+	conn.SetReadDeadline(time.Now().Add(l.firstByte))
 	if _, err := conn.Read(first); err != nil {
 		conn.Close()
 		return
