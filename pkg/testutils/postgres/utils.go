@@ -17,13 +17,19 @@ func ensureSuperuserForPeerRoot() error {
 	if os.Geteuid() != 0 {
 		return nil
 	}
-	sql := `DO $$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'root') THEN CREATE ROLE root WITH LOGIN SUPERUSER; END IF; END$$;`
-	cmd := exec.Command("sudo", "-n", "-u", "postgres", "psql", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", sql)
+	cmd := exec.Command("sudo", "-n", "-u", "postgres", "psql", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", createRole("root"))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("pgtestutils: sudo -u postgres psql for root peer auth: %w\n%s", err, bytes.TrimSpace(out))
 	}
 	return nil
+}
+
+// createRole takes a role that is there as success. The tests of another package can create it
+// after the look for it: that is a duplicate_object, or a unique_violation of the catalog.
+func createRole(name string) string {
+	return fmt.Sprintf(`DO $$BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '%[1]s') THEN CREATE ROLE %[1]s WITH LOGIN SUPERUSER; END IF;
+		EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END$$;`, name)
 }
 
 // defaultTestPGHost selects a sensible default when PGHOST is unset:
