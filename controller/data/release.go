@@ -272,6 +272,33 @@ func (r *ReleaseRepo) ListPage(opts ListReleaseOptions) ([]*ct.Release, *PageTok
 	return releases, nextPageToken, nil
 }
 
+// ImagesOf is which of the images have a release of the apps in common, or are in the release
+// current ("" is none). All of them are IDs.
+func (r *ReleaseRepo) ImagesOf(apps []string, current string, images []string) (map[string]bool, error) {
+	has := map[string]bool{}
+	if len(images) == 0 || len(apps) == 0 && current == "" {
+		return has, nil
+	}
+	list := func(ids []string) string { return "{" + strings.Join(ids, ",") + "}" }
+	var release *string
+	if current != "" {
+		release = &current
+	}
+	rows, err := r.db.Query("release_images_of", list(apps), release, list(images))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		has[id] = true
+	}
+	return has, rows.Err()
+}
+
 func (r *ReleaseRepo) AppList(appID string) ([]*ct.Release, error) {
 	rows, err := r.db.Query(`release_app_list`, appID)
 	if err != nil {

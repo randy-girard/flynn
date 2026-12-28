@@ -28,6 +28,7 @@ func (s *S) TestCreateReleaseRejectsForeignPortService(c *C) {
 	s.createTestApp(c, &ct.App{Name: "core17-other"})
 	s.createTestApp(c, &ct.App{Name: "core17-shop-admin"})
 	art := s.createTestArtifact(c, &ct.Artifact{})
+	s.createTestRelease(c, app.ID, &ct.Release{ArtifactIDs: []string{art.ID}}) // it is an image of the app
 	tenant := s.scopedClient(c, app, authz.PermAppEnvWrite)
 	for _, svc := range []string{"controller", "blobstore", "acme-challenge", "postgres", "core17-other-web", "core17-shop-admin-web"} {
 		for name, client := range map[string]interface {
@@ -54,6 +55,7 @@ func (s *S) TestTenantReleaseCannotDeclareForeignService(c *C) {
 	app := s.createTestApp(c, &ct.App{Name: "edge01-app"})
 	s.createTestApp(c, &ct.App{Name: "other-app"})
 	art := s.createTestArtifact(c, &ct.Artifact{})
+	s.createTestRelease(c, app.ID, &ct.Release{ArtifactIDs: []string{art.ID}}) // it is an image of the app
 	tenant := s.scopedClient(c, app, authz.PermAppEnvWrite)
 	for _, svc := range []string{"acme-challenge", "blobstore", "other-app-web"} {
 		err := tenant.CreateRelease(app.ID, portServiceRelease(app.ID, art.ID, svc))

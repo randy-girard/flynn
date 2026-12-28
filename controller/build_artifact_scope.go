@@ -23,6 +23,11 @@ func buildArtifactURLError(tok *authorizer.Token, a *ct.Artifact) string {
 	if a.Type != ct.ArtifactTypeFlynn {
 		return "a build may only register flynn image artifacts"
 	}
+	for k := range a.Meta {
+		if strings.HasPrefix(k, "flynn.") {
+			return "the mark " + k + " is for the images of Flynn"
+		}
+	}
 	apps := make([]string, 0, len(tok.AppGrants))
 	for _, g := range tok.AppGrants {
 		apps = append(apps, g.AppID)

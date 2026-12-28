@@ -68,9 +68,17 @@ func (c *controllerAPI) CreateRelease(ctx context.Context, w http.ResponseWriter
 		}
 		release.Processes = preserveInternalProcessTypes(release.Processes, prev)
 	}
+	// The mark hides a release from the lists of the app. Only a build has such releases.
+	if !tok.HasClusterAdmin() && !authz.GitreceiveBuildAllowed(tok, app.ID, app.Name) {
+		delete(release.Meta, ct.MetaBuildPlaceholder)
+	}
 	sanitizeReleaseProcesses(app, release)
 
 	if err := schema.Validate(release); err != nil {
+		respondWithError(w, err)
+		return
+	}
+	if err := c.releaseImagesError(tok, app, release); err != nil {
 		respondWithError(w, err)
 		return
 	}

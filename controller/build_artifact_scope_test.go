@@ -72,6 +72,7 @@ func (s *S) TestBuildTokenArtifactURLsStayInOwnPrefix(c *C) {
 		"host file layer":    buildArtifactBody(c, ownSlug+"/images/m6.json", "file:///var/lib/flynn/{id}.squashfs", nil),
 		"repo cache":         buildArtifactBody(c, base+"/repos/"+appB.ID+".tar", ownSlug+"/layers/{id}.squashfs", nil),
 		"traversal":          buildArtifactBody(c, ownSlug+"/images/../../"+appB.ID+"/images/m.json", ownSlug+"/layers/{id}.squashfs", nil),
+		"slugrunner mark":    buildArtifactBody(c, ownSlug+"/images/m7.json", ownSlug+"/layers/{id}.squashfs", map[string]string{"flynn.component": "slugrunner-24"}),
 		"external image":     buildArtifactBody(c, "https://example.com/m.json", ownSlug+"/layers/{id}.squashfs", nil),
 	} {
 		code, out := s.scopedStatus(c, http.MethodPost, build, "/artifacts", body)

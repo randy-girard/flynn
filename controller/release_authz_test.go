@@ -2,14 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/flynn/go-check"
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/buildtoken"
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/random"
@@ -203,4 +206,35 @@ func (s *S) TestSetAppReleaseReturnsRepoError(c *C) {
 	got, err := s.c.GetAppRelease(app.ID)
 	c.Assert(err, IsNil)
 	c.Assert(got.ID, Equals, current.ID)
+}
+
+// CORE-90: the placeholder of a build is in no list of releases. A user could deploy a release
+// that the others of the app do not see.
+func (s *S) TestAReleaseOfAUserIsInTheListOfReleases(c *C) {
+	app := s.createTestApp(c, &ct.App{Name: "core90-hidden"})
+	receive, err := buildtoken.MintReceive(s.tokenSigner, app, time.Minute)
+	c.Assert(err, IsNil)
+	body := fmt.Sprintf(`{"app_id":%q,"meta":{%q:"true","mine":"1"}}`, app.ID, ct.MetaBuildPlaceholder)
+	for who, tc := range map[string]struct {
+		token string
+		seen  int
+	}{
+		"a build": {receive, 0},
+		"a user":  {s.appBearer(c, app, authz.PermAppWrite), 1},
+	} {
+		code, answer := s.scopedStatus(c, http.MethodPost, tc.token, "/releases", body)
+		c.Assert(code, Equals, 200, Commentf("%s: %s", who, answer))
+		var made ct.Release
+		c.Assert(json.Unmarshal([]byte(answer), &made), IsNil)
+		c.Assert(made.Meta["mine"], Equals, "1")
+		list, err := s.c.AppReleaseList(app.ID)
+		c.Assert(err, IsNil)
+		seen := 0
+		for _, r := range list {
+			if r.ID == made.ID {
+				seen++
+			}
+		}
+		c.Assert(seen, Equals, tc.seen, Commentf("%s", who))
+	}
 }

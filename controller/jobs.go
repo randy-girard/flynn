@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -323,6 +324,14 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	artifactIDs := utils.JobArtifactIDs(release, procType, newJob.ArtifactIDs)
 	if len(artifactIDs) == 0 {
 		httphelper.ValidationError(w, "release.ArtifactIDs", "cannot be empty")
+		return
+	}
+	// The images of the release were checked with the release. The job or a process can name
+	// another one.
+	if err := c.appImagesError(authz.TokenFromContext(ctx), app, slices.DeleteFunc(slices.Clone(artifactIDs), func(id string) bool {
+		return slices.Contains(release.ArtifactIDs, id)
+	})); err != nil {
+		respondWithError(w, err)
 		return
 	}
 

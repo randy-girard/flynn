@@ -1633,6 +1633,29 @@ app's release when the caller is cluster-admin, or when that release is
 the image of a resource attached to this app (`flynn redis:cli` and the
 other plugin consoles).
 
+An image has no owner, and everybody who ever had a role on an app has seen the
+IDs of its images. So the controller checks each image that a caller other
+than a cluster admin names in a release (`artifacts` and `processes.*.artifact`
+of `POST /releases`) or in a one-off (`artifacts` of `POST /apps/:id/jobs`). It
+must be one of these:
+
+* an image of a release of this app that is not deleted, or of its current
+  release,
+* an image that a build, `flynn docker:push` or `flynn release:add` stored for
+  this app,
+* the slugrunner, which runs the slugs,
+* an image of a release of another app, when the caller has `app:activity:read`
+  and `app:env:read` on that app (View and above). A pipeline promotion copies
+  the image this way. A role with less cannot copy it, because who runs an image
+  reads everything in it.
+
+Every other ID is `400 validation_error` on `artifacts`, with the same words for an
+image that does not exist. `processes.*.artifact` must also be one of the
+`artifacts` of the release. The controller drops
+`flynn-controller.build-placeholder` from the `meta` of a user's release: that mark
+hides a release from the lists, and only a build has such releases. A build
+cannot register an image with a `flynn.*` mark.
+
 Resource routes check the owner and the provider. `GET
 /providers/:p/resources/:id` returns the resource env (database URLs and
 passwords), so it needs admin on the resource's `owner_account`, or the
