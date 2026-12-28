@@ -215,10 +215,17 @@ One live route is one UFW allow.
 
 Default hostname is `<service>.<cluster-domain>` (for example
 `postgres.example.com`). Default TLS mode is **passthrough**: the router
-forwards bytes, and TLS is up to the client and the instance (required for
-Postgres/MySQL SSLRequest). **terminate** wraps TLS at the router (`--auto-tls`
-or a manual cert) and is for TLS-first protocols when the backend is plaintext.
-With passthrough, a route to Redis or ClickHouse leads to their plaintext port.
+forwards bytes, and the client and the instance speak TLS with each other. The client
+needs the CA of the instance (`FLYNN_<TYPE>_TRUSTED_CERT` on the app). With
+**terminate** (`--auto-tls` or a manual cert) the client sees the certificate of the
+router, and the router speaks TLS to the instance. Only MongoDB and ClickHouse take
+that: a Postgres or MySQL client begins without TLS, and a Kafka client goes on to the
+addresses of the brokers. There is no route without TLS.
+
+An instance from before TLS was required keeps its route and port. The route leads to a
+port that takes only TLS from the next `<engine>:maintenance` of the instance on. For
+ClickHouse that is another port than before (9440 and not 9000), so its external clients
+must change at that time.
 
 In-cluster jobs keep using the `*.discoverd` names in `DATABASE_URL` /
 `REDIS_URL` / similar. Those names do not need a TCP route. New provisioned

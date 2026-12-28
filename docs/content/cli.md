@@ -227,8 +227,10 @@ flynn addons:expose redis --domain redis.example.com --auto-tls
 flynn addons:unexpose postgres
 ```
 
-Default TLS mode is **passthrough** (the backend speaks TLS). `--auto-tls` or
-`--tls-cert`/`--tls-key` switches to **terminate**. You can still build the same
+Every datastore needs TLS, so there is no route without it. The default TLS mode is
+**passthrough**: the instance speaks TLS, and clients need its CA. `--auto-tls` or
+`--tls-cert`/`--tls-key` switches to **terminate**, where clients see the certificate of
+the router. Only mongodb and clickhouse take that. You can still build the same
 thing with `flynn route:add tcp --service postgres --leader --domain
 postgres.example.com --tls-mode passthrough`. Do not open 10000–29999 as a
 range. `firewall:expose` pins a port that is not a route.

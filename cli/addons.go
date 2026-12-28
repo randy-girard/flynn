@@ -14,6 +14,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/plugin"
 	"github.com/randy-girard/flynn/pkg/resname"
+	router "github.com/randy-girard/flynn/router/types"
 )
 
 const metaAddonAttachments = "flynn-addon-attachments"
@@ -148,7 +149,8 @@ the node IP and the route port. Running this again prints the same URL.
 Options:
 	--domain=<host>        hostname (default: SERVICE.CLUSTERDOMAIN)
 	-p, --port=<port>      TCP port in 10000-29999 (lowest free port if omitted)
-	--tls-mode=<mode>      off, passthrough, or terminate
+	--tls-mode=<mode>      passthrough (the default: clients speak TLS with the add-on and need its CA)
+	                       or terminate (the router has the certificate; only some add-on types)
 	--auto-tls             Let's Encrypt on a terminate route (requires ACME)
 	-c, --tls-cert=<tls-cert>  PEM cert for tls_mode=terminate, - for stdin
 	-k, --tls-key=<tls-key>    PEM key for tls_mode=terminate, - for stdin
@@ -636,16 +638,27 @@ func runAddonsExpose(args *docopt.Args, client controller.Client) error {
 		}
 		return fmt.Errorf("%s addons cannot be exposed", args.String["<addon>"])
 	}
-	mode := strings.TrimSpace(args.String["--tls-mode"])
-	if mode == "" && spec.DefaultTLS() != "" {
-		mode = spec.DefaultTLS()
-		args.String["--tls-mode"] = mode
-	}
-	if !spec.TLSModeAllowed(mode) {
-		return fmt.Errorf("%s addons do not support tls mode %q", spec.Type, mode)
+	if args.String["--tls-mode"], err = exposeTLSMode(spec, args); err != nil {
+		return err
 	}
 	args.String["<resource>"] = res.ID
 	return runResourceExpose(args, client)
+}
+
+// exposeTLSMode is the mode of the route that args ask for. It is an error when the
+// add-on type has no such route.
+func exposeTLSMode(spec *plugin.AddonSpec, args *docopt.Args) (string, error) {
+	mode := strings.TrimSpace(args.String["--tls-mode"])
+	switch {
+	case args.Bool["--auto-tls"] || args.String["--tls-cert"] != "":
+		mode = router.TLSModeTerminate
+	case mode == "":
+		mode = spec.DefaultTLS()
+	}
+	if !spec.TLSModeAllowed(mode) {
+		return "", fmt.Errorf("%s addons do not support tls mode %q (%s)", spec.Type, mode, strings.Join(spec.Expose.TLSModes, ", "))
+	}
+	return mode, nil
 }
 
 func runAddonsUnexpose(args *docopt.Args, client controller.Client) error {

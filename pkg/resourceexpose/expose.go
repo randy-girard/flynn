@@ -230,15 +230,16 @@ func FindTCPRoute(routes []*router.Route, service, domain string) *router.Route 
 	return fallback
 }
 
-// NewTCPRoute builds a datastore export route. Default TLS mode is passthrough
-// so postgres/mysql protocol SSL still works; terminate wraps TLS at the router.
+// NewTCPRoute builds a datastore export route. The instance takes only TLS, so there is
+// no route without it: with passthrough, the default, the client speaks TLS to the
+// instance, and with terminate to the router, which speaks TLS to the instance.
 func NewTCPRoute(service, domain, tlsMode string, port int, leader, autoTLS bool) (*router.Route, error) {
 	mode := router.NormalizeTLSMode(tlsMode)
 	if tlsMode == "" {
 		mode = router.TLSModePassthrough
 	}
-	if !router.ValidTLSMode(mode) {
-		return nil, fmt.Errorf("invalid tls mode %q (off, passthrough, terminate)", tlsMode)
+	if mode == router.TLSModeOff {
+		return nil, fmt.Errorf("invalid tls mode %q (passthrough, terminate): a datastore needs TLS", tlsMode)
 	}
 	if autoTLS && mode != router.TLSModeTerminate {
 		mode = router.TLSModeTerminate

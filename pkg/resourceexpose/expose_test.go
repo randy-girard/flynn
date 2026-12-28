@@ -2,6 +2,7 @@ package resourceexpose
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	router "github.com/randy-girard/flynn/router/types"
@@ -86,6 +87,18 @@ func TestNewTCPRouteDefaultsPassthrough(t *testing.T) {
 	}
 	if term.ManagedCertificateDomain == nil || *term.ManagedCertificateDomain != "redis-abc.example.com" {
 		t.Fatalf("auto-tls should request managed cert: %+v", term.ManagedCertificateDomain)
+	}
+}
+
+// The instances of every engine take only TLS (DATA-36).
+func TestNewTCPRouteRefusesNoTLS(t *testing.T) {
+	for _, mode := range []string{"off", " OFF "} {
+		if r, err := NewTCPRoute("redis-abc", "", mode, 0, true, false); err == nil || !strings.Contains(err.Error(), "passthrough") {
+			t.Errorf("%q: %+v %v", mode, r, err)
+		}
+	}
+	if _, err := NewTCPRoute("redis-abc", "", "plain", 0, true, false); err == nil || strings.Contains(err.Error(), "off") {
+		t.Errorf("an unknown mode: %v", err)
 	}
 }
 
