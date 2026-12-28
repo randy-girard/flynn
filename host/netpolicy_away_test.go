@@ -944,6 +944,102 @@ func TestAStoredEngineThatIsGone(t *testing.T) {
 	c.want("it stays away", 0, "")
 }
 
+// Nobody looked while this flynn-host was off. An engine can have ended just after the last look,
+// and ipReleaseQuarantine later its flynn-host gives the address to another job.
+func TestAStoredEngineIsOnlyGoodForSomeTime(t *testing.T) {
+	const looks = time.Minute // without a change of the engines
+	for what, tc := range map[string]struct {
+		off  time.Duration
+		up   []int // whose flynn-host is there afterwards
+		open bool
+	}{
+		"a restart":                       {10 * time.Second, []int{1, 2}, true},
+		"a restart, its host is away":     {10 * time.Second, []int{2}, true},
+		"a reboot":                        {engineBackWait, []int{1, 2}, false},
+		"a reboot, its host is away":      {ipReleaseQuarantine - time.Second, []int{2}, true},
+		"longer than the address is held": {ipReleaseQuarantine, []int{2}, false},
+		"days":                            {72 * time.Hour, []int{1, 2}, false},
+		"the clock went back":             {-time.Minute, []int{2}, false},
+	} {
+		t.Run(what, func(t *testing.T) {
+			c := newAwayCluster(t, 1, 2)
+			c.p.hostKey = func() string { return testHostKey }
+			c.p.enginesFile = filepath.Join(t.TempDir(), "engines.json")
+			c.register(engineAt(engineOne, "one", 1000))
+			c.want("it runs", 0, engineOne)
+			c.want("nothing changes", looks, engineOne)
+
+			c.register()
+			c.up(tc.up...)
+			c.now = c.now.Add(tc.off)
+			c.restart()
+			if !tc.open {
+				c.want("after the start", 0, "")
+				return
+			}
+			c.want("after the start", 0, engineOne)
+			// The time that it was off counts, also when the host of the engine goes away later.
+			c.up(2)
+			c.want("its host is away", time.Second, engineOne)
+			c.up(1, 2)
+			if tc.off < engineBackWait {
+				c.want("its host is back", 0, engineOne)
+				c.want("for 30 seconds in all", engineBackWait-tc.off-time.Second, engineOne)
+				c.now = c.now.Add(time.Second)
+			}
+			c.want("without the engine", 0, "")
+		})
+	}
+}
+
+// A look without an answer about the hosts does not say that the engine is there.
+func TestAStoredEngineAfterLooksWithoutHosts(t *testing.T) {
+	c := newAwayCluster(t, 1, 2)
+	c.p.hostKey = func() string { return testHostKey }
+	c.p.enginesFile = filepath.Join(t.TempDir(), "engines.json")
+	c.register(engineAt(engineOne, "one", 1000))
+	c.want("it runs", 0, engineOne)
+	c.register()
+	c.hostsErr = true
+	c.want("discoverd does not name the hosts", ipReleaseQuarantine, engineOne)
+	c.hostsErr = false
+	c.up(2)
+	c.restart()
+	c.want("after a start", 0, "")
+
+	// Nor does the first look after a start, which writes the file again.
+	c.now = time.Now().Add(20*time.Second - ipReleaseQuarantine)
+	c.up(1, 2)
+	c.register(engineAt(engineOne, "one", 2000))
+	c.want("the next one runs", 0, engineOne)
+	c.register()
+	c.hostsErr = true
+	c.restart()
+	c.want("discoverd does not name the hosts", 0, engineOne)
+	c.hostsErr = false
+	c.up(2)
+	c.now = c.now.Add(ipReleaseQuarantine)
+	c.restart()
+	c.want("after another start", 0, "")
+}
+
+// A flynn-host that starts again and again must not begin to count each time.
+func TestAStoredEngineKeepsItsTime(t *testing.T) {
+	c := newAwayCluster(t, 1, 2)
+	c.p.hostKey = func() string { return testHostKey }
+	c.p.enginesFile = filepath.Join(t.TempDir(), "engines.json")
+	c.register(engineAt(engineOne, "one", 1000))
+	c.want("it runs", 0, engineOne)
+	c.register()
+	c.want("it has ended", 0, engineOne)
+	for range 2 {
+		c.want("not long ago", 10*time.Second, engineOne)
+		c.restart()
+		c.want("after a start", 0, engineOne)
+	}
+	c.want("for 30 seconds", 10*time.Second, "")
+}
+
 func TestStoredEnginesNeedTheirSignature(t *testing.T) {
 	c := newAwayCluster(t, 1, 2)
 	c.p.hostKey = func() string { return testHostKey }
@@ -956,20 +1052,28 @@ func TestStoredEnginesNeedTheirSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	write := func(data []byte) {
+		t.Helper()
+		if err := os.WriteFile(c.p.enginesFile, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(c.p.enginesFile, c.now, c.now); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for what, data := range map[string]string{
 		"another address": strings.ReplaceAll(string(raw), engineOne, "100.64.1.9"),
 		"half a file":     string(raw[:len(raw)/2]),
 		"no file":         "",
 	} {
-		if err := os.WriteFile(c.p.enginesFile, []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
+		write([]byte(data))
 		c.restart()
 		c.want(what, 0, "")
 	}
-	if err := os.WriteFile(c.p.enginesFile, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	write(raw)
+	c.restart()
+	c.want("the file as it was", 0, engineOne)
+	write(raw)
 	c.p.hostKey = func() string { return "another key" }
 	c.restart()
 	c.want("another key", 0, "")

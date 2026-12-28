@@ -51,8 +51,10 @@ type awayEngines struct {
 	// discoverd that is behind can still have its registration. An end from before it is a
 	// copy that somebody kept.
 	last map[string]lastEngine
-	// stored is what is in the file: see netPolicy.keepEngines.
+	// stored is what is in the file, and looked the time of the last look at all engines and
+	// hosts: see netPolicy.keepEngines.
 	stored []byte
+	looked time.Time
 }
 
 type lastEngine struct {
@@ -109,6 +111,9 @@ func (h *clusterHosts) of(ip net.IP) string {
 func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, signed func(*discoverd.Instance) (int64, bool), local func(net.IP) bool, now time.Time) []*discoverd.Instance {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if hosts != nil {
+		a.looked = now
+	}
 	out := slices.DeleteFunc(slices.Clone(insts), func(inst *discoverd.Instance) bool {
 		since, ok := signed(inst)
 		return ok && a.isEnded(overlayInstanceIP(inst), since)
@@ -175,10 +180,10 @@ func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, sig
 				e.back += now.Sub(e.seen)
 			}
 			e.seen = now
-		}
-		if e.back >= engineBackWait {
-			delete(a.known, key)
-			continue
+			if e.back >= engineBackWait {
+				delete(a.known, key)
+				continue
+			}
 		}
 		out = append(out, e.inst)
 	}
@@ -278,10 +283,16 @@ func (p *netPolicy) engines(client *discoverd.Client) ([]*discoverd.Instance, er
 type storedEngine struct {
 	Meta map[string]string `json:"meta"`
 	Host string            `json:"host"`
+	Back time.Duration     `json:"back,omitempty"`
 }
 
 // loadEngines reads what this flynn-host knew before it was stopped (CORE-104). An engine whose
 // own flynn-host is away now has no registration, and is only known from here.
+//
+// Nobody looked since then. An engine can have ended right after the last look, and another job
+// can have its address when ipReleaseQuarantine is over. So an older file opens nothing, and in
+// a newer one the time without a look counts like one in which the flynn-host of the engine was
+// there without it.
 func (p *netPolicy) loadEngines() {
 	if p.enginesFile == "" {
 		return
@@ -291,29 +302,45 @@ func (p *netPolicy) loadEngines() {
 		return
 	}
 	var stored map[string]storedEngine
+	var looked time.Time
 	if err == nil {
 		err = json.Unmarshal(raw, &stored)
+	}
+	if err == nil {
+		var info os.FileInfo
+		if info, err = os.Stat(p.enginesFile); err == nil {
+			looked = info.ModTime()
+		}
 	}
 	if err != nil {
 		p.log.Error("read the known datastore engines; one whose flynn-host is away stays closed until that is back", "file", p.enginesFile, "err", err)
 		return
 	}
-	p.away.restore(stored, p.hostKey())
+	age := p.now().Sub(looked)
+	if age < 0 || age >= ipReleaseQuarantine {
+		if len(stored) > 0 {
+			p.log.Info("the known datastore engines are too old; one whose flynn-host is away stays closed until that is back", "file", p.enginesFile, "age", age)
+		}
+		return
+	}
+	p.away.restore(stored, p.hostKey(), looked, age)
 }
 
-// keepEngines writes the known engines when they are not the ones in the file.
+// keepEngines writes the known engines when they are not the ones in the file. The time of the
+// file is the one of the last look.
 func (p *netPolicy) keepEngines() {
 	if p.enginesFile == "" {
 		return
 	}
-	if err := p.away.store(func(raw []byte) error { return discovery.WriteFile(p.enginesFile, raw) }); err != nil {
+	if err := p.away.store(p.enginesFile); err != nil {
 		p.log.Error("store the known datastore engines", "file", p.enginesFile, "err", err)
 	}
 }
 
-func (a *awayEngines) restore(stored map[string]storedEngine, key string) {
+func (a *awayEngines) restore(stored map[string]storedEngine, key string, looked time.Time, age time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.looked = looked
 	for addr, e := range stored {
 		ip := net.ParseIP(addr)
 		since, ok := netpolicy.DatastoreSigned(e.Meta, key, ip)
@@ -323,27 +350,35 @@ func (a *awayEngines) restore(stored map[string]storedEngine, key string) {
 		if a.known == nil {
 			a.known = make(map[string]*knownEngine)
 		}
-		a.known[ip.String()] = newKnownEngine(ip, e.Meta, since, e.Host)
+		known := newKnownEngine(ip, e.Meta, since, e.Host)
+		// away, because back must not begin again when its flynn-host goes away now.
+		known.away, known.back = true, e.Back+age
+		a.known[ip.String()] = known
 		a.setLast(ip.String(), lastEngine{since: since})
 	}
 }
 
-func (a *awayEngines) store(write func([]byte) error) error {
+func (a *awayEngines) store(file string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	stored := make(map[string]storedEngine, len(a.known))
 	for addr, e := range a.known {
-		stored[addr] = storedEngine{Meta: e.inst.Meta, Host: e.host}
+		stored[addr] = storedEngine{Meta: e.inst.Meta, Host: e.host, Back: e.back}
 	}
 	raw, err := json.Marshal(stored)
-	if err != nil || bytes.Equal(raw, a.stored) {
+	if err != nil {
 		return err
 	}
-	if err := write(raw); err != nil {
-		return err
+	if !bytes.Equal(raw, a.stored) {
+		if err := discovery.WriteFile(file, raw); err != nil {
+			return err
+		}
+		a.stored = raw
 	}
-	a.stored = raw
-	return nil
+	if a.looked.IsZero() {
+		return nil // then there is no engine in it
+	}
+	return os.Chtimes(file, a.looked, a.looked)
 }
 
 // engineOver reports whether inst is the registration of an engine that has ended, as its
