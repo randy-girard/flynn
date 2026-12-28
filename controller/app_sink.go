@@ -20,6 +20,10 @@ import (
 // CreateAppSink adds a log sink to the app.
 func (c *controllerAPI) CreateAppSink(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	app := c.getApp(ctx)
+	if err := c.rejectAppIfSuspended(app); err != nil {
+		respondWithError(w, err)
+		return
+	}
 	tok := authz.TokenFromContext(ctx)
 	var sink ct.Sink
 	if err := httphelper.DecodeJSON(req, &sink); err != nil {

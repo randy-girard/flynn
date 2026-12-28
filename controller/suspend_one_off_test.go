@@ -201,6 +201,35 @@ func (s *S) TestNoBuildForASuspendedAccount(c *C) {
 	c.Assert(err, IsNil)
 }
 
+// CORE-90: a log sink is work for the cluster too. What is there can be seen and removed.
+func (s *S) TestNoLogSinkForASuspendedAccount(c *C) {
+	account := "org:" + random.UUID()
+	app, _ := s.suspendFixture(c, account)
+	token, path := s.appBearer(c, app, "app:admin"), "/apps/"+app.ID+"/sinks"
+	code, body := s.scopedStatus(c, "POST", token, path, appSinkBody)
+	c.Assert(code, Equals, 200, Commentf("%s", body))
+	old := decodeSink(c, body)
+	c.Assert(s.api.tenancy.SetAccountSuspended(account, true), IsNil)
+
+	for who, post := range map[string]func() (int, string){
+		"a user":          func() (int, string) { return s.scopedStatus(c, "POST", token, path, appSinkBody) },
+		"the cluster key": func() (int, string) { return s.keyStatus(c, "POST", path, appSinkBody) },
+	} {
+		code, body := post()
+		c.Assert(code, Equals, 400, Commentf("%s: %s", who, body))
+		c.Assert(strings.Contains(body, "account is suspended"), Equals, true, Commentf("%s: %s", who, body))
+	}
+	code, body = s.scopedStatus(c, "GET", token, path, "")
+	c.Assert(code, Equals, 200)
+	c.Assert(decodeSinks(c, body), HasLen, 1)
+	code, _ = s.scopedStatus(c, "DELETE", token, path+"/"+old.ID, "")
+	c.Assert(code, Equals, 200)
+
+	c.Assert(s.api.tenancy.SetAccountSuspended(account, false), IsNil)
+	code, body = s.scopedStatus(c, "POST", token, path, appSinkBody)
+	c.Assert(code, Equals, 200, Commentf("%s", body))
+}
+
 func (s *S) TestNoGitHubDeployForASuspendedAccount(c *C) {
 	store, taffy := newMemGitHubStore(), &hookTaffy{}
 	c.Assert(store.PutConnection(&ct.GitHubRepoConnection{AppID: "app-1", InstallationID: 7, Owner: "acme", Repo: "app", Branch: "main"}), IsNil)

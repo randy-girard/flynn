@@ -358,6 +358,8 @@ it does not trust the sink:
   its creation, which only cluster admins see in full, has them until
   [old events](production.html.md#old-events) are deleted.
 
+`flynn log-sink:add` is refused while the account of the app is suspended.
+
 A sink belongs to the app, like a route. It stays when the user who made it loses their
 role or is deleted, and when the app is transferred: look at `flynn log-sink` then. It is
 removed with the app.
