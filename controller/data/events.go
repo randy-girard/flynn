@@ -36,9 +36,14 @@ func (r *EventRepo) ListEvents(appIDs, objectTypes, objectIDs []string, beforeID
 		conditions = append(conditions, fmt.Sprintf("event_id > $%d", n))
 		args = append(args, *sinceID)
 	}
-	if len(appIDs) > 0 {
+	if len(appIDs) == 1 {
+		// Not ANY: only this can take the newest from the index (app_id, event_id).
 		n++
-		conditions = append(conditions, fmt.Sprintf("app_id::text = ANY($%d::text[])", n))
+		conditions = append(conditions, fmt.Sprintf("app_id = $%d::uuid", n))
+		args = append(args, appIDs[0])
+	} else if len(appIDs) > 1 {
+		n++
+		conditions = append(conditions, fmt.Sprintf("app_id = ANY($%d::text[]::uuid[])", n))
 		args = append(args, appIDs)
 	}
 	if len(objectTypes) > 0 {

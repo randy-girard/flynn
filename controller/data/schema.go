@@ -1905,6 +1905,10 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(126,
 		`ALTER TABLE job_cache ADD COLUMN layers_at timestamptz`,
 	)
+	// Users read the events of their app, and do not read those of all others for it (CORE-89).
+	migrations.Add(127,
+		`CREATE INDEX events_app_idx ON events (app_id, event_id)`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

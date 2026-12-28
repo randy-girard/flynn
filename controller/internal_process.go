@@ -354,6 +354,9 @@ func countDeleted(e *ct.Event) *ct.Event {
 				KeptFiles:     in.ReleaseDeletion.KeptFiles,
 			}
 		}
+		if in.Error != "" { // the worker's own, with URLs and addresses of the cluster
+			in.Error = "the release was not deleted; a cluster administrator can see why"
+		}
 		out = in
 	default:
 		return e

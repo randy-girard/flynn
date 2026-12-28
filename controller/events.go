@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -48,6 +49,10 @@ func (c *controllerAPI) GetEvent(ctx context.Context, w http.ResponseWriter, req
 		if data, err := c.appRepo.Get(event.AppID); err == nil {
 			app, _ = data.(*ct.App)
 		}
+	}
+	if app == nil && readsEventsAsUser(authz.TokenFromContext(ctx)) {
+		refuseEvents(w, req, authz.TokenFromContext(ctx), "app not granted", eventsNotGranted)
+		return
 	}
 	if _, _, ok := allowEventRead(ctx, w, req, app, []string{string(event.ObjectType)}); !ok {
 		return
@@ -143,7 +148,7 @@ func listEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, a
 		objectIDs = []string{id}
 	}
 
-	list, err := repo.ListEvents(appIDs, objectTypes, objectIDs, beforeID, sinceID, count)
+	list, err := repo.ListEvents(appIDs, objectTypes, objectIDs, beforeID, sinceID, userEventCount(ctx, count))
 	if err != nil {
 		return err
 	}
@@ -245,6 +250,17 @@ func allowEventRead(ctx context.Context, w http.ResponseWriter, req *http.Reques
 // it is behind more than that reaches the client twice.
 const maxEventsBehind = 500
 
+// maxUserEvents is how many stored events one request of a user gets: the newest.
+var maxUserEvents = 10000
+
+// userEventCount is count, or less for a user.
+func userEventCount(ctx context.Context, count int) int {
+	if readsEventsAsUser(authz.TokenFromContext(ctx)) && (count <= 0 || count > maxUserEvents) {
+		return maxUserEvents
+	}
+	return count
+}
+
 func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request, eventListener *data.EventListener, app *ct.App, objectTypes []string, repo *data.EventRepo) (err error) {
 	var appIDs []string
 	if app != nil {
@@ -328,9 +344,18 @@ func streamEvents(ctx context.Context, w http.ResponseWriter, req *http.Request,
 	defer endWithAccess(ctx, s)()
 
 	if past == "true" || lastID > 0 {
-		list, err := repo.ListEvents(appIDs, objectTypes, objectIDs, nil, &lastID, count)
+		limit := userEventCount(ctx, count)
+		resumes := lastID > 0 && limit != count
+		if resumes {
+			limit++
+		}
+		list, err := repo.ListEvents(appIDs, objectTypes, objectIDs, nil, &lastID, limit)
 		if err != nil {
 			return err
+		}
+		if resumes && len(list) == limit {
+			// A shorter list would hide that some are missing.
+			return ct.ValidationError{Field: "Last-Event-Id", Message: fmt.Sprintf("is from before more than %d events of the app: open a new stream", limit-1)}
 		}
 		// events are in ID DESC order, so iterate in reverse
 		for i := len(list) - 1; i >= 0; i-- {

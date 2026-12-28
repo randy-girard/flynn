@@ -310,7 +310,10 @@ app that the route with the same data takes:
 
 A `deployment` event also says why a deployment failed, which the list of
 deployments does not. The deletion events say how many things were deleted, but
-give no env, no keys, no files and no other apps. Without `object_types` the user
+give no env, no keys and no files. When an app cannot be deleted because another
+app of the same account still uses its database, the error names that app, here and
+in `GET /apps/:id`. One request gives a user no more than the newest 10,000 stored
+events of the app; ask for older ones with `before_id`. Without `object_types` the user
 gets the types of this table that their role covers. A request for any other type
 is HTTP 403 and names the ones they may read. System apps, apps of others and apps
 that do not exist all get the same 403. The stream ends when the user loses the
