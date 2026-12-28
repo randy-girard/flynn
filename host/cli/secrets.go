@@ -96,7 +96,7 @@ Options:
 Examples:
 
     $ flynn-host secrets:export-key --file=/root/flynn-secrets-key
-    $ ssh root@host1 flynn-host secrets:export-key > flynn-secrets-key
+    $ (umask 077; ssh root@host1 flynn-host secrets:export-key > flynn-secrets-key)
 `)
 	Register("secrets:key-saved", runSecretsKeySaved, `
 usage: flynn-host secrets:key-saved [--file=FILE]
