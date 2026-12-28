@@ -105,11 +105,10 @@ func OverlayInstanceMeta(job *host.Job) map[string]string {
 
 // jobDiscoverdAllow is the stamped allowlist, filtered to datastore leader
 // names, and the engines of plugins that the controller found. A job with no
-// stamp at all was started by a controller from before
-// the stamp existed (it kept running across a flynn-host update); it keeps
+// stamp ran on this host before an update from a version without StampMissingAllow,
+// and a controller from before the stamp started it. It keeps
 // the env-derived list so its datastore still resolves until its next
-// deploy. Every job a current controller or scheduler starts is stamped,
-// and a tenant cannot remove the reserved key.
+// start.
 func jobDiscoverdAllow(job *host.Job) []string {
 	v, ok := job.Metadata[MetaJobDiscoverdAllow]
 	if !ok {
@@ -127,6 +126,20 @@ func jobDiscoverdAllow(job *host.Job) []string {
 func StampDiscoverdAllow(metadata map[string]string, services, engines []string) {
 	metadata[MetaJobDiscoverdAllow] = strings.Join(services, ",")
 	metadata[MetaJobDiscoverdEngines] = strings.Join(engines, ",")
+}
+
+// StampMissingAllow gives a user job that a host is about to start the empty list when
+// the controller sent none, and reports that. Its env is the tenant's, so no new job may
+// get its datastores from there (CORE-35-F1).
+func StampMissingAllow(job *host.Job) bool {
+	if _, ok := job.Metadata[MetaJobDiscoverdAllow]; ok || ClassifyJob(job) != ClassUser {
+		return false
+	}
+	if job.Metadata == nil {
+		job.Metadata = map[string]string{}
+	}
+	StampDiscoverdAllow(job.Metadata, nil, nil)
+	return true
 }
 
 // filterDiscoverdServices keeps the names that UserMayResolveDiscoverd accepts

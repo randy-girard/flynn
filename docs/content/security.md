@@ -801,9 +801,10 @@ got at its start. `flynn addons:attach` and `addons:detach` change the env and s
 jobs. After an attach or a detach over the API alone, a job that starts later, also one
 that restarts after a crash, gets the new list within about a minute. The jobs that run
 keep the old one: deploy or restart them after a detach. One-off jobs read the current
-list. Jobs started by a controller from
-before this rule (still running after an update) keep the list read from
-their env until they are next deployed.
+list. A job that starts without the stamp opens and resolves no datastore. A job that ran
+through an update from a version without the stamp (v20261114.0 and older) keeps the list
+read from its env until it restarts. When such a job crashes while the update still runs,
+it can come back without its datastore: deploy its app after the update.
 
 Discoverd DNS does not treat an unknown overlay address as a system job. A
 query from an overlay IP that is in none of the `flynn-net-*` sets below gets

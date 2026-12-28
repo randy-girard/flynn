@@ -727,6 +727,10 @@ func (h *jobAPI) AddJob(w http.ResponseWriter, r *http.Request, ps httprouter.Pa
 		return
 	}
 
+	if netpolicy.StampMissingAllow(job) {
+		log.Warn("the controller did not say which datastores this job may open: it gets none")
+	}
+
 	log.Info("acquiring state database")
 	if err := h.host.state.AcquireForRequest(); err != nil {
 		log.Error("error acquiring state database", "err", err)
