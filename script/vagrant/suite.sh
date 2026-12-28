@@ -4592,7 +4592,7 @@ probe_scheduler_interval_job() {
   snippet=""
   for attempt in 1 2 3 4 5 6; do
     rc=0
-    out="$(flynn1 -a "${app}" scheduler add --command "echo scheduler-smoke" --type web --every 10s --name "${name}" 2>&1)" || rc=$?
+    out="$(flynn1 -a "${app}" scheduler add --command "echo scheduler-smoke" --type web --every 1m --name "${name}" 2>&1)" || rc=$?
     snippet="$(printf '%s' "${out}" | tr '\n' ' ' | cut -c1-80)"
     id="$(printf '%s' "${out}" | grep -Eo '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1)"
     if [[ "${rc}" -eq 0 && -n "${id}" ]]; then
@@ -4619,7 +4619,7 @@ probe_scheduler_interval_job() {
     return 1
   fi
 
-  if ! wait_for "scheduler interval job ${id} fire ${label}" 90 scheduler_job_fired "${app}" "${id}"; then
+  if ! wait_for "scheduler interval job ${id} fire ${label}" 150 scheduler_job_fired "${app}" "${id}"; then
     out="$(flynn1 -a "${app}" scheduler info "${id}" 2>&1 || true)"
     record_check "${label}" "cli-scheduler-run" "FAIL" "$(printf '%s' "${out}" | tr '\n' ' ' | cut -c1-80)"
     echo "cli ${label} cli-scheduler-run: FAIL ${out}" >&2

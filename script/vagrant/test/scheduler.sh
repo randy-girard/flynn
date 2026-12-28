@@ -29,8 +29,8 @@ need "${smoke}" 'probe_scheduler_interval_job' \
   "upgrade smoke must schedule an interval job on an uploaded app"
 need "${smoke}" 'scheduler add --command "echo scheduler-smoke"' \
   "scheduler smoke must add a job against one of the uploaded apps"
-need "${smoke}" '--every 10s' \
-  "scheduler smoke must use a short interval so the runner can fire in-band"
+need "${smoke}" '--every 1m' \
+  "scheduler smoke must use the shortest interval that the plugin accepts (PLAT-27)"
 need "${smoke}" '--type web' \
   "scheduler smoke must inherit mounts from the uploaded app web process"
 need "${smoke}" 'scheduler_job_fired' \

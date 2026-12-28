@@ -481,9 +481,11 @@ addons:create <provider>` works for `kind: resource-provider`. After the schedul
 is installed, add it to an app from dashboard Resources (**Provision resource** →
 Scheduler) or by creating a job (`flynn -a <app> scheduler:add`). Then
 `flynn -a <app> scheduler` lists, adds, and removes cron/interval
-jobs for that app. Installing the plugin does not put Scheduler on every app. Each scheduled occurrence is claimed so only one scheduler
-replica fires it, even when more than one web process is running. Upgrade smoke
-schedules `echo scheduler-smoke` every 10s on
+jobs for that app, 100 at most. Installing the plugin does not put Scheduler on every app. Each scheduled occurrence is claimed so only one scheduler
+replica fires it, even when more than one web process is running. The shortest interval is one minute. A run
+that could not be started is tried again for up to 10 minutes. While the run before is still active, a run is skipped,
+unless the job was added with `--allow-overlap`. The jobs of a deleted app are removed. Upgrade smoke
+schedules `echo scheduler-smoke` every minute on
 the uploaded `upgrade-smoke` app and waits for `last_run_at` / `last_job_id`.
 After the autoscale plugin is installed, `flynn -a <app> autoscale` shows the
 web-dyno policy. `autoscale:enable` turns it on, `autoscale:disable` turns it
