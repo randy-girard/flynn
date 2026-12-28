@@ -24,7 +24,6 @@ import (
 	discoverd "github.com/randy-girard/flynn/discoverd/client"
 	hostconfig "github.com/randy-girard/flynn/host/config"
 	"github.com/randy-girard/flynn/pkg/backup"
-	"github.com/randy-girard/flynn/pkg/exec"
 	"github.com/randy-girard/flynn/pkg/plugin"
 	"github.com/randy-girard/flynn/pkg/random"
 	"github.com/randy-girard/flynn/pkg/tlscert"
@@ -487,14 +486,12 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 	sqlBuf.WriteString(restoredEnvSQL("discoverd", "DISCOVERD_PEERS", state.StepData["discoverd"].(*bootstrap.RunAppState).Release.Env["DISCOVERD_PEERS"]))
 
 	// load data into postgres
-	cmd := exec.JobUsingHost(state.Hosts[0], artifacts["postgres"], nil)
-	cmd.Args = []string{"psql"}
-	cmd.Env = map[string]string{
+	cmd := restoreJob(state.Hosts[0], artifacts["postgres"], map[string]string{
 		"PGHOST":     "leader.postgres.discoverd",
 		"PGUSER":     "flynn",
 		"PGDATABASE": "postgres",
 		"PGPASSWORD": postgresApp.Release.Env["PGPASSWORD"],
-	}
+	}, "psql")
 	cmd.Stdin = db
 	meta := bootstrap.StepMeta{ID: "restore", Action: "restore-postgres"}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}
@@ -519,9 +516,7 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 	if err != nil {
 		return err
 	}
-	cmd = exec.JobUsingHost(state.Hosts[0], artifacts["postgres"], nil)
-	cmd.Args = []string{"bash", "-l", "-s"}
-	cmd.Env = map[string]string{"PGHOST": "leader.postgres.discoverd"}
+	cmd = restoreJob(state.Hosts[0], artifacts["postgres"], map[string]string{"PGHOST": "leader.postgres.discoverd"}, "bash", "-l", "-s")
 	cmd.Stdin = bytes.NewReader(script)
 	meta = bootstrap.StepMeta{ID: "migrate-router-db", Action: "migrate-router-db"}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}
@@ -661,9 +656,7 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 		if err != nil {
 			return fmt.Errorf("error expanding %s restore args: %s", p.Name, err)
 		}
-		cmd = exec.JobUsingHost(state.Hosts[0], img, nil)
-		cmd.Args = args
-		cmd.Env = plugin.JobEnvFromSpec(spec.Env, f.Release.Env)
+		cmd = restoreJob(state.Hosts[0], img, plugin.JobEnvFromSpec(spec.Env, f.Release.Env), args...)
 		cmd.Stdin = dump
 		meta = bootstrap.StepMeta{ID: "restore", Action: "restore-" + p.Name}
 		ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}
@@ -702,14 +695,12 @@ WHERE release_id IN (SELECT release_id FROM apps WHERE name = 'gitreceive' AND d
 	sqlBuf.WriteString(removeStaleRecordsSQL(startedAt))
 
 	// run the above artifact migration SQL against the controller database
-	cmd = exec.JobUsingHost(state.Hosts[0], artifacts["postgres"], nil)
-	cmd.Args = []string{"psql", "--echo-queries"}
-	cmd.Env = map[string]string{
+	cmd = restoreJob(state.Hosts[0], artifacts["postgres"], map[string]string{
 		"PGHOST":     "leader.postgres.discoverd",
 		"PGUSER":     controllerApp.Release.Env["PGUSER"],
 		"PGDATABASE": controllerApp.Release.Env["PGDATABASE"],
 		"PGPASSWORD": controllerApp.Release.Env["PGPASSWORD"],
-	}
+	}, "psql", "--echo-queries")
 	cmd.Stdin = sqlBuf
 	meta = bootstrap.StepMeta{ID: "migrate-artifacts", Action: "migrate-artifacts"}
 	ch <- &bootstrap.StepInfo{StepMeta: meta, State: "start", Timestamp: time.Now().UTC()}
