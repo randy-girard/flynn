@@ -258,3 +258,20 @@ func TestAdoptSwitchoverHooks(t *testing.T) {
 		}
 	}
 }
+
+// The database failed over from db-old to db-new, which serves the old name. Then an
+// upgrade put db-new aside, with the env that it had. The copy has its name and its data,
+// so an app that knows only the old name does not need the one that was put aside.
+func TestReaperOfAFailedOverDatabaseThatWasUpgraded(t *testing.T) {
+	const name = "db-new-11111"
+	f := &fakeRetired{apps: []*ct.App{retiredApp(name+"-retired1", RetiredGrace+time.Hour)}}
+	f.live(name)
+	env := map[string]string{"FLYNN_DB": name, "FLYNN_DB_ROLE": "primary", "FLYNN_DB_SERVICE_ALIAS": "db-old-11111"}
+	url := map[string]string{"DB_URL": "db://u:p@leader.db-old-11111.discoverd:1/x", "FLYNN_DB": name}
+	f.apps = append(f.apps, &ct.App{ID: "shop", Name: "shop", OwnerAccount: "user:a"})
+	f.resources = []*ct.Resource{{ID: "r", Apps: []string{"shop"}, Env: url}}
+	f.releases = map[string]*ct.Release{"id-" + name + "-retired1": {Env: env}, "id-" + name: {Env: env}, "shop": {Env: url}}
+	if deleted, err := testReaper().Reap(f); err != nil || len(deleted) != 1 {
+		t.Fatalf("deleted %v, err %v; want the one that was put aside", deleted, err)
+	}
+}

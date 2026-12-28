@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	ct "github.com/randy-girard/flynn/controller/types"
 )
 
 // AppRef is one live app as the guard sees it.
@@ -120,15 +122,21 @@ func nameOf(ref AppRef) string {
 	return ref.ID
 }
 
-// ServedNames is the names of other instances that an instance with env serves as their
-// primary, sorted. An app with one of them has its data in this instance. A follower and
-// a retired primary serve nobody: another instance has the data.
-func ServedNames(env map[string]string) []string {
-	if hasValue(env, "_ROLE", "follower") || hasValue(env, "_ROLE", "deposed") {
+// MetaRetiredAt is the time in the meta of an instance since when it is put aside: a
+// switch gave its place and its data to another one. A switch that is undone removes it.
+const MetaRetiredAt = "flynn-retired-at"
+
+// ServedNames is the names of other instances that ds serves as their primary, sorted.
+// An app with one of them has its data in ds. A follower and a retired primary serve
+// nobody: another instance has the data. One that was put aside keeps the env from
+// before. The env of an app that is no instance says nothing: it is tenant input.
+func ServedNames(ds AppRef) []string {
+	if !ct.SystemAppMeta(ds.Meta) || ds.Meta[MetaRetiredAt] != "" ||
+		hasValue(ds.Env, "_ROLE", "follower") || hasValue(ds.Env, "_ROLE", "deposed") {
 		return nil
 	}
 	var names []string
-	for k, v := range env {
+	for k, v := range ds.Env {
 		if v = strings.TrimSpace(v); v != "" && isServiceAlias(k) {
 			names = append(names, v)
 		}
@@ -141,7 +149,7 @@ func ServedNames(env map[string]string) []string {
 // serves. The old primary has its own name too and is no user. The app has to have the
 // owner of ds or an add-on with that name, because release env is tenant input.
 func usesServedName(ref, ds AppRef) bool {
-	return slices.ContainsFunc(ServedNames(ds.Env), func(name string) bool {
+	return slices.ContainsFunc(ServedNames(ds), func(name string) bool {
 		return !strings.EqualFold(ref.Name, name) && References(ref.Env, name) &&
 			(ref.OwnerAccount == ds.OwnerAccount || attachedTo(ref, ds.Name) || attachedTo(ref, name))
 	})

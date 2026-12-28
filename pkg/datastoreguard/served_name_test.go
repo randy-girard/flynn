@@ -28,6 +28,10 @@ func TestAPrimaryIsUsedByTheNameThatItServes(t *testing.T) {
 		{"it is retired, and another one has the data", AppRef{ID: "blog-id", Name: "blog", Env: url}, func(p *AppRef) { p.Env["FLYNN_REDIS_ROLE"] = "deposed" }, ""},
 		{"it is a follower", AppRef{ID: "blog-id", Name: "blog", Env: url}, func(p *AppRef) { p.Env["FLYNN_REDIS_ROLE"] = "follower" }, ""},
 		{"it serves another name", AppRef{ID: "blog-id", Name: "blog", Env: url}, func(p *AppRef) { p.Env["FLYNN_REDIS_SERVICE_ALIAS"] = "redis-lagoon-0" }, ""},
+		// An upgrade put it aside, with the env that it had: the new one has its data.
+		{"it was put aside", AppRef{ID: "blog-id", Name: "blog", Env: url}, func(p *AppRef) { p.Meta["flynn-retired-at"] = "2026-12-28T12:34:34Z" }, ""},
+		// Then its env is tenant input, and the answer would tell who uses that database.
+		{"it is no instance", AppRef{ID: "blog-id", Name: "blog", Env: url}, func(p *AppRef) { p.Meta = nil }, ""},
 		// Not a user of it: the first primary names itself. What it follows is in *_LEADER.
 		{"the first primary, replaced twice", AppRef{ID: "old", Name: oldName, Env: map[string]string{"FLYNN_REDIS": oldName, "FLYNN_REDIS_ROLE": "deposed", "FLYNN_REDIS_LEADER": "redis-middle-1"}}, nil, ""},
 	} {
@@ -54,7 +58,7 @@ func TestAPrimaryIsUsedByTheNameThatItServes(t *testing.T) {
 // replaced goes, and the primary stays for the app that nobody asked.
 func TestTheLastPrimaryStaysForAnAppOnTheFirstName(t *testing.T) {
 	const first, second, last = "redis-lagoon-04896", "redis-middle-1", "redis-estuary-39405"
-	mark := map[string]string{"flynn-redis-deleting": "2026-12-28T12:34:34Z"}
+	mark := map[string]string{"flynn-system-app": "true", "flynn-redis-deleting": "2026-12-28T12:34:34Z"}
 	node := func(name, role string, more map[string]string) AppRef {
 		env := map[string]string{"FLYNN_REDIS": name, "FLYNN_REDIS_ROLE": role}
 		maps.Copy(env, more)

@@ -82,7 +82,7 @@ func (s *ControllerSource) refs(appName string) ([]AppRef, error) {
 		if ref.Env, err = s.releaseEnv(target.ID); err != nil {
 			return nil, err
 		}
-		names = append(names, ServedNames(ref.Env)...)
+		names = append(names, ServedNames(ref)...)
 		refs = append(refs, ref)
 	}
 	for _, app := range apps {

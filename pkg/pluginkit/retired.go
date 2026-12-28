@@ -12,7 +12,7 @@ const (
 	retiredSuffix = "-retired1"
 
 	// MetaRetiredAt is when Adopt put an instance app aside (RFC 3339).
-	MetaRetiredAt = "flynn-retired-at"
+	MetaRetiredAt = datastoreguard.MetaRetiredAt
 
 	// RetiredGrace is how long a retired instance app keeps its data.
 	RetiredGrace = 7 * 24 * time.Hour

@@ -273,7 +273,7 @@ func (d Destroy) UsedElsewhere(c datastoreguard.Controller, instance string) err
 	if own, err := left.GetAppRelease(apps[i].ID); err != nil {
 		return fmt.Errorf("read the release of %s: %w", instance, err)
 	} else if own != nil {
-		names = append(names, datastoreguard.ServedNames(own.Env)...)
+		names = append(names, datastoreguard.ServedNames(datastoreguard.AppRef{Meta: apps[i].Meta, Env: own.Env})...)
 	}
 	return &InUseError{d.usedBy(left, apps, left.apps[k], release.Env, names)}
 }

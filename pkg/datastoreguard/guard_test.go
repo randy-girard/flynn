@@ -92,7 +92,7 @@ func failedOverRedisPair() *memRefs {
 			"FLYNN_REDIS_LEADER": "redis-estuary-39405",
 			"REDIS_MASTER_HOST":  "leader.redis-lagoon-04896.discoverd",
 		}},
-		{ID: "new", Name: "redis-estuary-39405", Env: map[string]string{
+		{ID: "new", Name: "redis-estuary-39405", Meta: map[string]string{"flynn-system-app": "true"}, Env: map[string]string{
 			"FLYNN_REDIS":               "redis-estuary-39405",
 			"FLYNN_REDIS_ROLE":          "primary",
 			"FLYNN_REDIS_SERVICE_ALIAS": "redis-lagoon-04896",
