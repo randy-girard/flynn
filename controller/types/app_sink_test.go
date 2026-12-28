@@ -21,6 +21,11 @@ func TestParseAppSyslogConfig(t *testing.T) {
 			URL: "syslog+tls://logs.example.com:6514", Prefix: "key-1 app", UseIDs: true, Insecure: true, Format: SyslogFormatNewline},
 		`{"url":"syslog://8.8.8.8:514","format":"prefixed_newline"}`: {
 			URL: "syslog://8.8.8.8:514", Format: SyslogFormatPrefixedNewline},
+		// The IPv4 address in another form. Without the brackets nobody can read the URL again.
+		`{"url":"syslog://[::ffff:8.8.8.8]:514"}`: {
+			URL: "syslog://8.8.8.8:514", Format: SyslogFormatRFC6587},
+		`{"url":"syslog://[::FFFF:808:808]"}`: {
+			URL: "syslog://8.8.8.8:514", Format: SyslogFormatRFC6587},
 	} {
 		got, err := ParseAppSyslogConfig(rawConfig(in))
 		if err != nil || !reflect.DeepEqual(*got, want) {
@@ -55,6 +60,7 @@ func TestParseAppSyslogConfig(t *testing.T) {
 		`{"url":"syslog://169.254.169.254:80"}`:                        "not public",
 		`{"url":"syslog://100.64.1.2:5432"}`:                           "not public",
 		`{"url":"syslog://[::1]:514"}`:                                 "not public",
+		`{"url":"syslog://[::ffff:10.0.0.1]:514"}`:                     "not public",
 		`{"url":"syslog://[2606:4700::1111]:514"}`:                     "IPv6",
 		`{"url":"syslog://localhost:1113"}`:                            "not a fully qualified name",
 		`{"url":"syslog://controller.discoverd:80"}`:                   "internal",

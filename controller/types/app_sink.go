@@ -57,6 +57,9 @@ func ParseAppSyslogConfig(raw *json.RawMessage) (*SyslogSinkConfig, error) {
 	if ip.Is6() {
 		return invalid("url", "has an IPv6 address: a log sink of an app connects with IPv4")
 	}
+	if ip.IsValid() {
+		host = ip.String() // not ::ffff:192.0.2.1, which would need brackets
+	}
 	port := u.Port()
 	if port == "" {
 		port = "514"
