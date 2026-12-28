@@ -27,6 +27,8 @@ type fakeHost struct {
 	lost  error // of a call that gives a key
 	puts  int
 	gets  int
+
+	beforeGet, afterPut func()
 }
 
 func (h *fakeHost) ID() string { return h.id }
@@ -35,6 +37,9 @@ func (h *fakeHost) GetSecretsKey() (*host.SecretsKeyInfo, error) {
 	h.gets++
 	if h.err != nil {
 		return nil, h.err
+	}
+	if h.beforeGet != nil {
+		h.beforeGet()
 	}
 	set, err := h.store.Load()
 	if err != nil {
@@ -55,8 +60,11 @@ func (h *fakeHost) PutSecretsKey(in *host.SecretsKeyFile) (*host.SecretsKeyInfo,
 	if err != nil {
 		return nil, err
 	}
-	if err := h.store.Put(set); err != nil {
+	if err := h.store.Put(set, in.Replace...); err != nil {
 		return nil, err
+	}
+	if h.afterPut != nil {
+		h.afterPut()
 	}
 	return set.Info(), nil
 }
@@ -222,7 +230,7 @@ func newCluster(t *testing.T, n int) *fakeCluster {
 func enabledCluster(t *testing.T, n int) (*fakeCluster, string) {
 	t.Helper()
 	c := newCluster(t, n)
-	id, _, err := c.Prepare()
+	id, _, err := c.Prepare(true)
 	must(t, err)
 	must(t, c.Enable(id, true))
 	c.controller.calls = nil
@@ -249,21 +257,25 @@ func wantErr(t *testing.T, err error, text string) {
 
 func TestEnable(t *testing.T) {
 	c := newCluster(t, 3)
-	id, used, err := c.Prepare()
+	id, ready, err := c.Prepare(true)
 	must(t, err)
 	c.same(t, id)
 	if len(c.controller.calls) > 0 {
 		t.Errorf("it is encrypted before the key is saved: %v", c.controller.calls)
 	}
 	// Somebody saves the key, and runs the command again.
-	again, usedAgain, err := c.Prepare()
+	again, readyAgain, err := c.Prepare(true)
 	if err != nil || again != id {
 		t.Fatalf("the second run made another key: %s, %v", again, err)
 	}
+	// Nobody can have saved a key that the first run made.
+	if _, unsaved, err := c.Prepare(false); err != nil || ready || !readyAgain || unsaved {
+		t.Errorf("ready: %v, %v in the second run, %v when it is not saved, %v", ready, readyAgain, unsaved, err)
+	}
 	c.controller.checks = 2
 	must(t, c.Enable(id, true))
-	if _, on, err := c.Prepare(); err != nil || used || usedAgain || !on {
-		t.Errorf("in use: %v and %v before, %v after, %v", used, usedAgain, on, err)
+	if _, on, err := c.Prepare(false); err != nil || !on {
+		t.Errorf("in use: %v, %v", on, err)
 	}
 	if want := []string{"enable", "saved"}; !reflect.DeepEqual(c.controller.calls, want) {
 		t.Errorf("calls %v, want %v", c.controller.calls, want)
@@ -277,7 +289,7 @@ func TestEnable(t *testing.T) {
 
 	// The bootstrap does not wait for somebody who saves the key.
 	c = newCluster(t, 1)
-	id, _, err = c.Prepare()
+	id, _, err = c.Prepare(true)
 	must(t, err)
 	must(t, c.Enable(id, false))
 	if c.controller.st.State != ct.SecretsOn || c.controller.st.KeySaved {
@@ -288,13 +300,13 @@ func TestEnable(t *testing.T) {
 func TestPrepareStops(t *testing.T) {
 	c := newCluster(t, 3)
 	c.controller.err = ct.ErrNotFound
-	_, _, err := c.Prepare()
+	_, _, err := c.Prepare(true)
 	wantErr(t, err, "older version of Flynn")
 	c.controller.err = nil
 
 	// An old host: nobody gets a key.
 	c.hosts[2].err = cluster.ErrNotFound
-	_, _, err = c.Prepare()
+	_, _, err = c.Prepare(true)
 	wantErr(t, err, "host node3: it runs an older version of Flynn")
 	c.hosts[2].err = nil
 	for _, h := range c.hosts {
@@ -305,10 +317,10 @@ func TestPrepareStops(t *testing.T) {
 
 	// A host that another run has reached already.
 	must(t, c.hosts[1].store.Put(NewSet(newKey(t))))
-	_, _, err = c.Prepare()
+	_, _, err = c.Prepare(true)
 	wantErr(t, err, "host node2 has a newer secrets key")
 	must(t, os.WriteFile(c.hosts[1].store.path, []byte("x"), 0600))
-	_, _, err = c.Prepare()
+	_, _, err = c.Prepare(true)
 	wantErr(t, err, "host node2 cannot read its secrets key")
 	if load(t, c.Store) != nil {
 		t.Error("this host has made a second key")
@@ -317,11 +329,11 @@ func TestPrepareStops(t *testing.T) {
 	// A host that does not answer: this one keeps the key for the next run.
 	c = newCluster(t, 3)
 	c.hosts[1].lost = errors.New("no answer")
-	_, _, err = c.Prepare()
+	_, _, err = c.Prepare(true)
 	wantErr(t, err, "host node2: no answer")
 	id := load(t, c.Store).KeyIDs()[0]
 	c.hosts[1].lost = nil
-	if got, _, err := c.Prepare(); err != nil || got != id {
+	if got, _, err := c.Prepare(true); err != nil || got != id {
 		t.Errorf("the next run has the key %s, %v, want %s", got, err, id)
 	}
 	c.same(t, id)
@@ -329,13 +341,13 @@ func TestPrepareStops(t *testing.T) {
 	// Not on a host of the cluster.
 	c = newCluster(t, 2)
 	c.HostID = "laptop"
-	_, _, err = c.Prepare()
+	_, _, err = c.Prepare(true)
 	wantErr(t, err, "not a host of the cluster")
 }
 
 func TestEnableWaitsForTheControllers(t *testing.T) {
 	c := newCluster(t, 2)
-	id, _, err := c.Prepare()
+	id, _, err := c.Prepare(true)
 	must(t, err)
 	// A controller that an older flynn-host started has no keys.
 	file := filepath.Join(c.hosts[1].store.memoryDir, "keys")
@@ -357,7 +369,7 @@ func TestRotateWaitsForTheControllers(t *testing.T) {
 		t.Errorf("calls %v", c.controller.calls)
 	}
 	// The secrets have the old key still, so that is the one to save.
-	if got, _, err := c.Prepare(); err != nil || got != id {
+	if got, _, err := c.Prepare(true); err != nil || got != id {
 		t.Errorf("the key in use is %s, %v, want %s", got, err, id)
 	}
 }
@@ -381,7 +393,7 @@ func TestALongProgress(t *testing.T) {
 // A controller that is busy, or that is started again, does not answer for a while.
 func TestAnswersThatDoNotCome(t *testing.T) {
 	c := newCluster(t, 2)
-	id, _, err := c.Prepare()
+	id, _, err := c.Prepare(true)
 	must(t, err)
 	c.controller.silent = 3
 	must(t, c.controllersHave(id))
@@ -430,7 +442,7 @@ func TestAnswersThatDoNotCome(t *testing.T) {
 
 func TestAProgressThatStops(t *testing.T) {
 	c := newCluster(t, 1)
-	id, _, err := c.Prepare()
+	id, _, err := c.Prepare(true)
 	must(t, err)
 	c.controller.rewrite = 0
 	wantErr(t, c.Enable(id, true), "0% is done")
@@ -447,7 +459,7 @@ func TestDisableKeepsTheKey(t *testing.T) {
 	}
 	c.same(t, id)
 	// The same key again: it is saved, and older backups need it.
-	if again, _, err := c.Prepare(); err != nil || again != id {
+	if again, _, err := c.Prepare(true); err != nil || again != id {
 		t.Errorf("enabled again with the key %s, %v", again, err)
 	}
 }
@@ -675,7 +687,7 @@ func TestRotateFromAHostThatIsBehind(t *testing.T) {
 	c.Store = behind
 	_, err = c.Rotate(false, false)
 	wantErr(t, err, "this host does not have the secrets key "+id)
-	_, _, err = c.Prepare()
+	_, _, err = c.Prepare(true)
 	wantErr(t, err, "this host does not have it")
 	c.Store = newStore(t)
 	_, err = c.Rotate(false, false)
@@ -686,6 +698,8 @@ func TestRotateFromAHostThatIsBehind(t *testing.T) {
 	set := load(t, c.Store)
 	must(t, c.hosts[1].store.Put(set.Next(newKey(t), set.Keys[0])))
 	_, err = c.Rotate(false, false)
+	wantErr(t, err, "host node2 has a newer secrets key")
+	_, _, err = c.Prepare(true)
 	wantErr(t, err, "host node2 has a newer secrets key")
 	if !load(t, c.Store).equal(set) {
 		t.Error("this host has made another key")

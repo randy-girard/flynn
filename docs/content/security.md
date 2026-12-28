@@ -556,6 +556,13 @@ newer one, and the backups made with the newer one need it. Save both
 (`flynn-host secrets:export-key` writes all keys of the host), then run
 `flynn-host secrets:rotate --key-saved`.
 
+Run these commands on one host at a time. When two of them make a key at the same
+time, both stop, and no value is encrypted with either key. Run the command again on
+one host: its key counts, unless the database needs the key of another host, which
+the error then names. A host that had a key of another cluster gets the key of this
+one and keeps the other in `/etc/flynn/secrets-key.old-<key ID>`. Delete that file
+when nothing needs it.
+
 ### When the key is lost
 
 One host that works is enough: `flynn-host secrets:export-key` on it writes the

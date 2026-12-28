@@ -159,11 +159,11 @@ func runSecretsEnable(args *docopt.Args, client *cluster.Client) error {
 }
 
 func enableSecrets(a *secretskey.Admin, saved bool) error {
-	id, used, err := a.Prepare()
+	id, ready, err := a.Prepare(saved)
 	if err != nil {
 		return err
 	}
-	if !used && !saved {
+	if !ready {
 		fmt.Fprint(a.Out, secretskey.SaveText(id, "flynn-host secrets:enable --key-saved"))
 		return errors.New("nothing is encrypted yet: save the key first")
 	}

@@ -3,6 +3,7 @@ package secretskey
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/inconshreveable/log15"
@@ -17,11 +18,12 @@ type Host interface {
 	PutSecretsKey(*host.SecretsKeyFile) (*host.SecretsKeyInfo, error)
 }
 
-// Send gives the set to every host. It goes on after an error, and tries every host.
-func Send(hosts []Host, set *Set) error {
+// Send gives the set to every host, in the place of the keys that replace has for the host. It
+// goes on after an error, and tries every host.
+func Send(hosts []Host, set *Set, replace map[string][]string) error {
 	var failed []error
 	for _, h := range hosts {
-		if _, err := h.PutSecretsKey(&host.SecretsKeyFile{File: string(set.Encode())}); err != nil {
+		if _, err := h.PutSecretsKey(&host.SecretsKeyFile{File: string(set.Encode()), Replace: replace[h.ID()]}); err != nil {
 			failed = append(failed, hostError(h, err))
 		}
 	}
@@ -99,6 +101,8 @@ func (s *Syncer) sync(h Host, set *Set) error {
 		return errors.New(info.Error)
 	case info.Cluster != "" && info.Cluster != set.Cluster:
 		return fmt.Errorf("it has the secrets key %s of another cluster", strings.Join(info.KeyIDs, ", "))
+	case info.Generation == set.Generation && !slices.Equal(info.KeyIDs, set.KeyIDs()):
+		return fmt.Errorf("it has the secrets keys %s, and this host has %s: two commands changed them at the same time. Run the last one (flynn-host secrets:rotate or secrets:enable) again, on one host", strings.Join(info.KeyIDs, ", "), strings.Join(set.KeyIDs(), ", "))
 	case info.Generation >= set.Generation:
 		return nil
 	}

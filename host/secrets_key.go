@@ -53,7 +53,7 @@ func (h *jobAPI) PutSecretsKey(w http.ResponseWriter, req *http.Request, _ httpr
 		httphelper.ValidationError(w, "file", err.Error())
 		return
 	}
-	if err := h.host.secretsKey.Put(set); err != nil {
+	if err := h.host.secretsKey.Put(set, in.Replace...); err != nil {
 		var conflict *secretskey.ConflictError
 		if errors.As(err, &conflict) {
 			httphelper.ConflictError(w, err.Error())

@@ -47,11 +47,12 @@ func testSecretsKeySet(t *testing.T) *secretskey.Set {
 func TestSecretsKeyAPI(t *testing.T) {
 	h, handler := newSecretsKeyHost(t)
 	var bodies strings.Builder
+	var replace []string
 	call := func(method, key string, set *secretskey.Set) (int, *host.SecretsKeyInfo, string) {
 		t.Helper()
 		var body []byte
 		if set != nil {
-			body, _ = json.Marshal(&host.SecretsKeyFile{File: string(set.Encode())})
+			body, _ = json.Marshal(&host.SecretsKeyFile{File: string(set.Encode()), Replace: replace})
 		}
 		req := httptest.NewRequest(method, "/host/secrets-key", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -89,6 +90,10 @@ func TestSecretsKeyAPI(t *testing.T) {
 	other := testSecretsKeySet(t)
 	if code, _, body := call("PUT", h.authKey, other); code != 409 || !strings.Contains(body, "another cluster") {
 		t.Errorf("the key of another cluster: %d, %s", code, body)
+	}
+	replace = set.KeyIDs()
+	if code, info, body := call("PUT", h.authKey, other); code != 200 || !reflect.DeepEqual(info, other.Info()) {
+		t.Errorf("in the place of the keys that it has: %d, %s", code, body)
 	}
 	if code, _, body := call("PUT", h.authKey, &secretskey.Set{Cluster: "x", Generation: 1}); code != 400 || !strings.Contains(body, `"file"`) {
 		t.Errorf("no key in the file: %d, %s", code, body)

@@ -15,4 +15,7 @@ type SecretsKeyInfo struct {
 // SecretsKeyFile is the key file for a host, with the keys. It goes only to a host.
 type SecretsKeyFile struct {
 	File string `json:"file"`
+	// Replace names the keys that the host has now, of another cluster. With it the host takes
+	// File in their place, and keeps a copy of them.
+	Replace []string `json:"replace,omitempty"`
 }

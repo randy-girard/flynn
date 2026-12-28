@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -53,9 +55,13 @@ type ConflictError struct{ msg string }
 
 func (e *ConflictError) Error() string { return e.msg }
 
+// keptName is where the keys with these ids stay when another set takes their place.
+func keptName(path string, ids []string) string { return path + ".old-" + strings.Join(ids, "-") }
+
 // Put stores set and gives it to the running jobs. It never replaces a set that is as new or
-// newer, and no set of another cluster. The same set again is no error.
-func (s *Store) Put(set *Set) error {
+// newer. It replaces the set of another cluster only when replace names its keys, and keeps a
+// copy: it can be the only one. The same set again is no error.
+func (s *Store) Put(set *Set, replace ...string) error {
 	if set.Cluster == "" || set.Generation < 1 || len(set.Keys) == 0 {
 		return errors.New("the set of secrets keys is not complete")
 	}
@@ -68,6 +74,10 @@ func (s *Store) Put(set *Set) error {
 	}
 	switch {
 	case cur == nil:
+	case cur.Cluster != set.Cluster && slices.Equal(cur.KeyIDs(), replace):
+		if err := writeFile(keptName(s.path, replace), cur.Encode()); err != nil {
+			return err
+		}
 	case cur.Cluster != set.Cluster:
 		return &ConflictError{fmt.Sprintf("this host has the secrets key %s of another cluster: when that cluster is gone and its key is saved, delete %s here and try again", cur.KeyIDs()[0], s.path)}
 	case cur.equal(set):

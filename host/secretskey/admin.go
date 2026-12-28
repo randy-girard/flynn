@@ -103,10 +103,14 @@ func (a *Admin) change(ask func() (*ct.SecretsStatus, error), made func(*ct.Secr
 }
 
 // Prepare makes the key of a cluster that has none, and gives it to every host. Nothing is
-// encrypted yet, so that the key can be saved first. used is true when the controller encrypts
-// with it already.
-func (a *Admin) Prepare() (keyID string, used bool, err error) {
+// encrypted yet, so that the key can be saved first: ready is true when saved is and the hosts
+// had this key before, or when the controller encrypts with it already.
+func (a *Admin) Prepare(saved bool) (keyID string, ready bool, err error) {
 	st, err := a.status()
+	if err != nil {
+		return "", false, err
+	}
+	before, err := a.Store.Load()
 	if err != nil {
 		return "", false, err
 	}
@@ -121,7 +125,12 @@ func (a *Admin) Prepare() (keyID string, used bool, err error) {
 		}
 		keyID = st.MasterKeyID // it is being rotated
 	}
-	return keyID, st.MasterKeyID != "", a.Send(set)
+	set, replace, err := a.settle(st, set)
+	if err != nil {
+		return "", false, err
+	}
+	ready = st.MasterKeyID != "" || saved && before != nil && len(replace) == 0
+	return keyID, ready, a.deliver(set, replace)
 }
 
 // OwnSet is the set of this host, and a new one when no host has a key.
@@ -156,15 +165,25 @@ func nobodyIsAhead(hosts []Host, set *Set) error {
 		if info.Error != "" {
 			return fmt.Errorf("host %s cannot read its secrets key: %s", h.ID(), info.Error)
 		}
-		if info.Generation > own.Generation {
-			return fmt.Errorf("host %s has a newer secrets key, and sends it to this host in less than a minute: try again then", h.ID())
+		if info.Generation > own.Generation && (set == nil || info.Cluster == own.Cluster) {
+			return isAhead(h)
 		}
 	}
 	return nil
 }
 
+// deliver is send, and makes sure that no other command has changed a host meanwhile.
+func (a *Admin) deliver(set *Set, replace map[string][]string) error {
+	if err := a.send(set, replace); err != nil {
+		return err
+	}
+	return a.agree(set)
+}
+
 // Send gives set to every host, to this one first: a run that is stopped goes on from here.
-func (a *Admin) Send(set *Set) error {
+func (a *Admin) Send(set *Set) error { return a.send(set, nil) }
+
+func (a *Admin) send(set *Set, replace map[string][]string) error {
 	hosts, err := a.Hosts()
 	if err != nil {
 		return err
@@ -173,12 +192,12 @@ func (a *Admin) Send(set *Set) error {
 	if own < 0 {
 		return errors.New("this machine is not a host of the cluster: run the command on one")
 	}
-	err = Send(hosts[own:own+1], set)
+	err = Send(hosts[own:own+1], set, replace)
 	if err == nil {
-		err = Send(slices.Delete(slices.Clone(hosts), own, own+1), set)
+		err = Send(slices.Delete(slices.Clone(hosts), own, own+1), set, replace)
 	}
 	if err != nil {
-		return fmt.Errorf("not every host has the secrets key now, so the controller was not asked to use it. Run the command again when this is solved:\n%w", err)
+		return fmt.Errorf("not every host has the secrets key now, so the controller was not asked to use it. Run the command again when this is solved. When another secrets command ran at the same time, run it again on one host:\n%w", err)
 	}
 	return nil
 }
@@ -301,13 +320,17 @@ func (a *Admin) Rotate(data, saved bool) (keyID string, err error) {
 	if err := a.mayGo(gone, st, data, saved); err != nil {
 		return "", err
 	}
+	set, replace, err := a.settle(st, set)
+	if err != nil {
+		return "", err
+	}
 	switch {
 	case keyID != inUse:
 		fmt.Fprintf(a.Out, "An earlier rotation to the key %s was stopped: going on with it.\n", keyID)
 	case atEnd:
 		fmt.Fprintf(a.Out, "An earlier rotation to the key %s was stopped at its end: ending it. For another key run the command again.\n", keyID)
 		if !data {
-			return keyID, a.dropOldKey(set)
+			return keyID, a.dropOldKey(set, replace)
 		}
 	default:
 		hosts, err := a.Hosts()
@@ -324,7 +347,7 @@ func (a *Admin) Rotate(data, saved bool) (keyID string, err error) {
 		set = set.Next(key, set.Keys[0])
 		keyID = key.ID()
 	}
-	if err := a.Send(set); err != nil {
+	if err := a.deliver(set, replace); err != nil {
 		return "", err
 	}
 	if err := a.controllersHave(keyID); err != nil {
@@ -338,7 +361,7 @@ func (a *Admin) Rotate(data, saved bool) (keyID string, err error) {
 			return "", err
 		}
 	}
-	if err := a.dropOldKey(set); err != nil {
+	if err := a.dropOldKey(set, nil); err != nil {
 		return "", err
 	}
 	if data {
@@ -378,9 +401,9 @@ func (a *Admin) mayGo(keys []string, st *ct.SecretsStatus, data, saved bool) err
 
 // dropOldKey leaves only the first key of set. A host that does not answer now loses the old
 // key later: the other hosts send it the new set.
-func (a *Admin) dropOldKey(set *Set) error {
+func (a *Admin) dropOldKey(set *Set, replace map[string][]string) error {
 	next := set.Next(set.Keys[0])
-	err := a.Send(next)
+	err := a.send(next, replace)
 	if err == nil {
 		return nil
 	}
