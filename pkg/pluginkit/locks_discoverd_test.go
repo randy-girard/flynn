@@ -26,7 +26,11 @@ func realDiscoverd(t *testing.T) *discoverd.Client {
 		t.Fatal(err)
 	}
 	s := server.NewStore(t.TempDir())
-	s.Listener, s.Advertise = ln, ln.Addr()
+	h := server.NewHandler(false, nil)
+	h.Store = s
+	srv := httptest.NewUnstartedServer(h)
+	// A real one has raft and HTTP on one port: a client looks for the leader there.
+	s.Listener, s.Advertise = ln, srv.Listener.Addr()
 	s.HeartbeatTimeout, s.ElectionTimeout, s.LeaderLeaseTimeout = 50*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond
 	s.CommitTimeout = 5 * time.Millisecond
 	s.EnableSingleNode = true
@@ -40,9 +44,7 @@ func realDiscoverd(t *testing.T) *discoverd.Client {
 	case <-time.After(30 * time.Second):
 		t.Fatal("no raft leader")
 	}
-	h := server.NewHandler(false, nil)
-	h.Store = s
-	srv := httptest.NewServer(h)
+	srv.Start()
 	t.Cleanup(srv.Close)
 	return discoverd.NewClientWithURL(srv.URL)
 }
