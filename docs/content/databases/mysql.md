@@ -344,14 +344,16 @@ The CA stays the same after a failover, a promote and an upgrade.
 A MySQL from before TLS was required still takes clients without it. To end that:
 
 1. Update Flynn, and then the plugin. Nothing changes for the apps.
-2. Give the client in each app its setting, and deploy it.
-3. Run `flynn mysql:maintenance`. It gives each attached app the CA. When no client is
-   connected without TLS, the database requires TLS from then on. When one is, everything stays
-   as it is, and the command and the `tls` line of `flynn mysql:info` name its user and address.
-   Correct it, and run the maintenance again.
+2. Run `flynn mysql:maintenance`. It gives each attached app the CA in a new release. The
+   database still takes clients without TLS, and the command says so.
+3. Give the client in each app its setting, and deploy it.
+4. Run `flynn mysql:maintenance` again. It looks for 10 seconds who is connected without TLS.
+   When nobody is, the database requires TLS from then on. When somebody is, everything stays
+   as it is, and the command and the `tls` line of `flynn mysql:info` name the user and the address.
+   Correct that client, and run the maintenance again.
 
 The maintenance cannot see an app that is not connected at that time, for example one that is
-scaled to 0. Such an app gets the error 1045 later, so correct it first.
+scaled to 0. Such an app gets the error 1045 later, so do step 3 for it too.
 
 ### Connecting to a console
 
