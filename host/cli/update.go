@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/flynn/go-docopt"
 	"github.com/inconshreveable/log15"
+	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/installsource"
+	"github.com/randy-girard/flynn/pkg/version"
 )
 
 func init() {
@@ -111,6 +115,10 @@ Install a previously published Flynn release on this cluster. This is the
 supported rollback after a bad in-place upgrade: same path as
 flynn-host update --version --all-nodes --force.
 
+A release from before the encryption of the stored secrets is refused while they
+are encrypted: run flynn-host secrets:disable first. For a --tarball you have to
+look yourself.
+
 It does not undo user app deploys, postgres/volume data, blobstore objects,
 or plugin databases. After the platform is on the older tag, run
 flynn-host plugin:update-all so plugins match that Flynn calver.
@@ -140,6 +148,16 @@ func runUpdate(args *docopt.Args) error {
 		return err
 	}
 
+	if err := refuseVersionWithoutSecrets(args.String["--version"], os.Stderr, func() (*ct.SecretsStatus, error) {
+		client, err := controllerClient()
+		if err != nil {
+			return nil, err
+		}
+		return client.GetSecrets()
+	}); err != nil {
+		return err
+	}
+
 	// If --tarball is specified, use tarball-based update
 	if tarballPath := args.String["--tarball"]; tarballPath != "" {
 		return runTarballUpdate(args, tarballPath, configDir, log)
@@ -159,6 +177,28 @@ func runUpdate(args *docopt.Args) error {
 	}
 
 	return runGitHubUpdate(args, repo, configDir, log)
+}
+
+// secretsVersion is the first day of which a release can read encrypted secrets.
+const secretsVersion = "v20261227.0"
+
+// refuseVersionWithoutSecrets stops before a version is installed whose controller could not
+// start, because the stored secrets are encrypted (CORE-69).
+func refuseVersionWithoutSecrets(target string, out io.Writer, status func() (*ct.SecretsStatus, error)) error {
+	if target == "" || !version.Parse(target).Before(version.Parse(secretsVersion)) {
+		return nil
+	}
+	st, err := status()
+	switch {
+	case errors.Is(err, ct.ErrNotFound):
+		return nil // the controller is older too
+	case err != nil:
+		fmt.Fprintf(out, "WARNING: cannot see if the stored secrets are encrypted (%s). When they are, the controller of %s cannot start.\n", err, target)
+		return nil
+	case st.State != ct.SecretsOff:
+		return fmt.Errorf("the stored secrets are encrypted, and %s cannot read them: run flynn-host secrets:disable first", target)
+	}
+	return nil
 }
 
 func runRollback(args *docopt.Args) error {

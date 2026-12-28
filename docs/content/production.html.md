@@ -1768,8 +1768,10 @@ personal access tokens keep working. Upgrade again to restore sign-in.
 
 A controller from before the encryption of the [stored
 secrets](security.md#stored-secrets) cannot read an encrypted database, and does not
-start. Run `flynn-host secrets:disable` first, and wait until it says that the
-secrets are in clear text. On a cluster where `flynn-host secrets:status` says `off`
+start. `flynn-host rollback --version` and `update --version` refuse such a version
+while the secrets are encrypted. Run `flynn-host secrets:disable` first, and wait
+until it says that the secrets are in clear text. With `--tarball` nothing checks
+this for you. On a cluster where `flynn-host secrets:status` says `off`
 nothing is needed.
 
 Do not roll back past `v20161108.0` in-place; that still needs

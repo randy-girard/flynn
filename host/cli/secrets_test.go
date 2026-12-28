@@ -224,3 +224,33 @@ func TestExportSecretsKey(t *testing.T) {
 		t.Errorf("the file that existed is gone: %v", err)
 	}
 }
+
+// CORE-69: a controller from before cannot start on an encrypted database, so an older release
+// is refused before anything is installed.
+func TestRefuseVersionWithoutSecrets(t *testing.T) {
+	on, off := &ct.SecretsStatus{State: ct.SecretsOn}, &ct.SecretsStatus{State: ct.SecretsOff}
+	for _, c := range []struct {
+		target          string
+		st              *ct.SecretsStatus
+		err             error
+		refuse, warning bool
+	}{
+		{target: "v20261114.0", st: on, refuse: true},
+		{target: "v20261114.0", st: &ct.SecretsStatus{State: "disabling"}, refuse: true},
+		{target: "v20261114.0", st: off},
+		{target: "v20261114.0", err: ct.ErrNotFound},
+		{target: "v20261114.0", err: errors.New("no controller"), warning: true},
+		{target: "v20261227.0", st: on},
+		{target: "v20270101.3", st: on},
+		{target: "", st: on}, // the latest release
+	} {
+		var out bytes.Buffer
+		err := refuseVersionWithoutSecrets(c.target, &out, func() (*ct.SecretsStatus, error) { return c.st, c.err })
+		if (err != nil) != c.refuse || (out.Len() > 0) != c.warning {
+			t.Errorf("%q with %+v, %v: %v, %q", c.target, c.st, c.err, err, &out)
+		}
+		if err != nil && !strings.Contains(err.Error(), "secrets:disable") {
+			t.Errorf("it does not say what to do: %v", err)
+		}
+	}
+}
