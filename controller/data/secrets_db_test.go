@@ -911,6 +911,15 @@ func TestTheLastLookHoldsUpNothing(t *testing.T) {
 		t.Errorf("while a process looks: %s", describe(st))
 	}
 	must(t, look.Rollback())
+	// The server has other databases, and the lock of one is not that of another.
+	other := secretsPool(t, "postgres", secretsAppName, nil)
+	elsewhere, err := other.Begin()
+	must(t, err)
+	must(t, elsewhere.QueryRow("SELECT pg_advisory_xact_lock($1)::text", secretsCheckLock).Scan(new(string)))
+	if st, err := secrets.Status(); err != nil || st.Checking {
+		t.Errorf("a look in another database: %v, %v", st, err)
+	}
+	must(t, elsewhere.Rollback())
 
 	// It stops at this table. A new connection would too, so they are all there before.
 	var open []*postgres.DBTx

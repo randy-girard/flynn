@@ -461,7 +461,8 @@ func (r *SecretsRepo) status(count bool) (*ct.SecretsStatus, error) {
 	if known != "" {
 		out.KnownKeyIDs = strings.Split(known, ",")
 	}
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = $1::bigint::oid)`, secretsCheckLock).Scan(&out.Checking); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = $1::bigint::oid
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))`, secretsCheckLock).Scan(&out.Checking); err != nil {
 		return nil, err
 	}
 	rows, err := listRewrites(tx)
