@@ -217,8 +217,9 @@ func (c *Client) Do(method string, path string, in, out interface{}, streamReq b
 
 	leader, pinned := c.currentPin()
 
-	// Attempt to direct writes and streaming requests to the last known leader
-	if leaderReq {
+	// Attempt to direct writes to the last known leader. Without one, a server that
+	// answers redirects them to it.
+	if leaderReq && leader != "" {
 		pinned = leader
 	}
 
@@ -278,9 +279,12 @@ func (c *Client) Do(method string, path string, in, out interface{}, streamReq b
 			} else if err != nil {
 				return nil, err
 			}
-			// If the pinned server failed to fulfill our request then update the pin
-			// We don't update the pin on leader requests
-			if hc.URL != pinned && !leaderReq {
+			// If the pinned server failed to fulfill our request then update the pin.
+			// We don't update the pin on leader requests: the leader is the server that
+			// took the write, after a redirect or without one.
+			if leaderReq {
+				c.updateLeader(rsp.Request.URL.Host)
+			} else if hc.URL != pinned {
 				c.updatePin(hc.URL)
 			}
 			peers := rsp.Header.Get("Discoverd-Current-Peers")

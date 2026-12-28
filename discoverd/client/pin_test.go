@@ -103,3 +103,59 @@ func TestTheClientLeavesAServerThatStopsAnswering(t *testing.T) {
 		t.Fatalf("20 requests took %s and %d reached the server that answers, want one wait of 100ms", took, n.Load())
 	}
 }
+
+// Heartbeats are writes. They went to a leader that is gone first, again and again, unless the
+// new one answered with a redirect; an instance is out of discoverd after 10 seconds without one.
+func TestWritesStayWithTheLeaderThatAnswers(t *testing.T) {
+	for name, knows := range map[string]bool{"the old leader is known": true, "no leader is known": false} {
+		t.Run(name, func(t *testing.T) {
+			var follower, leader *httptest.Server
+			leader = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) }))
+			t.Cleanup(leader.Close)
+			follower = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, leader.URL+r.URL.Path, http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(follower.Close)
+			for i := 0; i < 12; i++ {
+				silent, asked := silentServer(t)
+				c := NewClientWithConfig(Config{Endpoints: []string{silent, follower.URL, leader.URL}})
+				c.hc.Timeout = 100 * time.Millisecond
+				if knows {
+					c.leader = silent
+				}
+				for j := 0; j < 10; j++ {
+					if err := c.Post("/heartbeats", struct{}{}, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if n := asked.Load(); n > 1 {
+					t.Fatalf("round %d: %d of 10 writes waited for the server that does not answer, want 1 at most", i, n)
+				}
+				if l, _ := c.currentPin(); l != leader.URL {
+					t.Fatalf("round %d: the leader is %q, want %q", i, l, leader.URL)
+				}
+			}
+		})
+	}
+}
+
+// A first write goes to the server that answered the reads, not to one at random.
+func TestAFirstWriteGoesToTheServerThatAnswers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) }))
+	defer srv.Close()
+	for i := 0; i < 12; i++ {
+		silent, asked := silentServer(t)
+		c := NewClientWithConfig(Config{Endpoints: []string{silent, srv.URL}})
+		c.hc.Timeout = 100 * time.Millisecond
+		if _, err := c.RaftLeader(); err != nil {
+			t.Fatal(err)
+		}
+		before := asked.Load()
+		if err := c.Post("/heartbeats", struct{}{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if asked.Load() != before {
+			t.Fatalf("round %d: the write waited for the server that does not answer", i)
+		}
+	}
+}
