@@ -97,6 +97,9 @@ func main() {
 		shutdown.Fatal(err)
 	}
 	shutdown.BeforeExit(stopSecrets)
+	if err := data.ApplyRestoredEnv(db); err != nil {
+		log.Fatalln("error changing the env of the restored releases:", err)
+	}
 
 	tokenSigner, err := tokenSignerFromEnvAndDB(db)
 	if err != nil {
