@@ -929,8 +929,10 @@ func (s *Scheduler) applySinkList(sinks []*ct.Sink, err error) {
 // reconcileHostSinks gives a host the desired sinks. A nil one stays as the host has it.
 func (s *Scheduler) reconcileHostSinks(h *Host, changes []sinkChange, desired map[string]*ct.Sink) {
 	log := s.logger.New("fn", "SyncSinks", "host.id", h.ID)
+	offered := make(map[string]struct{}, len(changes))
 	for _, change := range changes {
 		if change.add {
+			offered[change.id] = struct{}{}
 			if err := h.AddSink(change.sink); err != nil {
 				log.Error("error adding sink", "sink.id", change.id, "err", err)
 			}
@@ -958,6 +960,7 @@ func (s *Scheduler) reconcileHostSinks(h *Host, changes []sinkChange, desired ma
 			h.AddSink(expected)
 		}
 	}
+	s.addLackingSinks(h, got, desired, offered)
 }
 
 func (s *Scheduler) finishSinkSync() {

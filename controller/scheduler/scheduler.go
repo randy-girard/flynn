@@ -902,12 +902,17 @@ func (s *Scheduler) SyncSinks() {
 
 	active := make(map[string]struct{}, len(sinks))
 	unreadable := make(map[string]struct{})
+	offered := make(map[string]struct{})
 	for _, sink := range sinks {
 		active[sink.ID] = struct{}{}
 		if sink.Unreadable != "" {
 			unreadable[sink.ID] = struct{}{}
 		}
+		before := s.sinks[sink.ID]
 		s.handleSink(sink)
+		if s.sinks[sink.ID] != before {
+			offered[sink.ID] = struct{}{}
+		}
 	}
 
 	// check that all sinks we think are active are still active
@@ -942,6 +947,29 @@ func (s *Scheduler) SyncSinks() {
 				log.Warn("updating stale host sink", "host.id", host.ID, "sink.id", sink.ID)
 				host.AddSink(expected)
 			}
+		}
+		s.addLackingSinks(host, sinks, s.sinks, offered)
+	}
+}
+
+// addLackingSinks gives a host the desired sinks that it does not have: it joined later, or it
+// refused the kind because its flynn-host was older. The ones in offered it was asked to add
+// just now.
+func (s *Scheduler) addLackingSinks(h *Host, has []*ct.Sink, desired map[string]*ct.Sink, offered map[string]struct{}) {
+	have := make(map[string]struct{}, len(has))
+	for _, sink := range has {
+		if sink != nil {
+			have[sink.ID] = struct{}{}
+		}
+	}
+	for id, sink := range desired {
+		_, skip := offered[id]
+		if _, ok := have[id]; ok || skip || sink == nil {
+			continue
+		}
+		s.logger.Info("adding a sink that the host lacks", "host.id", h.ID, "sink.id", id)
+		if err := h.AddSink(sink); err != nil {
+			s.logger.Error("error adding sink", "host.id", h.ID, "sink.id", id, "err", err)
 		}
 	}
 }
@@ -3238,6 +3266,10 @@ func (s *Scheduler) keepUnreadableSink(sink *ct.Sink) bool {
 func (s *Scheduler) removeSink(sink *ct.Sink) {
 	id := sink.ID
 	delete(s.sinks, id)
+	if s.sinksInFlight {
+		// That sync still wants the sink, and can add it to a host again.
+		s.sinksAgain = true
+	}
 	s.fanoutHost(func(h *Host, _ map[string]*ct.Sink) {
 		if err := h.RemoveSink(id); err != nil {
 			// just log the error, SyncSinks will try removing the sink again
