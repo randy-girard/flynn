@@ -11,7 +11,8 @@ import (
 )
 
 // The handlers of /secrets (CORE-69) are for the cluster administrator. No request and no
-// answer has a key: a key is named by its id, and the controller reads it from its file.
+// answer has a master key or a data key: a key is named by its id, and the controller reads
+// it from its file. Only BackupKey answers with a key, for one new file.
 
 func (c *controllerAPI) GetSecrets(ctx context.Context, w http.ResponseWriter, req *http.Request) {
 	c.respondWithSecrets(w, nil)
@@ -48,19 +49,34 @@ func (c *controllerAPI) SecretsKeySaved(ctx context.Context, w http.ResponseWrit
 	c.respondWithSecrets(w, data.NewSecretsRepo(c.config.db).KeySaved(in.MasterKeyID))
 }
 
+// SecretsBackupKey gives the key for a new cluster backup to who makes one. That is no more than the
+// backup: who may make it can read every secret.
+func (c *controllerAPI) SecretsBackupKey(ctx context.Context, w http.ResponseWriter, req *http.Request) {
+	key, err := data.NewSecretsRepo(c.config.db).BackupKey()
+	if err != nil {
+		respondWithError(w, secretsErr(err))
+		return
+	}
+	httphelper.JSON(w, 200, key)
+}
+
+// secretsErr says which key is missing. It has no secret.
+func secretsErr(err error) error {
+	var secret *data.SecretError
+	if errors.As(err, &secret) {
+		return httphelper.PreconditionFailedErr(secret.Error())
+	}
+	return err
+}
+
 // respondWithSecrets answers with the state after the request.
 func (c *controllerAPI) respondWithSecrets(w http.ResponseWriter, err error) {
 	var status *ct.SecretsStatus
 	if err == nil {
 		status, err = data.NewSecretsRepo(c.config.db).Status()
 	}
-	var secret *data.SecretError
-	if errors.As(err, &secret) {
-		// It says which key is missing, and has no secret.
-		err = httphelper.PreconditionFailedErr(secret.Error())
-	}
 	if err != nil {
-		respondWithError(w, err)
+		respondWithError(w, secretsErr(err))
 		return
 	}
 	httphelper.JSON(w, 200, status)

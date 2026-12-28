@@ -213,6 +213,11 @@ func (r *SecretsRepo) Enable(masterID string) error {
 		if err := checkControllers(tx, masterID); err != nil {
 			return err
 		}
+		// Values can have an older data key while they are decrypted. One master key opens
+		// all of them, so a backup needs only one.
+		if err := rewrapDataKeys(tx, s, masterID); err != nil {
+			return err
+		}
 		return useNewDataKey(tx, s, masterID)
 	})
 }
@@ -333,6 +338,29 @@ func (r *SecretsRepo) KeySaved(masterID string) error {
 		return secretsRefused("the secrets are not encrypted with the key %s", masterID)
 	}
 	return r.db.Exec("UPDATE secrets_state SET saved_key_id = $1", masterID)
+}
+
+// BackupKey makes the key for a cluster backup, with the master key that its values need. The
+// backup has it in its first line, encrypted with that master key.
+func (r *SecretsRepo) BackupKey() (*ct.SecretsBackupKey, error) {
+	var masterID, savedID string
+	err := r.db.QueryRow(`SELECT k.master_key_id, COALESCE(s.saved_key_id, '') FROM secrets_data_keys k, secrets_state s
+		WHERE k.retired_at IS NULL LIMIT 1`).Scan(&masterID, &savedID)
+	if err == pgx.ErrNoRows {
+		return &ct.SecretsBackupKey{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s := secretsOf(r.db)
+	if s == nil {
+		return nil, &SecretError{errNoSecretsKey}
+	}
+	key, err := secretbox.NewFileKey(s.master, masterID)
+	if err != nil {
+		return nil, &SecretError{err}
+	}
+	return &ct.SecretsBackupKey{MasterKeyID: masterID, KeySaved: savedID == masterID, File: key}, nil
 }
 
 // wrongForm is true for a value that does not have the form that is written now.

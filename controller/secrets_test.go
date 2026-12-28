@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -58,6 +59,9 @@ func (s *S) TestSecretsAPI(c *C) {
 	st, err := client.GetSecrets()
 	c.Assert(err, IsNil)
 	c.Assert(st.State, Equals, ct.SecretsOff)
+	backup, err := client.SecretsBackupKey()
+	c.Assert(err, IsNil)
+	c.Assert(*backup, Equals, ct.SecretsBackupKey{})
 	key, err := secretbox.NewMasterKey()
 	c.Assert(err, IsNil)
 	_, err = client.EnableSecrets("")
@@ -87,6 +91,16 @@ func (s *S) TestSecretsAPI(c *C) {
 	}
 	c.Assert(st.State, Equals, ct.SecretsOn)
 	c.Assert(st.KeySaved, Equals, false)
+	backup, err = client.SecretsBackupKey()
+	c.Assert(err, IsNil)
+	c.Assert(backup.MasterKeyID, Equals, key.ID())
+	c.Assert(backup.KeySaved, Equals, false)
+	var sealed bytes.Buffer
+	w, err := backup.File.NewWriter(&sealed)
+	c.Assert(err, IsNil)
+	c.Assert(w.Close(), IsNil)
+	_, err = secretbox.OpenFile(bytes.NewReader(sealed.Bytes()), int64(sealed.Len()), secretbox.Keys{key})
+	c.Assert(err, IsNil)
 	st, err = client.SecretsKeySaved(key.ID())
 	c.Assert(err, IsNil)
 	c.Assert(st.KeySaved, Equals, true)

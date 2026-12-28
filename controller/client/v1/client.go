@@ -1815,6 +1815,12 @@ func (c *Client) SecretsKeySaved(masterKeyID string) (*ct.SecretsStatus, error) 
 	return out, c.Post("/secrets/key-saved", &ct.SecretsKeyRequest{MasterKeyID: masterKeyID}, out)
 }
 
+// SecretsBackupKey makes the key for a new cluster backup.
+func (c *Client) SecretsBackupKey() (*ct.SecretsBackupKey, error) {
+	out := &ct.SecretsBackupKey{}
+	return out, c.Post("/secrets/backup-key", struct{}{}, out)
+}
+
 func (c *Client) ListRuntimeProfiles() ([]*ct.RuntimeProfile, error) {
 	var list []*ct.RuntimeProfile
 	return list, c.Get("/runtimes", &list)

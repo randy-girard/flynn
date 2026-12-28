@@ -225,6 +225,7 @@ func TestAuditHTTPAction(t *testing.T) {
 		{"PUT", "/github/app", "github.app.set", ""},
 		{"POST", "/secrets/enable", "secrets.enable", ""},
 		{"POST", "/secrets/key-saved", "secrets.key_saved", ""},
+		{"POST", "/secrets/backup-key", "secrets.backup_key", ""},
 	} {
 		action, ref, ok := auditHTTPAction(tc.method, tc.path)
 		if !ok || action != tc.action || ref != tc.ref {

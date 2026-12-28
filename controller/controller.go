@@ -788,6 +788,7 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.POST("/secrets/disable", authz.ClusterOnly(), httphelper.WrapHandler(api.DisableSecrets))
 	rt.POST("/secrets/rotate", authz.ClusterOnly(), httphelper.WrapHandler(api.RotateSecrets))
 	rt.POST("/secrets/key-saved", authz.ClusterOnly(), httphelper.WrapHandler(api.SecretsKeySaved))
+	rt.POST("/secrets/backup-key", authz.ClusterOnly(), httphelper.WrapHandler(api.SecretsBackupKey))
 	rt.GET("/cluster/orphan-routes", authz.ClusterOnly(), httphelper.WrapHandler(api.ListOrphanRoutes))
 	rt.GET("/cluster/tenancy-leftovers", authz.ClusterOnly(), httphelper.WrapHandler(api.ListTenancyLeftovers))
 	rt.GET("/cluster/cross-app-releases", authz.ClusterOnly(), httphelper.WrapHandler(api.ListCrossAppReleases))

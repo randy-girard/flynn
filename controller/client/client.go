@@ -113,6 +113,7 @@ type Client interface {
 	StreamVolumes(since *time.Time, output chan *ct.Volume) (stream.Stream, error)
 	Backup() (io.ReadCloser, error)
 	GetBackupMeta() (*ct.ClusterBackup, error)
+	SecretsBackupKey() (*ct.SecretsBackupKey, error)
 	DeleteRelease(appID, releaseID string) (*ct.ReleaseDeletion, error)
 	ScheduleAppGarbageCollection(appID string) error
 	Status() (*status.Status, error)

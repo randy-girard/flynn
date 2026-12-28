@@ -489,6 +489,7 @@ POST /providers/x-providers-id/resources: allow=cluster-key,cluster-admin-jwt,us
 POST /providers: allow=cluster-key,cluster-admin-jwt
 POST /releases: allow=cluster-key,cluster-admin-jwt,user-app-admin,grant-app-admin,grant-app-write,grant-controller-write,receive,build,grant-app-env-write
 POST /runtimes: allow=cluster-key,cluster-admin-jwt
+POST /secrets/backup-key: allow=cluster-key,cluster-admin-jwt
 POST /secrets/disable: allow=cluster-key,cluster-admin-jwt
 POST /secrets/enable: allow=cluster-key,cluster-admin-jwt
 POST /secrets/key-saved: allow=cluster-key,cluster-admin-jwt

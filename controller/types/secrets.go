@@ -1,6 +1,10 @@
 package types
 
-import "time"
+import (
+	"time"
+
+	"github.com/randy-girard/flynn/pkg/secretbox"
+)
 
 // The states of the stored secrets (CORE-69).
 const (
@@ -51,4 +55,13 @@ type SecretsKeyRequest struct {
 	MasterKeyID string `json:"master_key_id"`
 	// Data also makes a new data key, and encrypts every value again.
 	Data bool `json:"data,omitempty"`
+}
+
+// SecretsBackupKey is what a cluster backup is encrypted with. File is nil while the stored
+// secrets are in clear text: the backup is too.
+type SecretsBackupKey struct {
+	// MasterKeyID is the secrets key that opens the backup, also its database.
+	MasterKeyID string             `json:"master_key_id,omitempty"`
+	KeySaved    bool               `json:"key_saved"`
+	File        *secretbox.FileKey `json:"file,omitempty"`
 }

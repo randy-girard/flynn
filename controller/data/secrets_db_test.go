@@ -955,6 +955,59 @@ func TestRotateWithoutTheMasterKeyOfARetiredDataKey(t *testing.T) {
 	}
 }
 
+// A backup needs the master key that opens the values in it, also while they are decrypted.
+func TestBackupKey(t *testing.T) {
+	const dbname = "controllertest_secrets_backup_key"
+	secretsDB(t, dbname)
+	key, other := newMasterKey(t), newMasterKey(t)
+	db := newController(t, dbname, secretbox.Keys{key, other})
+	newSecretsFixture(t, db)
+	secrets := NewSecretsRepo(db)
+	check := func(when string, want *secretbox.MasterKey, saved bool) {
+		t.Helper()
+		got, err := secrets.BackupKey()
+		must(t, err)
+		if want == nil {
+			if *got != (ct.SecretsBackupKey{}) {
+				t.Errorf("%s: %+v, want no key", when, got)
+			}
+			return
+		}
+		if got.MasterKeyID != want.ID() || got.KeySaved != saved || got.File == nil {
+			t.Fatalf("%s: %+v, want the key %s, saved %v", when, got, want.ID(), saved)
+		}
+		if id, err := secretbox.FileMasterKeyID(strings.NewReader(got.File.Header)); err != nil || id != want.ID() {
+			t.Errorf("%s: the header names %q, %v", when, id, err)
+		}
+	}
+	check("off", nil, false)
+	must(t, secrets.Enable(key.ID()))
+	check("enabling", key, false)
+	rewriteAll(t, db)
+	must(t, secrets.KeySaved(key.ID()))
+	check("on", key, true)
+	must(t, secrets.Disable())
+	check("disabling", key, true)
+	// Enabled again before the end: no value needs another key than the backup.
+	must(t, secrets.Enable(other.ID()))
+	check("enabled with another key", other, false)
+	var keys int
+	must(t, db.QueryRow("SELECT count(DISTINCT master_key_id)::int FROM secrets_data_keys WHERE retired_at IS NULL").Scan(&keys))
+	if keys != 1 {
+		t.Errorf("the values need %d master keys", keys)
+	}
+	rewriteAll(t, db)
+	must(t, secrets.Disable())
+	rewriteAll(t, db)
+	check("disabled", nil, false)
+
+	must(t, secrets.Enable(key.ID()))
+	onlyOther := secretsPool(t, dbname, secretsAppName, PrepareStatements)
+	if _, err := NewSecretsRepo(onlyOther).BackupKey(); !isSecretError(err) {
+		t.Errorf("a process without the keys: %v", err)
+	}
+}
+
 func TestWhatSQLLooksForInASealedEnv(t *testing.T) {
 	const dbname = "controllertest_secrets_columns"
 	secretsDB(t, dbname)
