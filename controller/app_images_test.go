@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -145,6 +146,42 @@ func (s *S) TestAReleaseOfAUserHasImagesOfItsApp(c *C) {
 		}
 		code, answer := s.keyStatus(c, http.MethodPost, "/releases", fmt.Sprintf(`{"app_id":%q,"artifacts":[%q]}`, f.mine.ID, id))
 		c.Assert(code, Equals, 200, Commentf("cluster key, image %s: %s", what, answer))
+	}
+}
+
+// The same with real users: a login and an access token name nobody's rights, and the
+// controller looks up the role on each request.
+func (s *S) TestTheRolesOfAnAppReleaseItsImages(c *C) {
+	f := s.newImagesFixture(c, "core90-role")
+	for role, may := range map[string]bool{"view": false, "deploy": false, "manage": true, "admin": true, "of another app": false} {
+		name := "core90-" + strings.Replace(role, " ", "-", -1)
+		u := s.createLoginUser(c, name+"@flynn.test", name, "correct horse battery 9", false)
+		app, grant := f.mine, role
+		if role == "of another app" {
+			app, grant = f.foreign, "admin"
+		}
+		code, answer := s.keyStatus(c, http.MethodPost, "/apps/"+app.ID+"/collaborators", fmt.Sprintf(`{"email":%q,"role":%q}`, u.Email, grant))
+		c.Assert(code, Equals, 200, Commentf("%s: %s", role, answer))
+		login := s.signUser(c, u.ID, nil)
+		code, answer = s.scopedStatus(c, http.MethodPost, login, "/tokens", `{"name":"core90","scopes":"user"}`)
+		c.Assert(code, Equals, 200, Commentf("%s: %s", role, answer))
+		pat := regexp.MustCompile(`flynn_pat_[^"]+`).FindString(answer)
+		c.Assert(pat, Not(Equals), "")
+		for kind, token := range map[string]string{"login": login, "access token": pat} {
+			for what, want := range map[string]int{
+				"of the app":                   200,
+				"uploaded for the app":         200,
+				"of another account":           400,
+				"uploaded for another account": 400,
+				"that does not exist":          400,
+			} {
+				if !may {
+					want = 403
+				}
+				code, answer := s.scopedStatus(c, http.MethodPost, token, "/releases", fmt.Sprintf(`{"app_id":%q,"artifacts":[%q]}`, f.mine.ID, f.images[what]))
+				c.Assert(code, Equals, want, Commentf("%s, %s, image %s: %s", role, kind, what, answer))
+			}
+		}
 	}
 }
 
