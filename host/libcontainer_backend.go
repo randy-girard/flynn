@@ -914,27 +914,9 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 		config.Namespaces = append(config.Namespaces, configs.Namespace{Type: configs.NEWCGROUP})
 	}
 
-	if spec, ok := job.Resources[resource.TypeMaxFD]; ok && spec.Limit != nil && spec.Request != nil {
-		log.Info(fmt.Sprintf("setting max fd limit to %d / %d", *spec.Request, *spec.Limit))
-		config.Rlimits = append(config.Rlimits, configs.Rlimit{
-			Type: syscall.RLIMIT_NOFILE,
-			Hard: uint64(*spec.Limit),
-			Soft: uint64(*spec.Request),
-		})
-	}
-
-	if spec, ok := job.Resources[resource.TypeMaxProcs]; ok && spec.Limit != nil && spec.Request != nil {
-		log.Info(fmt.Sprintf("setting max processes limit to %d / %d", *spec.Request, *spec.Limit))
-		config.Rlimits = append(config.Rlimits, configs.Rlimit{
-			Type: RLIMIT_NPROC,
-			Hard: uint64(*spec.Limit),
-			Soft: uint64(*spec.Request),
-		})
-	}
-	// STAB-002: pids cgroup limit is per-job; RLIMIT_NPROC is per-uid and
-	// shared across jobs mapped to the same uid, so it cannot contain a
-	// fork bomb on its own. Always apply PidsLimit, including when the job
-	// skipped resource.SetDefaults.
+	config.Rlimits = append(config.Rlimits, jobRlimits(job)...)
+	// STAB-002: always apply PidsLimit, including when the job skipped
+	// resource.SetDefaults.
 	config.Cgroups.Resources.PidsLimit = jobPidsLimit(job)
 
 	log.Info("mounting container directories and files")
@@ -2675,6 +2657,20 @@ func jobPidsLimit(job *host.Job) int64 {
 		return resource.DefaultPidsLimit
 	}
 	return resource.PidsLimit(job.Resources)
+}
+
+// unlimited is RLIM_INFINITY.
+const unlimited = ^uint64(0)
+
+// jobRlimits returns the limits of a job per process. RLIMIT_NPROC is none of them: the kernel
+// counts it per uid over all jobs of the host, and databases have the same uid there. max_procs is
+// the limit of the cgroup (jobPidsLimit), and nothing of the limit of flynn-host is inherited.
+func jobRlimits(job *host.Job) []configs.Rlimit {
+	limits := []configs.Rlimit{{Type: RLIMIT_NPROC, Hard: unlimited, Soft: unlimited}}
+	if spec, ok := job.Resources[resource.TypeMaxFD]; ok && spec.Limit != nil && spec.Request != nil {
+		limits = append(limits, configs.Rlimit{Type: syscall.RLIMIT_NOFILE, Hard: uint64(*spec.Limit), Soft: uint64(*spec.Request)})
+	}
+	return limits
 }
 
 func milliCPUToShares(milliCPU uint64) uint64 {
