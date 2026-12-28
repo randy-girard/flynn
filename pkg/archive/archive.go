@@ -165,6 +165,19 @@ func createTarFile(r *root, d *dirHandle, base string, hdr *tar.Header, reader i
 	return setTimes(d, base, aTime, hdr.ModTime)
 }
 
+// entrySize is the content that an entry brings: a file and its extended
+// attributes.
+func entrySize(hdr *tar.Header) int64 {
+	var n int64
+	if hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA {
+		n = hdr.Size
+	}
+	for key, value := range hdr.Xattrs {
+		n += int64(len(key) + len(value))
+	}
+	return n
+}
+
 // setTimes sets the times of name in d without following a symlink.
 func setTimes(d *dirHandle, name string, atime, mtime time.Time) error {
 	ts := []unix.Timespec{timespec(atime), timespec(mtime)}
@@ -175,17 +188,23 @@ func setTimes(d *dirHandle, name string, atime, mtime time.Time) error {
 }
 
 func Unpack(decompressedArchive io.Reader, dest string, lchown bool) error {
-	return unpack(decompressedArchive, dest, lchown, overlayWhiteoutConverter{})
+	return UnpackWith(decompressedArchive, dest, Options{Lchown: lchown})
 }
 
 // UnpackFlat extracts a Docker layer tar into dest, merging it with any
 // existing files. Whiteout entries delete files from dest instead of creating
 // overlay character devices (which requires privileges unavailable on macOS).
 func UnpackFlat(decompressedArchive io.Reader, dest string, lchown bool) error {
-	return unpack(decompressedArchive, dest, lchown, flatWhiteoutConverter{})
+	return UnpackWith(decompressedArchive, dest, Options{Lchown: lchown, Flat: true})
 }
 
-func unpack(decompressedArchive io.Reader, dest string, lchown bool, whiteoutConverter whiteoutConverter) error {
+// UnpackWith is Unpack, or UnpackFlat with o.Flat, with the limits of o.
+func UnpackWith(decompressedArchive io.Reader, dest string, o Options) error {
+	lchown := o.Lchown
+	var whiteoutConverter whiteoutConverter = overlayWhiteoutConverter{}
+	if o.Flat {
+		whiteoutConverter = flatWhiteoutConverter{}
+	}
 	dest = filepath.Clean(dest)
 	if resolved, err := filepath.EvalSymlinks(dest); err == nil {
 		dest = resolved
@@ -195,6 +214,7 @@ func unpack(decompressedArchive io.Reader, dest string, lchown bool, whiteoutCon
 		return err
 	}
 	defer r.close()
+	r.limits = o
 
 	tr := tar.NewReader(decompressedArchive)
 	trBuf := bufio.NewReaderSize(nil, 32*1024)
@@ -230,6 +250,13 @@ func unpack(decompressedArchive io.Reader, dest string, lchown bool, whiteoutCon
 		// the root
 		d, err := r.dir(path.Dir(name))
 		if err != nil {
+			return fmt.Errorf("archive: %s: %w", name, err)
+		}
+		depth := r.depth(d)
+		if hdr.Typeflag == tar.TypeDir {
+			depth++
+		}
+		if err := r.mayMake(depth, entrySize(hdr)); err != nil {
 			return fmt.Errorf("archive: %s: %w", name, err)
 		}
 

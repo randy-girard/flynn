@@ -25,6 +25,8 @@ import (
 type root struct {
 	path string // the root on the host, symlinks resolved
 	fd   int
+	// limits are asked before anything is made
+	limits Options
 
 	// the parent directory of the last entry, reused while entries stay in
 	// the same directory. An entry only changes its own name inside that
@@ -54,6 +56,23 @@ func openRoot(path string) (*root, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return &root{path: path, fd: fd}, nil
+}
+
+// mayMake asks the limits before something with size bytes is made with depth
+// directories on the way to it, itself included when it is one.
+func (r *root) mayMake(depth int, size int64) error {
+	if r.limits.MaxDepth > 0 && depth > r.limits.MaxDepth {
+		return ErrTooDeep
+	}
+	if r.limits.Making == nil {
+		return nil
+	}
+	return r.limits.Making(size)
+}
+
+// depth is how many directories d is below the root.
+func (r *root) depth(d *dirHandle) int {
+	return len(splitPath(strings.TrimPrefix(d.path, r.path)))
 }
 
 func (r *root) close() {
@@ -145,6 +164,9 @@ func (r *root) walk(name string, create bool) (*dirHandle, error) {
 		var st unix.Stat_t
 		if serr := unix.Fstatat(cur, c, &st, unix.AT_SYMLINK_NOFOLLOW); serr != nil {
 			if serr == unix.ENOENT && create && !justMade {
+				if err := r.mayMake(len(stack)+1, 0); err != nil {
+					return fail("mkdir", err)
+				}
 				if err := unix.Mkdirat(cur, c, 0777); err != nil && err != unix.EEXIST {
 					return fail("mkdir", err)
 				}
