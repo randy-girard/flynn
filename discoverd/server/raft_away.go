@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -73,11 +74,15 @@ func (h *Handler) peerWithLeader() string {
 }
 
 // askPeers is the first server that knows the raft leader. One that does not, as this one, answers
-// with an error, and one that is no server of raft with a redirect.
+// with an error, and one that is no server of raft with a redirect. Raft leaves a server that it
+// took out with only itself in its list, so the servers of the configuration are asked too.
 func (h *Handler) askPeers() string {
-	peers, err := h.Store.GetPeers()
-	if err != nil {
-		return ""
+	known, _ := h.Store.GetPeers()
+	var peers []string
+	for _, peer := range slices.Concat(known, h.Peers) {
+		if peer != "" && !slices.Contains(peers, peer) {
+			peers = append(peers, peer)
+		}
 	}
 	client := &http.Client{
 		Timeout:       time.Second,

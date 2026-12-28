@@ -193,10 +193,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if h.publishTopology(r) {
 		// Send current peer list and index to the client so it can keep the list of
 		// peers in sync with the cluster. Unauthenticated /ping and
-		// /.well-known/status stay 200 without this header.
-		peers, err := h.Store.GetPeers()
-		if err == nil {
-			w.Header().Set(dt.PeersHeader, strings.Join(peers, ","))
+		// /.well-known/status stay 200 without this header. A server without a leader
+		// may be out of raft, with only itself in its list: the client keeps its own.
+		if h.Store.Leader() != "" {
+			if peers, err := h.Store.GetPeers(); err == nil {
+				w.Header().Set(dt.PeersHeader, strings.Join(peers, ","))
+			}
 		}
 		w.Header().Set(dt.IndexHeader, strconv.FormatUint(h.Store.LastIndex(), 10))
 	}
