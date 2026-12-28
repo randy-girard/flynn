@@ -119,6 +119,13 @@ func (s *stubProductionAPI) Get(path string, out interface{}) error {
 		return nil
 	case "/apps":
 		return nil
+	case "/secrets":
+		dst, ok := out.(*ct.SecretsStatus)
+		if !ok {
+			return fmtUnexpected("secrets decode")
+		}
+		*dst = ct.SecretsStatus{State: ct.SecretsOn, MasterKeyID: "secrets-key-id", KeySaved: true}
+		return nil
 	case "/tenant-backups":
 		if s.backupsErr != nil {
 			return s.backupsErr
@@ -716,6 +723,7 @@ func TestProductionCheckSelfHostedPostgresWarnsAndExitsZero(t *testing.T) {
 		{status: "ok", check: "kafka-availability", detail: "mode=manual", action: "kafka:availability"},
 		{status: "ok", check: "clickhouse-availability", detail: "mode=manual", action: "clickhouse:availability"},
 		{status: "warn", check: "backup", detail: "tenant volumes are outside flynn-host backup", action: "Back up tenant volumes separately"},
+		{status: "ok", check: "secrets", detail: "encrypted with the key secrets-key-id, which is saved", action: "Keep older keys"},
 		{status: "ok", check: "log-sink", detail: "syslog+tls scope=all", action: "log-sink:add"},
 		{status: "ok", check: "overlay", detail: "network=10.3.0.0/16 subnet_len=24", action: "Informational"},
 	})
@@ -729,7 +737,7 @@ func TestProductionCheckSelfHostedPostgresWarnsAndExitsZero(t *testing.T) {
 	if f.api.profileReads != 1 || f.hostCalls != 1 || f.metaCalls != 1 || f.zpoolCalls != 1 {
 		t.Fatalf("calls profiles=%d hosts=%d meta=%d zpool=%d", f.api.profileReads, f.hostCalls, f.metaCalls, f.zpoolCalls)
 	}
-	if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/sinks,/apps" || strings.Join(f.api.releases, ",") != "blobstore,billing-plugin,letsencrypt-plugin" {
+	if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/secrets,/sinks,/apps" || strings.Join(f.api.releases, ",") != "blobstore,billing-plugin,letsencrypt-plugin" {
 		t.Fatalf("gets %v releases %v", f.api.gets, f.api.releases)
 	}
 	if strings.Join(f.zpoolPools, ",") != "flynn-default" {
@@ -761,6 +769,7 @@ func TestProductionCheckHostedPostgresFails(t *testing.T) {
 		{status: "ok", check: "kafka-availability", detail: "mode=manual", action: "kafka:availability"},
 		{status: "ok", check: "clickhouse-availability", detail: "mode=manual", action: "clickhouse:availability"},
 		{status: "warn", check: "backup", detail: "tenant volumes are outside flynn-host backup", action: "tenant volumes"},
+		{status: "ok", check: "secrets", detail: "encrypted with the key secrets-key-id, which is saved", action: "Keep older keys"},
 		{status: "ok", check: "log-sink", detail: "syslog+tls scope=all", action: "log-sink:add"},
 		{status: "ok", check: "overlay", detail: "network=10.3.0.0/16 subnet_len=24", action: "100.100.0.0/16"},
 	})
@@ -925,6 +934,7 @@ func TestProductionCheckHostedReadyStillWarnsBackup(t *testing.T) {
 		{status: "ok", check: "kafka-availability", detail: "mode=manual", action: "kafka:availability"},
 		{status: "ok", check: "clickhouse-availability", detail: "mode=manual", action: "clickhouse:availability"},
 		{status: "warn", check: "backup", detail: "tenant volumes are outside flynn-host backup"},
+		{status: "ok", check: "secrets", detail: "encrypted with the key secrets-key-id, which is saved", action: "Keep older keys"},
 		{status: "ok", check: "log-sink", detail: "syslog+tls scope=all", action: "log-sink:add"},
 		{status: "ok", check: "overlay", detail: "network=10.3.0.0/16 subnet_len=24"},
 	})
@@ -967,6 +977,7 @@ func TestProductionCheckTenancyErrorIsNotSelfHosted(t *testing.T) {
 		{status: "ok", check: "kafka-availability", detail: "mode=manual", action: "kafka:availability"},
 		{status: "ok", check: "clickhouse-availability", detail: "mode=manual", action: "clickhouse:availability"},
 		{status: "warn", check: "backup", detail: "tenant volumes are outside flynn-host backup"},
+		{status: "ok", check: "secrets", detail: "encrypted with the key secrets-key-id, which is saved", action: "Keep older keys"},
 		{status: "fail", check: "log-sink", detail: "error=unknown tenancy", action: "not a self-hosted warning"},
 		{status: "ok", check: "overlay", detail: "network=10.3.0.0/16 subnet_len=24"},
 	})
@@ -1341,7 +1352,7 @@ func TestProductionCheckColorsStatusWhenRequested(t *testing.T) {
 func requireColoredRows(t *testing.T, got string) {
 	t.Helper()
 	rows := productionRows(t, got)
-	if len(rows) != 17 {
+	if len(rows) != 18 {
 		t.Fatalf("colored table rows %d\n%s", len(rows), got)
 	}
 	if rows[1].status != "ok" || rows[1].check != "placement" || rows[1].detail != "mode=mixed" {
@@ -1405,7 +1416,7 @@ func TestProductionCheckBackupLine(t *testing.T) {
 			got, err := f.run(t)
 			assertFailed(t, err)
 			mustCheck(t, got, "fail", "backup", "postgres primaries missing a current dump: 1")
-			if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/tenant-backups,/sinks,/apps" {
+			if strings.Join(f.api.gets, ",") != "/tenancy,/cluster/placement,/cluster/postgres-availability,/cluster/mysql-availability,/cluster/redis-availability,/cluster/mongodb-availability,/cluster/kafka-availability,/cluster/clickhouse-availability,/providers/postgres/resources,/providers/mongodb/resources,/providers/kafka/resources,/providers/clickhouse/resources,/providers/redis/resources,/providers/mysql/resources,/tenant-backups,/secrets,/sinks,/apps" {
 				t.Fatalf("gets %v", f.api.gets)
 			}
 		})

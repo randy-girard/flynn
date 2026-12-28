@@ -33,7 +33,7 @@ usage: flynn-host production:check [--zpool-name=<name>]
 
 Print a bordered table for tenancy, the blobstore backend and auth, ZFS, runtime
 reservation, the per-host process cap, the persistent-singleton cap,
-backups, the cluster log sink, and the overlay. Columns are status,
+backups, the stored secrets, the cluster log sink, and the overlay. Columns are status,
 check, detail, and what to do. Long cells wrap inside the border. Status
 is green, yellow, or red on a terminal. Set NO_COLOR to print plain
 text. The process exits 1 when any status is fail. A warn does not.
@@ -91,6 +91,13 @@ mode. A dump newer than that is ok, and the detail still says volumes are
 outside the tarball. Tenancy is not the switch. The check reads
 GET /providers/postgres/resources and, only when a primary exists,
 GET /tenant-backups. It does not dump.
+
+Secrets: GET /secrets says if the env of the apps, certificates and
+provider keys are encrypted in the database. Clear text warns, and so does
+a key that nobody has confirmed as saved: see flynn-host secrets:export-key
+and secrets:key-saved. A value that cannot be decrypted, or a controller
+without the key, fails. No key is printed.
+
 Log sink reads GET /sinks once. It does not call log-sink:list on a
 host and it does not dial. A qualifying sink has kind syslog, an empty
 app id, a syslog+tls URL with a host, insecure false, format empty or

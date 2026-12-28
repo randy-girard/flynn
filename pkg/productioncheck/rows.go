@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -842,6 +843,46 @@ func addServiceTokenLine(add func(Row), api API, now time.Time) {
 				Action: "Run flynn-host token:rotate " + st.app + " " + st.env + " " + st.scope + ", or flynn plugin:update. Plugin update re-mints a token inside 30 days of expiry.",
 			})
 		}
+	}
+}
+
+// addSecretsLine says if the stored secrets are encrypted (CORE-69), and warns until somebody has
+// confirmed that the key is saved.
+func addSecretsLine(add func(Row), api API) {
+	row := func(status, detail, action string) {
+		add(Row{Status: status, Check: "secrets", Detail: detail, Action: action})
+	}
+	var st ct.SecretsStatus
+	if err := api.Get("/secrets", &st); NotFound(err) {
+		row("warn", "the controller cannot encrypt the stored secrets", "Run flynn-host update.")
+		return
+	} else if err != nil {
+		row("fail", "error="+err.Error(), "Fix the controller, then rerun.")
+		return
+	}
+	left, failed := 0, 0
+	for _, t := range st.Tables {
+		left, failed = left+t.Remaining, failed+t.Failed
+	}
+	var without []string
+	for _, c := range st.Controllers {
+		if st.MasterKeyID != "" && !slices.Contains(c.MasterKeyIDs, st.MasterKeyID) {
+			without = append(without, c.Name)
+		}
+	}
+	switch {
+	case failed > 0:
+		row("fail", fmt.Sprintf("%d values could not be decrypted", failed), "Run flynn-host secrets:status. It names the tables and the error.")
+	case without != nil:
+		row("fail", "a controller without the key "+st.MasterKeyID+": "+strings.Join(without, ", "), "Run flynn-host secrets:status on each host.")
+	case st.State == ct.SecretsOff:
+		row("warn", "the stored secrets are in clear text", "Run flynn-host secrets:enable.")
+	case st.State != ct.SecretsOn:
+		row("warn", fmt.Sprintf("%s, %d values left", st.State, left), "The controller works on it. Run flynn-host secrets:status.")
+	case !st.KeySaved:
+		row("warn", "nobody has confirmed that the key "+st.MasterKeyID+" is saved", "Without it no backup can be restored. Run flynn-host secrets:export-key, move the file away from the cluster, then run flynn-host secrets:key-saved.")
+	default:
+		row("ok", "encrypted with the key "+st.MasterKeyID+", which is saved", "Keep older keys as long as their backups.")
 	}
 }
 

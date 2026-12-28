@@ -148,6 +148,7 @@ func Collect(cfg Config) []Row {
 		now = cfg.Now()
 	}
 	addBackupLine(add, api, release, now)
+	addSecretsLine(add, api)
 	if cfg.SireniaFormations != nil {
 		states, err := cfg.SireniaFormations()
 		addSireniaFormationLine(add, states, err)
