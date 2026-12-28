@@ -13,7 +13,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/secretbox"
 )
 
-// Controller is the API of the stored secrets.
+// Controller is the API of the stored secrets, a part of controller.Client.
 type Controller interface {
 	GetSecrets() (*ct.SecretsStatus, error)
 	EnableSecrets(keyID string) (*ct.SecretsStatus, error)
@@ -62,23 +62,9 @@ func (a *Admin) Prepare() (keyID string, err error) {
 	if err != nil {
 		return "", err
 	}
-	set, err := a.Store.Load()
+	set, err := a.OwnSet()
 	if err != nil {
 		return "", err
-	}
-	hosts, err := a.Hosts()
-	if err != nil {
-		return "", err
-	}
-	if set == nil {
-		if err := nobodyIsAhead(hosts, nil); err != nil {
-			return "", err
-		}
-		key, err := secretbox.NewMasterKey()
-		if err != nil {
-			return "", err
-		}
-		set = NewSet(key)
 	}
 	keyID = set.KeyIDs()[0]
 	if st.MasterKeyID != "" && st.MasterKeyID != keyID {
@@ -87,7 +73,27 @@ func (a *Admin) Prepare() (keyID string, err error) {
 		}
 		keyID = st.MasterKeyID // it is being rotated
 	}
-	return keyID, a.send(hosts, set)
+	return keyID, a.Send(set)
+}
+
+// OwnSet is the set of this host, and a new one when no host has a key.
+func (a *Admin) OwnSet() (*Set, error) {
+	set, err := a.Store.Load()
+	if set != nil || err != nil {
+		return set, err
+	}
+	hosts, err := a.Hosts()
+	if err != nil {
+		return nil, err
+	}
+	if err := nobodyIsAhead(hosts, nil); err != nil {
+		return nil, err
+	}
+	key, err := secretbox.NewMasterKey()
+	if err != nil {
+		return nil, err
+	}
+	return NewSet(key), nil
 }
 
 // nobodyIsAhead: a new key is made on a host that knows the newest ones. Two keys at the same
@@ -109,13 +115,17 @@ func nobodyIsAhead(hosts []Host, set *Set) error {
 	return nil
 }
 
-// send gives set to every host, to this one first: a run that is stopped goes on from here.
-func (a *Admin) send(hosts []Host, set *Set) error {
+// Send gives set to every host, to this one first: a run that is stopped goes on from here.
+func (a *Admin) Send(set *Set) error {
+	hosts, err := a.Hosts()
+	if err != nil {
+		return err
+	}
 	own := slices.IndexFunc(hosts, func(h Host) bool { return h.ID() == a.HostID })
 	if own < 0 {
 		return errors.New("this machine is not a host of the cluster: run the command on one")
 	}
-	err := Send(hosts[own:own+1], set)
+	err = Send(hosts[own:own+1], set)
 	if err == nil {
 		err = Send(slices.Delete(slices.Clone(hosts), own, own+1), set)
 	}
@@ -125,16 +135,19 @@ func (a *Admin) send(hosts []Host, set *Set) error {
 	return nil
 }
 
-// Enable encrypts the stored secrets with the key of Prepare, which somebody has saved.
-func (a *Admin) Enable(keyID string) error {
+// Enable encrypts the stored secrets with a key that every host has. saved is true when
+// somebody has saved it.
+func (a *Admin) Enable(keyID string, saved bool) error {
 	if err := a.controllersHave(keyID); err != nil {
 		return err
 	}
 	if _, err := a.Controller.EnableSecrets(keyID); err != nil {
 		return err
 	}
-	if _, err := a.Controller.SecretsKeySaved(keyID); err != nil {
-		return err
+	if saved {
+		if _, err := a.Controller.SecretsKeySaved(keyID); err != nil {
+			return err
+		}
 	}
 	return a.waitFor(ct.SecretsOn)
 }
@@ -169,15 +182,15 @@ func (a *Admin) waitFor(state string) error {
 		if err != nil {
 			return err
 		}
+		if st.State == state {
+			return nil
+		}
 		left := 0
 		for _, t := range st.Tables {
 			left += t.Remaining
 			if t.Failed > 0 {
 				return fmt.Errorf("%d values of the table %s could not be read, and stay as they are: %s", t.Failed, t.Table, t.Error)
 			}
-		}
-		if st.State == state {
-			return nil
 		}
 		if left != last {
 			fmt.Fprintf(a.Out, "%s: %d values left\n", st.State, left)
@@ -219,21 +232,21 @@ func (a *Admin) Rotate(data bool) (keyID string, err error) {
 	if set == nil || !set.Has(st.MasterKeyID) {
 		return "", fmt.Errorf("this host does not have the secrets key %s: run the command on a host that has it (flynn-host secrets:status)", st.MasterKeyID)
 	}
-	hosts, err := a.Hosts()
-	if err != nil {
-		return "", err
-	}
 	keyID = set.KeyIDs()[0]
 	switch {
 	case keyID != st.MasterKeyID:
 		fmt.Fprintf(a.Out, "An earlier rotation to the key %s was stopped: going on with it.\n", keyID)
 	case len(set.Keys) > 1:
 		fmt.Fprintf(a.Out, "An earlier rotation to the key %s was stopped at its end: ending it. For another key run the command again.\n", keyID)
-		return keyID, a.dropOldKey(hosts, set)
+		return keyID, a.dropOldKey(set)
 	default:
 		// The old key leaves the hosts, and older backups need it.
 		if !st.KeySaved {
 			return "", fmt.Errorf("nobody has confirmed that the present key %s is saved, and the backups that you have need it. Save it first: flynn-host secrets:export-key, then flynn-host secrets:key-saved", keyID)
+		}
+		hosts, err := a.Hosts()
+		if err != nil {
+			return "", err
 		}
 		if err := nobodyIsAhead(hosts, set); err != nil {
 			return "", err
@@ -245,7 +258,7 @@ func (a *Admin) Rotate(data bool) (keyID string, err error) {
 		set = set.Next(key, set.Keys[0])
 		keyID = key.ID()
 	}
-	if err := a.send(hosts, set); err != nil {
+	if err := a.Send(set); err != nil {
 		return "", err
 	}
 	if err := a.controllersHave(keyID); err != nil {
@@ -254,7 +267,7 @@ func (a *Admin) Rotate(data bool) (keyID string, err error) {
 	if _, err := a.Controller.RotateSecrets(keyID, data); err != nil {
 		return "", err
 	}
-	if err := a.dropOldKey(hosts, set); err != nil {
+	if err := a.dropOldKey(set); err != nil {
 		return "", err
 	}
 	if data {
@@ -265,9 +278,9 @@ func (a *Admin) Rotate(data bool) (keyID string, err error) {
 
 // dropOldKey leaves only the first key of set. A host that does not answer now loses the old
 // key later: the other hosts send it the new set.
-func (a *Admin) dropOldKey(hosts []Host, set *Set) error {
+func (a *Admin) dropOldKey(set *Set) error {
 	next := set.Next(set.Keys[0])
-	err := a.send(hosts, next)
+	err := a.Send(next)
 	if err == nil {
 		return nil
 	}

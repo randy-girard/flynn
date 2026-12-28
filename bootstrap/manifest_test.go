@@ -170,3 +170,25 @@ func TestRouterWaitUsesPublicStatusPath(t *testing.T) {
 		t.Fatalf("router-wait must wait for 200 on the public status path, got:\n%s", step)
 	}
 }
+
+// CORE-69: every host has the key before a controller starts, and nothing is stored before the
+// encryption is on.
+func TestManifestEncryptsTheSecretsFromTheStart(t *testing.T) {
+	data, err := os.ReadFile("manifest_template.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := -1
+	for _, id := range []string{"configure-host-auth", "secrets-key", "controller", "controller-wait", "secrets-enable", "controller-inception"} {
+		at := strings.Index(string(data), `"id": "`+id+`"`)
+		if at <= last {
+			t.Fatalf("the step %s is missing or too early", id)
+		}
+		last = at
+	}
+	for _, name := range []string{"secrets-key", "secrets-enable"} {
+		if registeredActions[name] == nil {
+			t.Errorf("the action %s is unknown", name)
+		}
+	}
+}

@@ -16,6 +16,7 @@ import (
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/cluster"
+	"github.com/randy-girard/flynn/pkg/secretbox"
 )
 
 // fakeHost is the API of a host with a store of its own.
@@ -193,7 +194,7 @@ func enabledCluster(t *testing.T, n int) (*fakeCluster, string) {
 	c := newCluster(t, n)
 	id, err := c.Prepare()
 	must(t, err)
-	must(t, c.Enable(id))
+	must(t, c.Enable(id, true))
 	c.controller.calls = nil
 	c.out.Reset()
 	return c, id
@@ -228,7 +229,7 @@ func TestEnable(t *testing.T) {
 	if again, err := c.Prepare(); err != nil || again != id {
 		t.Fatalf("the second run made another key: %s, %v", again, err)
 	}
-	must(t, c.Enable(id))
+	must(t, c.Enable(id, true))
 	if want := []string{"enable", "saved"}; !reflect.DeepEqual(c.controller.calls, want) {
 		t.Errorf("calls %v, want %v", c.controller.calls, want)
 	}
@@ -237,6 +238,15 @@ func TestEnable(t *testing.T) {
 	}
 	if c.controller.st.State != ct.SecretsOn {
 		t.Errorf("it returned in the state %s", c.controller.st.State)
+	}
+
+	// The bootstrap does not wait for somebody who saves the key.
+	c = newCluster(t, 1)
+	id, err = c.Prepare()
+	must(t, err)
+	must(t, c.Enable(id, false))
+	if c.controller.st.State != ct.SecretsOn || c.controller.st.KeySaved {
+		t.Errorf("after a bootstrap: %+v", c.controller.st)
 	}
 }
 
@@ -295,12 +305,12 @@ func TestEnableWaitsForTheControllers(t *testing.T) {
 	// A controller that an older flynn-host started has no keys.
 	file := filepath.Join(c.hosts[1].store.memoryDir, "keys")
 	must(t, os.Remove(file))
-	wantErr(t, c.Enable(id), "Run flynn-host update")
+	wantErr(t, c.Enable(id, true), "Run flynn-host update")
 	if len(c.controller.calls) > 0 {
 		t.Errorf("calls %v", c.controller.calls)
 	}
 	time.AfterFunc(5*time.Millisecond, func() { c.hosts[1].store.Publish() })
-	must(t, c.Enable(id))
+	must(t, c.Enable(id, true))
 }
 
 func TestRotateWaitsForTheControllers(t *testing.T) {
@@ -331,7 +341,7 @@ func TestAProgressThatStops(t *testing.T) {
 	id, err := c.Prepare()
 	must(t, err)
 	c.controller.rewrite = 0
-	wantErr(t, c.Enable(id), "5 values are left")
+	wantErr(t, c.Enable(id, true), "5 values are left")
 	c.controller.afterCall = func(string) {}
 	c.controller.st.Tables[0] = &ct.SecretsTable{Table: "sinks", Remaining: 1, Failed: 1, Error: "cannot decrypt"}
 	wantErr(t, c.waitFor(ct.SecretsOn), "1 values of the table sinks could not be read")
@@ -526,6 +536,60 @@ func TestStatus(t *testing.T) {
 	}
 	if !strings.Contains(hosts[1].Error, "older version") || !strings.Contains(hosts[2].Error, "line 1") {
 		t.Errorf("%+v, %+v", hosts[1], hosts[2])
+	}
+}
+
+func TestForBackup(t *testing.T) {
+	a, b, x := newKey(t), newKey(t), newKey(t)
+	set := func(cluster string, generation int64, keys ...*secretbox.MasterKey) *Set {
+		return &Set{Cluster: cluster, Generation: generation, Keys: keys}
+	}
+	onlyKey := set("", 0, a) // somebody saved the line with the key
+	for _, c := range []struct {
+		name         string
+		needed       string
+		given, local *Set
+		want         *Set // Cluster "" is any new one
+	}{
+		{"the saved file on new hosts", a.ID(), set("c", 3, a), nil, set("c", 3, a)},
+		{"the hosts have it still", a.ID(), nil, set("c", 3, a), set("c", 3, a)},
+		{"both", a.ID(), set("c", 1, a), set("c", 3, a), set("c", 3, a)},
+		{"only the line with the key", a.ID(), onlyKey, nil, set("", 1, a)},
+		{"the same, and the hosts have it", a.ID(), onlyKey, set("c", 3, a), set("c", 3, a)},
+		{"an old backup, and the hosts have a newer key", a.ID(), set("c", 1, a), set("c", 3, b), set("c", 4, a, b)},
+		{"saved while it was rotated", a.ID(), set("c", 2, b, a), nil, set("c", 3, a)},
+		{"the hosts stopped in a rotation", a.ID(), nil, set("c", 2, b, a), set("c", 3, a, b)},
+		{"a clear backup on new hosts", "", nil, nil, set("", 1, nil)},
+		{"a clear backup and a file", "", set("c", 3, a), nil, set("c", 3, a)},
+		{"a clear backup, and the hosts have a key", "", nil, set("c", 3, a), set("c", 3, a)},
+	} {
+		got, err := ForBackup(c.needed, c.given, c.local)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if c.want.Cluster == "" {
+			if got.Cluster == "" || got.Generation != 1 || len(got.Keys) != 1 || c.want.Keys[0] != nil && !got.Has(c.want.KeyIDs()[0]) {
+				t.Errorf("%s: %v", c.name, got)
+			}
+		} else if !got.equal(c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		name         string
+		needed       string
+		given, local *Set
+		want         string
+	}{
+		{"no key", a.ID(), nil, nil, "the backup needs the secrets key " + a.ID()},
+		{"another key", a.ID(), set("x", 1, x), nil, "the key file has only " + x.ID()},
+		{"the hosts have another key", a.ID(), nil, set("c", 3, b), "--secrets-key-file"},
+		{"the hosts are of another cluster", a.ID(), set("c", 3, a), set("x", 1, x), "another cluster"},
+	} {
+		if got, err := ForBackup(c.needed, c.given, c.local); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, %v, want %q", c.name, got, err, c.want)
+		}
 	}
 }
 

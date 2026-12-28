@@ -49,6 +49,60 @@ func (s *Set) KeyIDs() []string {
 
 func (s *Set) Has(keyID string) bool { return slices.Contains(s.KeyIDs(), keyID) }
 
+// ForBackup is the set for the hosts of a restored cluster. needed is the key that opens the
+// backup, "" for one in clear text. given is the saved key file and local the set of this
+// host, both nil when there is none.
+func ForBackup(needed string, given, local *Set) (*Set, error) {
+	if given != nil && local != nil && given.Cluster != "" && given.Cluster != local.Cluster {
+		return nil, fmt.Errorf("this host has the secrets key %s of another cluster than the key file: when that cluster is gone and its key is saved, delete %s on each host and try again", local.KeyIDs()[0], DefaultPath)
+	}
+	base := local
+	if base == nil {
+		base = given
+	}
+	var have secretbox.Keys
+	for _, s := range []*Set{given, local} {
+		if s != nil {
+			have = append(have, s.Keys...)
+		}
+	}
+	if needed == "" {
+		if len(have) == 0 {
+			key, err := secretbox.NewMasterKey()
+			if err != nil {
+				return nil, err
+			}
+			return NewSet(key), nil
+		}
+		needed = have[0].ID()
+	}
+	i := slices.IndexFunc(have, func(k *secretbox.MasterKey) bool { return k.ID() == needed })
+	switch {
+	case i < 0 && given != nil:
+		return nil, fmt.Errorf("the backup needs the secrets key %s, and the key file has only %s", needed, strings.Join(given.KeyIDs(), ", "))
+	case i < 0:
+		return nil, fmt.Errorf("the backup needs the secrets key %s, and this host does not have it: give the saved key file with --secrets-key-file", needed)
+	}
+	// The needed key is first: the restored database has it. The other keys of the hosts stay,
+	// for their newer backups.
+	keys := secretbox.Keys{have[i]}
+	if local != nil {
+		for _, k := range local.Keys {
+			if k.ID() != needed {
+				keys = append(keys, k)
+			}
+		}
+	}
+	if base.Cluster == "" {
+		return NewSet(have[i]), nil
+	}
+	set := &Set{Cluster: base.Cluster, Generation: base.Generation, Keys: keys}
+	if set.equal(base) {
+		return base, nil
+	}
+	return base.Next(keys...), nil
+}
+
 func (s *Set) equal(o *Set) bool {
 	return s.Cluster == o.Cluster && s.Generation == o.Generation && slices.Equal(s.KeyIDs(), o.KeyIDs())
 }
