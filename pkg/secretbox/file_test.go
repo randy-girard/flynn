@@ -238,11 +238,12 @@ func TestFilesThatAreNotSealed(t *testing.T) {
 		}
 	}
 	for file, want := range map[string]string{
-		filePrefix + "1:abc":                                   "not complete",
-		filePrefix + "1:abc\n":                                 "not complete",
-		filePrefix + "1:abc:def:ghi\n":                         "not complete",
-		filePrefix:                                             "not complete",
-		filePrefix + "2:abc:file-def:ghi\n":                    "newer version",
+		filePrefix:                          "not complete",
+		filePrefix + "1:abc":                "not complete",
+		filePrefix + "1:abc\n":              "not complete",
+		filePrefix + "1:abc:def:ghi\n":      "not complete",
+		filePrefix + "2:abc:file-def:ghi\n": "newer version",
+
 		filePrefix + "1:" + strings.Repeat("x", maxFileHeader): "not complete",
 	} {
 		if _, err := FileMasterKeyID(strings.NewReader(file)); err == nil || !strings.Contains(err.Error(), want) {
