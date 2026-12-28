@@ -251,9 +251,17 @@ A host that is cut off from the others looks the same as one without power. A pr
 that has a follower stops itself there: after 20 seconds in which neither the cluster's
 service discovery nor its followers answer, it ends all sessions and takes no more
 writes. It starts again by itself when the host is back and nothing was promoted.
-Otherwise it stays stopped and keeps its data, with what apps on that host wrote in those
-20 seconds. The failover waits for this, so it takes about half a minute longer for a lost
-host. A primary without a follower goes on. `flynn pg:info` says it in the line `cut_off`.
+Otherwise it stays stopped and keeps its data. The failover waits for this, so it takes about
+half a minute longer for a lost host.
+
+**A cut can lose acknowledged writes.** What apps on that host write in those up to 22 seconds was
+acknowledged to them, but it is only on the old primary. Flynn cannot know of it. It promotes the
+follower without it, and does not copy it later. The volume of the old primary keeps it. When
+the network is back before anything was promoted, nothing is lost.
+
+The failover needs a primary that knows its follower. One that was cut off within seconds after the
+follower was made may not know it, and goes on. Flynn then promotes nothing, and says so in the log
+and in `cut_off`. When you are sure that the host is off, use `flynn pg:promote --force`. A primary without a follower goes on. `flynn pg:info` says it in the line `cut_off`.
 An instance made before this was added gets it with `flynn pg:maintenance`.
 
 A primary that took connections and answered no question for the last 30 seconds before its
