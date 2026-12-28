@@ -99,7 +99,7 @@ func (c *controllerAPI) Events(ctx context.Context, w http.ResponseWriter, req *
 		respondWithError(w, err)
 		return
 	}
-	ctx = context.WithValue(ctx, handlerRuleKey{}, stillAllowed)
+	ctx = context.WithValue(ctx, accessRuleKey{}, accessRule{also: stillAllowed})
 	if err := streamEvents(ctx, w, req, eventListener, app, objectTypes, c.eventRepo); err != nil {
 		log.Error("error streaming events", "err", err)
 		respondWithError(w, err)

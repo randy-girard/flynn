@@ -147,8 +147,19 @@ These checks run one at a time in each controller process and give up on a
 query after 2 seconds, so they never use more than one database connection. A
 stream does not end while the database does not answer, and with thousands of
 open streams a check can come later than after 15 seconds. A deployment that
-`CreateDeployment` has started, and a command that `flynn run` is attached to,
-run to their end.
+`CreateDeployment` has started runs to its end.
+
+The same check is made for an attached one-off job: `flynn run`, the console of the
+dashboard and a plugin command such as `flynn pg:psql`. When a new run would be
+refused, the job is stopped (`SIGTERM`, then `SIGKILL`), and the command prints why and
+exits with status 1. A run that a cluster admin started ends when they are none any
+more, because its job may have got what only an admin gets. That the login token
+expires ends no run. When the user had the access in the controller at the start, only
+that counts, whatever roles the token has. A person who has no user in the controller
+(SSO only), or a role that only the dashboard knows, is another case: the controller
+cannot see that such an access was taken away, so that run goes on until it ends or
+its user is disabled in the controller. A detached job (`flynn run -d`) and the other
+jobs of the app go on in any case.
 
 Personal access tokens (`POST /tokens`, `flynn token:create`) accept only the
 scope `user` (or none). `cluster:admin`, `*`, `account:quota`, `acme:issue`,

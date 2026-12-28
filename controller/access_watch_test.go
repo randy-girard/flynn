@@ -187,7 +187,7 @@ func (s *S) TestFollowedLogEndsWithTheAccess(c *C) {
 // again for them.
 func (s *S) TestStreamsWithoutAUserAreNotWatched(c *C) {
 	for _, tok := range []*authorizer.Token{nil, {ClusterKey: true}, {UserID: "x", Scopes: []string{"events:read"}}} {
-		c.Assert(s.api.tokenCheck(tok, func(*authorizer.Token) bool { return false }), IsNil)
+		c.Assert(s.api.tokenCheck(tok, false, func(*authorizer.Token) bool { return false }), IsNil)
 	}
 }
 
@@ -205,7 +205,7 @@ func (s *S) TestFailedCheckKeepsTheStream(c *C) {
 	broken := &controllerAPI{tenancy: data.NewTenancyRepo(postgres.New(pool, nil))}
 	u := s.createLoginUser(c, "core48-broken@flynn.test", "core48-broken", "pw", true)
 	allowed := true
-	check := broken.tokenCheck(&authorizer.Token{UserID: u.ID}, func(tok *authorizer.Token) bool { return allowed && tok.HasClusterAdmin() })
+	check := broken.tokenCheck(&authorizer.Token{UserID: u.ID}, false, func(tok *authorizer.Token) bool { return allowed && tok.HasClusterAdmin() })
 	c.Assert(check(), IsNil)
 	allowed = false
 	c.Assert(errors.Is(check(), errAccessLost), Equals, true)
@@ -308,7 +308,7 @@ func (s *S) TestAccessChecksLeaveThePoolAlone(c *C) {
 	var ended atomic.Int32
 	var stops []func()
 	for i := 0; i < 20; i++ {
-		stops = append(stops, s.api.watch(s.api.tokenCheck(&authorizer.Token{UserID: u.ID}, func(tok *authorizer.Token) bool {
+		stops = append(stops, s.api.watch(s.api.tokenCheck(&authorizer.Token{UserID: u.ID}, false, func(tok *authorizer.Token) bool {
 			return tok.HasClusterAdmin()
 		}), func(error) { ended.Add(1) }))
 	}

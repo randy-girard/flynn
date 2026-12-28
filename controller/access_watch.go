@@ -44,15 +44,33 @@ type accessCheck func() error
 //
 // The scopes and grants that were signed into the token count until it expires,
 // as for a new request. After that the stream goes on only with the access that
-// the user has in the controller.
-func (c *controllerAPI) tokenCheck(signed *authorizer.Token, allowed func(*authorizer.Token) bool) accessCheck {
+// the user has in the controller. With outlivesToken the end of the token changes
+// nothing: only the access in the controller counts when that was enough at the start.
+// Otherwise (SSO only, a role that only the dashboard knows) what was signed counts on,
+// because nobody here can tell whether it was taken away.
+func (c *controllerAPI) tokenCheck(signed *authorizer.Token, outlivesToken bool, allowed func(*authorizer.Token) bool) accessCheck {
 	if c == nil || c.tenancy == nil || !authz.UserBound(signed) && !authz.EventsOfUser(signed) {
 		return nil
 	}
 	signed = signed.Clone()
+	drop := signed.Expired
+	if outlivesToken {
+		own := signed.Clone()
+		own.Scopes, own.AppGrants = nil, nil
+		enough := c.tenancy.BoundedCheck(accessCheckTimeout, func(users *data.TenancyRepo) error {
+			if err := expandTokenFrom(users, own); err != nil {
+				return err
+			}
+			if !allowed(own) {
+				return errAccessLost
+			}
+			return nil
+		}) == nil
+		drop = func() bool { return enough }
+	}
 	return c.userCheck(func(*data.TenancyRepo) (*authorizer.Token, error) {
 		tok := signed.Clone()
-		if tok.Expired() {
+		if drop() {
 			tok.Scopes, tok.AppGrants = nil, nil
 		}
 		return tok, nil
@@ -73,21 +91,21 @@ func (c *controllerAPI) patCheck(hash string, allowed func(*authorizer.Token) bo
 // requestCheck makes the accessCheck of an HTTP request that muxHandler lets
 // through: may the caller still use its route? signed is the token before
 // expandToken. appID is the app that the handler works on, or "": the app that
-// the path names may be another one later. also is what the handler itself asked
-// of the caller, or nil.
+// the path names may be another one later. rule is what the handler itself asked
+// of the caller.
 func (c *controllerAPI) requestCheck(r *http.Request, signed *authorizer.Token, byPAT bool) accessCheckFor {
 	method, path, hash := r.Method, r.URL.Path, ""
 	if byPAT {
 		hash = patHash(r)
 	}
-	return func(appID string, also func(*authorizer.Token) bool) accessCheck {
+	return func(appID string, rule accessRule) accessCheck {
 		allowed := func(tok *authorizer.Token) bool {
-			return routeAllowed(tok, method, path, func(string) string { return appID }) && (also == nil || also(tok))
+			return routeAllowed(tok, method, path, func(string) string { return appID }) && (rule.also == nil || rule.also(tok))
 		}
 		if byPAT {
 			return c.patCheck(hash, allowed)
 		}
-		return c.tokenCheck(signed, allowed)
+		return c.tokenCheck(signed, rule.outlivesToken, allowed)
 	}
 }
 
@@ -180,11 +198,19 @@ func (c *controllerAPI) watch(check accessCheck, end func(error)) (stop func()) 
 
 type accessCheckKey struct{}
 
-type accessCheckFor func(appID string, also func(*authorizer.Token) bool) accessCheck
+type accessCheckFor func(appID string, rule accessRule) accessCheck
 
-// handlerRuleKey is where a handler that decides more than the route does puts
-// its rule, a func(*authorizer.Token) bool, for the check of the open stream.
-type handlerRuleKey struct{}
+// accessRule is what a handler that decides more than the route does asks of the
+// caller of an open stream.
+type accessRule struct {
+	also func(*authorizer.Token) bool // or nil
+	// outlivesToken is for work that must not end because a login token has
+	// expired, when nothing says that the access is gone.
+	outlivesToken bool
+}
+
+// accessRuleKey is where such a handler puts its accessRule for watchRequest.
+type accessRuleKey struct{}
 
 // watchRequest is watch for the HTTP request of ctx, with the requestCheck that
 // muxHandler has stored there and the app that appLookup has.
@@ -195,8 +221,8 @@ func watchRequest(ctx context.Context, end func(error)) (stop func()) {
 		if app, ok := ctx.Value("app").(*ct.App); ok {
 			appID = app.ID
 		}
-		also, _ := ctx.Value(handlerRuleKey{}).(func(*authorizer.Token) bool)
-		check = forApp(appID, also)
+		rule, _ := ctx.Value(accessRuleKey{}).(accessRule)
+		check = forApp(appID, rule)
 	}
 	return apiFromContext(ctx).watch(check, end)
 }

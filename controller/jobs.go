@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -600,44 +599,22 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	}
 
 	if attach {
+		stream, stopWatch := watchAttach(ctx, client, job.ID, attachClient)
+		defer stopWatch()
 		// TODO(titanous): This Wait could block indefinitely if something goes
 		// wrong, a context should be threaded in that cancels if the client
 		// goes away.
 		if err := attachClient.Wait(); err != nil {
+			if stream.refused(w) {
+				return
+			}
 			respondWithError(w, httphelper.JSONError{
 				Code:    httphelper.UnknownErrorCode,
 				Message: fmt.Sprintf("attach wait failed: %s", err.Error()),
 			})
 			return
 		}
-		w.Header().Set("Connection", "upgrade")
-		w.Header().Set("Upgrade", "flynn-attach/0")
-		w.WriteHeader(http.StatusSwitchingProtocols)
-		conn, rw, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			panic(err)
-		}
-		defer conn.Close()
-
-		done := make(chan struct{}, 2)
-		cp := func(to io.Writer, from io.Reader) {
-			io.Copy(to, from)
-			done <- struct{}{}
-		}
-		go cp(conn, attachClient.Conn())
-		// Read through the hijack's bufio.Reader: net/http may already have
-		// buffered (or pulled in via its background read) the first stdin bytes
-		// a client sent right after the 101, and the raw conn would drop them.
-		go cp(attachClient.Conn(), rw.Reader)
-
-		// Wait for one of the connections to be closed or interrupted. EOF is
-		// framed inside the attach protocol, so a read/write error indicates
-		// that we're done and should clean up.
-		<-done
-
-		// Closing the console / attach client must stop the job so a TTY
-		// `/bin/sh` does not keep running after the UI disconnects.
-		_ = client.StopJob(job.ID)
+		stream.serve(w, attachClient.Conn())
 		return
 	} else {
 		httphelper.JSON(w, 200, answer)

@@ -227,7 +227,7 @@ func (g *grpcAPI) streamInterceptor(srv interface{}, stream grpc.ServerStream, i
 	if err := g.limitBearer(ctx, tok); err != nil {
 		return err
 	}
-	check := g.tokenCheck(tok, func(tok *authorizer.Token) bool { return authz.GRPCAllowed(tok, info.FullMethod) })
+	check := g.tokenCheck(tok, false, func(tok *authorizer.Token) bool { return authz.GRPCAllowed(tok, info.FullMethod) })
 	if err := g.expandToken(ctx, tok); err != nil {
 		return err
 	}
