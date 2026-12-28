@@ -470,8 +470,20 @@ migration 104 also holds the old refresh tokens, which work again if it is resto
 The controller encrypts the secrets that it keeps in its database, and
 `flynn-host backup` encrypts the whole backup file. A copy of the database, of
 its volume or of a backup is then of no use without the secrets key of the
-cluster. This does not protect against root on a host: the key is on each host,
-and an app gets its env in clear text.
+cluster.
+
+**Who cannot read the encrypted secrets:** somebody who has a dump of the database, a backup, a
+copy of the disk of the Postgres volume, or a login to the database that can only
+read, and does not have the secrets key.
+
+**Who still can:**
+
+* Somebody who can write to the controller's database. They can add an access token
+  for themselves and read every value over the API, which decrypts it. They can also
+  turn the encryption off. Guard a login that can write to this database like the
+  cluster key.
+* Root on a host. The key is on each host, and an app gets its env in clear text.
+* Whoever has the cluster key, or may read the env of an app over the API.
 
 A new cluster is encrypted from the start. A cluster that is updated stays as it
 was until you run `flynn-host secrets:enable`, because you have to save the key
