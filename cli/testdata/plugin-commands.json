@@ -10,7 +10,7 @@
   "mongodb": ["mongo", "dump", "backups", "restore", "scale", "maintenance"],
   "mysql": ["info", "follow", "wait", "promote", "unfollow", "maintenance", "console", "dump", "restore", "backups"],
   "otel": [],
-  "pg": ["info", "create", "follow", "wait", "promote", "unfollow", "upgrade", "maintenance", "dump", "backups", "restore", "psql"],
+  "pg": ["info", "create", "follow", "wait", "promote", "unfollow", "sync", "upgrade", "maintenance", "dump", "backups", "restore", "psql"],
   "pipeline": ["create", "add", "remove", "info", "delete", "set", "promotions", "preview", "preview-destroy", "remote", "promote"],
   "redis": ["info", "follow", "wait", "promote", "unfollow", "upgrade", "maintenance", "redis-cli", "dump", "restore", "backups"],
   "scheduler": ["add", "remove", "enable", "disable", "info"]

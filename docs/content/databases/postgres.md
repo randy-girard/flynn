@@ -214,9 +214,9 @@ creates at most one new platform replica every five seconds.
 
 `DATABASE_URL` keeps `leader.<original>.discoverd`. The promoted process
 registers that name. Running apps are not restarted. Replication is
-asynchronous, so a failover can drop commits the primary already
-acknowledged. Scheduled backups remain the copy you restore. Synchronous
-commit stays off.
+asynchronous by default, so a failover can drop commits the primary already
+acknowledged. Scheduled backups remain the copy you restore. When a database must
+not lose any of them, turn on [synchronous replication](#synchronous-replication).
 
 `flynn addons:create postgres --follow <primary> --auto-failover` (or
 `flynn pg:follow --auto-failover`) is the manual-mode failover follower. It
@@ -257,7 +257,8 @@ half a minute longer for a lost host.
 **A cut can lose acknowledged writes.** What apps on that host write in those up to 22 seconds was
 acknowledged to them, but it is only on the old primary. Flynn cannot know of it. It promotes the
 follower without it, and does not copy it later. The volume of the old primary keeps it. When
-the network is back before anything was promoted, nothing is lost.
+the network is back before anything was promoted, nothing is lost. With
+[synchronous replication](#synchronous-replication) no such write is lost.
 After such a failover, `flynn pg:info` says in the line `failover` since when writes can be
 missing, and which volume has them.
 
@@ -355,6 +356,50 @@ pending, host, and lag. `flynn pg:create`
 creates a logical database on this instance. `flynn pg:psql` opens a console
 for this instance's URL only. Those commands come from the postgres plugin.
 They are not built into the `flynn` CLI.
+
+### Synchronous replication
+
+```text
+flynn pg:sync <resource> on
+flynn pg:sync <resource> off
+flynn pg:sync <resource>
+```
+
+This is an option of one database, and it is off by default. With `on` the primary says OK to a
+commit only when the follower that a failover promotes has it on its disk. A failover then loses no
+write that an app got an OK for, also when the network of a host was cut. The third form shows the
+state, and `flynn pg:info` shows it in the line `synchronous`.
+
+Think of these things before you turn it on:
+
+- Each commit takes at least one round trip to the other host, and a write to its disk.
+- **Writes pause while that follower is down or cut off**, and for each restart of it. They go on by
+  themselves when it is back. Reads go on, as long as the app has free connections: a write that
+  waits keeps its own. `flynn pg:info` says since when writes wait, and why.
+- **After a failover or a promote, writes wait until the new primary has a follower with a whole
+  copy.** With availability `system` Flynn makes that follower by itself. With `manual`, run
+  `flynn pg:follow <resource> --auto-failover`. The copy of a big database takes long: 100 GB at
+  100 MB per second are about 17 minutes.
+- `flynn pg:sync <resource> off` ends a wait at once, also when the follower is gone. The writes that
+  waited get their OK.
+
+It needs a follower that a failover promotes: one made with `--auto-failover`, or the platform replica
+with availability `system`. That one must run on another host and have caught up. Otherwise the
+command says what is missing, and the option stays off. After an update of the plugin run
+`flynn pg:maintenance` first. The option stays through restarts, `flynn pg:maintenance`,
+`flynn pg:upgrade`, promotes and failovers. Turn it off before you go back to an older version of the
+plugin, which does not know it.
+
+**A statement that is cancelled while it waits is not undone.** Postgres says OK then, with the warning
+`canceling wait for synchronous replication due to user request`: the row is on the primary, and maybe
+not on the follower. This comes from Ctrl-C in `psql`, and from drivers that cancel a query at their own
+timeout. An app that must be sure treats this warning as "not known". `statement_timeout` does not end
+the wait. When the connection breaks during the wait, the client gets an error, and the row can be
+there later all the same. A session that sets `synchronous_commit` to `local` or `off` does not wait,
+and a failover can lose its writes.
+
+While writes wait, creating a database, creating or dropping a user, and a restore are refused. Backups
+do not wait.
 
 ### Connecting to the database
 
