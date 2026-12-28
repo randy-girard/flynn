@@ -180,6 +180,47 @@ func TestFileNeedsItsMasterKey(t *testing.T) {
 	}
 }
 
+// Whoever makes a backup knows the key of its file. That key must never seal a value of the
+// database (CORE-69, review 7).
+func TestAFileKeyIsNoDataKey(t *testing.T) {
+	master := masterKey(t)
+	ks := Keys{master}
+	k := fileKey(t, master)
+	h, err := readFileHeader(strings.NewReader(k.Header))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UnwrapDataKey(ks, h.id, master.ID(), h.wrapped); err == nil || !strings.Contains(err.Error(), "key of a file") {
+		t.Errorf("the key of a file as a data key: %v", err)
+	}
+	// It is not the name alone.
+	if _, err := ks.Unwrap(DataKeyUse, master.ID(), h.id, h.wrapped); err == nil {
+		t.Error("the key of a file unwraps as a data key")
+	}
+	d := dataKey(t)
+	wrapped, err := ks.Wrap(DataKeyUse, master.ID(), "file-1", d.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Unwrap(FileKeyUse, master.ID(), "file-1", wrapped); err == nil {
+		t.Error("a data key unwraps as the key of a file")
+	}
+	if _, err := UnwrapDataKey(ks, "file-1", master.ID(), wrapped); err == nil {
+		t.Error("a data key has the id of a file key")
+	}
+	// The wrapping keys differ, and not only the bound text.
+	files, err := ks.wrapping(FileKeyUse, master.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openBytes(files, wrapData(DataKeyUse, master.ID(), "file-1"), wrapped); err == nil {
+		t.Error("both uses have one wrapping key")
+	}
+	if bytes.Equal(wrapData(DataKeyUse, "m", "k"), wrapData(FileKeyUse, "m", "k")) {
+		t.Error("both uses have one bound text")
+	}
+}
+
 func TestFilesThatAreNotSealed(t *testing.T) {
 	var archive bytes.Buffer
 	w := tar.NewWriter(&archive)

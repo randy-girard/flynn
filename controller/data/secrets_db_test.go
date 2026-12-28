@@ -961,7 +961,7 @@ func TestBackupKey(t *testing.T) {
 	secretsDB(t, dbname)
 	key, other := newMasterKey(t), newMasterKey(t)
 	db := newController(t, dbname, secretbox.Keys{key, other})
-	newSecretsFixture(t, db)
+	f := newSecretsFixture(t, db)
 	secrets := NewSecretsRepo(db)
 	check := func(when string, want *secretbox.MasterKey, saved bool) {
 		t.Helper()
@@ -1005,6 +1005,16 @@ func TestBackupKey(t *testing.T) {
 	onlyOther := secretsPool(t, dbname, secretsAppName, PrepareStatements)
 	if _, err := NewSecretsRepo(onlyOther).BackupKey(); !isSecretError(err) {
 		t.Errorf("a process without the keys: %v", err)
+	}
+
+	// Who made a backup knows the key of its file. As a data key it would open the next values.
+	known, err := secrets.BackupKey()
+	must(t, err)
+	header := strings.Split(strings.TrimSpace(known.File.Header), ":")
+	execSQL(t, db, "INSERT INTO secrets_data_keys (key_id, master_key_id, wrapped) VALUES ($1, $2, $3)", header[3], header[2], header[4])
+	execSQL(t, db, "UPDATE secrets_state SET key_id = $1", header[3])
+	if err := f.releases.Add(&ct.Release{AppID: f.app.ID, Env: map[string]string{"A": "b"}}); !isSecretError(err) {
+		t.Errorf("a value is sealed with the key of a backup: %v", err)
 	}
 }
 

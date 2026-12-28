@@ -15,6 +15,8 @@ import (
 
 const (
 	filePrefix = "flynn-enc-file:"
+	// fileKeyPrefix is the start of the id of a file key. No data key has it.
+	fileKeyPrefix = "file-"
 	// maxFileHeader is more than any header has.
 	maxFileHeader = 1024
 	// A file is sealed in chunks of this size, so that it can be written to a pipe, and
@@ -40,9 +42,8 @@ func NewFileKey(w Wrapper, masterKeyID string) (*FileKey, error) {
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	// The name keeps it apart from the data keys: none of them opens as a file key.
-	id := "file-" + hex.EncodeToString(b[:8])
-	wrapped, err := w.Wrap(masterKeyID, id, b[8:])
+	id := fileKeyPrefix + hex.EncodeToString(b[:8])
+	wrapped, err := w.Wrap(FileKeyUse, masterKeyID, id, b[8:])
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +68,7 @@ func readFileHeader(r io.ReaderAt) (*fileHeader, error) {
 	if end >= 0 && parts[0] != version {
 		return nil, errors.New("the file has the format of a newer version of Flynn")
 	}
-	if len(parts) != 4 || !strings.HasPrefix(parts[2], "file-") {
+	if len(parts) != 4 || !strings.HasPrefix(parts[2], fileKeyPrefix) {
 		return nil, errors.New("the start of the encrypted file is not complete")
 	}
 	return &fileHeader{line: string(buf[:end+1]), masterKeyID: parts[1], id: parts[2], wrapped: parts[3]}, nil
@@ -162,7 +163,7 @@ func OpenFile(r io.ReaderAt, size int64, w Wrapper) (*io.SectionReader, error) {
 	if h == nil {
 		return nil, errors.New("the file is not encrypted")
 	}
-	key, err := w.Unwrap(h.masterKeyID, h.id, h.wrapped)
+	key, err := w.Unwrap(FileKeyUse, h.masterKeyID, h.id, h.wrapped)
 	if err != nil {
 		var missing *MissingKeyError
 		if errors.As(err, &missing) {

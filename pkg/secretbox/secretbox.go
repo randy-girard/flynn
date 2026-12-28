@@ -60,11 +60,14 @@ func (k DataKey) Format(s fmt.State, _ rune) { fmt.Fprint(s, "data key ", k.id) 
 
 // Wrap is the data key, encrypted with a master key of w. UnwrapDataKey reads it.
 func (k *DataKey) Wrap(w Wrapper, masterKeyID string) (string, error) {
-	return w.Wrap(masterKeyID, k.id, k.key)
+	return w.Wrap(DataKeyUse, masterKeyID, k.id, k.key)
 }
 
 func UnwrapDataKey(w Wrapper, id, masterKeyID, wrapped string) (*DataKey, error) {
-	key, err := w.Unwrap(masterKeyID, id, wrapped)
+	if strings.HasPrefix(id, fileKeyPrefix) {
+		return nil, fmt.Errorf("%s is the key of a file and no data key", id)
+	}
+	key, err := w.Unwrap(DataKeyUse, masterKeyID, id, wrapped)
 	if err != nil {
 		return nil, err
 	}

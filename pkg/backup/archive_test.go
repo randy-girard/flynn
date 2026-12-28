@@ -217,9 +217,13 @@ func TestCheckFindsTheKeyOfTheDatabase(t *testing.T) {
 // anyKey opens the file of one backup.
 type anyKey struct{ key *ct.SecretsBackupKey }
 
-func (k anyKey) MasterKeyIDs() ([]string, error)               { return nil, nil }
-func (k anyKey) Wrap(string, string, []byte) (string, error)   { return "", nil }
-func (k anyKey) Unwrap(string, string, string) ([]byte, error) { return k.key.File.Key, nil }
+func (k anyKey) MasterKeyIDs() ([]string, error) { return nil, nil }
+func (k anyKey) Wrap(secretbox.Use, string, string, []byte) (string, error) {
+	return "", nil
+}
+func (k anyKey) Unwrap(secretbox.Use, string, string, string) ([]byte, error) {
+	return k.key.File.Key, nil
+}
 
 // Each byte is read, also of a file that the restore does not know.
 func TestCheckReadsTheWholeFile(t *testing.T) {

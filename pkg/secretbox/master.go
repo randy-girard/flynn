@@ -93,13 +93,22 @@ func parseMasterKey(line string) (*MasterKey, error) {
 	return k, nil
 }
 
-// Wrapper wraps and unwraps data keys. An outside key service can be one.
+// Use is what a wrapped key is for. A key that was wrapped for one use does not unwrap for
+// another: who makes a backup knows the key of its file, and that key may never seal a value.
+type Use string
+
+const (
+	DataKeyUse Use = "data key"
+	FileKeyUse Use = "file key"
+)
+
+// Wrapper wraps and unwraps data keys and the keys of files. An outside key service can be one.
 type Wrapper interface {
 	// MasterKeyIDs are the keys that Wrap and Unwrap can use now.
 	MasterKeyIDs() ([]string, error)
-	// Wrap encrypts key, which has the id dataKeyID, with a master key.
-	Wrap(masterKeyID, dataKeyID string, key []byte) (string, error)
-	Unwrap(masterKeyID, dataKeyID, wrapped string) ([]byte, error)
+	// Wrap encrypts key, which has the id keyID, with a master key.
+	Wrap(use Use, masterKeyID, keyID string, key []byte) (string, error)
+	Unwrap(use Use, masterKeyID, keyID, wrapped string) ([]byte, error)
 }
 
 // MissingKeyError is a master key that is needed and not there.
@@ -145,40 +154,40 @@ func (ks Keys) MasterKeyIDs() ([]string, error) {
 	return ids, nil
 }
 
-func (ks Keys) Wrap(masterKeyID, dataKeyID string, key []byte) (string, error) {
-	aead, err := ks.wrapping(masterKeyID)
+func (ks Keys) Wrap(use Use, masterKeyID, keyID string, key []byte) (string, error) {
+	aead, err := ks.wrapping(use, masterKeyID)
 	if err != nil {
 		return "", err
 	}
-	return sealBytes(aead, dataKeyData(masterKeyID, dataKeyID), key)
+	return sealBytes(aead, wrapData(use, masterKeyID, keyID), key)
 }
 
-func (ks Keys) Unwrap(masterKeyID, dataKeyID, wrapped string) ([]byte, error) {
-	aead, err := ks.wrapping(masterKeyID)
+func (ks Keys) Unwrap(use Use, masterKeyID, keyID, wrapped string) ([]byte, error) {
+	aead, err := ks.wrapping(use, masterKeyID)
 	if err != nil {
 		return nil, err
 	}
-	key, err := openBytes(aead, dataKeyData(masterKeyID, dataKeyID), wrapped)
+	key, err := openBytes(aead, wrapData(use, masterKeyID, keyID), wrapped)
 	if err != nil {
-		return nil, fmt.Errorf("the secrets key %s does not open the data key %s: the stored data key was changed", masterKeyID, dataKeyID)
+		return nil, fmt.Errorf("the secrets key %s does not open the %s %s: the stored %s was changed", masterKeyID, use, keyID, use)
 	}
 	return key, nil
 }
 
-func (ks Keys) wrapping(masterKeyID string) (cipher.AEAD, error) {
+func (ks Keys) wrapping(use Use, masterKeyID string) (cipher.AEAD, error) {
 	k := ks.find(masterKeyID)
 	if k == nil {
 		return nil, &MissingKeyError{ID: masterKeyID}
 	}
-	key, err := k.derive("data key wrapping")
+	key, err := k.derive(string(use) + " wrapping")
 	if err != nil {
 		return nil, err
 	}
 	return newAEAD(key)
 }
 
-func dataKeyData(masterKeyID, dataKeyID string) []byte {
-	return additionalData("flynn data key 1", masterKeyID, dataKeyID)
+func wrapData(use Use, masterKeyID, keyID string) []byte {
+	return additionalData("flynn "+string(use)+" 1", masterKeyID, keyID)
 }
 
 // FileKeys are the keys of a file, which is read for each use: a key can come and go
@@ -208,21 +217,21 @@ func (f FileKeys) MasterKeyIDs() ([]string, error) {
 	return keys.MasterKeyIDs()
 }
 
-func (f FileKeys) Wrap(masterKeyID, dataKeyID string, key []byte) (string, error) {
+func (f FileKeys) Wrap(use Use, masterKeyID, keyID string, key []byte) (string, error) {
 	keys, err := f.keys()
 	if err != nil {
 		return "", err
 	}
-	wrapped, err := keys.Wrap(masterKeyID, dataKeyID, key)
+	wrapped, err := keys.Wrap(use, masterKeyID, keyID, key)
 	return wrapped, f.name(err)
 }
 
-func (f FileKeys) Unwrap(masterKeyID, dataKeyID, wrapped string) ([]byte, error) {
+func (f FileKeys) Unwrap(use Use, masterKeyID, keyID, wrapped string) ([]byte, error) {
 	keys, err := f.keys()
 	if err != nil {
 		return nil, err
 	}
-	key, err := keys.Unwrap(masterKeyID, dataKeyID, wrapped)
+	key, err := keys.Unwrap(use, masterKeyID, keyID, wrapped)
 	return key, f.name(err)
 }
 
