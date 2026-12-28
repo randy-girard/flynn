@@ -120,7 +120,7 @@ func (s *S) TestEventStreamsEndWithTheAccess(c *C) {
 		reason       string
 	}{
 		{"/events", sse, func(u *ct.User) { u.Suspended = true; c.Assert(s.api.tenancy.UpdateUser(u), IsNil) }, "suspended"},
-		{"/events", "*/*", func(u *ct.User) { u.ClusterAdmin = false; c.Assert(s.api.tenancy.UpdateUser(u), IsNil) }, "may not read this"},
+		{"/events", "*/*", func(u *ct.User) { u.ClusterAdmin = false; c.Assert(s.api.tenancy.UpdateUser(u), IsNil) }, "may not do this"},
 		{"/sinks" + since, sse, func(u *ct.User) { u.Disabled = true; c.Assert(s.api.tenancy.UpdateUser(u), IsNil) }, "suspended"},
 		{"/formations" + since, sse, func(u *ct.User) {
 			c.Assert(s.api.tenancy.SetAccountSuspended("user:"+u.ID, true), IsNil)

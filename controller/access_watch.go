@@ -53,20 +53,24 @@ func (c *controllerAPI) tokenCheck(signed *authorizer.Token, outlivesToken bool,
 		return nil
 	}
 	signed = signed.Clone()
-	drop := signed.Expired
+	drop := func() bool { return signed.Expired() }
 	if outlivesToken {
-		own := signed.Clone()
-		own.Scopes, own.AppGrants = nil, nil
-		enough := c.tenancy.BoundedCheck(accessCheckTimeout, func(users *data.TenancyRepo) error {
-			if err := expandTokenFrom(users, own); err != nil {
-				return err
+		// Decided by the first answer, at once when the database gives one.
+		var decided, enough bool
+		decide := func() bool {
+			if !decided {
+				own := signed.Clone()
+				own.Scopes, own.AppGrants = nil, nil
+				err := c.tenancy.BoundedCheck(accessCheckTimeout, func(users *data.TenancyRepo) error {
+					return expandTokenFrom(users, own)
+				})
+				decided = err == nil || credentialRefused(err)
+				enough = err == nil && allowed(own)
 			}
-			if !allowed(own) {
-				return errAccessLost
-			}
-			return nil
-		}) == nil
-		drop = func() bool { return enough }
+			return enough
+		}
+		decide()
+		drop = decide
 	}
 	return c.userCheck(func(*data.TenancyRepo) (*authorizer.Token, error) {
 		tok := signed.Clone()
@@ -128,7 +132,7 @@ func (c *controllerAPI) userCheck(load func(*data.TenancyRepo) (*authorizer.Toke
 			case tok.Expired():
 				return errTokenExpired
 			}
-			return fmt.Errorf("%w: this credential may not read this any more", errAccessLost)
+			return fmt.Errorf("%w: this credential may not do this any more", errAccessLost)
 		})
 		switch {
 		case err == nil || errors.Is(err, errAccessLost):
