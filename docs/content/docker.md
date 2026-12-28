@@ -104,8 +104,8 @@ apps is stored once for each. See
 
 A user of the app needs the Manage or Admin role on it: `app:deploy` to send the
 image and to deploy, and `app:env:write` for the new release. Personal access
-tokens work too. The image belongs to the app: nobody can use it in another app
-without a role on this one. See
+tokens work too. The image belongs to the app: to use it in another app, a user
+needs a role on this one that reads its activity and its env (View and above). See
 [Security — The images of an app](security.md#the-images-of-an-app) for the
 limits of what a user may send.
 

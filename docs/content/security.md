@@ -121,8 +121,9 @@ until it expires, for up to 55 minutes. When the controller cannot read
 its database, it answers `503`: the credential may be valid, so try again.
 The git server (`git push` and `git fetch`), tarreceive (`flynn docker:push`)
 and the blobstore ask the controller about the token of an admin on every
-request, so the same holds there. They answer `503` when the controller cannot
-say.
+request, so the same holds there. tarreceive also asks about every user who is no
+admin (see [The images of an app](#the-images-of-an-app)). They answer `503` when
+the controller cannot say.
 The gRPC API (`StreamApps` and the other controller RPCs, including
 grpc-web) checks the user row the same way on every call: a demoted admin
 gets `PermissionDenied`, a disabled or suspended user or account gets
