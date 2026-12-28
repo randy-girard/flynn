@@ -1600,13 +1600,18 @@ func applyNamedResource(app map[string]string, resource string, env map[string]s
 	for _, key := range []string{
 		"REDIS_HOST", "POSTGRES_URL", "DATABASE_URL", "MYSQL_HOST", "MYSQL_URL", "MONGO_HOST",
 		"MONGO_URL", "CLICKHOUSE_HOST", "CLICKHOUSE_URL", "CLICKHOUSE_HTTP_URL",
-		"CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD", "FLYNN_CLICKHOUSE_TRUSTED_CERT",
+		"CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD",
 		"KAFKA_HOST", "KAFKA_URL", "FLYNN_KAFKA_BOOTSTRAP_SERVERS",
-		"KAFKA_BROKER_URLS", "FLYNN_KAFKA_TRUSTED_CERT", "FLYNN_KAFKA_CLIENT_CERT",
+		"KAFKA_BROKER_URLS", "FLYNN_KAFKA_CLIENT_CERT",
 		"FLYNN_KAFKA_CLIENT_CERT_KEY", "FLYNN_KAFKA_SASL_USERNAME", "FLYNN_KAFKA_SASL_PASSWORD",
 		"FLYNN_KAFKA_SASL_MECHANISM", "FLYNN_KAFKA_TOPIC_PREFIX",
 	} {
 		delete(app, key)
+	}
+	for key := range app {
+		if strings.HasSuffix(key, "_TRUSTED_CERT") { // each instance has its own CA
+			delete(app, key)
+		}
 	}
 	for key, val := range env {
 		if val != "" {

@@ -1156,6 +1156,26 @@ func TestApplyNamedResourceClickhouseUsesFollowerAdmin(t *testing.T) {
 	}
 }
 
+// Each instance has its own CA, so the one of the app's own add-on is wrong for
+// another. Without any the command says what is missing.
+func TestApplyNamedResourceDropsTheCAOfTheAttachment(t *testing.T) {
+	for _, name := range []string{"REDIS", "MYSQL", "MONGODB", "MONGO", "CLICKHOUSE", "KAFKA"} {
+		for _, prefix := range []string{"FLYNN_", ""} {
+			key := prefix + name + "_TRUSTED_CERT"
+			app := map[string]string{key: "leader-ca"}
+			applyNamedResource(app, "x-willow-bbbbbb", map[string]string{"OTHER": "v"})
+			if app[key] != "" {
+				t.Errorf("%s=%s", key, app[key])
+			}
+		}
+	}
+	app := map[string]string{"FLYNN_MONGODB_TRUSTED_CERT": "leader-ca"}
+	applyNamedResource(app, "mongodb-willow-bbbbbb", map[string]string{"FLYNN_MONGODB_TRUSTED_CERT": "follower-ca"})
+	if app["FLYNN_MONGODB_TRUSTED_CERT"] != "follower-ca" {
+		t.Errorf("the CA of the instance: %q", app["FLYNN_MONGODB_TRUSTED_CERT"])
+	}
+}
+
 func TestApplyNamedResourceKafkaUsesFollowerBootstrap(t *testing.T) {
 	app := map[string]string{
 		"FLYNN_KAFKA_BOOTSTRAP_SERVERS": "leader.kafka-quartz-aaaaaa.discoverd:9092",
