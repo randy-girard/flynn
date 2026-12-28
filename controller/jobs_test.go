@@ -612,13 +612,13 @@ func (s *S) TestRunJobAttached(c *C) {
 	// both directions; doing them sequentially can stall under -race/cover.
 	stdout := make(chan string, 1)
 	go func() {
-		buf := make([]byte, 10)
-		n, err := rwc.Read(buf)
-		if err != nil {
+		buf := make([]byte, len("test out"))
+		// It can come in parts.
+		if _, err := io.ReadFull(rwc, buf); err != nil {
 			stdout <- err.Error()
 			return
 		}
-		stdout <- string(buf[:n])
+		stdout <- string(buf)
 	}()
 	writeErr := make(chan error, 1)
 	go func() {
