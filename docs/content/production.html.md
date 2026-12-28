@@ -1519,8 +1519,9 @@ change the path that copies stdout.
 accepts `--scope` / `--app` filters. `production:check` counts only
 cluster sinks: `syslog+tls`, format `rfc6587`, no prefix, covering system
 and app logs. `syslog://`, `--insecure`, `newline`, `prefixed_newline`,
-and a prefix template do not. A prefix is a Go template of the job and can
-print environment variables and secrets. Stdout and stderr are copied as
+and a prefix template do not. The prefix of a sink that a cluster admin makes is a Go
+template of the job and can print environment variables and secrets; that of a user is
+plain text ([Security](security.md#log-sinks-of-an-app)). Stdout and stderr are copied as
 the process wrote them.
 
 ```text
@@ -1528,8 +1529,8 @@ sudo flynn-host log-sink:add syslog syslog+tls://logs.example:6514/
 flynn -a myapp log-sink:add syslog syslog+tls://logs.example:6514/
 ```
 
-A slow sink drops lines. It does not stall the process. A line dropped from
-the sink buffer is resent later from the host's log file for that app, so it
+A slow sink drops lines. It does not stall the process. Except for the sink of a user,
+a line dropped from the sink buffer is resent later from the host's log file for that app, so it
 arrives late and out of order rather than not at all (unless the on-disk
 queue dropped it too). `GET /host/status`
 includes `log_drops` for that host process: sink-buffer drops plus on-disk

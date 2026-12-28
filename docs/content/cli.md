@@ -139,7 +139,7 @@ Run `flynn` or `flynn --help` for parent commands (including installed plugins u
 | `kafka:topics` / `kafka:topics:create` / `kafka:topics:info` / `kafka:topics:configure` / `kafka:topics:destroy` / `kafka:consumer-groups` / `kafka:consumer-groups:create` / `kafka:consumer-groups:info` / `kafka:consumer-groups:destroy` | Topics and consumer groups (after plugin install; see [Kafka](databases/kafka.md#managing-consumer-groups)) |
 | `clickhouse:cli` / `clickhouse:databases` / `clickhouse:databases:create` / `clickhouse:databases:info` / `clickhouse:databases:destroy` | Client and databases (after plugin install). `clickhouse:client` is the same as `clickhouse:cli` |
 | `scheduler` / `scheduler:list` / `scheduler:add` / `scheduler:info` / `scheduler:enable` / `scheduler:disable` / `scheduler:remove` | Cron and interval jobs for an app (after the scheduler plugin is installed). `scheduler` and `scheduler:list` are the same; `scheduler:help` is `scheduler --help`. `scheduler:list` prints the first 8 characters of each id; `scheduler:info`, `enable`, `disable` and `remove` take those, or more of the id |
-| `log-sink` / `log-sink:add` / `log-sink:remove` | Per-app syslog sinks (`flynn-host log-sink` for cluster logs; `flynn-host otel` after installing the otel plugin). `logsink` is an alias. |
+| `log-sink` / `log-sink:add` / `log-sink:remove` | Syslog sinks of the app, for the roles Manage and Admin (View and Deploy can list them). The target needs a public IPv4 address, and a prefix is not shown again: see [Apps — External Logs](apps.md#external-logs) (`flynn-host log-sink` for cluster logs; `flynn-host otel` after installing the otel plugin). `logsink` is an alias. |
 | `volume` / `volume:show` / `volume:decommission` | Persistent volumes attached to the app (with their size; `-` when none is recorded) |
 
 ### Account
@@ -171,7 +171,7 @@ token.
 | --- | --- | --- |
 | View | `app:read` | Read every app function (overview, logs, metrics, jobs, team list). No mutations. |
 | Deploy | `app:deploy` | `POST /apps/:id/deploy` (and read). Cannot scale, env, routes, or team. |
-| Manage | `app:write` | Config, scale, routes, releases, and deploy. Cannot manage team. |
+| Manage | `app:write` | Config, scale, routes, log sinks, releases, and deploy. Cannot manage team. |
 | Admin | `app:admin` | Full app access, including Team invites and collaborator roles. |
 
 Those four roles are **fixed** in OSS Flynn. Operators cannot create custom
@@ -278,7 +278,7 @@ Host-level commands run on cluster nodes (`sudo flynn-host …`). `flynn-host` a
 | `plugin:route <name>` | HTTP/TCP routes for a plugin app |
 | `plugin:credentials` / `plugin:credentials:set` / `plugin:credentials:show` / `plugin:credentials:unset` | GitHub token for private/draft plugin releases. `plugin:credentials` prints the three commands. Host is `github` (github.com) or a GitHub Enterprise hostname. `set` reads a paste on a TTY, `--token-file`, or piped stdin (never argv). `show` prints set/unset and a stored API URL, never the token. |
 | `token:rotate <app> <env> <scope>` | Mint a new `account:quota` or `acme:issue` token on that app release. The cluster key and signing key stay on the controller. The command does not print the token or the cluster key. `account:quota` refreshes `BILLING_AUTH_HASH`. `acme:issue` refreshes `ACME_AUTH_HASH`. |
-| `log-sink` / `log-sink:add` / `log-sink:list` / `log-sink:remove` | Cluster syslog sinks (`--scope system\|apps\|all`, `--app`). `production:check` counts `syslog+tls` with format `rfc6587` and no prefix. `log-sink:list` with no host reads the controller. `log-sink:list <host>` includes the host-managed aggregator and is not retention |
+| `log-sink` / `log-sink:add` / `log-sink:list` / `log-sink:remove` | Cluster syslog sinks (`--scope system\|apps\|all`, `--app`). `production:check` counts `syslog+tls` with format `rfc6587` and no prefix. `log-sink:list` with no host reads the controller. `log-sink:list <host>` includes the host-managed aggregator and is not retention. The kind `app_syslog` is a sink that a user of the app made; its prefix is not printed, and `DROPPED` is how many of its lines that host did not send |
 | `metrics` | Live host CPU/memory/disk/load snapshot (`--host` for one node) |
 | `alert` / `alert:add` / `alert:enable` / `alert:disable` / `alert:remove` | Cluster metric alerts, or event alerts across every app with `alert:add --event <code>` (dashboard plugin) |
 | `otel` / `otel:add` / `otel:remove` | OpenTelemetry metrics exporters (requires `flynn-host plugin:install otel`) |

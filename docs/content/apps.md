@@ -665,12 +665,29 @@ until it logs again. A hosted cluster and a large
 self-hosted cluster use the same sink path. Add a cluster syslog sink when
 the logs have to outlive the ring.
 
-Apps can stream logs to syslog with `flynn log-sink:add syslog …` (one app) or
-operators can forward **all logs**, **all user apps**, **one app**, or **Flynn system jobs**:
+The users of an app can send its log to a syslog server with
+`flynn log-sink:add syslog …`. This needs the role Manage or Admin. The server must have
+a public IPv4 address that is not one of the cluster, and an app can have five sinks:
+
+```text
+flynn -a myapp log-sink:add syslog syslog+tls://logs.example.com:6514 my-key
+flynn -a myapp log-sink
+flynn -a myapp log-sink:remove <id>
+```
+
+The last word of the first command is a prefix for each line, as many log services want
+one with a key. It is plain text, and nobody sees it again. The sink gets the lines
+from now on. When a host cannot connect, `flynn log` has a line such as `log sink … cannot
+send to logs.example.com:6514: it does not answer in time`, at most one from each host
+in 10 minutes. Lines that come while the target is away wait in a small buffer and are then
+dropped: the log service gets a line that says how many. See
+[Security — Log sinks of an app](security.md#log-sinks-of-an-app).
+
+Operators can forward **all logs**, **all user apps**, **one app**, or **Flynn system jobs**:
 
 ```text
 sudo flynn-host log-sink:add syslog syslog+tls://logs.example:6514/
-flynn -a myapp log-sink:add syslog syslog+tls://logs.example:6514/
+sudo flynn-host log-sink:add syslog --app myapp syslog+tls://logs.example:6514/
 sudo flynn-host log-sink:add syslog --scope apps syslog+tls://logs.example:6514/
 sudo flynn-host log-sink:add syslog --scope system syslog+tls://logs.example:6514/
 ```

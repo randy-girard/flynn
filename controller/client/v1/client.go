@@ -1675,6 +1675,24 @@ func (c *Client) ListSinks() ([]*ct.Sink, error) {
 	return sinks, c.Get("/sinks", &sinks)
 }
 
+// AppSinkList returns the log sinks of an app without their secrets. A controller from before
+// CORE-90 answers ErrNotFound, also when the app exists.
+func (c *Client) AppSinkList(appID string) ([]*ct.Sink, error) {
+	var sinks []*ct.Sink
+	return sinks, c.Get(fmt.Sprintf("/apps/%s/sinks", appID), &sinks)
+}
+
+// CreateAppSink creates a log sink for an app. The answer in sink has no secrets.
+func (c *Client) CreateAppSink(appID string, sink *ct.Sink) error {
+	return c.Post(fmt.Sprintf("/apps/%s/sinks", appID), sink, sink)
+}
+
+// DeleteAppSink removes a log sink of an app.
+func (c *Client) DeleteAppSink(appID, sinkID string) (*ct.Sink, error) {
+	sink := &ct.Sink{}
+	return sink, c.Delete(fmt.Sprintf("/apps/%s/sinks/%s", appID, sinkID), sink)
+}
+
 // StreamSinks yields a series of Sink into the provided channel.
 // If since is not nil, only retrieves sink updates since the specified time.
 func (c *Client) StreamSinks(since *time.Time, output chan *ct.Sink) (stream.Stream, error) {

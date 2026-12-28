@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"slices"
 
 	"github.com/flynn/go-docopt"
 	controller "github.com/randy-girard/flynn/controller/client"
@@ -15,12 +16,20 @@ func init() {
 	register("log-sink", runAppLogSinkList, `
 usage: flynn log-sink
 
-List log sinks for the app.
+List log sinks for the app. A prefix is often the key of a log service, so it is not shown.
 `)
 	register("log-sink:add", runAppLogSinkAdd, `
 usage: flynn log-sink:add syslog [--use-ids] [--insecure] [--format <format>] <url> [<prefix>]
 
 Add a syslog log sink for the app. Supported schemes are syslog and syslog+tls.
+It gets the lines of the app that come from now on, on each host where the app
+runs. Lines are lost while the target is away or slow; the target gets a line
+that says how many. When a host cannot connect, flynn log says why.
+
+This needs the role Manage or Admin. The target must have a public IPv4 address
+that is not one of the cluster, the prefix is plain text, and an app can have
+five. A cluster admin can use any target, and a Go template of the job as prefix.
+
 Cluster-wide and Flynn system logs use flynn-host log-sink. Cluster metrics
 use the otel plugin (flynn-host otel).
 
@@ -45,7 +54,7 @@ func runAppLogSinkList(_ *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
-	sinks, err := client.ListSinks()
+	sinks, _, err := appLogSinks(client, app.ID)
 	if err != nil {
 		return err
 	}
@@ -54,16 +63,25 @@ func runAppLogSinkList(_ *docopt.Args, client controller.Client) error {
 	defer w.Flush()
 	listRec(w, "ID", "KIND", "CONFIG")
 	for _, j := range sinks {
-		if j.AppID != app.ID {
-			continue
-		}
-		var config string
-		if j.Config != nil {
-			config = string(*j.Config)
-		}
-		listRec(w, j.ID, j.Kind, config)
+		listRec(w, j.ID, j.Kind, j.ConfigText())
 	}
 	return nil
+}
+
+// appLogSinks is the log sinks of the app. old is true when the controller is from before the
+// routes of an app for them: it has them on /sinks, for cluster admins only.
+func appLogSinks(client controller.Client, appID string) (sinks []*ct.Sink, old bool, err error) {
+	sinks, err = client.AppSinkList(appID)
+	if err != controller.ErrNotFound {
+		return sinks, false, err
+	}
+	all, err := client.ListSinks()
+	for _, sink := range all {
+		if sink.AppID == appID {
+			sinks = append(sinks, sink)
+		}
+	}
+	return sinks, true, err
 }
 
 func runAppLogSinkAdd(args *docopt.Args, client controller.Client) error {
@@ -106,7 +124,11 @@ func runAppLogSinkAdd(args *docopt.Args, client controller.Client) error {
 		AppID:  app.ID,
 		Config: &config,
 	}
-	if err := client.CreateSink(sink); err != nil {
+	err = client.CreateAppSink(app.ID, sink)
+	if err == controller.ErrNotFound {
+		err = client.CreateSink(sink) // see appLogSinks
+	}
+	if err != nil {
 		return err
 	}
 	log.Printf("Created sink %s.", sink.ID)
@@ -119,17 +141,19 @@ func runAppLogSinkRemove(args *docopt.Args, client controller.Client) error {
 		return err
 	}
 	id := args.String["<id>"]
-	sink, err := client.GetSink(id)
+	sinks, old, err := appLogSinks(client, app.ID)
 	if err != nil {
 		return err
 	}
-	if sink.AppID == "" {
-		return fmt.Errorf("sink %s is a cluster log sink; remove it with flynn-host log-sink:remove", id)
+	if !slices.ContainsFunc(sinks, func(s *ct.Sink) bool { return s.ID == id }) {
+		return fmt.Errorf("the app has no log sink %s (flynn-host log-sink has those of the cluster)", id)
 	}
-	if sink.AppID != app.ID {
-		return fmt.Errorf("sink %s does not belong to this app", id)
+	var res *ct.Sink
+	if old {
+		res, err = client.DeleteSink(id)
+	} else {
+		res, err = client.DeleteAppSink(app.ID, id)
 	}
-	res, err := client.DeleteSink(id)
 	if err != nil {
 		return err
 	}

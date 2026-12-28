@@ -128,6 +128,9 @@ type Client interface {
 	DeleteSink(sinkID string) (*ct.Sink, error)
 	ListSinks() ([]*ct.Sink, error)
 	StreamSinks(since *time.Time, output chan *ct.Sink) (stream.Stream, error)
+	AppSinkList(appID string) ([]*ct.Sink, error)
+	CreateAppSink(appID string, sink *ct.Sink) error
+	DeleteAppSink(appID, sinkID string) (*ct.Sink, error)
 	ListManagedCertificates() ([]*ct.ManagedCertificate, error)
 	ListExpiringManagedCertificates(before time.Time) ([]*ct.ManagedCertificate, error)
 	ListFailedManagedCertificates() ([]*ct.ManagedCertificate, error)
