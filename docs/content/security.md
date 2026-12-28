@@ -399,7 +399,8 @@ reads layers with it. So what a build or a user sends is checked:
 * An image has one root file system of 1 to 127 layers, and tarreceive stored each
   of them for this app. The length and the hash come from what is stored and not
   from the request. `linux_capabilities` of an entrypoint are dropped. A manifest
-  can have 16 MiB.
+  can have 1 MiB (16 MiB from an admin), and one user, or the builds of one app,
+  register two images at a time.
 * A user sends a tar and never a file system image: tarreceive makes the squashfs
   that a host mounts. The files may not be larger than the tar (a file with holes
   has a size and no bytes), and `trusted.*` attributes, which belong to the

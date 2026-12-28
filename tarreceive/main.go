@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/julienschmidt/httprouter"
@@ -120,6 +121,10 @@ type server struct {
 	slotWait time.Duration
 	// users counts the uploads of users, who get a part of the slots.
 	users userUploads
+	// manifests shares the turns to register an image between those who are no
+	// admin, and decoding is held while one of theirs is read (CORE-90).
+	manifests turns
+	decoding  sync.Mutex
 	// tempDir holds the layers in progress; "" is the system temp dir.
 	tempDir string
 	// disk refuses layers the temp filesystem cannot hold.
@@ -192,6 +197,14 @@ type caller struct {
 	app   string
 	admin bool
 	user  string // "" is an admin or a build
+}
+
+// who takes a turn: a user, or the builds of an app.
+func (c caller) who() string {
+	if c.user != "" {
+		return "user " + c.user
+	}
+	return "app " + c.app
 }
 
 type callerKey struct{}
@@ -596,25 +609,31 @@ func (s *server) uploadError(w http.ResponseWriter, err error) {
 }
 
 func (s *server) handleCreateArtifact(w http.ResponseWriter, r *http.Request, p httprouter.Params) {
-	image := &ct.ImageManifest{}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxManifest)).Decode(image); err != nil {
-		if e := new(http.MaxBytesError); errors.As(err, &e) {
-			refuse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the manifest of an image can have at most %d MiB", maxManifest>>20))
-			return
-		}
-		httphelper.Error(w, err)
-		return
-	}
 	// the manifest and the layer template follow the app the layers were
 	// stored for (EDGE-35); no app is the legacy shared store
-	app := callerOf(r).app
-	if !callerOf(r).admin {
-		checked, err := s.checkManifest(app, image)
+	c := callerOf(r)
+	app := c.app
+	image := &ct.ImageManifest{}
+	if c.admin {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAdminManifest)).Decode(image); err != nil {
+			manifestError(w, err, maxAdminManifest)
+			return
+		}
+	} else {
+		leave, err := s.manifests.take(r.Context(), c.who(), maxManifests, maxUserManifests, s.slotWait)
 		if err != nil {
+			refuse(w, http.StatusServiceUnavailable, "tarreceive is already taking many manifests; try again shortly")
+			return
+		}
+		defer leave()
+		sent, ok := s.readManifest(w, r)
+		if !ok {
+			return
+		}
+		if image, err = s.checkManifest(app, sent); err != nil {
 			s.uploadError(w, err)
 			return
 		}
-		image = checked
 	}
 	rawManifest := image.RawManifest()
 	imageURL := blobstoreauth.TarreceiveImageURL(app, image.ID())

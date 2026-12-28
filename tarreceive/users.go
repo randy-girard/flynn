@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,12 +13,19 @@ import (
 
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
+	"github.com/randy-girard/flynn/pkg/uploadlimit"
 )
 
 // Limits for what a caller who is no admin sends (CORE-90).
 const (
-	// maxManifest is far more than an image has: its env and its command.
-	maxManifest = 16 << 20
+	// maxManifest is far more than an image has: its env, its command and about
+	// 200 bytes for each layer. An admin may send maxAdminManifest.
+	maxManifest      = 1 << 20
+	maxAdminManifest = 16 << 20
+	// maxManifests is how many manifests are taken at a time, and
+	// maxUserManifests how many of one user, or of the builds of one app.
+	maxManifests     = 16
+	maxUserManifests = 2
 	// maxLayers is as in Docker. A host mounts all of them at once.
 	maxLayers = 127
 	// maxUserUploads is how many layers one user sends at a time. docker:push
@@ -32,23 +40,74 @@ func badInput(format string, args ...interface{}) error {
 	return httphelper.JSONError{Code: httphelper.ValidationErrorCode, Message: fmt.Sprintf(format, args...)}
 }
 
+// sentManifest is what of the manifest of a build or a user is used. A small
+// JSON object of the full type takes 20 times its length in memory.
+type sentManifest struct {
+	Rootfs []struct {
+		Platform *ct.ImagePlatform `json:"platform"`
+		Layers   []struct {
+			ID string `json:"id"`
+		} `json:"layers"`
+	} `json:"rootfs"`
+	Entrypoints map[string]*ct.ImageEntrypoint `json:"entrypoints"`
+}
+
+// readManifest is the manifest that a build or a user sends. It answers the
+// request itself when it returns false.
+func (s *server) readManifest(w http.ResponseWriter, r *http.Request) (*sentManifest, bool) {
+	idle := uploadlimit.NewIdleBody(w, r.Body, s.idleTimeout)
+	defer idle.Done()
+	data, err := io.ReadAll(http.MaxBytesReader(w, idle, maxManifest))
+	if idle.TimedOut() {
+		s.bodyIdle(w)
+		return nil, false
+	}
+	if err == nil {
+		// One at a time: until the checks it takes more memory than it has bytes.
+		s.decoding.Lock()
+		defer s.decoding.Unlock()
+		in := &sentManifest{}
+		if err = json.Unmarshal(data, in); err == nil {
+			err = in.check()
+		}
+		if err == nil {
+			return in, true
+		}
+	}
+	manifestError(w, err, maxManifest)
+	return nil, false
+}
+
+func manifestError(w http.ResponseWriter, err error, limit int) {
+	if e := new(http.MaxBytesError); errors.As(err, &e) {
+		refuse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the manifest of an image can have at most %d MiB", limit>>20))
+		return
+	}
+	httphelper.Error(w, err)
+}
+
+func (in *sentManifest) check() error {
+	if len(in.Rootfs) != 1 {
+		return badInput("an image has one root file system")
+	}
+	if n := len(in.Rootfs[0].Layers); n == 0 || n > maxLayers {
+		return badInput("an image has between 1 and %d layers", maxLayers)
+	}
+	for _, l := range in.Rootfs[0].Layers {
+		if !layerIDPattern.MatchString(l.ID) {
+			return badInput("a layer is named by the SHA256 of its tar")
+		}
+	}
+	return nil
+}
+
 // checkManifest is the manifest of a new image of app, from what a build or a
 // user sent. A host reads each layer with the cluster key at the URL that the ID
 // gives, so a layer is one that tarreceive stored for this app, with the length
 // and the hash of then. Nothing that Flynn does not know gets into the manifest.
-func (s *server) checkManifest(app string, in *ct.ImageManifest) (*ct.ImageManifest, error) {
-	if len(in.Rootfs) != 1 || in.Rootfs[0] == nil {
-		return nil, badInput("an image has one root file system")
-	}
-	from := in.Rootfs[0]
-	if len(from.Layers) == 0 || len(from.Layers) > maxLayers {
-		return nil, badInput("an image has between 1 and %d layers", maxLayers)
-	}
-	root := &ct.ImageRootfs{Platform: from.Platform}
-	for _, l := range from.Layers {
-		if l == nil || !layerIDPattern.MatchString(l.ID) {
-			return nil, badInput("a layer is named by the SHA256 of its tar")
-		}
+func (s *server) checkManifest(app string, in *sentManifest) (*ct.ImageManifest, error) {
+	root := &ct.ImageRootfs{Platform: in.Rootfs[0].Platform}
+	for _, l := range in.Rootfs[0].Layers {
 		stored, err := s.fetchLayer(app, l.ID)
 		if errors.Is(err, ct.ErrNotFound) {
 			return nil, badInput("layer %s was not sent for this app", l.ID)
@@ -63,12 +122,11 @@ func (s *server) checkManifest(app string, in *ct.ImageManifest) (*ct.ImageManif
 		if e == nil {
 			continue
 		}
-		entry := *e
-		entry.LinuxCapabilities = nil
+		e.LinuxCapabilities = nil
 		if out.Entrypoints == nil {
 			out.Entrypoints = map[string]*ct.ImageEntrypoint{}
 		}
-		out.Entrypoints[name] = &entry
+		out.Entrypoints[name] = e
 	}
 	return out, nil
 }

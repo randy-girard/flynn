@@ -2,13 +2,18 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -266,11 +271,134 @@ func TestAnImageOfAnAppHasItsOwnLayers(t *testing.T) {
 
 func TestAManifestHasALimit(t *testing.T) {
 	u := newUsersServer(t)
+	mine := strings.Repeat("a", 64)
+	u.layers["app-1/"+mine] = &ct.ImageLayer{ID: mine}
 	user := u.grants(u.login("a"), "a", on("app-1", authz.PermAppAdmin))
-	m := image(strings.Repeat("a", 64))
-	m.Entrypoints = map[string]*ct.ImageEntrypoint{"_default": {Args: []string{strings.Repeat("x", 17<<20)}}}
-	if rec := u.manifest(user, "app-1", m); rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	build := u.sign(&api.AccessToken{Scopes: []string{authz.ScopeBuildArtifacts}, AppGrants: []*api.AppGrant{{AppId: "app-1", Permissions: []string{authz.PermAppWrite}}}})
+	for name, tc := range map[string]struct {
+		auth func(*http.Request)
+		size int
+		want int
+	}{
+		"a user":               {bearer(user), 1<<20 - 2000, 200},
+		"a user with more":     {bearer(user), 1 << 20, 413},
+		"a build with more":    {bearer(build), 1 << 20, 413},
+		"the cluster":          {clusterKey, 2 << 20, 200},
+		"the cluster has some": {clusterKey, 17 << 20, 413},
+	} {
+		m := image(mine)
+		m.Entrypoints = map[string]*ct.ImageEntrypoint{"_default": {Args: []string{strings.Repeat("x", tc.size)}}}
+		if rec := postLayer(u.server, "/artifact?app=app-1", m.RawManifest(), tc.auth); rec.Code != tc.want {
+			t.Errorf("%s: %d %.200s, want %d", name, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}
+
+// Small JSON objects become large ones in memory. What an image has no use for is not kept.
+func TestAManifestTakesLittleMemory(t *testing.T) {
+	u := newUsersServer(t)
+	user := u.grants(u.login("a"), "a", on("app-1", authz.PermAppDeploy))
+	for name, tc := range map[string]struct{ before, item, after string }{
+		"layers":      {`{"rootfs":[{"layers":[`, `{"meta":{"":""},"hashes":{"":""}}`, `]}]}`},
+		"nothing":     {`{"rootfs":[{"layers":[`, `{}`, `]}]}`},
+		"roots":       {`{"rootfs":[`, `{"layers":[{}]}`, `]}`},
+		"the meta":    {`{"rootfs":[],"meta":{`, `"%06d":""`, `}}`},
+		"other names": {`{"rootfs":[],"x":[`, `{}`, `]}`},
+	} {
+		var body strings.Builder
+		body.WriteString(tc.before)
+		for i := 0; body.Len() < 1<<20-100; i++ {
+			if i > 0 {
+				body.WriteByte(',')
+			}
+			body.WriteString(strings.ReplaceAll(tc.item, "%06d", fmt.Sprintf("%06d", i)))
+		}
+		body.WriteString(tc.after)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		rec := postLayer(u.server, "/artifact?app=app-1", []byte(body.String()), bearer(user))
+		runtime.ReadMemStats(&after)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
+		if made := after.TotalAlloc - before.TotalAlloc; made > 40<<20 {
+			t.Errorf("%s: a manifest of %d bytes takes %d MiB", name, body.Len(), made>>20)
+		}
+	}
+}
+
+// slowBody gives its first part and waits for go before the rest.
+type slowBody struct {
+	io.Reader
+	rest    io.Reader
+	started chan<- struct{}
+	more    <-chan struct{}
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF && b.rest != nil {
+		b.started <- struct{}{}
+		<-b.more
+		b.Reader, b.rest = b.rest, nil
+		return b.Reader.Read(p)
+	}
+	return n, err
+}
+
+func TestManifestsTakeTurns(t *testing.T) {
+	u := newUsersServer(t)
+	u.slotWait = 50 * time.Millisecond
+	mine := strings.Repeat("a", 64)
+	u.layers["app-1/"+mine] = &ct.ImageLayer{ID: mine}
+	raw := image(mine).RawManifest()
+	started, more := make(chan struct{}, 9), make(chan struct{})
+	slow := func(token string) chan int {
+		out := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/artifact?app=app-1", &slowBody{bytes.NewReader(raw[:9]), bytes.NewReader(raw[9:]), started, more})
+			bearer(token)(req)
+			u.ServeHTTP(rec, req)
+			out <- rec.Code
+		}()
+		<-started
+		return out
+	}
+	a := u.grants(u.login("a"), "a", on("app-1", authz.PermAppDeploy))
+	b := u.grants(u.login("b"), "b", on("app-1", authz.PermAppDeploy))
+	build := u.sign(&api.AccessToken{Scopes: []string{authz.ScopeBuildArtifacts}, AppGrants: []*api.AppGrant{{AppId: "app-1", Permissions: []string{authz.PermAppWrite}}}})
+	first, second := slow(a), slow(a)
+	if rec := postLayer(u.server, "/artifact?app=app-1", raw, bearer(a)); rec.Code != 503 || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("the third manifest of one user = %d %s", rec.Code, rec.Body.String())
+	}
+	for name, auth := range map[string]func(*http.Request){"another user": bearer(b), "a build": bearer(build), "the cluster": clusterKey} {
+		if rec := postLayer(u.server, "/artifact?app=app-1", raw, auth); rec.Code != 200 {
+			t.Errorf("%s = %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	close(more)
+	if x, y := <-first, <-second; x != 200 || y != 200 {
+		t.Errorf("the slow ones = %d, %d", x, y)
+	}
+	if rec := postLayer(u.server, "/artifact?app=app-1", raw, bearer(a)); rec.Code != 200 {
+		t.Errorf("afterwards = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAManifestThatStopsIsCutOff(t *testing.T) {
+	u := newUsersServer(t)
+	u.idleTimeout = 100 * time.Millisecond
+	user := u.grants(u.login("a"), "a", on("app-1", authz.PermAppDeploy))
+	srv := stallServer(t, u.server)
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /artifact?app=app-1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: 1000\r\n\r\n{", user)
+	if res, body := readAnswer(t, conn, bufio.NewReader(conn), 5*time.Second); res.StatusCode != http.StatusRequestTimeout {
+		t.Fatalf("%d %s", res.StatusCode, body)
 	}
 }
 
