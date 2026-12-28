@@ -75,6 +75,7 @@ type fakeController struct {
 	silent    int  // so many looks at the state get no answer
 	lost      bool // the answers of changes get lost
 	checks    int  // so many looks at the state find the last check of the values
+	dataKeys  int
 }
 
 func (c *fakeController) call(name string) error {
@@ -139,6 +140,8 @@ func (c *fakeController) everyoneHas(keyID string) error {
 func (c *fakeController) start(state, keyID string) (*ct.SecretsStatus, error) {
 	c.st.State, c.st.MasterKeyID = state, keyID
 	c.st.KeySaved = false
+	c.dataKeys++
+	c.st.DataKeyID = fmt.Sprintf("data%d", c.dataKeys)
 	c.st.Tables[0] = &ct.SecretsTable{Table: "releases"}
 	return c.answer()
 }
@@ -185,7 +188,7 @@ func (c *fakeController) SecretsKeySaved(keyID string) (*ct.SecretsStatus, error
 	if keyID != c.st.MasterKeyID {
 		c.t.Errorf("saved %s, and the key in use is %s", keyID, c.st.MasterKeyID)
 	}
-	c.st.KeySaved = true
+	c.st.KeySaved, c.st.SavedKeyID = true, keyID
 	return &c.st, nil
 }
 
@@ -348,7 +351,7 @@ func TestEnableWaitsForTheControllers(t *testing.T) {
 func TestRotateWaitsForTheControllers(t *testing.T) {
 	c, id := enabledCluster(t, 2)
 	c.controller.old = true
-	_, err := c.Rotate(false)
+	_, err := c.Rotate(false, false)
 	wantErr(t, err, "a controller (worker) does not have the secrets key")
 	if len(c.controller.calls) > 0 || c.controller.st.MasterKeyID != id {
 		t.Errorf("calls %v", c.controller.calls)
@@ -388,9 +391,13 @@ func TestAnswersThatDoNotCome(t *testing.T) {
 
 	// The change was made, and its answer got lost.
 	c.controller.lost = true
-	next, err := c.Rotate(false)
+	next, err := c.Rotate(false, false)
 	must(t, err)
 	c.same(t, next)
+	_, err = c.KeySaved("")
+	must(t, err)
+	next, err = c.Rotate(true, false)
+	must(t, err)
 	must(t, c.Disable())
 	must(t, c.Enable(next, true))
 	if c.controller.st.State != ct.SecretsOn || c.controller.st.MasterKeyID != next {
@@ -398,11 +405,16 @@ func TestAnswersThatDoNotCome(t *testing.T) {
 	}
 	// The change was not made.
 	c.controller.lost = false
-	for _, call := range []string{"enable", "disable", "rotate false"} {
+	for _, call := range []string{"enable", "disable", "rotate false", "rotate true"} {
 		c.controller.refuse[call] = errors.New("the controller is busy")
 	}
-	_, err = c.Rotate(false)
+	_, err = c.Rotate(false, false)
 	wantErr(t, err, "the controller is busy")
+	// Now the controller has the first key of the hosts, but no new data key.
+	c.controller.st.MasterKeyID = load(t, c.Store).KeyIDs()[0]
+	_, err = c.Rotate(true, false)
+	wantErr(t, err, "the controller is busy")
+	c.controller.st.MasterKeyID = next
 	wantErr(t, c.Disable(), "the controller is busy")
 	c.controller.st.MasterKeyID = ""
 	wantErr(t, c.Enable(next, true), "the controller is busy")
@@ -443,7 +455,7 @@ func TestDisableKeepsTheKey(t *testing.T) {
 func TestRotate(t *testing.T) {
 	for _, data := range []bool{false, true} {
 		c, old := enabledCluster(t, 3)
-		id, err := c.Rotate(data)
+		id, err := c.Rotate(data, false)
 		must(t, err)
 		if id == old || c.controller.st.MasterKeyID != id || c.controller.st.State != ct.SecretsOn {
 			t.Errorf("rotated from %s to %s, %+v", old, id, c.controller.st)
@@ -460,14 +472,107 @@ func TestRotate(t *testing.T) {
 
 func TestRotateNeedsASavedKey(t *testing.T) {
 	c, id := enabledCluster(t, 2)
-	c.controller.st.KeySaved = false
-	_, err := c.Rotate(false)
-	wantErr(t, err, "nobody has confirmed that the present key "+id+" is saved")
+	c.controller.st.KeySaved, c.controller.st.SavedKeyID = false, ""
+	_, err := c.Rotate(false, false)
+	wantErr(t, err, "deletes the secrets key "+id+" from the hosts, and nobody has confirmed")
+	wantErr(t, err, "flynn-host secrets:rotate --key-saved ")
+	_, err = c.Rotate(true, false)
+	wantErr(t, err, "flynn-host secrets:rotate --data --key-saved ")
+	if len(c.controller.calls) > 0 {
+		t.Errorf("calls %v", c.controller.calls)
+	}
 	c.same(t, id)
 
+	// With a yes. A run after a stop knows of it.
+	c.hosts[1].lost = errors.New("no answer")
+	_, err = c.Rotate(false, true)
+	wantErr(t, err, "host node2: no answer")
+	c.hosts[1].lost = nil
+	next, err := c.Rotate(false, false)
+	must(t, err)
+	c.same(t, next)
+	if want := []string{"saved", "rotate false"}; !reflect.DeepEqual(c.controller.calls, want) {
+		t.Errorf("calls %v, want %v", c.controller.calls, want)
+	}
+	// The yes was for the old key.
+	if c.controller.st.KeySaved || c.controller.st.SavedKeyID != id {
+		t.Errorf("%+v", c.controller.st)
+	}
+	c.controller.refuse["saved"] = errors.New("no")
+	_, err = c.Rotate(false, true)
+	wantErr(t, err, "no")
+	c.same(t, next)
+
 	c = newCluster(t, 2)
-	_, err = c.Rotate(false)
+	_, err = c.Rotate(false, true)
 	wantErr(t, err, "not encrypted")
+}
+
+// After a restore of an older backup the hosts have the key of the backup, and after it the
+// newer one that they had. That looks like the end of a rotation, and is none.
+func TestRotateAfterARestore(t *testing.T) {
+	for _, data := range []bool{false, true} {
+		c, id := enabledCluster(t, 2)
+		newer := newKey(t)
+		restored, err := ForBackup(id, load(t, c.Store), load(t, c.Store).Next(newer))
+		must(t, err)
+		for _, h := range c.hosts {
+			must(t, h.store.Put(restored))
+		}
+		_, err = c.Rotate(data, false)
+		wantErr(t, err, "deletes the secrets key "+newer.ID()+" from the hosts")
+		c.same(t, id, newer.ID())
+		if len(c.controller.calls) > 0 {
+			t.Errorf("calls %v", c.controller.calls)
+		}
+
+		next, err := c.Rotate(data, true)
+		must(t, err)
+		if next == id || next == newer.ID() || c.controller.st.MasterKeyID != next {
+			t.Errorf("rotated from %s to %s", id, next)
+		}
+		c.same(t, next)
+		if want := []string{fmt.Sprintf("rotate %v", data)}; !reflect.DeepEqual(c.controller.calls, want) {
+			t.Errorf("calls %v, want %v", c.controller.calls, want)
+		}
+	}
+}
+
+// The controller has the new key already, and the hosts the old one too.
+func TestRotateAtTheEnd(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		data  bool
+		state string
+		calls []string
+	}{
+		{"the key", false, ct.SecretsOn, nil},
+		{"the values too", true, ct.SecretsOn, []string{"rotate true"}},
+		{"the values, which the first run has begun", true, ct.SecretsRotating, nil},
+		{"before the end, while the values are rewritten for an earlier rotation", true, "earlier", []string{"rotate true"}},
+	} {
+		f, old := enabledCluster(t, 2)
+		set := load(t, f.Store)
+		next := set.Next(newKey(t), set.Keys[0])
+		for _, h := range f.hosts {
+			must(t, h.store.Put(next))
+		}
+		st := &f.controller.st
+		if c.state == "earlier" {
+			st.State = ct.SecretsRotating
+		} else {
+			st.State, st.MasterKeyID, st.KeySaved = c.state, next.KeyIDs()[0], false
+		}
+		if st.State == ct.SecretsRotating {
+			st.Tables[0] = &ct.SecretsTable{Table: "releases"}
+		}
+		id, err := f.Rotate(c.data, false)
+		must(t, err)
+		if id == old || id != next.KeyIDs()[0] || st.State != ct.SecretsOn || !reflect.DeepEqual(f.controller.calls, c.calls) {
+			t.Errorf("%s: %s, state %s, calls %v", c.name, id, st.State, f.controller.calls)
+		}
+		f.same(t, id)
+	}
 }
 
 // A stop at each call to a host or to the controller, and then a second run.
@@ -490,7 +595,7 @@ func TestRotateGoesOnAfterAStop(t *testing.T) {
 			return all, nil
 		}
 		c.Controller = &stoppingController{c.controller, step}
-		_, err := c.Rotate(false)
+		_, err := c.Rotate(false, false)
 		if !stopped {
 			must(t, err)
 			if stop != 8 {
@@ -521,7 +626,7 @@ func TestRotateGoesOnAfterAStop(t *testing.T) {
 			c.same(t, c.controller.st.MasterKeyID)
 			continue
 		}
-		id, err := c.Rotate(false)
+		id, err := c.Rotate(false, false)
 		if err != nil {
 			t.Errorf("stop %d: the second run: %v", stop, err)
 			continue
@@ -565,22 +670,22 @@ func TestRotateFromAHostThatIsBehind(t *testing.T) {
 	c, _ := enabledCluster(t, 2)
 	behind := newStore(t)
 	must(t, behind.Put(load(t, c.Store)))
-	id, err := c.Rotate(false)
+	id, err := c.Rotate(false, false)
 	must(t, err)
 	c.Store = behind
-	_, err = c.Rotate(false)
+	_, err = c.Rotate(false, false)
 	wantErr(t, err, "this host does not have the secrets key "+id)
 	_, _, err = c.Prepare()
 	wantErr(t, err, "this host does not have it")
 	c.Store = newStore(t)
-	_, err = c.Rotate(false)
+	_, err = c.Rotate(false, false)
 	wantErr(t, err, "this host does not have the secrets key "+id)
 
 	// Another rotation has reached the other host, and not the controller.
 	c, _ = enabledCluster(t, 2)
 	set := load(t, c.Store)
 	must(t, c.hosts[1].store.Put(set.Next(newKey(t), set.Keys[0])))
-	_, err = c.Rotate(false)
+	_, err = c.Rotate(false, false)
 	wantErr(t, err, "host node2 has a newer secrets key")
 	if !load(t, c.Store).equal(set) {
 		t.Error("this host has made another key")
@@ -789,7 +894,7 @@ func TestSync(t *testing.T) {
 
 func TestNoTextHasAKey(t *testing.T) {
 	c, _ := enabledCluster(t, 2)
-	id, err := c.Rotate(true)
+	id, err := c.Rotate(true, false)
 	must(t, err)
 	text := c.out.String() + SaveText(id, KeySavedCommand)
 	for _, k := range load(t, c.Store).Keys {

@@ -64,11 +64,12 @@ func (c *oneHostCluster) DisableSecrets() (*ct.SecretsStatus, error) {
 func (c *oneHostCluster) RotateSecrets(id string, data bool) (*ct.SecretsStatus, error) {
 	c.calls = append(c.calls, map[bool]string{false: "rotate", true: "rotate data"}[data])
 	c.st.MasterKeyID, c.st.KeySaved = id, false
+	c.st.DataKeyID += "x"
 	return &c.st, nil
 }
 func (c *oneHostCluster) SecretsKeySaved(string) (*ct.SecretsStatus, error) {
 	c.calls = append(c.calls, "saved")
-	c.st.KeySaved = true
+	c.st.KeySaved, c.st.SavedKeyID = true, c.st.MasterKeyID
 	return &c.st, nil
 }
 
@@ -150,6 +151,8 @@ func TestSecretsCommands(t *testing.T) {
 		t.Error("the key is the same after the rotation")
 	}
 	step([]string{"secrets:status"}, "", "", "NO: run flynn-host secrets:export-key")
+	step([]string{"secrets:rotate"}, "flynn-host secrets:rotate --key-saved ", "")
+	step([]string{"secrets:rotate", "--data", "--key-saved"}, "", "saved, rotate data", "The secrets key is changed")
 	step([]string{"secrets:key-saved", "--file=" + saved}, "the cluster uses "+keyID(), "")
 	step([]string{"secrets:key-saved"}, "", "saved", keyID())
 	step([]string{"secrets:rotate", "--data"}, "", "rotate data", "The secrets key is changed")

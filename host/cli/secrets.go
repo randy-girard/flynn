@@ -74,7 +74,7 @@ Options:
 	--json   print the status as JSON
 `)
 	Register("secrets:rotate", runSecretsRotate, `
-usage: flynn-host secrets:rotate [--data]
+usage: flynn-host secrets:rotate [--data] [--key-saved]
 
 Change the secrets key. Every host gets the new key, the controller changes to
 it, and the old one is deleted from the hosts. Save the new key after it, and keep
@@ -84,10 +84,15 @@ The stored values are encrypted with a data key, and the secrets key encrypts
 that one. --data makes a new data key too and rewrites every value. Use it when
 somebody may have had a copy of the database and of the key.
 
+No key is deleted before somebody has saved it. When that is not confirmed yet, the
+command names the key and stops. After a restore of an older backup the hosts can
+have two keys: that of the backup and their newer one.
+
 When the command is stopped, run it again: it goes on with the same key.
 
 Options:
-	--data  also make a new data key and rewrite every stored value
+	--data       also make a new data key and rewrite every stored value
+	--key-saved  every key of the hosts is saved in a safe place away from the cluster
 `)
 	Register("secrets:export-key", runSecretsExportKey, `
 usage: flynn-host secrets:export-key [--file=FILE]
@@ -186,7 +191,7 @@ func runSecretsRotate(args *docopt.Args, client *cluster.Client) error {
 	if err != nil {
 		return err
 	}
-	id, err := a.Rotate(args.Bool["--data"])
+	id, err := a.Rotate(args.Bool["--data"], args.Bool["--key-saved"])
 	if err != nil {
 		return err
 	}

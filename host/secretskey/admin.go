@@ -267,35 +267,49 @@ func (a *Admin) Disable() error {
 }
 
 // Rotate gives the cluster a new key, and returns its id. Every host gets the new key beside
-// the old one, then the controller changes to it, and then the old one is deleted. When an
-// earlier run was stopped, this one ends it, and makes no other key.
-func (a *Admin) Rotate(data bool) (keyID string, err error) {
+// the old one, then the controller changes to it, and then the old one is deleted. With data the
+// controller also makes a new data key and encrypts every value again. When an earlier run was
+// stopped, this one ends it, and makes no other key.
+//
+// A backup needs the key that it was made with, so no key leaves the hosts before somebody has
+// saved it. saved is true when somebody has saved all keys of this host.
+func (a *Admin) Rotate(data, saved bool) (keyID string, err error) {
 	st, err := a.status()
 	if err != nil {
 		return "", err
 	}
-	if st.MasterKeyID == "" {
+	inUse := st.MasterKeyID
+	if inUse == "" {
 		return "", errors.New("the stored secrets are not encrypted: there is no key to rotate")
 	}
 	set, err := a.Store.Load()
 	if err != nil {
 		return "", err
 	}
-	if set == nil || !set.Has(st.MasterKeyID) {
-		return "", fmt.Errorf("this host does not have the secrets key %s: run the command on a host that has it (flynn-host secrets:status)", st.MasterKeyID)
+	if set == nil || !set.Has(inUse) {
+		return "", fmt.Errorf("this host does not have the secrets key %s: run the command on a host that has it (flynn-host secrets:status)", inUse)
 	}
 	keyID = set.KeyIDs()[0]
+	others := set.KeyIDs()[1:]
+	// A rotation leaves the new key first, and one that was saved before. With another key
+	// there it was no rotation: after a restore the hosts keep their newer keys too.
+	atEnd := keyID == inUse && len(others) > 0 && !slices.ContainsFunc(others, func(id string) bool { return id != st.SavedKeyID })
+	gone := others
+	if keyID == inUse && !atEnd {
+		gone = set.KeyIDs()
+	}
+	if err := a.mayGo(gone, st, data, saved); err != nil {
+		return "", err
+	}
 	switch {
-	case keyID != st.MasterKeyID:
+	case keyID != inUse:
 		fmt.Fprintf(a.Out, "An earlier rotation to the key %s was stopped: going on with it.\n", keyID)
-	case len(set.Keys) > 1:
+	case atEnd:
 		fmt.Fprintf(a.Out, "An earlier rotation to the key %s was stopped at its end: ending it. For another key run the command again.\n", keyID)
-		return keyID, a.dropOldKey(set)
-	default:
-		// The old key leaves the hosts, and older backups need it.
-		if !st.KeySaved {
-			return "", fmt.Errorf("nobody has confirmed that the present key %s is saved, and the backups that you have need it. Save it first: flynn-host secrets:export-key, then flynn-host secrets:key-saved", keyID)
+		if !data {
+			return keyID, a.dropOldKey(set)
 		}
+	default:
 		hosts, err := a.Hosts()
 		if err != nil {
 			return "", err
@@ -316,9 +330,13 @@ func (a *Admin) Rotate(data bool) (keyID string, err error) {
 	if err := a.controllersHave(keyID); err != nil {
 		return "", err
 	}
-	if err := a.change(func() (*ct.SecretsStatus, error) { return a.Controller.RotateSecrets(keyID, data) },
-		func(st *ct.SecretsStatus) bool { return st.MasterKeyID == keyID }); err != nil {
-		return "", err
+	if !atEnd || st.State != ct.SecretsRotating { // else the values are being rewritten already
+		if err := a.change(func() (*ct.SecretsStatus, error) { return a.Controller.RotateSecrets(keyID, data) },
+			func(now *ct.SecretsStatus) bool {
+				return now.MasterKeyID == keyID && (!data || now.DataKeyID != st.DataKeyID)
+			}); err != nil {
+			return "", err
+		}
 	}
 	if err := a.dropOldKey(set); err != nil {
 		return "", err
@@ -327,6 +345,35 @@ func (a *Admin) Rotate(data bool) (keyID string, err error) {
 		return keyID, a.waitFor(ct.SecretsOn)
 	}
 	return keyID, nil
+}
+
+// mayGo fails when nobody has confirmed that the keys are saved. The controller notes a yes for
+// the key in use, so that a run after a stop does not ask again.
+func (a *Admin) mayGo(keys []string, st *ct.SecretsStatus, data, saved bool) error {
+	var unsaved []string
+	for _, id := range keys {
+		if id != st.SavedKeyID {
+			unsaved = append(unsaved, id)
+		}
+	}
+	if len(unsaved) == 0 {
+		return nil
+	}
+	if !saved {
+		again := "flynn-host secrets:rotate"
+		if data {
+			again += " --data"
+		}
+		return fmt.Errorf(`the rotation deletes the secrets key %s from the hosts, and nobody has confirmed that it is saved. A backup that was made with it needs it. Nothing is changed. Save it first, away from the cluster:
+
+    flynn-host secrets:export-key --file=FILE    writes every key of this host
+    %s --key-saved    confirms that you have saved it, and rotates`, strings.Join(unsaved, " and "), again)
+	}
+	if slices.Contains(unsaved, st.MasterKeyID) {
+		_, err := a.Controller.SecretsKeySaved(st.MasterKeyID)
+		return err
+	}
+	return nil
 }
 
 // dropOldKey leaves only the first key of set. A host that does not answer now loses the old

@@ -549,6 +549,13 @@ the database and the key may both be known, use `--data`: it makes a new data ke
 and rewrites every value. Then save the new key. A backup from before needs the
 old key: keep each key as long as its backups.
 
+A rotation deletes the old key from the hosts. When nobody has confirmed that it
+is saved, the command stops before it changes anything and names the key. After a
+restore of an older backup the hosts have two keys, that of the backup and their
+newer one, and the backups made with the newer one need it. Save both
+(`flynn-host secrets:export-key` writes all keys of the host), then run
+`flynn-host secrets:rotate --key-saved`.
+
 ### When the key is lost
 
 One host that works is enough: `flynn-host secrets:export-key` on it writes the
