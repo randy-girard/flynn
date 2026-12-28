@@ -72,11 +72,12 @@ func parseOmniStabilize(raw string) time.Duration {
 // are shutting down, narrowed to the hosts the scheduler may run this omni
 // type on, by the new formation's tags (and
 // the runtime profile's). Pins (flynn-host-ids) are left out: this is the
-// set the roll must cover once the pins are cleared.
-func (d *DeployJob) omniTargetHosts(typ string) ([]string, error) {
+// set the roll must cover once the pins are cleared. tagged says that there
+// are such tags: then they can match no host.
+func (d *DeployJob) omniTargetHosts(typ string) (ids []string, tagged bool, err error) {
 	hosts, err := d.client.HostList()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	tags := map[string]string{}
 	if d.newFormation != nil {
@@ -90,7 +91,7 @@ func (d *DeployJob) omniTargetHosts(typ string) ([]string, error) {
 		if name := strings.ToLower(strings.TrimSpace(d.newRelease.Processes[typ].RuntimeProfile)); name != "" {
 			profiles, err := d.client.ListRuntimeProfiles()
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			for _, p := range profiles {
 				if p != nil && strings.ToLower(strings.TrimSpace(p.Name)) == name {
@@ -99,7 +100,7 @@ func (d *DeployJob) omniTargetHosts(typ string) ([]string, error) {
 			}
 		}
 	}
-	ids := make([]string, 0, len(hosts))
+	ids = make([]string, 0, len(hosts))
 	for _, h := range hosts {
 		if h == nil || h.ID == "" || h.Shutdown {
 			continue
@@ -108,7 +109,7 @@ func (d *DeployJob) omniTargetHosts(typ string) ([]string, error) {
 			ids = append(ids, h.ID)
 		}
 	}
-	return uniqueSortedHostIDs(ids), nil
+	return uniqueSortedHostIDs(ids), len(tags) > 0, nil
 }
 
 // noteOmniKnownHosts records the hosts that run (or ran during this roll) a
@@ -253,7 +254,7 @@ func (d *DeployJob) waitNewOmniJobsUp(typ string, waitHosts []string, cover bool
 	deadline := time.Now().Add(limit)
 	polls := newMissedPolls("omni roll: waiting for new "+typ+" jobs to serve", "JobList")
 	var targets []string
-	haveTargets := false
+	haveTargets, tagged := false, false
 	var missing []string
 	describe := func() string {
 		if missing == nil {
@@ -266,8 +267,9 @@ func (d *DeployJob) waitNewOmniJobsUp(typ string, waitHosts []string, cover bool
 		var instances map[string]bool
 		if err == nil {
 			var hosts []string
-			if hosts, err = d.omniTargetHosts(typ); err == nil {
-				targets, haveTargets = hosts, true
+			var byTags bool
+			if hosts, byTags, err = d.omniTargetHosts(typ); err == nil {
+				targets, haveTargets, tagged = hosts, true, byTags
 			} else if haveTargets && !cover {
 				// a step only needs the list to drop hosts that left
 				err = nil
@@ -318,10 +320,19 @@ func (d *DeployJob) waitNewOmniJobsUp(typ string, waitHosts []string, cover bool
 				missing = append(missing, host+": "+state)
 			}
 		}
-		if len(missing) == 0 {
-			if cover && len(required) == 0 {
+		if cover && len(required) == 0 {
+			switch {
+			case len(targets) > 0:
+				// No host ran the type so far, and one or more can now.
+				missing = append(missing, fmt.Sprintf("no job on any of %v", targets))
+			case !tagged:
 				return fmt.Errorf("omni roll: no host can run %s jobs of release %s", typ, d.NewReleaseID)
+			default:
+				// As all-at-once does: the scheduler starts a job when a host gets the tags.
+				log.Warn("no host has the tags of the omni type, so it runs nowhere", "job.type", typ)
 			}
+		}
+		if len(missing) == 0 {
 			log.Info("new omni jobs serve", "hosts", required, "window", omniStabilizeWindow)
 			return nil
 		}

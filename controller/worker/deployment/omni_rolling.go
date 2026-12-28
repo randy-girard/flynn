@@ -196,7 +196,7 @@ func (d *DeployJob) scaleOmniOneDownOneUp(typ string, log log15.Logger) error {
 		// is pinned away from it from then on (EDGE-42).
 		var targets []string
 		err := retryAPICall("omni roll: list hosts for "+typ, omniStopWaitLimit, d.stop, log, func() (err error) {
-			targets, err = d.omniTargetHosts(typ)
+			targets, _, err = d.omniTargetHosts(typ)
 			return err
 		})
 		if err != nil {

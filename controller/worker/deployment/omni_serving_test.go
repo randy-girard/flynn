@@ -99,7 +99,7 @@ func (s *fakeOmniScheduler) reconcileLocked(now time.Time) {
 			continue
 		}
 		form := s.formations[j.rid]
-		keep := form != nil && form.Processes[j.typ] > 0 && s.hostListed(j.host) && ct.HostIDsTagMatches(form.Tags[j.typ], j.host)
+		keep := form != nil && form.Processes[j.typ] > 0 && s.hostListed(j.host) && ct.PlacementTagsMatchHost(form.Tags[j.typ], j.host, s.hostTags[j.host])
 		if !keep {
 			j.stopAt = now
 			s.stops = append(s.stops, omniStop{at: now, rid: j.rid, host: j.host})
@@ -118,7 +118,7 @@ func (s *fakeOmniScheduler) reconcileLocked(now time.Time) {
 				continue
 			}
 			for _, h := range s.hosts {
-				if !ct.HostIDsTagMatches(form.Tags[typ], h) {
+				if !ct.PlacementTagsMatchHost(form.Tags[typ], h, s.hostTags[h]) || s.shuttingDown[h] {
 					continue
 				}
 				live := false
@@ -206,7 +206,7 @@ func (s *fakeOmniScheduler) HostList() ([]*ct.HostInfo, error) {
 	}
 	out := make([]*ct.HostInfo, 0, len(s.hosts))
 	for _, h := range s.hosts {
-		out = append(out, &ct.HostInfo{ID: h, Shutdown: s.shuttingDown[h]})
+		out = append(out, &ct.HostInfo{ID: h, Tags: s.hostTags[h], Shutdown: s.shuttingDown[h]})
 	}
 	return out, nil
 }
@@ -711,5 +711,79 @@ func TestOmniRollDoesNotWaitForAShuttingDownHost(t *testing.T) {
 	}
 	if got := s.upJobs("r1"); got["h1"] != 1 || got["h2"] != 1 {
 		t.Fatalf("new routers per host %v, want one on h1 and h2", got)
+	}
+}
+
+// CORE-86: tags that match no host are the user's wish, and all-at-once deploys such an app too.
+// The roll failed with "no host can run ..." and went back to the old release.
+func TestOmniRollOfATypeWhoseTagsMatchNoHost(t *testing.T) {
+	for _, strategy := range []string{"one-by-one", "one-down-one-up"} {
+		for name, draining := range map[string]bool{"no host has the tag": false, "the only host with the tag is drained": true} {
+			t.Run(strategy+", "+name, func(t *testing.T) {
+				shortenOmniWaits(t)
+				s := newFakeOmniScheduler("h1", "h2")
+				if draining {
+					s.hostTags = map[string]map[string]string{"h2": {"disk": "ssd"}}
+					s.shuttingDown = map[string]bool{"h2": true}
+				}
+				schedulerReleasesOn(s)
+				tags := map[string]map[string]string{"scheduler": {"disk": "ssd"}}
+				s.mu.Lock()
+				s.formations["r0"].Tags = tags
+				s.jobs, s.started = nil, map[string]int{}
+				s.mu.Unlock()
+				dep := schedulerDeployment()
+				dep.Strategy, dep.Tags = strategy, tags
+				if err := performOmniDeploy(s, dep); err != nil {
+					t.Fatal(err)
+				}
+				if got := s.upJobs("r1"); len(got) != 0 {
+					t.Fatalf("jobs of the new release on hosts that do not have the tag: %v", got)
+				}
+				if f := s.formations["r1"]; f == nil || f.Processes["scheduler"] != 1 || f.Tags["scheduler"]["disk"] != "ssd" {
+					t.Fatalf("formation of the new release: %+v, want the type with its tag", f)
+				}
+				if f := s.formations["r0"]; f != nil && f.Processes["scheduler"] != 0 {
+					t.Fatalf("the old release still has %v", f.Processes)
+				}
+			})
+		}
+	}
+}
+
+// Without a tag there is always a host, so none at all is still an error.
+func TestOmniRollWithoutAnyHostFails(t *testing.T) {
+	shortenOmniWaits(t)
+	s := newRouterCluster(t, "h1")
+	s.shuttingDown = map[string]bool{"h1": true}
+	if err := performOmniDeploy(s, routerDeployment("r0", "r1")); err == nil || !strings.Contains(err.Error(), "no host can run") {
+		t.Fatalf("got %v, want an error: no host can run the type", err)
+	}
+}
+
+// The old release ran nowhere, and a host has got the tag since: its first job takes a moment.
+func TestOverlayOmniRollWaitsForTheFirstJobAnywhere(t *testing.T) {
+	shortenOmniWaits(t)
+	s := newFakeOmniScheduler("h1", "h2")
+	s.hostTags = map[string]map[string]string{"h2": {"disk": "ssd"}}
+	s.delay = func(rid, _ string, _ int) (time.Duration, time.Duration) {
+		if rid == "r0" {
+			return time.Hour, 0
+		}
+		return 100 * time.Millisecond, 50 * time.Millisecond
+	}
+	schedulerReleasesOn(s)
+	tags := map[string]map[string]string{"scheduler": {"disk": "ssd"}}
+	s.mu.Lock()
+	s.formations["r0"].Tags = tags
+	s.jobs, s.started = nil, map[string]int{}
+	s.mu.Unlock()
+	dep := schedulerDeployment()
+	dep.Tags = tags
+	if err := performOmniDeploy(s, dep); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.upJobs("r1"); got["h2"] != 1 || len(got) != 1 {
+		t.Fatalf("new jobs per host %v, want one on h2", got)
 	}
 }
