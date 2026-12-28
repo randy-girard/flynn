@@ -117,10 +117,11 @@ func (r *ReleaseRepo) Add(data interface{}) error {
 		release.Meta["clone_url"] = githubapp.StripCredentials(u)
 	}
 
-	if value, ok := release.Env[""]; ok {
+	if _, ok := release.Env[""]; ok {
+		// The value may be a secret: it is not in the message.
 		return ct.ValidationError{
 			Field:   "env",
-			Message: fmt.Sprintf("you can't create an env var with an empty key (tried to set \"\"=%q)", value),
+			Message: "you can't create an env var with an empty key",
 		}
 	}
 
