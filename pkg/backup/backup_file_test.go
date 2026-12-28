@@ -48,6 +48,9 @@ func (c fakeClient) GetExpandedFormation(a, r string) (*ct.ExpandedFormation, er
 	return c.backupStub.GetExpandedFormation(a, r)
 }
 func (c fakeClient) AppList() ([]*ct.App, error) { return nil, nil }
+func (c fakeClient) SecretsBackupKey() (*ct.SecretsBackupKey, error) {
+	return &ct.SecretsBackupKey{}, nil
+}
 func (c fakeClient) RunJobAttached(string, *ct.NewJob) (httpclient.ReadWriteCloser, error) {
 	return newFakeAttach(), nil
 }

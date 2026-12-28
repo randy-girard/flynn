@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,9 +21,46 @@ type backupAppClient interface {
 	FormationList(string) ([]*ct.Formation, error)
 }
 
-// Run writes the backup tarball to out. The tar trailer is flushed on the way
-// out and its error is returned when nothing else failed.
-func Run(client controller.Client, out io.Writer, progress ProgressBar) (err error) {
+// Run writes the backup tarball to out, encrypted when the stored secrets of the
+// cluster are (CORE-69).
+func Run(client controller.Client, out io.Writer, progress ProgressBar) error {
+	key, err := backupKey(client)
+	if err != nil {
+		return err
+	}
+	return run(client, key, out, progress)
+}
+
+func backupKey(client controller.Client) (*ct.SecretsBackupKey, error) {
+	key, err := client.SecretsBackupKey()
+	if errors.Is(err, ct.ErrNotFound) {
+		// The controller is from before the encryption of the secrets.
+		return &ct.SecretsBackupKey{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("error getting the key for the backup: %w", err)
+	}
+	return key, nil
+}
+
+func run(client controller.Client, key *ct.SecretsBackupKey, out io.Writer, progress ProgressBar) error {
+	if key.File == nil {
+		return writeTar(client, key, out, progress)
+	}
+	sealed, err := key.File.NewWriter(out)
+	if err != nil {
+		return err
+	}
+	// Close makes the file complete: a backup that failed does not get that far.
+	if err := writeTar(client, key, sealed, progress); err != nil {
+		return err
+	}
+	return sealed.Close()
+}
+
+// writeTar writes the tarball. The tar trailer is flushed on the way out and its
+// error is returned when nothing else failed.
+func writeTar(client controller.Client, key *ct.SecretsBackupKey, out io.Writer, progress ProgressBar) (err error) {
 	tw := NewTarWriter("flynn-backup-"+time.Now().UTC().Format("2006-01-02_150405"), out, progress)
 	defer func() {
 		if cerr := tw.Close(); err == nil && cerr != nil {
@@ -82,6 +120,15 @@ func Run(client controller.Client, out io.Writer, progress ProgressBar) (err err
 		if err := tw.WriteCommandOutput(client, spec.File, p.Name, job); err != nil {
 			return fmt.Errorf("error dumping %s database: %s", p.Name, err)
 		}
+	}
+
+	// The restore opens the file and the values in the dump with one key.
+	now, err := backupKey(client)
+	if err != nil {
+		return err
+	}
+	if now.MasterKeyID != key.MasterKeyID {
+		return errors.New("the secrets key was changed during the backup: take the backup again")
 	}
 	return nil
 }

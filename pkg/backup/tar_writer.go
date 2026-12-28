@@ -76,8 +76,12 @@ func (t *TarWriter) WriteCommandOutput(client controller.Client, name string, ap
 	if err != nil {
 		return fmt.Errorf("error creating temp file: %s", err)
 	}
+	// The dump has secrets. Without a name nobody else opens it, and it is gone when this
+	// process is killed. Windows deletes no open file.
+	if os.Remove(f.Name()) != nil {
+		defer os.Remove(f.Name())
+	}
 	defer f.Close()
-	defer os.Remove(f.Name())
 
 	var dest io.Writer = f
 	if t.progress != nil {

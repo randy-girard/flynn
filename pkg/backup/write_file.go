@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/randy-girard/flynn/controller/client"
+	ct "github.com/randy-girard/flynn/controller/types"
 )
 
 // TenantDumpNotice is printed for every cluster backup. Tenant dumps live in
@@ -15,19 +16,24 @@ import (
 const TenantDumpNotice = "Tenant database dumps are in the blobstore under backups/ and are not applied by cluster restore. Tenant volumes are not in this tarball."
 
 // WriteFile creates a cluster backup at path (stdout when path is empty).
-// The tarball holds the cluster root secrets, so the file is owner-only: it
+// The tarball holds the cluster root secrets, so the file is owner-only, also
+// when it is encrypted: it
 // is written to a 0600 temp file beside path, synced and closed with the
 // errors checked, then renamed into place. A failed backup never replaces an
 // existing file. progress may be nil.
 func WriteFile(client controller.Client, path string, stderr io.Writer, progress ProgressBar) error {
 	fmt.Fprintln(stderr, "Creating cluster backup...")
 	fmt.Fprintln(stderr, TenantDumpNotice)
-	var err error
+	key, err := backupKey(client)
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(stderr, keyNotice(key))
 	if path == "" {
-		err = Run(client, os.Stdout, progress)
+		err = run(client, key, os.Stdout, progress)
 	} else {
 		err = WriteFileAtomic(path, func(w io.Writer) error {
-			return Run(client, w, progress)
+			return run(client, key, w, progress)
 		})
 	}
 	if err != nil {
@@ -35,6 +41,18 @@ func WriteFile(client controller.Client, path string, stderr io.Writer, progress
 	}
 	fmt.Fprintln(stderr, "Backup complete.")
 	return nil
+}
+
+// keyNotice says what a restore of the backup needs.
+func keyNotice(key *ct.SecretsBackupKey) string {
+	if key.File == nil {
+		return "WARNING: the backup is NOT encrypted. It has every secret of the cluster in clear text: keep it as safe as a password. See flynn-host secrets:enable.\n"
+	}
+	notice := "The backup is encrypted with the secrets key " + key.MasterKeyID + ". A restore needs that key.\n"
+	if !key.KeySaved {
+		notice += "WARNING: nobody has confirmed that the key is saved away from the cluster. When the hosts are lost, this backup is lost without it. Run flynn-host secrets:export-key, and then flynn-host secrets:key-saved.\n"
+	}
+	return notice
 }
 
 // WriteFileAtomic writes a file that may hold secrets (a cluster backup, an
