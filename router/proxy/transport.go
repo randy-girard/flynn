@@ -309,9 +309,9 @@ func replayable(req *http.Request) bool {
 
 func (t *transport) Connect(ctx context.Context, l log15.Logger) (net.Conn, error) {
 	backends := t.getOrderedBackends("")
-	conn, backend, err := dialTCP(ctx, l, backends)
+	conn, _, err := dialTCP(ctx, l, backends)
 	if err != nil {
-		l.Error("connection failed", "err", err, "num_backends", len(backends), "job.id", backend.JobID, "addr", backend.Addr)
+		l.Error("connection failed", "err", err, "num_backends", len(backends))
 	}
 	return conn, err
 }
