@@ -323,6 +323,49 @@ cluster admin opened ends when they are no cluster admin any more.
 With a controller that does not have this yet, a newer `flynn` does the work and
 then asks for the jobs or the deployments of the app until it is done.
 
+### Log sinks of an app
+
+A user with the role Manage or Admin (`app:sinks:write`, and `app:env:read` because
+a log can show values of the env) can send the log of an app to a syslog server:
+`flynn log-sink:add`, or `POST /apps/:id/sinks`. `GET` of the same path needs
+`app:logs:read`, and `DELETE /apps/:id/sinks/:id` `app:sinks:write`. A build token can
+only list. `/sinks`, the sinks of the cluster, stays for cluster admins.
+
+Such a sink has the kind `app_syslog`. A host connects for it, from its own network, so
+it does not trust the sink:
+
+* **Lines.** It gets what the jobs of its app print from now on, and the lines of Flynn
+  about these jobs. It gets no line of another app, of a platform app, of `slugrunner`
+  or of `flynn-init`, and no older line from the log files.
+* **Target.** The host connects only to a public IPv4 address. Private, loopback,
+  link-local and shared (`100.64.0.0/10`) addresses and those of the metadata services
+  are refused. So are the addresses of the hosts of the cluster, the networks of their
+  jobs and what is in `FLYNN_JOB_EGRESS_DENY`. This is checked for the address that DNS
+  gave, at each connection. While discoverd does not say which hosts there are, no new
+  connection is made. A host does not know the address of a load balancer in front of
+  the cluster, or a second public address of another host: there a sink is like any
+  client in the internet. Add such an address to `FLYNN_JOB_EGRESS_DENY` if that is not
+  good enough. An IPv6 target is refused.
+* **Load.** An app can have five. A host keeps at most 512 KiB of lines for each, or
+  32 KiB when all of them together have 64 MiB, and sends at most 1 MiB a second to
+  each. More lines are dropped, and the target gets a line that says how many. No job,
+  and no other sink, waits for a slow target. After a failure the host waits 10 seconds.
+* **Secrets.** The prefix is plain text and no template, because a template can read the
+  env of the job. No answer and no event for a user has the prefix again, and
+  `flynn-host log-sink` does not print it. A URL with a login, a path or a query is
+  refused. The database keeps the settings encrypted when the
+  [stored secrets](#stored-secrets) are.
+
+A sink belongs to the app, like a route. It stays when the user who made it loses their
+role or is deleted, and when the app is transferred: look at `flynn log-sink` then. It is
+removed with the app.
+
+A sink that a cluster admin makes for an app (`flynn log-sink:add` with the cluster key,
+or `flynn-host log-sink:add --app`) has none of these limits, and users of the app do not
+see it. A `flynn-host` from before this kind refuses it, so while a cluster is updated
+the lines of jobs on an old host are not sent. It gets the sink within a minute after
+its update.
+
 ## Plugin CLI jobs
 
 Plugin commands that start a job (`flynn redis:cli`, `redis:info`,
@@ -1673,7 +1716,7 @@ app create and meta updates, releases, jobs, deploys, formations, scale,
 routes, collaborators, transfers, quotas, and the `/cluster/*` settings,
 runtimes, and hosts. Those bodies get the same redaction as `core_audit`,
 whatever the route type. Any other body (users, tokens, providers and
-resources, sinks, GitHub, ACME, managed certificates, `PUT /domain`,
+resources, sinks (also those of an app), GitHub, ACME, managed certificates, `PUT /domain`,
 regions, tenant backups, plugin add-ons, and any route added later) is
 logged as its field names only, for example
 `[body not logged; fields: email,password]`.

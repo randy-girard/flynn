@@ -1909,6 +1909,12 @@ $fn$ LANGUAGE plpgsql`, tcprouteport.AllocLock, tcprouteport.MinPort, tcproutepo
 	migrations.Add(127,
 		`CREATE INDEX events_app_idx ON events (app_id, event_id)`,
 	)
+	// The log sink that a user of an app made (CORE-90). The sinks of a deleted app stayed.
+	migrations.Add(128,
+		`INSERT INTO sink_kinds (name) VALUES ('app_syslog')`,
+		`UPDATE sinks SET deleted_at = now() FROM apps
+		 WHERE apps.app_id = sinks.app_id AND apps.deleted_at IS NOT NULL AND sinks.deleted_at IS NULL`,
+	)
 }
 
 func MigrateDB(db *postgres.DB) error {

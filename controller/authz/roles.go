@@ -56,7 +56,7 @@ var AppPermissionCatalog = []string{
 	PermAppOverviewRead,
 	PermAppScaleRead, PermAppScaleWrite,
 	PermAppEnvRead, PermAppEnvWrite,
-	PermAppLogsRead,
+	PermAppLogsRead, PermAppSinksWrite,
 	PermAppMetricsRead,
 	PermAppAlertsRead, PermAppAlertsWrite,
 	PermAppJobsRead, PermAppJobsRun, PermAppJobsStop,

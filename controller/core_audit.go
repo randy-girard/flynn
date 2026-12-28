@@ -52,6 +52,8 @@ func auditHTTPAction(method, path string) (action, appRef string, ok bool) {
 			action = "job.kill"
 		case sub == "routes":
 			action = "route." + verb
+		case sub == "sinks":
+			action = "sink." + verb
 		case sub == "releases" && method == http.MethodDelete:
 			action = "release.delete"
 		case sub == "github" && n == 3:

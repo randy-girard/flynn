@@ -58,7 +58,7 @@ func goldenPrincipals() []goldenPrincipal {
 		authz.PermAppJobsStop, authz.PermAppActivityRead, authz.PermAppRoutesRead,
 		authz.PermAppRoutesWrite, authz.PermAppResourcesRead, authz.PermAppResourcesWrite,
 		authz.PermAppGitHubRead, authz.PermAppGitHubWrite, authz.PermAppSchedulerRead,
-		authz.PermAppSchedulerWrite, authz.PermAppTeamWrite,
+		authz.PermAppSchedulerWrite, authz.PermAppTeamWrite, authz.PermAppSinksWrite,
 	} {
 		ps = append(ps, goldenPrincipal{"grant-" + strings.ReplaceAll(perm, ":", "-"), grantTok("", nil, "app-a", perm)})
 	}

@@ -1345,3 +1345,34 @@ func (MigrateSuite) TestMigrateOwnersInLowerCase(c *C) {
 		c.Assert(strings.Contains(got, "(parent_ref) WHERE (deleted_at IS NULL)"), Equals, true, Commentf("%s", got))
 	}
 }
+
+// TestMigrateAppSinks: CORE-90, a user can make a log sink for an app, and the ones of an app that
+// was deleted before go away.
+func (MigrateSuite) TestMigrateAppSinks(c *C) {
+	db := setupTestDB(c, "controllertest_app_sinks")
+	var before, rest postgres.Migrations
+	for _, m := range *migrations {
+		if m.ID < 128 {
+			before = append(before, m)
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	c.Assert(before.Migrate(db), IsNil)
+	live, gone := random.UUID(), random.UUID()
+	c.Assert(db.Exec(`INSERT INTO apps (app_id, name) VALUES ($1, 'live')`, live), IsNil)
+	c.Assert(db.Exec(`INSERT INTO apps (app_id, name, deleted_at) VALUES ($1, 'gone', now())`, gone), IsNil)
+	want := map[string]bool{}
+	for app, stays := range map[string]bool{live: true, gone: false, "": true} {
+		id := random.UUID()
+		want[id] = stays
+		c.Assert(db.Exec(`INSERT INTO sinks (sink_id, kind, config, app_id) VALUES ($1, 'syslog', '{}', NULLIF($2, '')::uuid)`, id, app), IsNil)
+	}
+	c.Assert(rest.Migrate(db), IsNil)
+	for id, stays := range want {
+		var got bool
+		c.Assert(db.QueryRow(`SELECT deleted_at IS NULL FROM sinks WHERE sink_id = $1`, id).Scan(&got), IsNil)
+		c.Assert(got, Equals, stays)
+	}
+	c.Assert(db.Exec(`INSERT INTO sinks (kind, config, app_id) VALUES ('app_syslog', '{}', $1)`, live), IsNil)
+}

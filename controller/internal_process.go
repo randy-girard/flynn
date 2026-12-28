@@ -152,11 +152,7 @@ func stripPrivilegedProcessTypes(procs map[string]ct.ProcessType) map[string]ct.
 	return out
 }
 
-// hideProcessFromUser is slugrunner. slugbuilder and dockerbuilder stay
-// visible: their stdout is the git-push log the dashboard shows.
-func hideProcessFromUser(name string) bool {
-	return ct.IsInternalProcessType(name) && !ct.IsBuilderProcessType(name)
-}
+func hideProcessFromUser(name string) bool { return ct.IsHiddenProcessType(name) }
 
 func redactJobs(jobs []*ct.Job) []*ct.Job {
 	if len(jobs) == 0 {
@@ -275,6 +271,7 @@ func presentEvent(ctx context.Context, app *ct.App, e *ct.Event) *ct.Event {
 	}
 	if !mayExportRouteKey(ctx) {
 		e = omitEventRouteKey(e)
+		e = omitEventSinkSecret(e)
 		e = countDeleted(e)
 	}
 	if e == nil || !eventCarriesEnv(e.ObjectType) {

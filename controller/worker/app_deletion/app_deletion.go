@@ -52,7 +52,7 @@ func JobHandler(db *postgres.DB, client controller.Client, logger log15.Logger) 
 //  3. delete the app's routes
 //  4. unset the current release and delete every release (their slugs go
 //     through release_cleanup)
-//  5. delete the app row, formations and resource attachments, and
+//  5. delete the app row, formations, resource attachments and log sinks, and
 //     decommission the app's volumes (the scheduler destroys them once no
 //     job holds them; ct.AppMetaKeepVolumes keeps them)
 //
@@ -155,6 +155,11 @@ func (c *context) HandleAppDeletion(job *que.Job) (err error) {
 	err = tx.Exec("app_resource_delete_by_app", app.ID)
 	if err != nil {
 		log.Error("error executing resource deletion query", "err", err)
+		tx.Rollback()
+		return err
+	}
+	if err := data.DeleteAppSinks(tx, app.ID); err != nil {
+		log.Error("error deleting the log sinks of the app", "err", err)
 		tx.Rollback()
 		return err
 	}

@@ -9,6 +9,7 @@ const (
 	PermAppEnvRead        = "app:env:read"
 	PermAppEnvWrite       = "app:env:write"
 	PermAppLogsRead       = "app:logs:read"
+	PermAppSinksWrite     = "app:sinks:write"
 	PermAppMetricsRead    = "app:metrics:read"
 	PermAppAlertsRead     = "app:alerts:read"
 	PermAppAlertsWrite    = "app:alerts:write"
@@ -49,7 +50,11 @@ var appReadPerms = []string{
 	PermAppTeamRead,
 }
 
-var appManageWritePerms = []string{
+// appWriteEquivalent are the fine grants that together count as app:write. The dashboard, the
+// enterprise plugin and tokens have lists that were made of them. So a permission that is
+// added later belongs into appManageWritePerms only: here it would take app:write away from
+// every such list.
+var appWriteEquivalent = []string{
 	PermAppDeploy,
 	PermAppScaleWrite,
 	PermAppEnvWrite,
@@ -62,6 +67,8 @@ var appManageWritePerms = []string{
 	PermAppGitHubWrite,
 	PermAppDelete,
 }
+
+var appManageWritePerms = append(append([]string{}, appWriteEquivalent...), PermAppSinksWrite)
 
 var appFinePermissions []string
 
@@ -76,6 +83,8 @@ func writeImpliesRead(p string) []string {
 		return []string{PermAppScaleRead}
 	case PermAppEnvWrite:
 		return []string{PermAppEnvRead}
+	case PermAppSinksWrite:
+		return []string{PermAppLogsRead}
 	case PermAppAlertsWrite:
 		return []string{PermAppAlertsRead}
 	case PermAppJobsRun, PermAppJobsStop:
@@ -194,14 +203,14 @@ func HasAppPermission(perms []string, need string) bool {
 				return true
 			}
 		}
-		return hasAll(exp, appManageWritePerms)
+		return hasAll(exp, appWriteEquivalent)
 	case PermAppAdmin:
 		for _, p := range perms {
 			if p == "*" || p == "cluster:admin" || p == PermAppAdmin {
 				return true
 			}
 		}
-		return exp[PermAppTeamWrite] && hasAll(exp, appManageWritePerms)
+		return exp[PermAppTeamWrite] && hasAll(exp, appWriteEquivalent)
 	}
 	return false
 }

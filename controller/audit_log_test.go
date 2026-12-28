@@ -208,6 +208,8 @@ func TestAuditHTTPAction(t *testing.T) {
 		{"POST", "/apps/web/routes", "route.create", "web"},
 		{"DELETE", "/apps/web/routes/http/r1", "route.delete", "web"},
 		{"POST", "/apps/web/github/deploy", "github.deploy", "web"},
+		{"POST", "/apps/web/sinks", "sink.create", "web"},
+		{"DELETE", "/apps/web/sinks/s1", "sink.delete", "web"},
 		{"POST", "/releases", "release.create", ""},
 		{"POST", "/providers/postgres/resources", "resource.create", ""},
 		{"PUT", "/providers/postgres", "provider.update", ""},

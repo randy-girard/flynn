@@ -133,6 +133,7 @@ func (s *S) TestAuditSecretsNeverStored(c *C) {
 		{"POST", "/providers/core21-missing/resources", `{"config":{"password":"Z10-resource-config-secret"}}`},
 		{"PUT", "/github/app", `{"private_key":"Z11-gh-private-key-secret","webhook_secret":"Z11b-gh-hook-secret"}`},
 		{"POST", "/sinks", `{"kind":"syslog","config":{"url":"syslog+tls://Z12-sink-secret@logs.example.com:514"}}`},
+		{"POST", "/apps/" + app.ID + "/sinks", `{"kind":"app_syslog","config":{"url":"syslog://logs.example.com","template":"Z18-prefix-secret"}}`},
 		{"PUT", "/acme/config", `{"enabled":false,"account_key":"Z13-acme-key-secret"}`},
 		{"PUT", "/cluster/policy", `{"enforced":false,"webhook_secret":"Z15-policy-secret"}`},
 		{"PUT", "/accounts/user:" + u.ID + "/quota", `{"max_apps":5,"api_token":"Z16-quota-secret"}`},

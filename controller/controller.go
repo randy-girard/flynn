@@ -704,6 +704,10 @@ func registerRoutes(rt *routeTable, api *controllerAPI, ping func() error) {
 	rt.GET("/apps/:apps_id/volumes/:volume_id", authz.App(authz.PermAppResourcesRead), httphelper.WrapHandler(api.appLookup(api.GetVolume)))
 	rt.PUT("/apps/:apps_id/volumes/:volume_id/decommission", authz.App(authz.PermAppResourcesWrite), httphelper.WrapHandler(api.appLookup(api.DecommissionVolume)))
 
+	rt.GET("/apps/:apps_id/sinks", authz.App(authz.PermAppLogsRead), httphelper.WrapHandler(api.appLookup(api.GetAppSinks)))
+	rt.POST("/apps/:apps_id/sinks", authz.App(authz.PermAppSinksWrite), httphelper.WrapHandler(api.appLookup(api.CreateAppSink)))
+	rt.DELETE("/apps/:apps_id/sinks/:sink_id", authz.App(authz.PermAppSinksWrite), httphelper.WrapHandler(api.appLookup(api.DeleteAppSink)))
+
 	rt.POST("/sinks", authz.ClusterOnly(), httphelper.WrapHandler(api.CreateSink))
 	rt.GET("/sinks", authz.ClusterOnly(), httphelper.WrapHandler(api.GetSinks))
 	rt.GET("/sinks/:sink_id", authz.ClusterOnly(), httphelper.WrapHandler(api.GetSink))
