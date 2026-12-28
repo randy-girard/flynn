@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -881,4 +883,94 @@ func TestAFlynnHostTellsThatItsEngineEnded(t *testing.T) {
 			t.Fatalf("%s: sent %v, closed %v", what, m.sent, m.closed)
 		}
 	}
+}
+
+// restart is the flynn-host that runs after this one stopped: it knows what is in the file.
+func (c *awayCluster) restart() {
+	c.Helper()
+	old := c.p
+	p := testNetPolicy()
+	p.hostKey, p.now, p.enginesFile = old.hostKey, old.now, old.enginesFile
+	p.replaceSetIPs, p.replaceEnginePorts = old.replaceSetIPs, old.replaceEnginePorts
+	c.p = p
+	c.follow()
+	c.mu.Lock()
+	c.sets = map[string]string{}
+	c.mu.Unlock()
+	p.loadEngines()
+}
+
+// CORE-104: the address of an engine stays open on a flynn-host that starts while the one of
+// the engine is away.
+func TestAnEngineOfAHostThatIsAwayIsKnownAfterAStart(t *testing.T) {
+	c := newAwayCluster(t, 1, 2)
+	c.p.hostKey = func() string { return testHostKey }
+	c.p.enginesFile = filepath.Join(t.TempDir(), "engines.json")
+	one, two := engineAt(engineOne, "one", 1000), engineAt(engineTwo, "two", 1000)
+	c.register(one, two)
+	c.want("both run", 0, engineOne, engineTwo)
+
+	c.up(2)
+	c.expire(one)
+	c.restart()
+	c.want("host 1 is away", 0, engineOne, engineTwo)
+	c.want("for long", time.Hour, engineOne, engineTwo)
+
+	// Its end counts, though this flynn-host never saw the engine registered.
+	c.up(1, 2)
+	c.register(one, two)
+	c.end(one)
+	c.want("the engine has ended", 0, engineTwo)
+	c.restart()
+	c.want("it is not in the file any more", 0, engineTwo)
+	c.event(discoverd.EventKindUp, one)
+	c.want("a copy of its registration opens nothing", 0, engineTwo)
+}
+
+func TestAStoredEngineThatIsGone(t *testing.T) {
+	c := newAwayCluster(t, 1, 2)
+	c.p.hostKey = func() string { return testHostKey }
+	c.p.enginesFile = filepath.Join(t.TempDir(), "engines.json")
+	one := engineAt(engineOne, "one", 1000)
+	c.register(one)
+	c.want("it runs", 0, engineOne)
+
+	// It ended while this flynn-host was not there to see that.
+	c.register()
+	c.restart()
+	c.want("its flynn-host is there", 0, engineOne)
+	c.want("without the engine", engineBackWait, "")
+	c.restart()
+	c.want("it stays away", 0, "")
+}
+
+func TestStoredEnginesNeedTheirSignature(t *testing.T) {
+	c := newAwayCluster(t, 1, 2)
+	c.p.hostKey = func() string { return testHostKey }
+	c.p.enginesFile = filepath.Join(t.TempDir(), "engines.json")
+	c.register(engineAt(engineOne, "one", 1000))
+	c.want("it runs", 0, engineOne)
+	c.up(2)
+	c.register()
+	raw, err := os.ReadFile(c.p.enginesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, data := range map[string]string{
+		"another address": strings.ReplaceAll(string(raw), engineOne, "100.64.1.9"),
+		"half a file":     string(raw[:len(raw)/2]),
+		"no file":         "",
+	} {
+		if err := os.WriteFile(c.p.enginesFile, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c.restart()
+		c.want(what, 0, "")
+	}
+	if err := os.WriteFile(c.p.enginesFile, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.p.hostKey = func() string { return "another key" }
+	c.restart()
+	c.want("another key", 0, "")
 }

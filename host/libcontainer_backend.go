@@ -90,6 +90,7 @@ type LibcontainerConfig struct {
 	PartitionCGroups map[string]int64
 	Logger           log15.Logger
 	EnableDHCP       bool
+	EnginesFile      string // see netPolicy.enginesFile
 }
 
 func NewLibcontainerBackend(config *LibcontainerConfig) (Backend, error) {
@@ -143,6 +144,7 @@ func NewLibcontainerBackend(config *LibcontainerConfig) (Backend, error) {
 		buildJobMemoryLimits: buildJobMemoryLimits,
 	}
 	l.netpol = newNetPolicy(config.Logger)
+	l.netpol.enginesFile = config.EnginesFile
 	l.httpClient = &http.Client{Transport: &blobstoreauth.Transport{
 		Base: newLayerTransport(l.discoverdDial),
 	}}

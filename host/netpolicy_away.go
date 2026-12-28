@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"net"
+	"os"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/randy-girard/flynn/bootstrap/discovery"
 	"github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/pkg/netpolicy"
 	"github.com/randy-girard/flynn/pkg/overlay"
@@ -47,6 +51,8 @@ type awayEngines struct {
 	// discoverd that is behind can still have its registration. An end from before it is a
 	// copy that somebody kept.
 	last map[string]lastEngine
+	// stored is what is in the file: see netPolicy.keepEngines.
+	stored []byte
 }
 
 type lastEngine struct {
@@ -64,6 +70,15 @@ type knownEngine struct {
 	back time.Duration // how long its host was registered, after that if it was away
 	seen time.Time     // the last look, if its host was registered then
 	lost time.Time     // since when no host has its network
+}
+
+func newKnownEngine(ip net.IP, meta map[string]string, since int64, host string) *knownEngine {
+	return &knownEngine{
+		inst:  &discoverd.Instance{Addr: net.JoinHostPort(ip.String(), netpolicy.DummyPort), Proto: "tcp", Meta: meta},
+		ip:    ip,
+		since: since,
+		host:  host,
+	}
 }
 
 // clusterHosts is the hosts of the cluster at one time.
@@ -126,12 +141,7 @@ func (a *awayEngines) with(insts []*discoverd.Instance, hosts *clusterHosts, sig
 		if a.known == nil {
 			a.known = make(map[string]*knownEngine)
 		}
-		a.known[key] = &knownEngine{
-			inst:  &discoverd.Instance{Addr: net.JoinHostPort(key, netpolicy.DummyPort), Proto: "tcp", Meta: netpolicy.SignedDatastoreMeta(inst.Meta)},
-			ip:    ip,
-			since: since,
-			host:  host,
-		}
+		a.known[key] = newKnownEngine(ip, netpolicy.SignedDatastoreMeta(inst.Meta), since, host)
 	}
 	for key, e := range a.known {
 		if registered[key] {
@@ -258,7 +268,82 @@ func (p *netPolicy) engines(client *discoverd.Client) ([]*discoverd.Instance, er
 		}
 		return netpolicy.DatastoreSigned(inst.Meta, key, overlayInstanceIP(inst))
 	}
-	return p.away.with(insts, p.clusterHosts(client), signed, p.isLocalIP, p.now()), nil
+	insts = p.away.with(insts, p.clusterHosts(client), signed, p.isLocalIP, p.now())
+	p.keepEngines()
+	return insts, nil
+}
+
+// storedEngine is an entry of enginesFile, by the IP of the engine. Meta has the signature of
+// its flynn-host, so an entry that somebody changed does not count.
+type storedEngine struct {
+	Meta map[string]string `json:"meta"`
+	Host string            `json:"host"`
+}
+
+// loadEngines reads what this flynn-host knew before it was stopped (CORE-104). An engine whose
+// own flynn-host is away now has no registration, and is only known from here.
+func (p *netPolicy) loadEngines() {
+	if p.enginesFile == "" {
+		return
+	}
+	raw, err := os.ReadFile(p.enginesFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	var stored map[string]storedEngine
+	if err == nil {
+		err = json.Unmarshal(raw, &stored)
+	}
+	if err != nil {
+		p.log.Error("read the known datastore engines; one whose flynn-host is away stays closed until that is back", "file", p.enginesFile, "err", err)
+		return
+	}
+	p.away.restore(stored, p.hostKey())
+}
+
+// keepEngines writes the known engines when they are not the ones in the file.
+func (p *netPolicy) keepEngines() {
+	if p.enginesFile == "" {
+		return
+	}
+	if err := p.away.store(func(raw []byte) error { return discovery.WriteFile(p.enginesFile, raw) }); err != nil {
+		p.log.Error("store the known datastore engines", "file", p.enginesFile, "err", err)
+	}
+}
+
+func (a *awayEngines) restore(stored map[string]storedEngine, key string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for addr, e := range stored {
+		ip := net.ParseIP(addr)
+		since, ok := netpolicy.DatastoreSigned(e.Meta, key, ip)
+		if ip == nil || !ok {
+			continue
+		}
+		if a.known == nil {
+			a.known = make(map[string]*knownEngine)
+		}
+		a.known[ip.String()] = newKnownEngine(ip, e.Meta, since, e.Host)
+		a.setLast(ip.String(), lastEngine{since: since})
+	}
+}
+
+func (a *awayEngines) store(write func([]byte) error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	stored := make(map[string]storedEngine, len(a.known))
+	for addr, e := range a.known {
+		stored[addr] = storedEngine{Meta: e.inst.Meta, Host: e.host}
+	}
+	raw, err := json.Marshal(stored)
+	if err != nil || bytes.Equal(raw, a.stored) {
+		return err
+	}
+	if err := write(raw); err != nil {
+		return err
+	}
+	a.stored = raw
+	return nil
 }
 
 // engineOver reports whether inst is the registration of an engine that has ended, as its

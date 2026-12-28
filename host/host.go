@@ -351,6 +351,7 @@ func runDaemon(args *docopt.Args) {
 			PartitionCGroups: partitionCGroups,
 			Logger:           logger.New("host.id", hostID, "component", "backend", "backend", "libcontainer"),
 			EnableDHCP:       enableDHCP,
+			EnginesFile:      filepath.Join(filepath.Dir(stateFile), "datastore-engines.json"),
 		})
 	case "mock":
 		backend = MockBackend{}

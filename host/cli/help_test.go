@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -327,5 +328,31 @@ func TestWantsHelp(t *testing.T) {
 	}
 	if WantsHelp(nil) || WantsHelp([]string{"add", "http://x"}) {
 		t.Fatal("did not expect help")
+	}
+}
+
+// CORE-104: a cluster action has the text of the plugin's manifest.
+func TestPluginClusterActionsHaveTheirOwnText(t *testing.T) {
+	isolateInstalledPlugins(t, []plugin.Installed{{Name: "postgres", CLI: &plugin.CLI{
+		Command: "pg",
+		Doc:     "usage: flynn pg:maintenance\n\nCommands:\n\tmaintenance  Run maintenance on resource instances\n\tpromote      Make a follower the leader\n",
+		Actions: []plugin.CLIAction{
+			{Name: "maintenance", Scope: plugin.CLIScopeCluster},
+			{Name: "promote", Scope: plugin.CLIScopeCluster},
+			{Name: "vacuum", Scope: plugin.CLIScopeCluster},
+			{Name: "info", Scope: plugin.CLIScopeApp},
+		},
+	}}})
+	got := map[string]string{}
+	for _, item := range pluginClusterHelpItems("pg") {
+		got[item.Name] = item.Desc
+	}
+	want := map[string]string{
+		"pg:maintenance": "Run maintenance on resource instances",
+		"pg:promote":     "Make a follower the leader",
+		"pg:vacuum":      "",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

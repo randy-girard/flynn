@@ -106,10 +106,8 @@ func pluginClusterHelpItems(parent string) []clihelp.Item {
 		if a.EffectiveScope() != plugin.CLIScopeCluster {
 			continue
 		}
-		items = append(items, clihelp.Item{
-			Name: plugin.ColonName(spec.Command, a.Name),
-			Desc: "Run maintenance on resource instances",
-		})
+		name := plugin.ColonName(spec.Command, a.Name)
+		items = append(items, clihelp.Item{Name: name, Desc: clihelp.CommandDescription(spec.Doc, spec.Command, name)})
 	}
 	return items
 }

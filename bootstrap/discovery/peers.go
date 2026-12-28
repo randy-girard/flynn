@@ -167,16 +167,16 @@ func (p *Peers) read() (ips []string, ok bool) {
 func (p *Peers) write() {
 	raw, err := json.Marshal(peersFile{Cluster: p.cluster(), Peers: p.ips})
 	if err == nil {
-		err = writeFile(p.File, raw)
+		err = WriteFile(p.File, raw)
 	}
 	if p.unsaved = err != nil; p.unsaved {
 		p.Log.Error("error storing the cluster peers", "file", p.File, "err", err)
 	}
 }
 
-// writeFile replaces the file at once, so that a power loss does not leave half
+// WriteFile replaces the file at once, so that a power loss does not leave half
 // of it.
-func writeFile(path string, data []byte) error {
+func WriteFile(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {
 		return err

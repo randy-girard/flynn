@@ -70,6 +70,8 @@ type netPolicy struct {
 	// away has the engines of the hosts whose flynn-host is away.
 	away awayEngines
 	now  func() time.Time
+	// enginesFile keeps them for the next start. Empty keeps nothing.
+	enginesFile string
 	// replaceEnginePorts is iptables.ReplaceSetPorts for the client ports of
 	// the engines that Flynn has no port list for; tests replace it.
 	replaceEnginePorts func(set string, ports []netpolicy.EnginePort) error
@@ -119,6 +121,7 @@ func (p *netPolicy) Start(client *discoverd.Client) {
 		return
 	}
 	p.client = client
+	p.loadEngines()
 	if p.registerInstance == nil {
 		p.registerInstance = client.AddServiceAndRegisterInstance
 	}
@@ -516,6 +519,7 @@ func (p *netPolicy) unregister(hb discoverd.Heartbeater, meta map[string]string,
 	if ended := netpolicy.EndedDatastoreMeta(meta, key, ip); ended != nil {
 		if since, ok := netpolicy.DatastoreEnded(ended, key, ip); ok {
 			p.away.end(ip, since, true)
+			p.keepEngines()
 		}
 		if err := hb.SetMeta(ended); err != nil {
 			p.log.Error("tell the other hosts that a datastore engine has ended; they keep its address for up to a minute", "ip", ip, "err", err)
