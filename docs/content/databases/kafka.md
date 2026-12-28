@@ -330,6 +330,12 @@ fix in the image, also one for security, does not reach it before. Images from b
 December 2026 can show a password of the instance in the arguments of a process on its host. Maintenance does not change the passwords of an instance. To replace
 them, make a new resource and copy the data into it.
 
+In images from before 29 December 2026 any login of a Kafka, also one without rights, can read
+files and environment variables of a broker (CVE-2026-112375). One of them is a key that is the
+same for the whole cluster, so run the maintenance of every Kafka after the update of the plugin.
+Since then Kafka runs as its own user without these variables, and `${file:...}`, `${env:...}` and
+`${directory:...}` do not work in the config of a broker.
+
 The `image` line of `flynn kafka:info` and the Overview page of the resource in the
 dashboard say whether it needs maintenance.
 
