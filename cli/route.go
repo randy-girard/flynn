@@ -185,6 +185,17 @@ func tcpTLSStatus(r *router.Route) string {
 	return status
 }
 
+// tcpRouteResult is what route:add tcp and route:update say about the route.
+func tcpRouteResult(r *router.Route) string {
+	switch {
+	case !router.TerminatesTLS(r.TLSMode) || r.Certificate != nil || r.LegacyTLSCert != "":
+		return fmt.Sprintf("%s listening on port %d", r.FormattedID(), r.Port)
+	case r.ManagedCertificateDomain != nil && *r.ManagedCertificateDomain != "":
+		return fmt.Sprintf("%s has port %d, and refuses connections until its certificate is there: see flynn route", r.FormattedID(), r.Port)
+	}
+	return fmt.Sprintf("%s has port %d, and refuses connections: --tls-mode terminate needs a certificate. Remove the route and add it with --tls-cert and --tls-key, or with --domain and --auto-tls", r.FormattedID(), r.Port)
+}
+
 func runRouteAddTCP(args *docopt.Args, client controller.Client) error {
 	port := 0
 	if args.String["--port"] != "" {
@@ -249,7 +260,7 @@ func runRouteAddTCP(args *docopt.Args, client controller.Client) error {
 		return err
 	}
 	hr = r.TCPRoute()
-	fmt.Printf("%s listening on port %d\n", hr.FormattedID(), hr.Port)
+	fmt.Println(tcpRouteResult(r))
 	if hr.Domain != "" {
 		fmt.Printf("hostname %s tls_mode=%s\n", hr.Domain, displayTLSMode(hr.TLSMode))
 	}
@@ -361,8 +372,7 @@ func runRouteUpdateTCP(args *docopt.Args, client controller.Client) error {
 	if err := client.UpdateRoute(appName, id, route); err != nil {
 		return err
 	}
-	hr := route.TCPRoute()
-	fmt.Printf("%s listening on port %d\n", hr.FormattedID(), hr.Port)
+	fmt.Println(tcpRouteResult(route))
 	return nil
 }
 
