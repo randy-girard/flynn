@@ -876,7 +876,10 @@ func (PostgresSuite) TestADivergedSyncOfAnOldImageCopiesWhenTheAsyncHasData(c *C
 		c.Assert(bytes.Contains(conf, setting), Equals, true)
 		c.Assert(os.Remove(p.standbySignalPath()), IsNil)
 		c.Assert(os.WriteFile(p.configPath(), bytes.Replace(conf, setting, []byte("\n"), 1), 0600), IsNil)
-		c.Assert(p.runCmd(exec.Command(p.binPath("postgres"), "--single", "-D", p.dataDir, "template1")), IsNil)
+		// p was just stopped on purpose, so runCmd (which kills a command once
+		// the process is stopped) would race the single-user backend and kill
+		// it under load. This command must run to the end.
+		c.Assert(p.runCmdToTheEnd(exec.Command(p.binPath("postgres"), "--single", "-D", p.dataDir, "template1"), func() error { return nil }), IsNil)
 	})
 	defer primary.Stop()
 	async := NewTestProcess(c, 43)
