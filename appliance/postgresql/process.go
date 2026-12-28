@@ -769,7 +769,8 @@ func (p *Process) assumeStandby(upstream, downstream *discoverd.Instance) error 
 // pullBasebackup copies the upstream into a staging directory and only
 // replaces the data directory once pg_basebackup succeeds. Clearing first
 // destroyed every standby's only copy when a rolling deploy stopped the
-// upstream mid-reseed. An async without room for both copies is the exception.
+// upstream mid-reseed. A peer without room for both copies is the exception
+// (makeRoomForCopy).
 func (p *Process) pullBasebackup(log log15.Logger, upstream *discoverd.Instance) error {
 	staging := p.basebackupStagingDir()
 	if err := os.RemoveAll(staging); err != nil {
@@ -779,9 +780,15 @@ func (p *Process) pullBasebackup(log log15.Logger, upstream *discoverd.Instance)
 	superseded := make(chan struct{})
 	p.setBasebackupUpstream(upstream, superseded)
 	defer p.setBasebackupUpstream(nil, nil)
-	if err := p.makeRoomForCopy(log, upstream, superseded); err != nil {
+	rewound, err := p.makeRoomForCopy(log, upstream, superseded)
+	if err != nil {
 		log.Error("error making room for the basebackup", "err", err)
 		return err
+	}
+	if rewound {
+		os.Remove(p.triggerPath())
+		p.justBasebackup = true
+		return nil
 	}
 	if err := p.mkBasebackupStagingDir(staging); err != nil {
 		log.Error("error creating basebackup staging directory", "path", staging, "err", err)
@@ -815,7 +822,7 @@ func (p *Process) pullBasebackup(log log15.Logger, upstream *discoverd.Instance)
 	activity := &activityWriter{}
 	activity.touch()
 	cmd.Stderr = io.MultiWriter(os.Stderr, activity, &basebackupProgressWriter{dst: &p.basebackup})
-	err := p.runCmdUntil(cmd, func() error {
+	err = p.runCmdUntil(cmd, func() error {
 		select {
 		case <-superseded:
 			return errBasebackupSuperseded
@@ -2226,6 +2233,8 @@ max_connections = 400
 password_encryption = md5
 shared_buffers = 32MB
 wal_level = logical
+# For pg_rewind (CORE-105).
+wal_log_hints = on
 fsync = on
 max_wal_senders = 15
 wal_keep_size = 4096MB

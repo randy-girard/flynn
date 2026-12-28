@@ -99,6 +99,134 @@ func TestCopyMakesRoomOnTheVolume(t *testing.T) {
 	}
 }
 
+// rewindTools gives the peer a pg_controldata that reports the cluster state and a
+// pg_rewind that writes its arguments to calls and then runs script, with $dry set in a
+// dry run. The single-user server writes "replay" to calls.
+func rewindTools(t *testing.T, p *Process, cluster, script string) (calls string) {
+	t.Helper()
+	calls = filepath.Join(t.TempDir(), "calls")
+	for name, body := range map[string]string{
+		"pg_controldata": `echo "pg_control version number:            1300"; echo "Database cluster state:               ` + cluster + `"`,
+		"postgres":       `[ "$1" = --single ] && echo replay >> ` + calls,
+		"pg_rewind": `dry=; for a; do [ "$a" = --dry-run ] && dry=yes; done; echo "${dry:+dry }rewind" >> ` + calls + `
+[ -e ` + p.standbySignalPath() + ` ] && { echo "standby mode is not supported by single-user servers" >&2; exit 1; }
+` + script,
+	} {
+		if err := os.WriteFile(filepath.Join(p.binDir, name), []byte("#!/bin/sh\n"+body+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return calls
+}
+
+// CORE-105: a sync that has WAL which the primary never had. It restarted for ever, the
+// async waited for it, and the primary took no writes.
+func TestSyncWithoutRoomRepairsOrCopies(t *testing.T) {
+	const (
+		size    = `echo "pg_rewind: need to copy 4500 MB (total source directory size is 18500 MB)" >&2; `
+		marker  = `[ -n "$dry" ] || [ ! -e "$2/` + sireniaIDMarker + `" ] || { echo "a crash now would start on half the data" >&2; exit 1; }; `
+		done    = size + marker + `[ -n "$dry" ] || { : > "$2/rewound"; echo upstream > "$2/` + sireniaIDMarker + `"; }`
+		broken  = size + `[ -n "$dry" ] || { : > "$2/half"; echo "pg_rewind: error: connection lost" >&2; exit 1; }`
+		noHints = `echo "pg_rewind: error: target server needs to use either data checksums or \"wal_log_hints = on\"" >&2; exit 1`
+	)
+	online := client.DatabaseInfo{Running: true, XLog: "0/1"}
+	for name, tc := range map[string]struct {
+		script    string
+		cluster   string // state of the old data
+		free      int64
+		upstream  state.Role
+		async     *client.DatabaseInfo // nil: there is none
+		supersede bool                 // the peer gets another upstream during the dry run
+		lost      bool                 // the primary goes away during the repair
+		calls     string
+		result    string // rewound, copied, kept, or empty
+		err       string
+	}{
+		"repaired":                  {script: done, calls: "dry rewind,rewind", result: "rewound"},
+		"after a crash":             {script: done, cluster: "in archive recovery", calls: "replay,dry rewind,rewind", result: "rewound"},
+		"after a clean stop":        {script: done, cluster: "shut down", calls: "dry rewind,rewind", result: "rewound"},
+		"upstream is not primary":   {script: done, upstream: state.RoleSync, async: &online, result: "kept", err: "not the primary"},
+		"no hints, an async":        {script: noHints, async: &online, calls: "dry rewind", result: "copied"},
+		"no hints, no async":        {script: noHints, calls: "dry rewind", result: "kept", err: "wal_log_hints"},
+		"no hints, an async copies": {script: noHints, async: &client.DatabaseInfo{Basebackup: &client.BasebackupProgress{}, Running: true, XLog: "0/1"}, calls: "dry rewind", result: "kept", err: "copying a basebackup"},
+		"only behind":               {script: size + `echo "pg_rewind: no rewind required" >&2`, async: &online, calls: "dry rewind", result: "copied"},
+		"no size":                   {script: `:`, calls: "dry rewind", result: "kept", err: "how much"},
+		"little room, no async":     {script: done, free: 4 * gib, calls: "dry rewind", result: "kept", err: "can need 4500 MiB"},
+		"little room, an async":     {script: done, free: 4 * gib, async: &online, calls: "dry rewind,rewind", result: "rewound"},
+		"broken halfway":            {script: broken, calls: "dry rewind,rewind", result: "copied"},
+		"broken, primary is away":   {script: broken, lost: true, calls: "dry rewind,rewind", result: "empty", err: "unreachable"},
+		"another upstream":          {script: size + `sleep 5`, supersede: true, async: &online, calls: "dry rewind", result: "kept", err: "superseded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, up := roomPeer(t, state.RoleSync, `: > "$2/copied"; echo 17 > "$2/PG_VERSION"`)
+			if tc.cluster == "" {
+				tc.cluster = "shut down in recovery"
+			}
+			if tc.upstream == state.RoleUnknown {
+				tc.upstream = state.RolePrimary
+			}
+			if tc.free != 0 {
+				p.volume(20*gib, tc.free)
+			}
+			calls := rewindTools(t, p, tc.cluster, tc.script)
+			if err := p.createStandbySignal(); err != nil {
+				t.Fatal(err)
+			}
+			async := peerInst("127.0.0.1:9", "async")
+			if tc.async != nil {
+				p.setConfig(&state.Config{Role: state.RoleSync, Upstream: up, Downstream: async})
+			}
+			p.upstreamStatus = func(addr string) (*client.Status, error) {
+				if addr == async.Addr {
+					return &client.Status{Peer: &state.PeerInfo{Role: state.RoleAsync}, Database: tc.async}, nil
+				}
+				if b, _ := os.ReadFile(calls); tc.lost && len(b) > 0 {
+					return nil, errors.New("refused")
+				}
+				return &client.Status{Peer: &state.PeerInfo{Role: tc.upstream}, Database: &online}, nil
+			}
+			if tc.supersede {
+				go func() {
+					for !fileExists(calls) {
+						time.Sleep(10 * time.Millisecond)
+					}
+					p.cancelSupersededBasebackup(&state.Config{Role: state.RoleSync, Upstream: peerInst("127.0.0.1:2", "next")})
+				}()
+			}
+			err := p.pullBasebackup(p.log, up)
+			if (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+			b, _ := os.ReadFile(calls)
+			if got := strings.ReplaceAll(strings.TrimSpace(string(b)), "\n", ","); got != tc.calls {
+				t.Errorf("calls %q, want %q", got, tc.calls)
+			}
+			result := "kept"
+			if !fileExists(p.dataPath("PG_VERSION")) {
+				result = "empty"
+			}
+			for _, r := range []string{"rewound", "copied", "half"} {
+				if fileExists(p.dataPath(r)) {
+					result = r
+				}
+			}
+			if result != tc.result {
+				t.Errorf("the data is %s, want %s", result, tc.result)
+			}
+			// Kept data must be able to run again as it was.
+			if tc.result == "kept" && (!p.dataDirInitialized() || !fileExists(p.standbySignalPath())) {
+				t.Errorf("the kept data cannot start as a standby")
+			}
+			if tc.result == "rewound" && (!p.justBasebackup || p.dataDirInitialized()) {
+				t.Errorf("the repaired data counts as old data of this peer")
+			}
+			if p.basebackup.Load() != nil {
+				t.Errorf("still reports a copy")
+			}
+		})
+	}
+}
+
 // Without the old data nothing runs, so sirenia waits: a failed copy runs again.
 func TestFailedCopyWithoutOldDataRunsAgain(t *testing.T) {
 	defer func(d time.Duration) { copyRetryDelay = d }(copyRetryDelay)

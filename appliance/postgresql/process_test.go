@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
@@ -101,7 +102,7 @@ func mkPostgresSudoWrappers() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, name := range []string{"initdb", "postgres", "pg_ctl", "pg_basebackup"} {
+	for _, name := range []string{"initdb", "postgres", "pg_ctl", "pg_basebackup", "pg_rewind", "pg_controldata"} {
 		p := filepath.Join(dir, name)
 		script := fmt.Sprintf("#!/bin/sh\nexec sudo -n --preserve-env=PGPASSWORD -u postgres -- %s%s \"$@\"\n", realBin, name)
 		if err := os.WriteFile(p, []byte(script), 0755); err != nil {
@@ -746,6 +747,128 @@ func (PostgresSuite) TestAnAsyncWithoutRoomGetsItsCopy(c *C) {
 	c.Assert(standby.needsReseed(), Equals, false)
 	_, err = os.Stat(old)
 	c.Assert(os.IsNotExist(err), Equals, true)
+	healthy, err := standby.standbyReplicationHealthy()
+	c.Assert(err, IsNil)
+	c.Assert(healthy, Equals, true)
+}
+
+// divergedSync starts a primary and returns it with a stopped peer, node<n+2>, that has a
+// row (2) which the primary never had: its WAL goes on after the point where the primary
+// changed its timeline. Its volume has no room for a second copy. stop ends the peer.
+func divergedSync(c *C, n int, stop func(standby *Process)) (primary, standby *Process) {
+	old := NewTestProcess(c, n)
+	primary, standby = NewTestProcess(c, n+1), NewTestProcess(c, n+2)
+	c.Assert(old.Reconfigure(pgConfig(state.RolePrimary, nil, nil)), IsNil)
+	c.Assert(old.Start(), IsNil)
+	defer old.Stop()
+	for _, p := range []*Process{primary, standby} {
+		c.Assert(p.Reconfigure(pgConfig(state.RoleSync, old, nil)), IsNil)
+		c.Assert(p.Start(), IsNil)
+	}
+	conn := connect(c, old, "postgres")
+	defer conn.Close()
+	createTable(c, conn)
+	behind, ahead := connect(c, primary, "postgres"), connect(c, standby, "postgres")
+	defer behind.Close()
+	defer ahead.Close()
+	waitRow(c, behind, 1)
+	waitRow(c, ahead, 1)
+
+	// Only the standby gets row 2. Then the old primary is lost and the other one takes over.
+	c.Assert(primary.Stop(), IsNil)
+	insertRow(c, conn, 2)
+	waitRow(c, ahead, 2)
+	stop(standby)
+	c.Assert(old.Stop(), IsNil)
+	c.Assert(primary.Reconfigure(pgConfig(state.RoleSync, old, nil)), IsNil)
+	c.Assert(primary.Start(), IsNil)
+	c.Assert(primary.Reconfigure(pgConfig(state.RolePrimary, nil, standby)), IsNil)
+
+	size, err := standby.upstreamDatabaseSize(instance(primary))
+	c.Assert(err, IsNil)
+	standby.statfs = func(_ string, fs *unix.Statfs_t) error {
+		fs.Bsize, fs.Blocks, fs.Bavail = 1, uint64(size+copyWALRoom), uint64(copyWALRoom)
+		return nil
+	}
+	standby.upstreamStatus = func(string) (*client.Status, error) {
+		info, err := primary.Info()
+		return &client.Status{Peer: &state.PeerInfo{Role: state.RolePrimary}, Database: info}, err
+	}
+	return primary, standby
+}
+
+// CORE-105: the primary takes no writes without its sync, and the sync cannot follow it.
+func (PostgresSuite) TestADivergedSyncWithoutRoomFollowsAgain(c *C) {
+	clean := func(p *Process) { c.Assert(p.Stop(), IsNil) }
+	lost := func(p *Process) { // its host lost the power
+		p.expectExit.Store(true)
+		c.Assert(p.runCmd(exec.Command(p.binPath("pg_ctl"), "stop", "-m", "immediate", "-D", p.dataDir)), IsNil)
+		p.killDaemon()
+		out, err := exec.Command(p.binPath("pg_controldata"), "-D", p.dataDir).Output()
+		c.Assert(err, IsNil)
+		c.Assert(strings.Contains(string(out), "shut down"), Equals, false, Commentf("%s", out))
+	}
+	for n, stop := range map[int]func(*Process){20: clean, 30: lost} {
+		primary, standby := divergedSync(c, n, stop)
+		assertFollowsAgain(c, n+2, primary, standby)
+		out, err := exec.Command(standby.binPath("pg_controldata"), "-D", standby.dataDir).CombinedOutput()
+		c.Assert(err, IsNil)
+		c.Assert(strings.Contains(string(out), "wal_log_hints setting:                on"), Equals, true, Commentf("%s", out))
+		c.Assert(standby.Stop(), IsNil)
+		c.Assert(primary.Stop(), IsNil)
+	}
+}
+
+// Data of an image without wal_log_hints cannot be repaired. The async has a copy.
+func (PostgresSuite) TestADivergedSyncOfAnOldImageCopiesWhenTheAsyncHasData(c *C) {
+	setting := []byte("\nwal_log_hints = on\n")
+	primary, standby := divergedSync(c, 40, func(p *Process) {
+		c.Assert(p.Stop(), IsNil)
+		// What an old image left: the setting of pg_control is the one of the last start.
+		conf, err := os.ReadFile(p.configPath())
+		c.Assert(err, IsNil)
+		c.Assert(bytes.Contains(conf, setting), Equals, true)
+		c.Assert(os.Remove(p.standbySignalPath()), IsNil)
+		c.Assert(os.WriteFile(p.configPath(), bytes.Replace(conf, setting, []byte("\n"), 1), 0600), IsNil)
+		c.Assert(p.runCmd(exec.Command(p.binPath("postgres"), "--single", "-D", p.dataDir, "template1")), IsNil)
+	})
+	defer primary.Stop()
+	async := NewTestProcess(c, 43)
+	c.Assert(standby.Reconfigure(pgConfig(state.RoleSync, primary, async)), IsNil)
+	ask := standby.upstreamStatus
+	online := false
+	standby.upstreamStatus = func(addr string) (*client.Status, error) {
+		if addr == instance(async).Addr {
+			return &client.Status{Database: &client.DatabaseInfo{Running: online, XLog: "0/1"}}, nil
+		}
+		return ask(addr)
+	}
+	err := standby.Start()
+	c.Assert(err, ErrorMatches, "no room for a copy .*async has a copy .*not running.*wal_log_hints.*")
+	c.Assert(standby.dataDirInitialized(), Equals, true)
+	c.Assert(standby.Stop(), IsNil)
+
+	online = true
+	assertFollowsAgain(c, 42, primary, standby)
+	c.Assert(standby.Stop(), IsNil)
+}
+
+// assertFollowsAgain starts the standby and checks that it has what the primary has.
+func assertFollowsAgain(c *C, n int, primary, standby *Process) {
+	if standby.config() == nil || standby.config().Downstream == nil {
+		c.Assert(standby.Reconfigure(pgConfig(state.RoleSync, primary, nil)), IsNil)
+	}
+	c.Assert(standby.Start(), IsNil)
+	waitReplSync(c, primary, n)
+	up, down := connect(c, primary, "postgres"), connect(c, standby, "postgres")
+	defer up.Close()
+	defer down.Close()
+	waitReadWrite(c, up)
+	insertRow(c, up, 3)
+	waitRow(c, down, 3)
+	var extra int
+	c.Assert(down.QueryRow("SELECT count(*) FROM test WHERE id = 2").Scan(&extra), IsNil)
+	c.Assert(extra, Equals, 0)
 	healthy, err := standby.standbyReplicationHealthy()
 	c.Assert(err, IsNil)
 	c.Assert(healthy, Equals, true)
