@@ -40,8 +40,8 @@ cluster admin:
                     (pick one from flynn -a <app> release), or push a new
                     build of the app.
 
-Do not clear a current_release row with env:set, release:update or
-release:add: those copy the current (other app's) env into a new release
+Do not clear a current_release row with env:set or release:update of an
+older CLI: those copy the current (other app's) env into a new release
 owned by the app. Treat the other app's env as exposed to the app's owner
 and rotate its credentials. flynn-host update --all-nodes runs this check
 after system apps are deployed and prints a warning; it does not fail.

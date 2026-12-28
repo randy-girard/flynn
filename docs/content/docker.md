@@ -100,6 +100,45 @@ blobstore prefix and counts toward its `APP_QUOTA`; an image pushed to two
 apps is stored once for each. See
 [Upload limits](production.html.md#upload-limits).
 
+### Who may push
+
+A user of the app needs the Manage or Admin role on it: `app:deploy` to send the
+image and to deploy, and `app:env:write` for the new release. Personal access
+tokens work too. The image belongs to the app: nobody can use it in another app
+without a role on this one. See
+[Security — The images of an app](security.md#the-images-of-an-app) for the
+limits of what a user may send.
+
+### A release from a file
+
+`flynn release:add` makes a release from a JSON file and deploys it:
+
+```
+$ cat release.json
+{
+  "env": {"MODE": "production"},
+  "processes": {
+    "web": {"args": ["/app/server"], "ports": [{"port": 8080, "proto": "tcp"}]},
+    "worker": {"args": ["/app/worker"]}
+  }
+}
+$ flynn -a APPNAME release:add -f release.json IMAGE
+Created release 989ce4a8-0088-444c-8379-caddded4b957.
+```
+
+`IMAGE` is a Docker image of your computer, as for `docker:push`. Leave it out to
+use the images of the current release, or name images of the app in `"artifacts"`
+in the file. The release has only what the file says: not the env and not the
+processes of the release before it. Use `flynn release:update` to change the
+current release. A file without processes gets one process `app`, which runs the
+command of the image.
+
+The controller drops process settings that an app may not have (`host_network`,
+`mounts`, `linux_capabilities`, `allowed_devices` and the like; see
+[Security](security.md)). `release:add` no longer takes the URL of a Docker
+registry: releases made that way could not run. Get the image with `docker pull`
+first.
+
 ## Container stack
 
 To build from a `Dockerfile` on the server instead of using buildpacks, switch

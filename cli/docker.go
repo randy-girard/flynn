@@ -368,11 +368,6 @@ func runDockerPushTar(args *docopt.Args, client controller.Client) error {
 	tag := args.String["<image>"]
 	log.Printf("deploying Docker image: %s", tag)
 
-	tarClient, err := clusterConf.TarClient()
-	if err != nil {
-		return err
-	}
-
 	app, err := client.GetApp(mustApp())
 	if err != nil {
 		return err
@@ -381,20 +376,42 @@ func runDockerPushTar(args *docopt.Args, client controller.Client) error {
 	if err != nil {
 		return err
 	}
+	artifact, build, err := pushDockerImage(app, tag)
+	if err != nil {
+		return err
+	}
+
+	release := dockerPushRelease(client, app, prevRelease, artifact.ID, build)
+	if err := client.CreateRelease(app.ID, release); err != nil {
+		return err
+	}
+	if err := client.DeployAppRelease(app.ID, release.ID, nil); err != nil {
+		return err
+	}
+	log.Printf("Docker image deployed, scale it with 'flynn scale app=N'")
+	return nil
+}
+
+// pushDockerImage sends a Docker image of this machine to the cluster, for app.
+func pushDockerImage(app *ct.App, tag string) (*ct.Artifact, *dockerimage.BuildResult, error) {
+	tarClient, err := clusterConf.TarClient()
+	if err != nil {
+		return nil, nil, err
+	}
 
 	log.Printf("exporting image with 'docker save %s'", tag)
 	cmd := exec.Command("docker", "save", tag)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, nil, err
 	}
 	tmpDir, err := ioutil.TempDir("", "flynn-docker-push")
 	if err != nil {
-		return fmt.Errorf("error creating temporary directory: %s", err)
+		return nil, nil, fmt.Errorf("error creating temporary directory: %s", err)
 	}
 	defer os.RemoveAll(tmpDir)
 	if err := func() error {
@@ -411,27 +428,14 @@ func runDockerPushTar(args *docopt.Args, client controller.Client) error {
 		}
 		return dockerimage.UnpackSave(src, tmpDir)
 	}(); err != nil {
-		return fmt.Errorf("error extracting docker save output: %s", err)
+		return nil, nil, fmt.Errorf("error extracting docker save output: %s", err)
 	}
 	if err := cmd.Wait(); err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	// store the layers and manifest under the app's blobstore prefix,
 	// where they count toward its APP_QUOTA (EDGE-35)
 	tarClient.App = app.ID
-	artifact, build, err := dockerimage.PushFromSaveDir(tarClient, tmpDir)
-	if err != nil {
-		return err
-	}
-
-	release := dockerPushRelease(client, app, prevRelease, artifact.ID, build)
-	if err := client.CreateRelease(app.ID, release); err != nil {
-		return err
-	}
-	if err := client.DeployAppRelease(app.ID, release.ID, nil); err != nil {
-		return err
-	}
-	log.Printf("Docker image deployed, scale it with 'flynn scale app=N'")
-	return nil
+	return dockerimage.PushFromSaveDir(tarClient, tmpDir)
 }

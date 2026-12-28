@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"github.com/flynn/go-docopt"
 	"github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/dockerimage"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 )
 
@@ -26,25 +28,36 @@ Options:
 	-q, --quiet  only print release IDs
 `)
 	register("release:add", runReleaseAdd, `
-usage: flynn release:add [-t <type>] [-f <file>] <uri>
+usage: flynn release:add [-t <type>] [-f <file>] [<image>]
 
-DEPRECATED: Only works on legacy clusters.
+Create a new release and deploy it.
 
-Create a new release from a Docker image.
+<image> is a Docker image of this computer, as "docker images" lists it. It is
+sent to the cluster as docker:push does. Without one the release has the images
+that the file names in "artifacts", which must be images of the app, or those of
+the current release.
 
-The optional file argument takes a path to a file containing release
-configuration in a JSON format. It's primarily used for specifying the
-release environment and processes (similar to a Procfile). It can take any
-of the arguments the controller Release type can take.
+The file has the configuration of the release in JSON: "env", "processes",
+"meta" and the other fields of a release ("flynn release:show --json" prints
+one). The release has what the file says and nothing of the release before it; to
+change the current one, use release:update. Without processes in the file, the
+image gets a process "app", which runs the command of the image.
+
+You need the permission app:env:write on the app, and app:deploy to send an image
+and to deploy. The controller drops what an app may not have, such as
+"host_network", "mounts" and "linux_capabilities" of a process.
 
 Options:
-	-t <type>          type of the release. Currently only 'docker' is supported. [default: docker]
+	-t <type>          type of the image. Only 'docker' is supported. [default: docker]
 	-f, --file=<file>  release configuration file
 
 Examples:
 
-	$ flynn release:add -f config.json https://registry.hub.docker.com?name=flynn/slugbuilder&id=15d72b7f573b
+	$ flynn release:add -f release.json my-custom-image:v2
 	Created release 989ce4a8-0088-444c-8379-caddded4b957.
+
+	$ flynn release:add -f release.json
+	Created release 1a270395-8d31-4ec1-953a-0683b4f12635.
 `)
 	register("release:update", runReleaseUpdate, `
 usage: flynn release:update <file> [<id>] [--clean]
@@ -112,10 +125,67 @@ Options:
 }
 
 func runReleaseAdd(args *docopt.Args, client controller.Client) error {
-	if args.String["-t"] == "docker" {
-		return runReleaseAddDocker(args, client)
+	if t := args.String["-t"]; t != "docker" {
+		return fmt.Errorf("Release type %s not supported.", t)
 	}
-	return fmt.Errorf("Release type %s not supported.", args.String["-t"])
+	image, file := args.String["<image>"], args.String["--file"]
+	if image == "" && file == "" {
+		return errors.New("name a Docker image, a release file (--file) or both")
+	}
+	if strings.Contains(image, "://") {
+		return errors.New("release:add takes a Docker image of this computer and not the URL of a registry: get it with `docker pull` first")
+	}
+	app, err := client.GetApp(mustApp())
+	if err != nil {
+		return err
+	}
+	release := &ct.Release{}
+	if file != "" {
+		data, err := ioutil.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if release, err = updatedRelease(release, data, true); err != nil {
+			return err
+		}
+	}
+
+	if image != "" {
+		if len(release.ArtifactIDs) > 0 {
+			return fmt.Errorf("%s names the images of the release in \"artifacts\": remove them, or leave %s out", file, image)
+		}
+		artifact, build, err := pushDockerImage(app, image)
+		if err != nil {
+			return err
+		}
+		release.ArtifactIDs = []string{artifact.ID}
+		release.LegacyArtifactID = artifact.ID
+		if len(release.Processes) == 0 {
+			release.Processes = dockerimage.NewAppRelease(app.Name, nil, artifact.ID, build, dockerimage.ReleaseOptions{}).Processes
+		}
+	} else if len(release.ArtifactIDs) == 0 {
+		current, err := controller.HeadRelease(client, app.ID)
+		if err == controller.ErrNotFound {
+			return fmt.Errorf("%s has no release yet, so there is no image to use: name a Docker image", app.Name)
+		}
+		if err != nil {
+			return err
+		}
+		if err := refuseReleaseOfAnotherApp(app, current); err != nil {
+			return err
+		}
+		release.ArtifactIDs = current.ArtifactIDs
+		release.LegacyArtifactID = current.LegacyArtifactID
+	}
+
+	if err := client.CreateRelease(app.ID, release); err != nil {
+		return err
+	}
+	if err := client.DeployAppRelease(app.ID, release.ID, nil); err != nil {
+		return fmt.Errorf("release %s was created, but not deployed: %w", release.ID, err)
+	}
+	log.Printf("Created release %s.", release.ID)
+	return nil
 }
 
 func runReleaseList(args *docopt.Args, client controller.Client) error {
@@ -185,46 +255,6 @@ func runReleaseShow(args *docopt.Args, client controller.Client) error {
 	for k, v := range release.Meta {
 		listRec(w, fmt.Sprintf("META[%s]", k), v)
 	}
-	return nil
-}
-
-func runReleaseAddDocker(args *docopt.Args, client controller.Client) error {
-	fmt.Fprintln(os.Stderr, "WARN: The 'release add' command is deprecated and only works on legacy clusters, use 'docker push' to push Docker images")
-
-	app, err := client.GetApp(mustApp())
-	if err != nil {
-		return err
-	}
-	release := &ct.Release{}
-	if args.String["--file"] != "" {
-		data, err := ioutil.ReadFile(args.String["--file"])
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(data, release); err != nil {
-			return err
-		}
-	}
-
-	artifact := &ct.Artifact{
-		Type: ct.DeprecatedArtifactTypeDocker,
-		URI:  args.String["<uri>"],
-	}
-	if err := client.CreateArtifact(artifact); err != nil {
-		return err
-	}
-
-	release.ArtifactIDs = []string{artifact.ID}
-	if err := client.CreateRelease(app.ID, release); err != nil {
-		return err
-	}
-
-	if err := client.DeployAppRelease(app.ID, release.ID, nil); err != nil {
-		return err
-	}
-
-	log.Printf("Created release %s.", release.ID)
-
 	return nil
 }
 
