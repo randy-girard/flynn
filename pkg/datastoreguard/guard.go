@@ -13,6 +13,8 @@ type AppRef struct {
 	ID           string
 	Name         string
 	OwnerAccount string
+	// Meta is the app's own meta. Only the cluster key writes that of a datastore.
+	Meta map[string]string
 	// Env is the app's current release env; nil when it has no release.
 	Env map[string]string
 	// ResourceEnvs is the env of each resource attached to the app. Only a
@@ -108,17 +110,35 @@ func ReferencingApp(src Source, appName string) (string, error) {
 	return "", nil
 }
 
-// servedByLeader reports whether ds only follows a primary that serves the name
-// of ds. That is an old primary that rejoined after a keep-service failover: the
-// apps keep its name in their URLs and reach the promoted primary there. A
-// retired one (role deposed) does not count, it can have the last writes. The
-// primary must have the owner of ds, because release env is tenant input.
+// servedByLeader reports whether another primary serves the name of ds, so that the
+// apps which keep that name in their URLs do not need ds. That is so for an old primary
+// that rejoined after a keep-service failover and follows the promoted one. A retired
+// one (role deposed) can have the last writes: it counts only when its plugin marked it
+// (destroyed), because the add-ons that kept it are gone. The primary must have the
+// owner of ds, because release env is tenant input.
 func servedByLeader(ds AppRef, refs []AppRef) bool {
-	if !hasValue(ds.Env, "_ROLE", "follower") {
+	follower := hasValue(ds.Env, "_ROLE", "follower")
+	if !follower && !(hasValue(ds.Env, "_ROLE", "deposed") && destroyed(ds.Meta)) {
 		return false
 	}
 	for _, ref := range refs {
-		if servesName(ref, ds.OwnerAccount, ds.Name) && hasValue(ds.Env, "_LEADER", ref.Name) {
+		if !servesName(ref, ds.OwnerAccount, ds.Name) {
+			continue
+		}
+		// A retired one can have been replaced more than once.
+		if follower && hasValue(ds.Env, "_LEADER", ref.Name) || !follower && hasValue(ref.Env, "_ROLE", "primary") {
+			return true
+		}
+	}
+	return false
+}
+
+// destroyed reports whether a data plugin marked its instance as destroyed:
+// flynn-postgres-deleting, flynn-mysql-deleting or flynn-redis-deleting. The mark of the
+// controller (ct.AppMetaDeleting) says only that it began to delete the app.
+func destroyed(meta map[string]string) bool {
+	for k, v := range meta {
+		if v != "" && strings.HasPrefix(k, "flynn-") && strings.HasSuffix(k, "-deleting") {
 			return true
 		}
 	}

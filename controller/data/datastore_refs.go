@@ -17,7 +17,7 @@ func NewDatastoreRefSource(db *postgres.DB) *DatastoreRefSource {
 	return &DatastoreRefSource{db: db}
 }
 
-// AppRefs lists every live app with its owner account, current release env
+// AppRefs lists every live app with its owner account, meta, current release env
 // and the env of its attached resources.
 func (s *DatastoreRefSource) AppRefs() ([]datastoreguard.AppRef, error) {
 	rows, err := s.db.Query("datastore_guard_app_refs")
@@ -35,7 +35,7 @@ func (s *DatastoreRefSource) AppRefs() ([]datastoreguard.AppRef, error) {
 			ID  string          `json:"id"`
 			Env json.RawMessage `json:"env"`
 		}
-		if err := rows.Scan(&ref.ID, &ref.Name, &ref.OwnerAccount, &releaseID, &env, &resources); err != nil {
+		if err := rows.Scan(&ref.ID, &ref.Name, &ref.OwnerAccount, &ref.Meta, &releaseID, &env, &resources); err != nil {
 			return nil, err
 		}
 		if releaseID != nil {

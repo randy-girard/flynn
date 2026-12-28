@@ -1117,7 +1117,7 @@ ORDER BY created_at DESC`
 	// attached resource. The app-deletion datastore guard reads this once
 	// per delete instead of one release per app.
 	datastoreGuardAppRefsQuery = `
-SELECT a.app_id, a.name, COALESCE(a.owner_account, ''), r.release_id, r.env,
+SELECT a.app_id, a.name, COALESCE(a.owner_account, ''), a.meta, r.release_id, r.env,
   (SELECT jsonb_agg(jsonb_build_object('id', res.resource_id, 'env', res.env))
    FROM app_resources ar
    JOIN resources res USING (resource_id)

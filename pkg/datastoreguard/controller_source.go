@@ -79,7 +79,7 @@ func (s *ControllerSource) refs(appName string) ([]AppRef, error) {
 		if app == nil {
 			continue
 		}
-		ref := AppRef{ID: app.ID, Name: app.Name, OwnerAccount: app.OwnerAccount, ResourceEnvs: resourceEnvs[app.ID]}
+		ref := AppRef{ID: app.ID, Name: app.Name, OwnerAccount: app.OwnerAccount, Meta: app.Meta, ResourceEnvs: resourceEnvs[app.ID]}
 		if appName != "" && strings.EqualFold(app.Name, appName) {
 			self = len(refs)
 			refs = append(refs, ref)

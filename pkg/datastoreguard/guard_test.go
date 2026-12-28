@@ -300,3 +300,60 @@ func TestAnAppOnTheNameThatAnotherPrimaryServes(t *testing.T) {
 		}
 	}
 }
+
+// An app keeps the name of the first primary in its URL, and the promoted primary serves that
+// name, so the app can never leave it. When the add-ons that need the old primary are destroyed,
+// its plugin marks it. Before, the controller refused that deletion for good, and the volume
+// stayed until the whole database went.
+func TestARetiredPrimaryThatItsPluginDeletes(t *testing.T) {
+	const oldName, newName = "redis-lagoon-04896", "redis-estuary-39405"
+	attached := map[string]string{"FLYNN_REDIS": newName, "REDIS_URL": "redis://:pw@leader." + oldName + ".discoverd:6379"}
+	shop := AppRef{ID: "shop", Name: "shop", OwnerAccount: "user:a", Env: attached, ResourceEnvs: []map[string]string{attached}}
+	for _, tc := range []struct {
+		name   string
+		change func(old, promoted *AppRef) *AppRef // may return one more app
+		who    string
+	}{
+		{"the primary that replaced it serves its name", nil, ""},
+		{"a later primary serves its name", func(old, promoted *AppRef) *AppRef {
+			old.Env["FLYNN_REDIS_LEADER"] = "redis-middle-1"
+			return &AppRef{ID: "middle", Name: "redis-middle-1", Env: map[string]string{"FLYNN_REDIS": "redis-middle-1", "FLYNN_REDIS_ROLE": "deposed", "FLYNN_REDIS_LEADER": newName, "FLYNN_REDIS_SERVICE_ALIAS": oldName}}
+		}, ""},
+		{"nobody asked to delete it", func(old, _ *AppRef) *AppRef { old.Meta = nil; return nil }, "shop"},
+		{"the mark is empty", func(old, _ *AppRef) *AppRef { old.Meta = map[string]string{"flynn-redis-deleting": ""}; return nil }, "shop"},
+		{"the mark is not of a plugin", func(old, _ *AppRef) *AppRef { old.Meta = map[string]string{"shop-deleting": "yes"}; return nil }, "shop"},
+		{"only the controller marked it", func(old, _ *AppRef) *AppRef {
+			old.Meta = map[string]string{"flynn-controller.deleting": "2026-12-28T12:34:34Z"}
+			return nil
+		}, "shop"},
+		{"nobody serves the name", func(_, promoted *AppRef) *AppRef { delete(promoted.Env, "FLYNN_REDIS_SERVICE_ALIAS"); return nil }, "shop"},
+		{"only a retired one serves the name", func(_, promoted *AppRef) *AppRef { promoted.Env["FLYNN_REDIS_ROLE"] = "deposed"; return nil }, "shop"},
+		{"it is the primary", func(old, _ *AppRef) *AppRef { old.Env["FLYNN_REDIS_ROLE"] = "primary"; return nil }, "shop"},
+		{"another one still follows it", func(_, _ *AppRef) *AppRef {
+			return &AppRef{ID: "next", Name: "redis-next-1", Env: map[string]string{"FLYNN_REDIS": "redis-next-1", "FLYNN_REDIS_LEADER": oldName}}
+		}, "redis-next-1"},
+		// Release env is tenant input.
+		{"a tenant's app claims to serve it", func(_, promoted *AppRef) *AppRef { promoted.OwnerAccount = "user:a"; return nil }, "shop"},
+	} {
+		for _, source := range []string{"database", "controller"} {
+			t.Run(tc.name+", "+source, func(t *testing.T) {
+				refs := failedOverRedisPair().refs
+				refs[0].Env["FLYNN_REDIS_ROLE"] = "deposed"
+				refs[0].Meta = map[string]string{"flynn-redis-deleting": "2026-12-28T12:34:34Z"}
+				if tc.change != nil {
+					if more := tc.change(&refs[0], &refs[1]); more != nil {
+						refs = append(refs, *more)
+					}
+				}
+				refs = append(refs, shop)
+				var src Source = &memRefs{refs: refs}
+				if source == "controller" {
+					src = NewControllerSource(controllerOf(refs))
+				}
+				if who, err := ReferencingApp(src, oldName); err != nil || who != tc.who {
+					t.Fatalf("who=%q err=%v, want %q", who, err, tc.who)
+				}
+			})
+		}
+	}
+}

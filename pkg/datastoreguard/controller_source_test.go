@@ -36,7 +36,7 @@ func (f *fakeController) GetAppRelease(id string) (*ct.Release, error) {
 func controllerOf(refs []AppRef) *fakeController {
 	c := &fakeController{rel: map[string]*ct.Release{}}
 	for _, ref := range refs {
-		c.apps = append(c.apps, &ct.App{ID: ref.ID, Name: ref.Name, OwnerAccount: ref.OwnerAccount})
+		c.apps = append(c.apps, &ct.App{ID: ref.ID, Name: ref.Name, OwnerAccount: ref.OwnerAccount, Meta: ref.Meta})
 		c.rel[ref.ID] = &ct.Release{Env: ref.Env}
 		for _, env := range ref.ResourceEnvs {
 			c.resources = append(c.resources, &ct.Resource{Env: env, Apps: []string{ref.ID}})

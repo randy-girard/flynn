@@ -72,3 +72,31 @@ func (s *S) TestDatastoreGuardListsAppsWithoutRelease(c *C) {
 	}
 	c.Assert(found, Equals, true)
 }
+
+// The mark that a plugin sets on a retired primary which it destroys reaches the guard.
+func (s *S) TestDatastoreGuardLetsARetiredPrimaryGo(c *C) {
+	suffix := random.String(6)
+	oldName, newName := "redis-lagoon-"+suffix, "redis-estuary-"+suffix
+	instance := func(name string, env map[string]string) *ct.App {
+		app := s.createTestApp(c, &ct.App{Name: name})
+		env["FLYNN_REDIS"] = name
+		rel := s.createTestRelease(c, app.ID, &ct.Release{Env: env})
+		c.Assert(s.c.SetAppRelease(app.ID, rel.ID), IsNil)
+		return app
+	}
+	old := instance(oldName, map[string]string{"FLYNN_REDIS_ROLE": "deposed", "FLYNN_REDIS_LEADER": newName})
+	instance(newName, map[string]string{"FLYNN_REDIS_ROLE": "primary", "FLYNN_REDIS_SERVICE_ALIAS": oldName})
+	consumer := s.createTestApp(c, &ct.App{Name: "retired-a-" + suffix, OwnerAccount: "user:retired-a"})
+	res := s.attachTestDatastore(c, consumer, oldName)
+	rel := s.createTestRelease(c, consumer.ID, &ct.Release{Env: map[string]string{"REDIS_URL": res.Env["REDIS_URL"]}})
+	c.Assert(s.c.SetAppRelease(consumer.ID, rel.ID), IsNil)
+
+	src := data.NewDatastoreRefSource(s.hc.db)
+	c.Assert(datastoreguard.RefuseIfReferenced(src, oldName), ErrorMatches, ".* still references its data")
+
+	old.Meta = map[string]string{"flynn-redis-deleting": "2026-12-28T12:34:34Z"}
+	c.Assert(s.c.UpdateAppMeta(old), IsNil)
+	c.Assert(datastoreguard.RefuseIfReferenced(src, oldName), IsNil)
+	// The one that serves the name keeps its protection.
+	c.Assert(datastoreguard.RefuseIfReferenced(src, newName), ErrorMatches, ".*"+oldName+" still references its data")
+}
