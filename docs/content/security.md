@@ -464,6 +464,100 @@ refresh tokens in the same Postgres cluster. Guard a backup like the cluster
 key. A backup taken before migration 104 also holds the old refresh tokens,
 which work again if it is restored onto a release older than the migration.
 
+## Stored secrets
+
+The controller encrypts the secrets that it keeps in its database, and
+`flynn-host backup` encrypts the whole backup file. A copy of the database, of
+its volume or of a backup is then of no use without the secrets key of the
+cluster. This does not protect against root on a host: the key is on each host,
+and an app gets its env in clear text.
+
+A new cluster is encrypted from the start. A cluster that is updated stays as it
+was until you run `flynn-host secrets:enable`, because you have to save the key
+first.
+
+**What is encrypted:** the env of the releases, add-ons and builds, the keys of
+certificates (also those of Let's Encrypt and of a domain migration), the Let's
+Encrypt account key, the secrets of the GitHub App, the settings of log sinks
+(their URLs can have a token), and the events that carry one of these. Each value
+is AES-256-GCM with a nonce of its own, and is bound to its table, column and
+row. A value that cannot be decrypted is an error, never an empty env. Sign-in
+codes, sessions, refresh tokens and access tokens are only stored as hashes.
+
+**What stays in clear text:**
+
+* The env of a single process type (`processes.<type>.env` of a release). Put
+  secrets into the env of the app.
+* The output of jobs and of releases that the controller keeps, and the arguments
+  of a job, with its events. Do not pass a password as an argument.
+* A password inside the URL of a provider or of an image.
+* The databases of the plugins on the platform Postgres, for example the mail
+  password and the sign-in settings of the enterprise plugin. In a backup they are
+  encrypted, because the whole file is.
+* The job state on each host, which only root can read. A host needs it to start
+  its jobs after a boot.
+* Everything that was written before the encryption was turned on: old backups,
+  old copies of the database, and for a time the WAL and dead rows of Postgres. If
+  such a copy may be in the wrong hands, replace the secrets in it.
+
+### The secrets key
+
+The key is in `/etc/flynn/secrets-key` on every host (mode 0600, root). The
+bootstrap makes it. Hosts send it to each other and to a host that joins, over
+the host API with `FLYNN_HOST_AUTH_KEY`: who has that key, or can read the
+traffic between the hosts, can get the secrets key too, as is the case for the
+other keys of the cluster. The host API takes a key and never returns one.
+`flynn-host` gives the key to the jobs of the controller as a file in memory
+(`/run/flynn-secrets/keys`). It is not in their env, and no other job gets it,
+also not an app of a user with the name `controller`.
+
+Save the key away from the cluster, on the first day:
+
+```text
+sudo flynn-host secrets:export-key --file=/root/flynn-secrets-key
+# copy the file to a safe place, for example a password manager, and delete it here
+sudo flynn-host secrets:key-saved
+```
+
+Until `secrets:key-saved` is done, `flynn-host production:check`,
+`flynn-host secrets:status` and `flynn-host backup` warn. Do not keep the key in
+the same place as the backups.
+
+Turn the encryption on for a cluster from an older version, after every host is
+updated:
+
+```text
+sudo flynn-host secrets:enable              # makes the key, encrypts nothing yet
+sudo flynn-host secrets:export-key --file=/root/flynn-secrets-key
+sudo flynn-host secrets:enable --key-saved  # encrypts, and waits until all is done
+sudo flynn-host secrets:status
+```
+
+Nothing restarts, and the cluster works while the values are rewritten. The
+command is refused while a controller of an older version is still connected to the
+database, or when a running controller does not have the key. Once it is on, the
+older version cannot be used on this database: its controller does not start and
+says why, and it cannot write a secret in clear text. A worker of the older version
+that is started alone does start, but every job of it that needs an env fails.
+`flynn-host secrets:disable` writes clear text again. Run it before you go back to
+an older version of Flynn, or restore a backup with one.
+
+`flynn-host secrets:rotate` changes the key, for example when somebody who had it
+leaves. It encrypts only the data keys again, which are a few rows. When a copy of
+the database and the key may both be known, use `--data`: it makes a new data key
+and rewrites every value. Then save the new key. A backup from before needs the
+old key: keep each key as long as its backups.
+
+### When the key is lost
+
+One host that works is enough: `flynn-host secrets:export-key` on it writes the
+key. A host that was replaced gets it from the others within a minute.
+
+When every host is gone and there is no copy of the key, a backup cannot be
+opened. When the database is still there and the key is not, the controller does
+not start. Then the env of the apps, the certificates and the keys of the
+GitHub App and of Let's Encrypt are lost. There is no other way in.
+
 ## App catalog
 
 `GET /apps` is scoped to the caller:

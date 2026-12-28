@@ -237,6 +237,8 @@ $ sudo \
 
 Non-interactive bootstrap requires `--admin-email` and `--admin-password`. On a TTY, bootstrap prompts for them. `--from-backup` does not create a new admin.
 
+Bootstrap makes the secrets key of the cluster, puts it on every host as `/etc/flynn/secrets-key`, and encrypts the secrets in the database from the start. At its end it says how to save the key. Do it before you use the cluster: without the key a backup cannot be restored. See [Security — Stored secrets](../security.md#stored-secrets). An encrypted `--from-backup` needs `--secrets-key-file` with the saved key.
+
 `--region` names this cluster. Omitted or empty stores `US`. A region is a short label such as `US` or `EU`, not a URL. `--from-backup` keeps the region stored in the backup. A backup from before the column restores as `US`.
 
 A second region is a separate install with its own discovery token, Raft voters, overlay, `CLUSTER_DOMAIN`, and controller. `flynn-host init` with this cluster's discovery token joins this cluster. Do not point `--peer-ips` or `firewall:peer:add` at a distant site. After both clusters exist, `flynn-host region:link` on each one records the other. See [Production — Regions](../production.html.md#regions).

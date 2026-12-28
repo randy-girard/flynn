@@ -1723,6 +1723,8 @@ The hyphen forms (`plugin:credentials-set`) remain aliases.
 source, wait URL, CLI) next to `flynn.json`. Plugin apps, providers, artifacts,
 and squashfs layers live in the postgres dump (controller + default blobstore),
 so **`flynn-host bootstrap --from-backup` does not run plugin install again.**
+When the cluster encrypts its stored secrets, the whole backup file is encrypted, with the
+tables of the plugins. In the running database those tables stay in clear text.
 Restore waits for each plugin’s ping URL, then continues. A missing formation
 on the current postgres release does not abort the backup (process counts
 are taken from another scaled formation on that app).

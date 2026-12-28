@@ -53,6 +53,7 @@ not migrate the blobstore, set `flynn-max-processes` or
 | `kafka-availability` | Same rule as `mongodb-availability`, from `GET /cluster/kafka-availability`. Set it with `flynn-host kafka:availability` or Cluster → Settings. |
 | `clickhouse-availability` | Same rule as `mongodb-availability`, from `GET /cluster/clickhouse-availability`. Set it with `flynn-host clickhouse:availability` or Cluster → Settings. |
 | `backup` | No Postgres, Redis, or MySQL primary and no MongoDB, Kafka, or ClickHouse resource: `warn`, and the detail stays `tenant volumes are outside flynn-host backup`. A Postgres, Redis, or MySQL primary or a MongoDB, Kafka, or ClickHouse resource whose last dump is missing or strictly older than 24h plus 1h is `fail` in both hosted and self-hosted mode. A current dump is `ok`, and the detail still says volumes are outside the tarball. The check reads `GET /providers/postgres/resources`, `GET /providers/mongodb/resources`, `GET /providers/kafka/resources`, `GET /providers/clickhouse/resources`, `GET /providers/redis/resources`, and `GET /providers/mysql/resources`. A Postgres, Redis, or MySQL follower is covered by its primary's backup. When a platform replica has taken over, the old primary's resource still counts, because that resource keeps the backups. Redis and MySQL plugins from before their scheduled backups fail this line until `flynn-host plugin:update`. A 404 on a provider means that engine has no resources. Any other list error fails the line. It reads `GET /tenant-backups` only when at least one counted resource exists. It does not dump. |
+| `secrets` | `GET /secrets`. `warn` while the [stored secrets](security.md#stored-secrets) are in clear text or are being rewritten, and until somebody has confirmed with `flynn-host secrets:key-saved` that the secrets key is saved. `fail` when a value cannot be decrypted, or when a controller does not have the key. It prints the ID of the key and never the key. |
 | `sirenia-formation` | For the system Postgres and every sirenia plugin app, compares the release the sirenia primary runs from (its `FLYNN_RELEASE_ID` in discoverd) with the app's current release. `fail` when the current release's formation runs no engines and the primary's release runs them. Older releases of Flynn copied that zero on every deploy and left the engines where they were. Run `flynn-host update` (or deploy the app), which moves them to a new release. Do not scale the current release up by hand, because that doubles the engines. `warn` when the primary is on another release and the current release also runs engines, and when the primary is on the current release but another release's formation still asks for engines (`also=<release> <type>=<n>`, left by a sirenia rollback that kept a failed release's peers); `flynn-host update` or a deploy of the app scales those down. `ok` prints the number of sirenia apps. Both shapes also appear while a deploy of that app is running. Release ids are shortened to 8 characters. A controller or discoverd error is `fail`. |
 | `log-sink` | `GET /sinks` once. It does not call `log-sink:list` on a host and it does not dial. Hosted is `fail` and self-hosted is `warn` unless the list covers system and app logs. A qualifying sink is `kind=syslog`, empty app, `syslog+tls` with a host, `insecure` false, format empty or `rfc6587`, and an empty prefix. Scope `all` (an empty scope is `all`) is enough. So is one `system` sink and one `apps` sink. `syslog://`, `insecure`, `newline`, `prefixed_newline`, a prefix, a per-app sink, and `kind=logaggregator` do not count. A list error, an unknown tenancy mode, or a failed tenancy read is `fail` in either mode. That is not a self-hosted warning. The same mux, disk files, and drop counter run in both modes. `tenancy_mode` only changes this line's severity. |
 | `overlay` | Informational. Prints the live flannel network and subnet length. Change it with `flynn-host overlay:set`. |
@@ -248,7 +249,7 @@ The controller enforces the same check on `PUT /tenancy`, so the dashboard,
 `hosted` past a failing row. Before it writes the mode, the controller runs
 every row it can read itself, judged as `hosted`: tenancy, placement,
 blobstore, blobstore auth, reservation, the host process cap, the
-singleton cap, the six availability lines, backups, the sirenia formation,
+singleton cap, the six availability lines, backups, the stored secrets, the sirenia formation,
 the log sink, and service tokens. It reads them through its own API with
 the cluster key, the discoverd host list, and each host's running jobs. The
 `zfs` and `overlay` rows read the host the command runs on (`zpool status`,
@@ -1179,6 +1180,17 @@ Postgres dump), so `flynn-host backup --file` and `flynn cluster backup --file`
 write it owner-only (mode 0600, tar entries 0600). The file is written to a
 temp file beside the destination, synced, and renamed into place, so a failed
 backup never replaces an earlier one. Keep it off shared storage.
+
+When the [stored secrets](security.md#stored-secrets) are encrypted, which is so on
+a new cluster, the whole file is encrypted too, and the command prints the ID of
+the secrets key that a restore needs. Without that key the backup cannot be opened
+by anybody. Save the key once with `flynn-host secrets:export-key --file=FILE`, and
+keep it in another place than the backups. `flynn-host backup --check --file
+backup.tar --secrets-key-file=FILE` reads a whole backup, lists the files in it and
+says if this key opens it. It changes nothing. Run it from time to time. When the
+command prints that the backup is NOT encrypted, the file has every secret of the
+cluster in clear text.
+
 A file named `backup.tar` is created with the data needed to stand up a new
 cluster: `flynn.json` (discoverd/flannel/postgres/controller, plus plugin
 apps that were included), `plugins.json` (which plugins were installed), and
@@ -1226,6 +1238,16 @@ command to include an extra flag: `--from-backup backup.tar`. The cluster size
 does not need to be the same, but the `--min-hosts` flag and cluster discovery
 flag should be specified. The `CLUSTER_DOMAIN` variable is ignored, the domain
 of the previous cluster will be used.
+
+For an encrypted backup add `--secrets-key-file=FILE` with the saved secrets key.
+The hosts of the new cluster get this key. Before anything is changed the command
+reads the whole backup, and stops when the file is damaged or needs another key: it
+then prints the ID of the key that is needed. On a host that has the key already in
+`/etc/flynn/secrets-key` the option is not needed. A host that was in another
+cluster keeps the key of that one, and the command refuses it: save that key if you
+still need it, and delete the file on each host. A backup in clear text, for example
+from an older version, restores without a key. The new cluster makes a key and
+encrypts the secrets after the restore, so save its key as for a new cluster.
 
 A backup taken before system releases carried their keys is filled on
 restore, before the blobstore starts and before the scheduler starts the
@@ -1637,13 +1659,14 @@ update method is backup/restore.
 The backup/restore update method involves taking a full backup of the cluster
 and restoring it to a new cluster with the new version of Flynn.
 
-1. Take a backup of the cluster with `flynn-host backup --file backup.tar`.
+1. Take a backup of the cluster with `flynn-host backup --file backup.tar`, and
+   save the secrets key with `flynn-host secrets:export-key --file secrets-key`.
 2. Install the new version of Flynn on a new cluster by following [the manual
    installation instructions](installation/manual.md) up to but not including
    the bootstrap step.
 3. Run the `flynn-host bootstrap` command from the installation guide with an
    added flag pointing at the cluster backup file: `flynn-host bootstrap
-   --from-backup backup.tar`
+   --from-backup backup.tar --secrets-key-file secrets-key`
 4. Update the DNS records that point at the old cluster to point at the new
    cluster.
 
@@ -1743,6 +1766,12 @@ rollback past it `flynn login`, the `auth.<domain>` sign-in page and the
 dashboard's controller sign-in fail with a server error. The cluster key and
 personal access tokens keep working. Upgrade again to restore sign-in.
 
+A controller from before the encryption of the [stored
+secrets](security.md#stored-secrets) cannot read an encrypted database, and does not
+start. Run `flynn-host secrets:disable` first, and wait until it says that the
+secrets are in clear text. On a cluster where `flynn-host secrets:status` says `off`
+nothing is needed.
+
 Do not roll back past `v20161108.0` in-place; that still needs
 backup/restore. Mixed host versions after a partial rollback are repaired by
 running rollback again with `--all-nodes`.
@@ -1755,7 +1784,9 @@ the cluster's `FLYNN_HOST_AUTH_KEY` and `DISCOVERD_AUTH_KEY` (from an existing
 host's `/etc/flynn/host.json`) before that init, so the new host has its key
 before the daemon listens. A new host without a key and without a join token
 accepts `POST /host/auth-key` only from itself and does not join, and one with only
-one of the two keys does not join either; `flynn-host init` warns about both. See [Security](security.md). Those
+one of the two keys does not join either; `flynn-host init` warns about both. See [Security](security.md).
+The other hosts send the new host the [secrets key](security.md#the-secrets-key) by themselves, within a minute.
+`flynn-host secrets:status` shows which hosts have it. Those
 hosts are still this cluster. To run user apps on the added hosts, tag the
 install hosts `--role core`, run `flynn-host placement:mode split`, and join
 the further hosts with `--role app`. See [Workload placement](#workload-placement).

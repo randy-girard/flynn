@@ -38,8 +38,8 @@ The first run makes a key and gives it to every host, and encrypts nothing yet.
 Save the key, then run the command again with --key-saved. The apps are not
 restarted, and nothing is off while the stored values are rewritten.
 
-Every host must run this version of Flynn. An older controller that runs still
-cannot write a secret any more from here on.
+Every host must run this version of Flynn. An older one cannot use the database
+after it: see flynn-host help secrets:disable.
 
 Options:
 	--key-saved  the key is saved in a safe place away from the cluster

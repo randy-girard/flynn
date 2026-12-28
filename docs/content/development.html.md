@@ -485,8 +485,10 @@ Default flow:
    docker:push` a pre-built image of the same Dockerfile, probe HTTP,
    exercise `flynn` / `flynn-host`, create a persistent volume, write a
    file, read it after a job restart, and delete the volume, then `flynn-host update --all-nodes
-   --tarball --force` twice and re-verify. After that, `flynn-host backup`,
-   wipe Flynn (`install --clean`), `flynn-host bootstrap --from-backup`, and
+   --tarball --force` twice and re-verify. After that, save the secrets key and turn
+   the encryption of the stored secrets on (`secrets:enable`), `flynn-host backup`,
+   wipe Flynn (`install --clean`), `flynn-host bootstrap --from-backup` with the saved
+   key, and
    re-verify the slug/Dockerfile git-push/docker-push apps plus platform postgres.
    Plugin install (`PLUGIN_SMOKE_APPS`) is opt-in via `--item datastores`,
    `pipeline`, `minio`, or `discovery`. When those items run, installed
