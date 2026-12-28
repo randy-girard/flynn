@@ -251,6 +251,11 @@ func TestNothingPrintsAKey(t *testing.T) {
 		j, _ := json.Marshal(v)
 		check(fmt.Sprintf("JSON of %T", v), string(j))
 	}
+	f := fileKey(t, m)
+	secrets = append(secrets, fmt.Sprintf("%x", f.Key), fmt.Sprint(f.Key), base64.StdEncoding.EncodeToString(f.Key))
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+		check(verb+" of a file key", fmt.Sprintf(verb+verb, f, *f))
+	}
 	s := seal(t, d, place, clear)
 	_, err := d.Open(Place{"a", "b", "c"}, s)
 	check("the error of Open", err.Error())
