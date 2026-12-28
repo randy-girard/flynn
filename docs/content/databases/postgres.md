@@ -374,8 +374,14 @@ Think of these things before you turn it on:
 
 - Each commit takes at least one round trip to the other host, and a write to its disk.
 - **Writes pause while that follower is down or cut off**, and for each restart of it. They go on by
-  themselves when it is back. Reads go on, as long as the app has free connections: a write that
-  waits keeps its own. `flynn pg:info` says since when writes wait, and why.
+  themselves when it is back. `flynn pg:info` says since when writes wait, and why.
+- Reads go on, as long as the app has free connections: a write that waits keeps its own. A read of a
+  table that a waiting statement has locked waits too, for example after an `ALTER TABLE`. A
+  `VACUUM FULL` of the whole database that waits can stop every new connection to it.
+- `flynn pg:upgrade` also pauses writes, for its switch and when the new copy of the follower takes the
+  place of the old one.
+- **When you destroy that follower, writes wait until there is another one.** Turn the option off
+  first.
 - **After a failover or a promote, writes wait until the new primary has a follower with a whole
   copy.** With availability `system` Flynn makes that follower by itself. With `manual`, run
   `flynn pg:follow <resource> --auto-failover`. The copy of a big database takes long: 100 GB at
@@ -388,7 +394,13 @@ with availability `system`. That one must run on another host and have caught up
 command says what is missing, and the option stays off. After an update of the plugin run
 `flynn pg:maintenance` first. The option stays through restarts, `flynn pg:maintenance`,
 `flynn pg:upgrade`, promotes and failovers. Turn it off before you go back to an older version of the
-plugin, which does not know it.
+plugin, which does not know it. `flynn pg:promote` refuses a follower on an older image while the option
+is on. Run `flynn pg:maintenance` first, or use `--force`: the option is off then.
+
+A failover goes only to the follower that is known to have every confirmed write, and all that the
+primary was last seen with. Writes that waited are a part of that. So when a primary is lost while
+writes wait, it can be that nothing is promoted by itself. `flynn pg:promote --force <follower>` still
+works then, and says what can be missing.
 
 **A statement that is cancelled while it waits is not undone.** Postgres says OK then, with the warning
 `canceling wait for synchronous replication due to user request`: the row is on the primary, and maybe
@@ -399,7 +411,8 @@ there later all the same. A session that sets `synchronous_commit` to `local` or
 and a failover can lose its writes.
 
 While writes wait, creating a database, creating or dropping a user, and a restore are refused. Backups
-do not wait.
+do not wait. `flynn apps:import` waits when the database that it loads has the option on. A new one has
+not.
 
 ### Connecting to the database
 
