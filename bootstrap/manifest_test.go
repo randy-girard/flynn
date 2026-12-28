@@ -1,9 +1,15 @@
 package bootstrap
 
 import (
+	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
+
+	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/controller/utils"
+	"github.com/randy-girard/flynn/pkg/netpolicy"
 )
 
 func TestGenRandomDiscoverdAuthKeySetsEnv(t *testing.T) {
@@ -190,5 +196,30 @@ func TestManifestEncryptsTheSecretsFromTheStart(t *testing.T) {
 		if registeredActions[name] == nil {
 			t.Errorf("the action %s is unknown", name)
 		}
+	}
+
+	// flynn-host gives the key to the jobs of this step, which start before the app exists.
+	var steps []struct {
+		ID string `json:"id"`
+		*ct.ExpandedFormation
+	}
+	data = regexp.MustCompile(`\$image_artifact\[[^]]+\]`).ReplaceAll(data, []byte("{}"))
+	if err := json.Unmarshal(data, &steps); err != nil {
+		t.Fatal(err)
+	}
+	jobs := 0
+	for _, step := range steps {
+		if step.ID != "controller" {
+			continue
+		}
+		for typ := range step.Processes {
+			jobs++
+			if job := utils.JobConfig(step.ExpandedFormation, typ, "host1", ""); !netpolicy.GetsSecretsKey(job) {
+				t.Errorf("the job %s gets no key: %v", typ, job.Metadata)
+			}
+		}
+	}
+	if jobs != 2 {
+		t.Errorf("%d kinds of jobs, want web and worker", jobs)
 	}
 }
