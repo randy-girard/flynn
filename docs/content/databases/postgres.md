@@ -230,9 +230,10 @@ position the primary had when a plugin process last read it, no more than
 30 seconds before the primary stopped (both processes read it every 5 seconds, and
 store it, so a failover also works after the plugin itself restarted). What the
 primary acknowledged after that position can be lost: normally the last seconds, at
-most the last 30. It can be up to about 4 minutes when the network of the host fails
-first and the host is lost later: your apps can still reach the primary in that time,
-and the plugin cannot. With neither position, or with a follower that is behind,
+most the last 30. When the network of the host fails first and the host is lost later,
+apps on that host can still write for about 20 seconds, until the primary stops itself.
+On an instance that had no `pg:maintenance` since this was added, it can be up to about 4
+minutes. With neither position, or with a follower that is behind,
 nothing changes and the plugin logs why once;
 `flynn pg:promote --force` is the way out.
 
@@ -244,10 +245,16 @@ that its connection is dead (up to 60 seconds after the power failure). When onl
 `flynn-host` does not answer, the primary can still run. As long as the plugin or the
 follower reaches it, nothing is promoted, and `pg:promote`, also with `--force`, and
 `pg:upgrade` are refused with `still runs`: repair `flynn-host`, or switch that host
-off. A host that is cut off from the
-plugin and from the follower looks the same as one without power. If your apps still
-reach the primary there, what they write after that is only on the old primary. That
-one is stopped when its host is back, and keeps its data.
+off.
+
+A host that is cut off from the others looks the same as one without power. A primary
+that has a follower stops itself there: after 20 seconds in which neither the cluster's
+service discovery nor its followers answer, it ends all sessions and takes no more
+writes. It starts again by itself when the host is back and nothing was promoted.
+Otherwise it stays stopped and keeps its data, with what apps on that host wrote in those
+20 seconds. The failover waits for this, so it takes about half a minute longer for a lost
+host. A primary without a follower goes on. `flynn pg:info` says it in the line `cut_off`.
+An instance made before this was added gets it with `flynn pg:maintenance`.
 
 A primary that took connections and answered no question for the last 30 seconds before its
 host was lost, for example because it was overloaded, is not failed over by itself: it can
