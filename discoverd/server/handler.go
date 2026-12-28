@@ -49,7 +49,7 @@ func loggerFn(handler http.Handler, logger log.Logger, clientIP string, rw *hh.R
 func NewHandler(proxy bool, peers []string) *Handler {
 	r := httprouter.New()
 
-	h := &Handler{Handler: r}
+	h := &Handler{Handler: r, Now: time.Now}
 	h.Shutdown.Store(false)
 
 	h.Peers = peers
@@ -126,6 +126,9 @@ type Handler struct {
 		LastIndex() uint64
 	}
 	Peers []string
+	// Now is time.Now, except in a test.
+	Now      func() time.Time
+	raftAway raftAway
 }
 
 // Whitelisted endpoints won't be proxied.
@@ -185,15 +188,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			redirectToHost(w, r, host)
 			return
 		}
+	} else if h.sendsAway(w, r) {
+		return
 	} else if h.publishTopology(r) {
 		// Send current peer list and index to the client so it can keep the list of
 		// peers in sync with the cluster. Unauthenticated /ping and
 		// /.well-known/status stay 200 without this header.
 		peers, err := h.Store.GetPeers()
 		if err == nil {
-			w.Header().Set("Discoverd-Peers", strings.Join(peers, ","))
+			w.Header().Set(dt.PeersHeader, strings.Join(peers, ","))
 		}
-		w.Header().Set("Discoverd-Index", strconv.FormatUint(h.Store.LastIndex(), 10))
+		w.Header().Set(dt.IndexHeader, strconv.FormatUint(h.Store.LastIndex(), 10))
 	}
 	h.Handler.ServeHTTP(w, r)
 	return

@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -157,5 +158,93 @@ func TestAFirstWriteGoesToTheServerThatAnswers(t *testing.T) {
 		if asked.Load() != before {
 			t.Fatalf("round %d: the write waited for the server that does not answer", i)
 		}
+	}
+}
+
+// peersServer answers like a discoverd server: with the servers in raft, and its index.
+func peersServer(t *testing.T, peers func() string, index string) (*httptest.Server, *atomic.Int32) {
+	n := new(atomic.Int32)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		w.Header().Set("Discoverd-Peers", peers())
+		w.Header().Set("Discoverd-Index", index)
+		w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(s.Close)
+	return s, n
+}
+
+// EDGE-152: a client had the servers of its start until its job ended, also one that is not in
+// raft any more and has old data.
+func TestTheClientLearnsTheCurrentServers(t *testing.T) {
+	var inRaft atomic.Value
+	inRaft.Store("")
+	peers := func() string { return inRaft.Load().(string) }
+	old, oldAsked := peersServer(t, peers, "7")
+	next, nextAsked := peersServer(t, peers, "8")
+	inRaft.Store(strings.TrimPrefix(next.URL, "http://"))
+	c := NewClientWithConfig(Config{Endpoints: []string{old.URL}})
+	c.hc.Timeout = 100 * time.Millisecond
+	for i := 0; i < 5; i++ {
+		if _, err := c.RaftLeader(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if o, n := oldAsked.Load(), nextAsked.Load(); o != 1 || n != 4 {
+		t.Fatalf("the old server got %d requests and the new one %d, want 1 and 4", o, n)
+	}
+
+	// A write goes to the leader that took the last one, but not when it has left raft.
+	inRaft.Store(strings.TrimPrefix(old.URL, "http://"))
+	c = NewClientWithConfig(Config{Endpoints: []string{old.URL}})
+	oldAsked.Store(0)
+	nextAsked.Store(0)
+	for i := 0; i < 4; i++ {
+		if i == 1 {
+			inRaft.Store(strings.TrimPrefix(next.URL, "http://"))
+		}
+		if err := c.Post("/heartbeats", struct{}{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if o, n := oldAsked.Load(), nextAsked.Load(); o != 2 || n != 2 {
+		t.Fatalf("the old leader got %d writes and the new one %d, want 2 and 2", o, n)
+	}
+	oldAsked.Store(1)
+
+	// The list of a server that is behind does not count.
+	c.updateServers([]string{old.URL}, 6)
+	if _, err := c.RaftLeader(); err != nil || oldAsked.Load() != 1 {
+		t.Fatalf("err %v, the old server got %d requests", err, oldAsked.Load())
+	}
+
+	// The servers of the start stay as the last resort, and for a command that names one.
+	if err := c.Ping(old.URL); err != nil {
+		t.Fatal(err)
+	}
+	next.Close()
+	oldAsked.Store(0)
+	if _, err := c.RaftLeader(); err != nil || oldAsked.Load() != 1 {
+		t.Fatalf("no server of the list answers: err %v, the old server got %d requests", err, oldAsked.Load())
+	}
+}
+
+// A server can tell addresses that this client does not reach. It must not wait for them again
+// with each request.
+func TestTheClientDoesNotReachTheServersOfTheList(t *testing.T) {
+	silent, asked := silentServer(t)
+	own, _ := peersServer(t, func() string { return strings.TrimPrefix(silent, "http://") }, "7")
+	c := NewClientWithConfig(Config{Endpoints: []string{own.URL}})
+	c.hc.Timeout = 100 * time.Millisecond
+	for i := 0; i < 10; i++ {
+		if _, err := c.RaftLeader(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Post("/heartbeats", struct{}{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := asked.Load(); n < 1 || n > 2 { // the first read and the first write
+		t.Fatalf("%d of 20 requests waited for the server that does not answer, want 2 at most", n)
 	}
 }

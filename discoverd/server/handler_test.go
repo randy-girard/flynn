@@ -753,6 +753,7 @@ func NewHandler() *Handler {
 	h := &Handler{Handler: server.NewHandler(false, []string{""})}
 	h.Handler.Store = &h.Store
 	h.Store.IsLeaderFn = func() bool { return true }
+	h.Store.LeaderFn = func() string { return "10.0.0.1:1111" }
 	h.Store.GetPeersFn = func() ([]string, error) {
 		return []string{""}, nil
 	}

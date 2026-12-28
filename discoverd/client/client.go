@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,22 +44,26 @@ type Config struct {
 }
 
 type Client struct {
-	servers map[string]*httpclient.Client
-	hc      *http.Client
-	pinned  string
-	leader  string
-	idx     uint64
-	mu      sync.RWMutex
-	Logger  log15.Logger
-	Key     string
-	hb      heartbeatMux
+	// servers is the ones that are in raft, as far as this client knows. configured is the ones
+	// that it started with. They are asked when none of servers answers.
+	servers    map[string]*httpclient.Client
+	configured map[string]*httpclient.Client
+	hc         *http.Client
+	pinned     string
+	leader     string
+	idx        uint64
+	mu         sync.RWMutex
+	Logger     log15.Logger
+	Key        string
+	hb         heartbeatMux
 }
 
 func NewClientWithConfig(config Config) *Client {
 	client := &Client{
-		servers: make(map[string]*httpclient.Client, len(config.Endpoints)),
-		Logger:  defaultLogger,
-		Key:     config.AuthKey,
+		servers:    make(map[string]*httpclient.Client, len(config.Endpoints)),
+		configured: make(map[string]*httpclient.Client, len(config.Endpoints)),
+		Logger:     defaultLogger,
+		Key:        config.AuthKey,
 	}
 	checkRedirect := func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -83,6 +88,7 @@ func NewClientWithConfig(config Config) *Client {
 	}
 	for _, e := range config.Endpoints {
 		client.servers[e] = client.httpClient(e)
+		client.configured[e] = client.servers[e]
 	}
 	return client
 }
@@ -141,11 +147,8 @@ func (c *Client) updateLeader(host string) {
 	if c.leader == url {
 		return
 	}
-	for addr, s := range c.servers {
-		if s.URL == url {
-			c.leader = addr
-			break
-		}
+	if s := c.serverByURL(url); s != nil {
+		c.leader = url
 	}
 }
 
@@ -195,17 +198,38 @@ func (c *Client) updateServers(servers []string, idx uint64) {
 
 	// Then remove any that are no longer current
 	for addr := range c.servers {
-		present := false
-		for _, s := range servers {
-			if _, ok := c.servers[s]; ok {
-				present = true
-				break
-			}
+		if slices.Contains(servers, addr) {
+			continue
 		}
-		if !present {
-			delete(c.servers, addr)
+		delete(c.servers, addr)
+		if c.pinned == addr {
+			c.pinned = ""
+		}
+		if c.leader == addr {
+			c.leader = ""
 		}
 	}
+}
+
+// ordered is the servers in the order in which to try them: first, those in raft, and the ones that
+// this client started with. When none of raft answers it can be that they have addresses that
+// only the hosts reach, so one of the last kind can become the first (updatePin).
+func (c *Client) ordered(first string) []*httpclient.Client {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]*httpclient.Client, 0, len(c.servers)+len(c.configured))
+	add := func(s *httpclient.Client) {
+		if s != nil && !slices.ContainsFunc(out, func(o *httpclient.Client) bool { return o.URL == s.URL }) {
+			out = append(out, s)
+		}
+	}
+	add(c.serverByURL(first))
+	for _, servers := range []map[string]*httpclient.Client{c.servers, c.configured} {
+		for _, s := range servers {
+			add(s)
+		}
+	}
+	return out
 }
 
 func (c *Client) Do(method string, path string, in, out interface{}, streamReq bool) (res stream.Stream, err error) {
@@ -223,32 +247,9 @@ func (c *Client) Do(method string, path string, in, out interface{}, streamReq b
 		pinned = leader
 	}
 
-	// Make a copy of the current peers under read lock
-	c.mu.RLock()
-	servers := make(map[string]*httpclient.Client, len(c.servers))
-	for a, s := range c.servers {
-		servers[a] = s
-	}
-	c.mu.RUnlock()
+	orderedServers := c.ordered(pinned)
 
-	// Create an ordered list of peers to attempt the request, pinned server first
-	orderedServers := make([]*httpclient.Client, 0, len(c.servers))
-
-	// First add the pinned server
-	for addr, s := range servers {
-		if addr == pinned {
-			orderedServers = append(orderedServers, s)
-		}
-	}
-
-	// Then all other servers, sans the pinned server above.
-	for addr, s := range servers {
-		if addr != pinned {
-			orderedServers = append(orderedServers, s)
-		}
-	}
-
-	errs := make([]string, 0, len(servers))
+	errs := make([]string, 0, len(orderedServers))
 	for startTime := time.Now(); time.Since(startTime) < requestDeadline; time.Sleep(retryInterval) {
 		for _, hc := range orderedServers {
 			var rsp *http.Response
@@ -287,8 +288,8 @@ func (c *Client) Do(method string, path string, in, out interface{}, streamReq b
 			} else if hc.URL != pinned {
 				c.updatePin(hc.URL)
 			}
-			peers := rsp.Header.Get("Discoverd-Current-Peers")
-			idx := rsp.Header.Get("Discoverd-Current-Index")
+			peers := rsp.Header.Get(dt.PeersHeader)
+			idx := rsp.Header.Get(dt.IndexHeader)
 			if i, err := strconv.ParseUint(idx, 10, 64); err == nil && i > 0 && peers != "" {
 				c.updateServers(strings.Split(peers, ","), i)
 			}
@@ -381,10 +382,15 @@ func (c *Client) RaftLeader() (res dt.RaftLeader, err error) {
 }
 
 func (c *Client) serverByHost(url string) *httpclient.Client {
-	for _, s := range c.servers {
-		if s.URL == url {
-			return s
-		}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.serverByURL(url)
+}
+
+// The caller of serverByURL has the lock. The keys of both maps are the URLs.
+func (c *Client) serverByURL(url string) *httpclient.Client {
+	if s, ok := c.servers[url]; ok {
+		return s
 	}
-	return nil
+	return c.configured[url]
 }
