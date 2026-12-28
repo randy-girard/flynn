@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -353,11 +355,19 @@ func dialTCP(ctx context.Context, l log15.Logger, backends []*router.Backend) (n
 		conn, err := dialer.Dial("tcp", backend.Addr)
 		if err == nil {
 			suspects.clear(backend.Addr)
+			stream := conn
+			if backend.TLSCA != "" {
+				if stream, err = backendTLS(ctx, conn, backend.TLSCA); err != nil {
+					conn.Close()
+					l.Error("TLS to the backend failed", "job.id", backend.JobID, "addr", backend.Addr, "err", err, "attempt", i)
+					continue
+				}
+			}
 			// a stream: either side may stop reading for a while
 			if err := watchStream(conn, l); err != nil {
 				l.Error("error watching backend connection", "job.id", backend.JobID, "addr", backend.Addr, "err", err)
 			}
-			return conn, backend, nil
+			return stream, backend, nil
 		}
 		if noAnswer(dialErr{err}) {
 			suspects.add(backend.Addr)
@@ -365,6 +375,34 @@ func dialTCP(ctx context.Context, l log15.Logger, backends []*router.Backend) (n
 		l.Error("retriable dial error", "job.id", backend.JobID, "addr", backend.Addr, "err", err, "attempt", i)
 	}
 	return nil, nil, errNoBackends
+}
+
+// backendTLSTimeout is how long a backend can take for its TLS handshake.
+var backendTLSTimeout = 10 * time.Second
+
+// backendTLS speaks TLS on conn with a backend that has a certificate of ca. The name
+// in it is not checked: the CA belongs to one instance, and the address is an IP.
+func backendTLS(ctx context.Context, conn net.Conn, ca string) (net.Conn, error) {
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(ca)) {
+		return nil, errors.New("the CA of the backend is not a certificate")
+	}
+	c := tls.Client(conn, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		// This leaves the check to VerifyConnection, which does all but the name.
+		InsecureSkipVerify: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			opts := x509.VerifyOptions{Roots: roots, Intermediates: x509.NewCertPool()}
+			for _, cert := range cs.PeerCertificates[1:] {
+				opts.Intermediates.AddCert(cert)
+			}
+			_, err := cs.PeerCertificates[0].Verify(opts)
+			return err
+		},
+	})
+	ctx, cancel := context.WithTimeout(ctx, backendTLSTimeout)
+	defer cancel()
+	return c, c.HandshakeContext(ctx)
 }
 
 func customDial(network, addr string) (net.Conn, error) {

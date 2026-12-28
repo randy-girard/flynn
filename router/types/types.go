@@ -328,6 +328,9 @@ type Backend struct {
 	Addr    string `json:"addr"`
 	App     string `json:"app"`
 	JobID   string `json:"job_id"`
+	// TLSCA is the CA of a backend that takes only TLS. It is set for a route that
+	// ends the TLS of the client; the router then connects with TLS.
+	TLSCA string `json:"-"`
 }
 
 type StreamEvent struct {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	discoverd "github.com/randy-girard/flynn/discoverd/client"
 	"github.com/randy-girard/flynn/pkg/connutil"
 	"github.com/randy-girard/flynn/pkg/keepalive"
 	"github.com/randy-girard/flynn/pkg/tlsconfig"
@@ -221,11 +222,9 @@ func (h *tcpSyncHandler) Set(data *router.Route) error {
 	defer h.l.mtx.Unlock()
 	service.refs++
 	r.service = service
-	var bf proxy.BackendListFunc
+	bf := r.backends(service.sc.Instances)
 	if r.Leader {
-		bf = backendFunc(r.Service, service.sc.Leader)
-	} else {
-		bf = backendFunc(r.Service, service.sc.Instances)
+		bf = r.backends(service.sc.Leader)
 	}
 	r.rp = proxy.NewReverseProxy(proxy.ReverseProxyConfig{
 		BackendListFunc: bf,
@@ -349,6 +348,25 @@ type tcpRoute struct {
 	service   *service
 	rp        *proxy.ReverseProxy
 	tlsConfig *tls.Config
+}
+
+// metaTLSCA is discoverd instance meta with the CA of an instance whose address takes
+// TLS from the first byte.
+const metaTLSCA = "flynn-tls-ca"
+
+// backends is the list for the proxy. A route that ends the TLS of the client connects
+// with TLS to an instance that has metaTLSCA.
+func (r *tcpRoute) backends(f func() []*discoverd.Instance) proxy.BackendListFunc {
+	return func() []*router.Backend {
+		instances := f()
+		list := backendFunc(r.Service, func() []*discoverd.Instance { return instances })()
+		if r.tlsConfig != nil {
+			for i, inst := range instances {
+				list[i].TLSCA = inst.Meta[metaTLSCA]
+			}
+		}
+		return list
+	}
 }
 
 func (r *tcpRoute) Serve(l net.Listener) {

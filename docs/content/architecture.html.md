@@ -559,7 +559,10 @@ TCP routes have three TLS modes:
 * **off** — plaintext proxy (historical default for `flynn route:add tcp`)
 * **passthrough** — the backend speaks TLS (default for `flynn addons:expose`;
   required for Postgres/MySQL SSLRequest)
-* **terminate** — the router wraps the listener (`--auto-tls` or a manual cert)
+* **terminate** — the router wraps the listener (`--auto-tls` or a manual cert). An
+  instance that publishes its CA in discoverd (`flynn-tls-ca`, MongoDB and ClickHouse) gets
+  TLS from the router too: the router connects with TLS and takes only a certificate of
+  that CA. To any other backend the router connects without TLS
 
 `flynn addons:expose` creates the TCP route on the lowest free port in
 10000–29999. The host firewall opens that one port on every host, the same way
