@@ -87,6 +87,12 @@ need 'flynn-host backup --file' \
   "smoke must take a full-cluster backup via flynn-host"
 need '/tmp/flynn-smoke-backup.tar' \
   "backup copy must live in /tmp so install --clean cannot delete it"
+need 'flynn-host secrets:export-key --file=' \
+  "smoke must save the secrets key before install --clean deletes it (CORE-69)"
+need 'run_layer1_bootstrap --from-backup .* --secrets-key-file' \
+  "restore of an encrypted backup needs the saved secrets key"
+need 'the cluster backup is not encrypted' \
+  "smoke must fail when a backup with secrets is in clear text"
 need 'backup_restore_path' \
   "smoke must keep a helper for the on-node restore path"
 need 'step_cluster_backup' \
@@ -173,13 +179,13 @@ if grep -q 'assert_databases post-restore' "${smoke}"; then
   exit 1
 fi
 
-if grep -qE '[|][[:space:]]*grep -q' <<<"$(grep -vE '^[[:space:]]*#' "${smoke}" | grep -F 'tar -tf')"; then
-  echo "backup member check must not pipe tar -tf into grep -q (SIGPIPE exit 141 under pipefail)" >&2
+if grep -qE '[|][[:space:]]*grep -q' <<<"$(grep -vE '^[[:space:]]*#' "${smoke}" | grep -F 'backup --check')"; then
+  echo "backup member check must not pipe backup --check into grep -q (SIGPIPE exit 141 under pipefail)" >&2
   exit 1
 fi
-if ! grep -qF 'members="\$(tar -tf' "${smoke}"; then
+if ! grep -qF 'members="\$(flynn-host backup --check' "${smoke}"; then
   echo "backup members must be listed once, then grepped (avoid SIGPIPE)" >&2
-  echo "  missing members=\$(tar -tf ...) in ${smoke}" >&2
+  echo "  missing members=\$(flynn-host backup --check ...) in ${smoke}" >&2
   exit 1
 fi
 

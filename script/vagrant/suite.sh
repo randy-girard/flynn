@@ -1384,6 +1384,12 @@ backup_restore_path() {
   echo "/tmp/flynn-smoke-backup.tar"
 }
 
+# The saved secrets key of that backup (CORE-69): install --clean deletes the one of the host.
+# It is beside the backup only here, so that RESUME_AT=restore has both.
+backup_secrets_key_path() {
+  echo "${REPO_IN_VM}/build/release/smoke-backup-${TOPOLOGY_LABEL}.key"
+}
+
 resolve_built_tarball() {
   local path
   path="$(tarball_host_path)"
@@ -4920,10 +4926,11 @@ EOF
 # /var/lib/flynn and /usr/local/bin/flynn*.
 step_cluster_backup() {
   ensure_flynn_cli_on_node1
-  local vm_path restore_path host_path
+  local vm_path restore_path host_path key_path
   vm_path="$(backup_vm_path)"
   restore_path="$(backup_restore_path)"
   host_path="$(backup_host_path)"
+  key_path="$(backup_secrets_key_path)"
   mkdir -p "$(dirname "${host_path}")"
   rm -f "${host_path}"
 
@@ -4931,7 +4938,13 @@ step_cluster_backup() {
   node_root_script node1 <<EOF
 set -euo pipefail
 mkdir -p "$(dirname "${vm_path}")"
-rm -f "${vm_path}" "${restore_path}"
+rm -f "${vm_path}" "${restore_path}" "${key_path}"
+# A new cluster encrypts its secrets. One that was upgraded gets a key from the first
+# secrets:enable, which stops until the key is saved.
+flynn-host secrets:enable || echo "secrets:enable waits for the saved key"
+flynn-host secrets:export-key --file="${key_path}"
+flynn-host secrets:enable --key-saved
+flynn-host secrets:status
 # flynn-host backup Hijack uses Transport.Dial (discoverdDial), same as HTTP.
 # Do not pin controller.discoverd in /etc/hosts; that hides a production bug
 # and sticks to a dead instance IP after a controller deploy.
@@ -4940,9 +4953,13 @@ rm -f "${vm_path}" "${restore_path}"
 export FLYNN_BACKUP_GZIP_LEVEL=1
 flynn-host backup --file "${vm_path}"
 test -s "${vm_path}"
-# List once. Do not tar -tf | grep -q: grep -q closes the pipe on the first
-# match and tar gets SIGPIPE (exit 141) under pipefail. Seen 2026-09-13.
-members="\$(tar -tf "${vm_path}")"
+if tar -tf "${vm_path}" >/dev/null 2>&1; then
+  echo "the cluster backup is not encrypted" >&2
+  exit 1
+fi
+# List once. Do not list | grep -q: grep -q closes the pipe on the first
+# match and the list gets SIGPIPE (exit 141) under pipefail. Seen 2026-09-13.
+members="\$(flynn-host backup --check --file="${vm_path}" --secrets-key-file="${key_path}")"
 printf '%s\n' "\${members}" | grep -F 'flynn.json' >/dev/null
 printf '%s\n' "\${members}" | grep -F 'plugins.json' >/dev/null
 printf '%s\n' "\${members}" | grep -F 'postgres.sql.gz' >/dev/null
@@ -4952,14 +4969,14 @@ EOF
   if datastore_wanted mysql; then
     node_root_script node1 <<EOF
 set -euo pipefail
-members="\$(tar -tf "${vm_path}")"
+members="\$(flynn-host backup --check --file="${vm_path}" --secrets-key-file="${key_path}")"
 printf '%s\n' "\${members}" | grep -F 'mysql.sql.gz' >/dev/null
 EOF
   fi
   if datastore_wanted mongodb; then
     node_root_script node1 <<EOF
 set -euo pipefail
-members="\$(tar -tf "${vm_path}")"
+members="\$(flynn-host backup --check --file="${vm_path}" --secrets-key-file="${key_path}")"
 printf '%s\n' "\${members}" | grep -F 'mongodb.archive.gz' >/dev/null
 EOF
   fi
@@ -4977,7 +4994,8 @@ EOF
 }
 
 step_bootstrap_from_backup() {
-  local restore_path vm_path
+  local restore_path vm_path key_path
+  key_path="$(backup_secrets_key_path)"
   restore_path="$(backup_restore_path)"
   vm_path="$(backup_vm_path)"
   node_root_script node1 <<EOF
@@ -4989,7 +5007,7 @@ test -s "${restore_path}"
 EOF
   # CLUSTER_DOMAIN is ignored for --from-backup; the domain from the backup
   # is reused (same upgrade-smoke.localflynn.com /etc/hosts entries).
-  run_layer1_bootstrap --from-backup "${restore_path}"
+  run_layer1_bootstrap --from-backup "${restore_path}" --secrets-key-file "${key_path}"
   info "waiting for restored postgres/mariadb/mongodb/redis"
   if ! wait_selected_datastores_ready "after restore" 1; then
     dump_overlay_diagnostics

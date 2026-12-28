@@ -22,6 +22,7 @@ OPTIONS:
   -z, --no-destroy-vols    Don't destroy volumes
   -v, --version=VERSION    Boot using the released VERSION (e.g. v20151104.1)
   --from-backup=FILE       Bootstrap from backup file or URL (e.g. https://s3.amazonaws.com/flynn-test/backups/nodejs-v20160624.1.tar)
+  --secrets-key-file=FILE  The saved secrets key of an encrypted backup
   --steps=STEPS            Only run the given steps (comma separated)
 USAGE
 }
@@ -32,6 +33,7 @@ main() {
   local host_flags=()
   local backup=""
   local backup_url=""
+  local secrets_key=""
   local steps=""
 
   while true; do
@@ -70,6 +72,14 @@ main() {
         else
           backup="$2"
         fi
+        shift 2
+        ;;
+      --secrets-key-file)
+        if [[ -z "$2" ]]; then
+          usage
+          exit 1
+        fi
+        secrets_key="$2"
         shift 2
         ;;
       --steps)
@@ -154,6 +164,9 @@ main() {
   )
   if [[ -n "${backup}" ]]; then
     flags+=("--from-backup=${backup}")
+  fi
+  if [[ -n "${secrets_key}" ]]; then
+    flags+=("--secrets-key-file=${secrets_key}")
   fi
   if [[ -n "${steps}" ]]; then
     flags+=("--steps=${steps}")

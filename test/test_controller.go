@@ -27,6 +27,7 @@ import (
 	"github.com/randy-girard/flynn/pkg/cluster"
 	"github.com/randy-girard/flynn/pkg/exec"
 	"github.com/randy-girard/flynn/pkg/random"
+	"github.com/randy-girard/flynn/pkg/secretbox"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -564,7 +565,28 @@ func (s *ControllerSuite) TestBackup(t *c.C) {
 	x := s.bootCluster(t, 1)
 	defer x.Destroy()
 
+	// A new cluster encrypts its secrets, and the backup too (CORE-69).
+	st, err := x.controller.GetSecrets()
+	t.Assert(err, c.IsNil)
+	t.Assert(st.State, c.Equals, ct.SecretsOn)
 	out, err := x.controller.Backup()
+	t.Assert(err, c.IsNil)
+	sealed, err := io.ReadAll(out)
+	out.Close()
+	t.Assert(err, c.IsNil)
+	id, err := secretbox.FileMasterKeyID(bytes.NewReader(sealed))
+	t.Assert(err, c.IsNil)
+	t.Assert(id, c.Equals, st.MasterKeyID)
+	t.Assert(bytes.Contains(sealed, []byte("flynn.json")), c.Equals, false)
+
+	_, err = x.controller.DisableSecrets()
+	t.Assert(err, c.IsNil)
+	for end := time.Now().Add(time.Minute); st.State != ct.SecretsOff; time.Sleep(time.Second) {
+		st, err = x.controller.GetSecrets()
+		t.Assert(err, c.IsNil)
+		t.Assert(time.Now().Before(end), c.Equals, true)
+	}
+	out, err = x.controller.Backup()
 	t.Assert(err, c.IsNil)
 	defer out.Close()
 	data := make(map[string][]byte)
