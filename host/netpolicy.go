@@ -226,12 +226,16 @@ func (p *netPolicy) syncDatastorePeers(lookup func() ([]*discoverd.Instance, err
 // job start on error. A failed discoverd registration is retried from
 // resyncLoop.
 func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
+	return p.track(job, ip, p.addSetIPRetry)
+}
+
+func (p *netPolicy) track(job *host.Job, ip net.IP, add func(set string, ip net.IP) error) error {
 	if job == nil || ip == nil || job.Config.HostNetwork {
 		return nil
 	}
 	class := netpolicy.ClassifyJob(job)
 	set := netpolicy.ServiceForClass(class)
-	if err := p.addSetIP(set, ip); err != nil {
+	if err := add(set, ip); err != nil {
 		p.log.Error("ipset add", "set", set, "ip", ip, "err", err)
 		// An engine runs the SQL of a tenant: outside its set it reaches the host. The
 		// platform Postgres runs none, and the cluster needs it more than its isolation.
@@ -262,6 +266,18 @@ func (p *netPolicy) Track(job *host.Job, ip net.IP) error {
 	}
 	p.register(e)
 	return nil
+}
+
+// addSetIPRetry adds ip to set, and tries again twice. A job that is in no set has no
+// network until the next sync (iptables.DropUnknownJobs).
+func (p *netPolicy) addSetIPRetry(set string, ip net.IP) (err error) {
+	for _, wait := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond} {
+		time.Sleep(wait)
+		if err = p.addSetIP(set, ip); err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // registerPending retries discoverd registration for tracked jobs of one
@@ -433,7 +449,7 @@ func (p *netPolicy) register(e pendingIP) {
 // channel is closed at the end.
 func (p *netPolicy) trackRunning(job *host.Job, ip net.IP, wait time.Duration, tries int, running func() bool, stop func() error) <-chan struct{} {
 	done := make(chan struct{})
-	if p.Track(job, ip) == nil {
+	if p.track(job, ip, p.addSetIP) == nil {
 		close(done)
 		return done
 	}
@@ -444,7 +460,7 @@ func (p *netPolicy) trackRunning(job *host.Job, ip net.IP, wait time.Duration, t
 			if !running() {
 				return
 			}
-			if p.Track(job, ip) == nil {
+			if p.track(job, ip, p.addSetIP) == nil {
 				if !running() { // it ended in between
 					p.Untrack(job, ip)
 				}

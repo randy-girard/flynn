@@ -106,6 +106,27 @@ func TestTrackFailsJobWhenIpsetAddFails(t *testing.T) {
 	}
 }
 
+// CORE-113: a system job whose address is in no set has no network until the next sync,
+// about 15 seconds later, and a job of a tenant did not start.
+func TestTrackTriesTheSetAgain(t *testing.T) {
+	for name, job := range map[string]*host.Job{
+		"user":   userJob("u1"),
+		"system": {ID: "s1", Partition: "system", Metadata: map[string]string{"flynn-system-app": "true"}},
+	} {
+		p := newNetPolicy(log15.New())
+		var sets []string
+		p.addSetIP = func(set string, _ net.IP) error {
+			if sets = append(sets, set); len(sets) < 3 {
+				return errors.New("ipset: resource busy")
+			}
+			return nil
+		}
+		if err := p.Track(job, net.ParseIP("100.64.0.7")); err != nil || len(sets) != 3 || sets[0] != sets[2] {
+			t.Errorf("%s: %v, tried %v", name, err, sets)
+		}
+	}
+}
+
 // CORE-25-F2: a job that runs on over a restart of flynn-host, and whose IP does not get
 // back into its set, was only logged and kept running without isolation.
 func TestTrackRunningStopsAJobThatStaysUnisolated(t *testing.T) {
