@@ -831,7 +831,7 @@ job knows the address, and also to the platform Postgres.
   and must be attached to be open.
 - `flynn run`, release commands, scheduled tasks and plugin commands such as `flynn pg:psql`
   are user jobs of the app and have the same list. A build has no list, and the firewall
-  opens no datastore to it, with the limit that is described under build jobs below.
+  opens no datastore to it.
   Backups, metrics, the plugin APIs and the controller are system jobs, which this does not
   limit. A job with host networking is always a system job.
 - After a failover, a scale or a restart of an engine, the pairs change as soon as
@@ -999,11 +999,19 @@ instance change of its services and every 15 seconds; a failed discoverd
 lookup keeps the previous contents. `flynn-host overlay:set` moves the build
 and datastore drops to the new overlay with the user drop.
 
-**Limit:** these rules go by the source address of a packet. BuildKit needs network
-capabilities (`CAP_NET_RAW`, `CAP_NET_ADMIN`) in a build job, and the host does not yet tie a
-build job to its own address. So the rules hold an ordinary build, but they are no boundary
-against a build that is written to get around them. Let only people push code whom you
-would trust with the datastores of the cluster. User jobs do not have these capabilities.
+These rules go by the source address of a packet, and BuildKit needs network capabilities
+(`CAP_NET_RAW`, `CAP_NET_ADMIN`) in a build job. So flynn-host ties the network interface of
+every job to the MAC and IPv4 address that the job got, before anything of the job runs: the
+kernel drops IPv4 and ARP packets of a job with another sender, and everything that is
+neither (IPv6, frames with a VLAN tag). The filters are on the host side of the interface
+(`tc filter show dev <veth> ingress`), where a job cannot change them, and need the kernel
+modules `sch_ingress`, `cls_u32` and `act_gact`. Without them a build job does not start.
+Behind that, a new connection from the jobs of a host whose source is in none of the class
+sets is dropped. A host that starts with `--enable-dhcp` has virtual machines in its system
+jobs and does neither for these jobs.
+
+A host with an older flynn-host has no such filters. Until every host is updated, a build on
+an old one can still send with the address of another job.
 
 The logaggregator API (`/log/:app`, `/snapshot`, `/cursors`) serves every
 app's buffered logs, and the router API (`/events`, `/metrics`, `/debug`)

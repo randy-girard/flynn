@@ -157,6 +157,8 @@ type LibcontainerBackend struct {
 	ipalloc *ipallocator.IPAllocator
 	// links looks up and deletes host veths; nil means netlink.
 	links bridgeLinks
+	// attachGuard is portguard.Attach unless a test sets it.
+	attachGuard func(name string, mac net.HardwareAddr, ip net.IP) error
 
 	bridgeAddr net.IP
 	bridgeNet  *net.IPNet
@@ -346,6 +348,12 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 		log.Error("error enabling job isolation", "err", err)
 		return err
 	}
+	if !l.EnableDHCP {
+		if err := iptables.DropUnknownJobs(l.BridgeName); err != nil {
+			log.Error("error dropping the packets of unknown jobs", "err", err)
+			return err
+		}
+	}
 	if err := iptables.BlockIPv6(l.BridgeName); err != nil {
 		log.Error("error blocking IPv6 between jobs: jobs on this host can open each other's ports with it", "err", err)
 	}
@@ -416,6 +424,11 @@ func (l *LibcontainerBackend) ConfigureNetworking(config *host.NetworkConfig) er
 	if l.netpol != nil {
 		l.netpol.jobsRestored()
 	}
+	// Stop waits for containersMtx, which is held here.
+	l.guardRunningJobs(log, slices.Collect(maps.Values(l.containers)), func(id string) error {
+		go l.Stop(id)
+		return nil
+	})
 
 	// Keep addresses that the previous process released recently, or that
 	// a bridge port no restored container owns still answers for, out of
@@ -1284,6 +1297,11 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 		return err
 	}
 	l.State.SetContainerPID(job.ID, pid)
+
+	if err := l.guardPorts(log, job, config); err != nil {
+		c.Destroy()
+		return err
+	}
 
 	container.container = c
 	container.softLimitBytes = softLimitBytes

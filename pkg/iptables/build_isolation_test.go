@@ -81,7 +81,7 @@ func matchRule(t *testing.T, rule []string, p packet) (string, bool) {
 			negate = false
 			switch dir {
 			case "src":
-				if !in(p.src, name) {
+				if in(p.src, name) == neg {
 					return "", false
 				}
 			case "dst":
