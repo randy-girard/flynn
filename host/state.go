@@ -946,24 +946,17 @@ func (s *State) writeLifecycleLog(job *host.ActiveJob, line string) {
 	if s.logMux == nil || job == nil || job.Job == nil {
 		return
 	}
-	appID := job.Job.Metadata[host.MetaControllerApp]
-	if appID == "" && job.Job.Config.Env != nil {
-		appID = job.Job.Config.Env["FLYNN_APP_ID"]
+	config := logmux.ConfigOf(s.id, job.Job)
+	if config.AppID == "" {
+		config.AppID = job.Job.Config.Env["FLYNN_APP_ID"]
 	}
-	if appID == "" {
+	if config.AppID == "" {
 		return
 	}
-	jobType := job.Job.Metadata[host.MetaControllerType]
-	if jobType == "" && job.Job.Config.Env != nil {
-		jobType = job.Job.Config.Env["FLYNN_PROCESS_TYPE"]
+	if config.JobType == "" {
+		config.JobType = job.Job.Config.Env["FLYNN_PROCESS_TYPE"]
 	}
-	s.logMux.Write(logagg.MsgIDSystem, &logmux.Config{
-		AppID:   appID,
-		HostID:  s.id,
-		JobType: jobType,
-		JobID:   job.Job.ID,
-		JobName: host.JobShortName(job.Job),
-	}, line)
+	s.logMux.Write(logagg.MsgIDSystem, config, line)
 }
 
 func (s *State) SetPersistentSlot(slot string, jobID string) error {

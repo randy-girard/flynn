@@ -532,6 +532,12 @@ func IsInternalProcessType(name string) bool {
 	return false
 }
 
+// IsHiddenProcessType is slugrunner: its jobs and their lines are not for users. slugbuilder and
+// dockerbuilder stay visible: their stdout is the git-push log that the dashboard shows.
+func IsHiddenProcessType(name string) bool {
+	return IsInternalProcessType(name) && !IsBuilderProcessType(name)
+}
+
 // IsBuilderProcessType is a git-push compile job (slugbuilder or dockerbuilder).
 func IsBuilderProcessType(name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
@@ -1594,7 +1600,15 @@ type SinkKind string
 const (
 	SinkKindSyslog        SinkKind = "syslog"
 	SinkKindLogaggregator SinkKind = "logaggregator"
+	// SinkKindAppSyslog is a syslog sink that a user of the app made, and no cluster admin. A
+	// host trusts nothing in it: see logmux.AppSink. It is a kind of its own because a
+	// flynn-host from before it refuses a kind that it does not know, and so does not connect
+	// without these checks.
+	SinkKindAppSyslog SinkKind = "app_syslog"
 )
+
+// MaxAppSinks is how many log sinks the users of one app can make for it.
+const MaxAppSinks = 5
 
 const (
 	SinkScopeAll    = "all"
@@ -1612,6 +1626,9 @@ type Sink struct {
 	UpdatedAt   *time.Time       `json:"updated_at,omitempty"`
 	// Unreadable is why Config cannot be decrypted: see UnreadableHeader. It is no deleted sink.
 	Unreadable string `json:"unreadable,omitempty"`
+	// Dropped is how many lines this host did not send, because they came faster than the target
+	// took them. Only a host says it, for a SinkKindAppSyslog.
+	Dropped uint64 `json:"dropped,omitempty"`
 }
 
 // ParseSinkScope normalizes log/metrics sink scope. Empty means all logs.

@@ -337,6 +337,13 @@ func runDaemon(args *docopt.Args) {
 		return ids, nil
 	})
 
+	sman.SetClusterAddrs((&sinkAddrs{
+		self:   externalIP,
+		deny:   os.Getenv("FLYNN_JOB_EGRESS_DENY"),
+		client: func() *discoverd.Client { return discoverd.DefaultClient },
+		now:    time.Now,
+	}).get)
+
 	log.Info("initializing job backend", "type", backendName)
 	var backend Backend
 	switch backendName {

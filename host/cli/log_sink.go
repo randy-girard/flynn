@@ -29,6 +29,10 @@ usage: flynn-host log-sink:list [<host>]
 
 List cluster log sinks, or sinks configured on a specific host.
 
+The kind app_syslog is a sink that a user of the app made with flynn log-sink:add.
+Its prefix is not shown. DROPPED is how many of its lines the host did not send,
+because they came faster than the target took them.
+
 Examples:
 
     $ flynn-host log-sink:list
@@ -91,18 +95,16 @@ func runLogSinkList(args *docopt.Args, client *cluster.Client) error {
 		"KIND",
 		"CONFIG",
 		"HOST MANAGED",
+		"DROPPED",
 	)
 
 	for _, sink := range sinks {
-		var config string
-		if sink.Config != nil {
-			config = string(*sink.Config)
-		}
 		listRec(w,
 			sink.ID,
 			sink.Kind,
-			string(config),
+			sink.ConfigText(),
 			sink.HostManaged,
+			sink.Dropped,
 		)
 	}
 	return nil
@@ -122,15 +124,11 @@ func runClusterLogSinkList() error {
 	defer w.Flush()
 	listRec(w, "ID", "KIND", "APP", "CONFIG")
 	for _, j := range sinks {
-		var config string
-		if j.Config != nil {
-			config = string(*j.Config)
-		}
 		app := j.AppID
 		if app == "" {
 			app = "(cluster)"
 		}
-		listRec(w, j.ID, j.Kind, app, config)
+		listRec(w, j.ID, j.Kind, app, j.ConfigText())
 	}
 	return nil
 }

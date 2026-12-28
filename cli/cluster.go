@@ -917,11 +917,7 @@ func runLogSink(args *docopt.Args) error {
 
 	listRec(w, "ID", "KIND", "CONFIG")
 	for _, j := range sinks {
-		var config string
-		if j.Config != nil {
-			config = string(*j.Config)
-		}
-		listRec(w, j.ID, j.Kind, config)
+		listRec(w, j.ID, j.Kind, j.ConfigText())
 	}
 
 	return nil

@@ -19,8 +19,11 @@ import (
 	"time"
 
 	"github.com/inconshreveable/log15"
+	ct "github.com/randy-girard/flynn/controller/types"
+	host "github.com/randy-girard/flynn/host/types"
 	logagg "github.com/randy-girard/flynn/logaggregator/types"
 	"github.com/randy-girard/flynn/logaggregator/utils"
+	"github.com/randy-girard/flynn/pkg/netpolicy"
 	"github.com/randy-girard/flynn/pkg/stream"
 	"github.com/randy-girard/flynn/pkg/syslog/rfc5424"
 	"github.com/randy-girard/flynn/pkg/syslog/rfc6587"
@@ -56,6 +59,11 @@ type Mux struct {
 	subscribersMtx sync.RWMutex
 	subscribers    map[string]map[chan message]*sinkSub
 
+	// appSinks are the log sinks of users, by app ID, and appSinkBytes is what they all keep.
+	appSinksMtx  sync.RWMutex
+	appSinks     map[string]map[*AppSink]struct{}
+	appSinkBytes atomic.Int64
+
 	appLogsMtx sync.Mutex
 	appLogs    map[string]*appLog
 	// diskWG counts in-flight log file writers. Tests wait for it before
@@ -81,12 +89,31 @@ func New(hostID, logDir string, logger log15.Logger) *Mux {
 		jobWaits:    make(map[string]*sync.WaitGroup),
 		jobStarts:   make(map[string]chan struct{}),
 		subscribers: make(map[string]map[chan message]*sinkSub),
+		appSinks:    make(map[string]map[*AppSink]struct{}),
 		appLogs:     make(map[string]*appLog),
 	}
 }
 
 type Config struct {
 	AppID, HostID, JobID, JobType, JobName string
+	// AppName and UserJob are for the log sinks of users (AppSink): they get only the lines of a
+	// UserJob, a job of the app AppID that is no system job and that its users see.
+	AppName string
+	UserJob bool
+}
+
+// ConfigOf is the Config of the lines of job on the host hostID.
+func ConfigOf(hostID string, job *host.Job) *Config {
+	c := &Config{
+		AppID:   job.Metadata[host.MetaControllerApp],
+		HostID:  hostID,
+		JobID:   job.ID,
+		JobType: job.Metadata[host.MetaControllerType],
+		JobName: host.JobShortName(job),
+		AppName: job.Metadata[host.MetaControllerAppName],
+	}
+	c.UserJob = c.AppID != "" && !netpolicy.IsSystemJob(job) && !ct.IsHiddenProcessType(c.JobType)
+	return c
 }
 
 // procID is syslog PROCID: processType.hostJobID so filters can recover the
@@ -944,7 +971,7 @@ func (m *Mux) Follow(r io.ReadCloser, buffer string, msgID logagg.MsgID, config 
 		delete(m.jobStarts, config.JobID)
 	}
 
-	go s.follow(r, buffer, config.AppID, hdr, config.JobName, wg)
+	go s.follow(r, buffer, *config, hdr, wg)
 	return s
 }
 
@@ -979,6 +1006,7 @@ func (m *Mux) Write(msgID logagg.MsgID, config *Config, line string) {
 	l := m.appLog(config.AppID)
 	l.Write(message{cursor, msg})
 	l.Release()
+	m.toAppSinks(config, msg)
 }
 
 type LogStream struct {
@@ -1012,13 +1040,13 @@ func (s *LogStream) CloseTimeout(d time.Duration) (buf string, ok bool) {
 	}
 }
 
-func (s *LogStream) follow(r io.Reader, buffer, appID string, h *rfc5424.Header, jobName string, wg *sync.WaitGroup) {
+func (s *LogStream) follow(r io.Reader, buffer string, config Config, h *rfc5424.Header, wg *sync.WaitGroup) {
 	defer wg.Done()
 	defer close(s.done)
-	l := s.m.appLog(appID)
+	l := s.m.appLog(config.AppID)
 	defer l.Release()
 	seqBuf := make([]byte, 10)
-	sd := flynnStructuredData(0, jobName)
+	sd := flynnStructuredData(0, config.JobName)
 
 	br := bufio.NewReaderSize(io.MultiReader(strings.NewReader(buffer), r), 10000)
 	for {
@@ -1054,6 +1082,7 @@ func (s *LogStream) follow(r io.Reader, buffer, appID string, h *rfc5424.Header,
 		sd.Encode(&sdBuf)
 		msg.StructuredData = sdBuf.Bytes()
 		l.Write(message{cursor, msg})
+		s.m.toAppSinks(&config, msg)
 
 		if err != nil && err != bufio.ErrBufferFull {
 			return

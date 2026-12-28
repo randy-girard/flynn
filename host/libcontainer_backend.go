@@ -657,17 +657,11 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 		return err
 	}
 	container := &Container{
-		ID: job.ID,
-		MuxConfig: &logmux.Config{
-			AppID:   job.Metadata["flynn-controller.app"],
-			HostID:  l.State.id,
-			JobType: job.Metadata["flynn-controller.type"],
-			JobID:   job.ID,
-			JobName: host.JobShortName(job),
-		},
-		l:    l,
-		job:  job,
-		done: make(chan struct{}),
+		ID:        job.ID,
+		MuxConfig: logmux.ConfigOf(l.State.id, job),
+		l:         l,
+		job:       job,
+		done:      make(chan struct{}),
 	}
 	if !job.Config.HostNetwork {
 		b := random.Bytes(5)
@@ -2245,10 +2239,6 @@ func (l *LibcontainerBackend) UnmarshalState(jobs map[string]*host.ActiveJob, jo
 		if err := json.Unmarshal(v, container); err != nil {
 			return fmt.Errorf("failed to deserialize backed container state: %s", err)
 		}
-		if container.MuxConfig == nil {
-			container.MuxConfig = &logmux.Config{}
-		}
-		container.MuxConfig.HostID = l.State.id
 		c, err := l.factory.Load(container.ID)
 		if err != nil {
 			// After a hard reboot the runc state files are often empty or
@@ -2273,10 +2263,7 @@ func (l *LibcontainerBackend) UnmarshalState(jobs map[string]*host.ActiveJob, jo
 		container.l = l
 		container.job = j.Job
 		container.done = make(chan struct{})
-		container.MuxConfig.AppID = j.Job.Metadata["flynn-controller.app"]
-		container.MuxConfig.JobType = j.Job.Metadata["flynn-controller.type"]
-		container.MuxConfig.JobID = j.Job.ID
-		container.MuxConfig.JobName = host.JobShortName(j.Job)
+		container.MuxConfig = logmux.ConfigOf(l.State.id, j.Job)
 		readySignals[j.Job.ID] = make(chan error, 1)
 		go container.watch(readySignals[j.Job.ID], buffers[j.Job.ID])
 	}

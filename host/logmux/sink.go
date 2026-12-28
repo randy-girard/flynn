@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -41,8 +42,10 @@ type SinkManager struct {
 	mtx    sync.RWMutex
 	mux    *Mux
 	logger log15.Logger
-	sinks  map[string]Sink
+	sinks  map[string]managedSink
 	state  JobStateGetter
+	// clusterAddrs is where an AppSink never connects to, besides what is not public.
+	clusterAddrs func() ([]netip.Prefix, error)
 
 	// aggregatorKey resolves the cluster key for the logaggregator API. It
 	// has its own lock so a slow lookup never holds up sink changes.
@@ -66,7 +69,7 @@ func NewSinkManager(dbPath string, mux *Mux, state JobStateGetter, logger log15.
 		dbPath:     dbPath,
 		mux:        mux,
 		logger:     logger,
-		sinks:      make(map[string]Sink),
+		sinks:      make(map[string]managedSink),
 		state:      state,
 		shutdownCh: make(chan struct{}),
 	}
@@ -87,6 +90,7 @@ func (s *SinkHTTPAPI) GetSinks(w http.ResponseWriter, req *http.Request, ps http
 			Config:      &info.Config,
 			HostManaged: info.HostManaged,
 			AppID:       info.AppID,
+			Dropped:     droppedLines(s),
 		})
 	}
 	s.sm.mtx.RUnlock()
@@ -188,7 +192,7 @@ func (sm *SinkManager) restart() error {
 		}
 		sm.sinks[id] = sink
 		stored[id] = struct{}{}
-		go sm.mux.addSink(sink)
+		sm.start(sink)
 	}
 	for id := range stored {
 		if err := sm.persistSink(id); err != nil {
@@ -252,8 +256,26 @@ func (sm *SinkManager) restore() error {
 	})
 }
 
-func (sm *SinkManager) newSink(s *SinkInfo) (Sink, error) {
+// managedSink is what the SinkManager needs of a sink. All but an AppSink are a Sink as well.
+type managedSink interface {
+	Info() *SinkInfo
+	Shutdown()
+}
+
+func (sm *SinkManager) start(sink managedSink) {
+	switch s := sink.(type) {
+	case *AppSink:
+		sm.mux.addAppSink(s)
+		go s.run(sm.mux)
+	case Sink:
+		go sm.mux.addSink(s)
+	}
+}
+
+func (sm *SinkManager) newSink(s *SinkInfo) (managedSink, error) {
 	switch s.Kind {
+	case ct.SinkKindAppSyslog:
+		return newAppSink(sm, s)
 	case ct.SinkKindLogaggregator:
 		return NewLogAggregatorSink(sm, s)
 	case ct.SinkKindSyslog:
@@ -306,13 +328,20 @@ func (sm *SinkManager) persistSinks(shutdownCh chan struct{}) {
 		case <-shutdownCh:
 			return
 		case <-ticker.C:
-			sm.mtx.Lock()
-			for id := range sm.sinks {
-				if err := sm.persistSink(id); err != nil {
-					log.Warn("error persisting sink", "sink.id", id, "err", err)
-				}
-			}
-			sm.mtx.Unlock()
+			sm.persistCursors(log)
+		}
+	}
+}
+
+func (sm *SinkManager) persistCursors(log log15.Logger) {
+	sm.mtx.Lock()
+	defer sm.mtx.Unlock()
+	for id, sink := range sm.sinks {
+		if _, ok := sink.(*AppSink); ok {
+			continue // it has no cursor, and there can be many: each write waits for the disk
+		}
+		if err := sm.persistSink(id); err != nil {
+			log.Warn("error persisting sink", "sink.id", id, "err", err)
 		}
 	}
 }
@@ -339,7 +368,7 @@ func (sm *SinkManager) addSink(id string, s *SinkInfo, persist bool) error {
 			return err
 		}
 	}
-	go sm.mux.addSink(sink)
+	sm.start(sink)
 	return nil
 }
 
@@ -838,27 +867,13 @@ func (s *SyslogSink) Write(m message) error {
 		copy(msg.StructuredData, m.Message.StructuredData)
 	}
 
-	// If the generated/cached prefix isn't 0 length then modify the message body
-	if len(prefix) != 0 && s.format != ct.SyslogFormatPrefixedNewline {
-		msg.Msg = bytes.Join([][]byte{prefix, m.Message.Msg}, msgSep)
-	}
-
 	// Overwrite syslog APP_NAME with controller app name unless IDs are to be used
 	if !s.useIDs {
 		msg.AppName = []byte(appName)
 	}
 
 	// Write to the remote syslog
-	var data []byte
-	switch s.format {
-	case ct.SyslogFormatRFC6587:
-		data = rfc6587.Bytes(msg)
-	case ct.SyslogFormatNewline:
-		data = append(msg.Bytes(), '\n')
-	case ct.SyslogFormatPrefixedNewline:
-		data = bytes.Join([][]byte{prefix, {' '}, msg.Bytes(), {'\n'}}, nil)
-	}
-	if err := writeFrame(s.conn, data, s.shutdownCh); err != nil {
+	if err := writeFrame(s.conn, encodeLine(s.format, prefix, msg), s.shutdownCh); err != nil {
 		return err
 	}
 
@@ -871,6 +886,20 @@ func (s *SyslogSink) Write(m message) error {
 		s.cursor = m.HostCursor
 	}
 	return nil
+}
+
+// encodeLine is msg as it is sent. msg is changed.
+func encodeLine(format ct.SyslogFormat, prefix []byte, msg *rfc5424.Message) []byte {
+	if format == ct.SyslogFormatPrefixedNewline {
+		return bytes.Join([][]byte{prefix, {' '}, msg.Bytes(), {'\n'}}, nil)
+	}
+	if len(prefix) != 0 {
+		msg.Msg = bytes.Join([][]byte{prefix, msg.Msg}, msgSep)
+	}
+	if format == ct.SyslogFormatNewline {
+		return append(msg.Bytes(), '\n')
+	}
+	return rfc6587.Bytes(msg)
 }
 
 func (s *SyslogSink) Close() {
