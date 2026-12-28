@@ -1132,6 +1132,7 @@ func (l *LibcontainerBackend) Run(job *host.Job, runConfig *RunConfig, rateLimit
 		}
 		config.Hostname = hostname
 		config.Namespaces = append(config.Namespaces, configs.Namespace{Type: configs.NEWNET})
+		config.Sysctl = jobTCPLimits()
 		config.Networks = []*configs.Network{
 			{
 				Type:    "loopback",

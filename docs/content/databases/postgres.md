@@ -258,6 +258,12 @@ half a minute longer for a lost host.
 acknowledged to them, but it is only on the old primary. Flynn cannot know of it. It promotes the
 follower without it, and does not copy it later. The volume of the old primary keeps it. When
 the network is back before anything was promoted, nothing is lost.
+After such a failover, `flynn pg:info` says in the line `failover` since when writes can be
+missing, and which volume has them.
+
+A connection that an app had open to the lost host ends about two minutes after the host is lost, with
+an error. Connect again then: until the failover is done that fails too. The connections of jobs that
+started before Flynn did this can hang for up to 15 minutes.
 
 The failover needs a primary that knows its follower. One that was cut off within seconds after the
 follower was made may not know it, and goes on. Flynn then promotes nothing, and says so in the log
