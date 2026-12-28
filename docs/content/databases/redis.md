@@ -67,29 +67,83 @@ release. A new provision sets `REDIS_URL` when that key is free, plus
 `FLYNN_REDIS_<COLOR>_URL`. `--as CACHE` sets `CACHE_URL`. `--as AMBER`
 sets `FLYNN_REDIS_AMBER_URL`. Attaching an existing resource does not set
 `REDIS_URL`. `FLYNN_REDIS` (the Redis app name) and `FLYNN_REDIS_ROLE` stay on the
-resource record. The instance also serves TLS on 16379, for clients in the
-cluster that trust `FLYNN_REDIS_TRUSTED_CERT`. In-cluster
-`REDIS_URL` is `redis://` on 6379 so Sidekiq and redis-rb do not need to
-trust Flynn's private CA. An older in-cluster `rediss://` URL of the resource
-becomes `redis://` when a promote or an upgrade moves the app. When the plugin
-itself dials an instance over TLS (follower replication checks on 16379), it
-verifies the server against that instance's own CA and host name.
+resource record.
+
+### TLS
+
+Redis takes connections with TLS only. The URL is `rediss://` on port 16379, and
+nothing listens on 6379. Redis clients check the certificate of such a URL. It
+is not from a public CA, so give your client the CA. Your app has it as PEM text in
+`FLYNN_REDIS_TRUSTED_CERT`:
+
+```js
+const url = process.env.REDIS_URL, ca = process.env.FLYNN_REDIS_TRUSTED_CERT
+// ioredis, also for BullMQ. With tls it uses TLS for a redis:// URL too, hence the condition.
+new Redis(url, {tls: url.startsWith("rediss:") ? {ca} : undefined})
+// node-redis
+createClient({url, socket: {ca}})
+```
+
+```python
+# redis-py. It takes ssl_ca_data for a rediss:// URL only.
+url = os.environ["REDIS_URL"]
+tls = {"ssl_ca_data": os.environ["FLYNN_REDIS_TRUSTED_CERT"]} if url.startswith("rediss:") else {}
+redis.Redis.from_url(url, **tls)
+```
+
+```ruby
+# redis-rb. Sidekiq takes the same url and ssl_params in config.redis.
+store = OpenSSL::X509::Store.new
+ENV["FLYNN_REDIS_TRUSTED_CERT"].to_s.scan(/-----BEGIN.*?END CERTIFICATE-----/m) do |pem|
+  store.add_cert(OpenSSL::X509::Certificate.new(pem))
+end
+Redis.new(url: ENV["REDIS_URL"], ssl_params: {cert_store: store})
+```
+
+```go
+// go-redis
+opt, err := redis.ParseURL(os.Getenv("REDIS_URL"))
+if opt.TLSConfig != nil { // rediss://
+	opt.TLSConfig.RootCAs = x509.NewCertPool()
+	opt.TLSConfig.RootCAs.AppendCertsFromPEM([]byte(os.Getenv("FLYNN_REDIS_TRUSTED_CERT")))
+}
+```
+
+Without the CA the client fails with `self-signed certificate in certificate chain`
+or `certificate verify failed`. Do not switch the check off: the
+password would then go to any server that answers. The CA stays the same after a
+failover, a promote and an upgrade.
+
+A Redis from before TLS was required still has port 6379, and its apps
+have `redis://` URLs. To move them:
+
+1. Update Flynn on every host, then the plugin. Nothing changes for the apps yet.
+2. Put the code from above into each app, and deploy it. It works with both URLs.
+3. Run `flynn redis:maintenance`. It gives each attached app the `rediss://` URL and
+   the CA in a new release, and looks whether the app connects. An app that does not
+   connect within a minute gets its former release again, and the command names it.
+   Then the port 6379 closes.
+
+The port stays open while something needs it: an app that could not be moved, a
+`REDIS_HOST` with port 6379 or a copy of the URL in a variable of your own, or a client
+that is connected without TLS. The command and the `tls` line of `flynn redis:info`
+say what it is. Correct that, and run the maintenance again. After the port is
+closed, a rollback to a release with the old URL ends in `connection refused`.
 
 ### Connecting to a console
 
 To connect to a console for the database, run `flynn redis:cli` (alias
 `flynn redis redis-cli`). This does not require the Redis client to be installed
 locally or firewall/security changes, as it runs in a container on the Flynn
-cluster using the Redis appliance image. The console uses
-`leader.<redis-app>.discoverd`, the same host as `REDIS_URL`. User jobs
+cluster using the image of the plugin. The console uses
+`leader.<redis-app>.discoverd`, the same host as `REDIS_URL`, and TLS. User jobs
 resolve that leader name only when Redis is attached to that app.
 
 ### Followers
 
 A follower is a new Redis resource, not a second process on the leader. It
 copies the leader with `REPLICAOF` and stays read-only until you promote or
-unfollow it. With TLS (the default) the replica talks to the primary
-`tls-port` **16379**, not plaintext 6379. You can only follow a resource that
+unfollow it. It talks to the primary over TLS on port 16379. You can only follow a resource that
 belongs to the same app. Another tenant's resource is refused as not found.
 Each follower has its own password. The leader's password is used only for
 replication and is not in the follower's attachment env. After a keep-service
@@ -400,13 +454,15 @@ flynn addons:expose redis
 ```
 
 The default hostname is the Redis app name on the cluster domain (from
-`flynn redis`). This route carries no TLS. It leads to the plaintext port 6379,
-so external clients use `redis://`, and the password and the data cross the
-network in clear text. Limit the port to trusted networks or use a VPN.
+`flynn redis`). The router passes the connection on to the TLS port of the
+instance: external clients use `rediss://` with the CA from
+`FLYNN_REDIS_TRUSTED_CERT`. The certificate names `leader.<redis-app>.discoverd`,
+so set that as the server name in the client (`servername` in Node, `TLSConfig.ServerName`
+in Go). `redis-cli --tls --cacert ca.pem` checks no name. The router cannot end the TLS itself
+(`--auto-tls`, `--tls-mode terminate`), because Redis refuses its connection without TLS.
 
-For TLS, let the router do it: `flynn addons:expose redis --auto-tls` (needs
-ACME), or `--tls-mode terminate` with `-c` and `-k`. Clients then
-use `rediss://`.
+The route to a Redis from before TLS was required leads to port 6379 without TLS until
+its maintenance. Limit the port to trusted networks until then.
 
 You can still create the route yourself:
 

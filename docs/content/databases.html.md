@@ -224,8 +224,8 @@ addresses of the brokers. There is no route without TLS.
 
 An instance from before TLS was required keeps its route and port. The route leads to a
 port that takes only TLS from the next `<engine>:maintenance` of the instance on. For
-ClickHouse that is another port than before (9440 and not 9000), so its external clients
-must change at that time.
+ClickHouse and Redis that is another port than before (9440 and not 9000, 16379 and not
+6379), so their external clients must change at that time.
 
 In-cluster jobs keep using the `*.discoverd` names in `DATABASE_URL` /
 `REDIS_URL` / similar. Those names do not need a TCP route. New provisioned

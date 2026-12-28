@@ -223,7 +223,7 @@ The command prints that the cluster firewall will open that one port:
 
 ```text
 flynn addons:expose postgres
-flynn addons:expose redis --domain redis.example.com --auto-tls
+flynn addons:expose redis --domain redis.example.com
 flynn addons:unexpose postgres
 ```
 
