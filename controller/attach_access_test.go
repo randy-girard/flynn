@@ -105,7 +105,12 @@ func (r *attachedJob) mustEnd(c *C, what string) string {
 	select {
 	case err := <-r.ended:
 		c.Assert(err, NotNil, Commentf(what))
-		c.Assert(r.host.IsStopped(r.jobID), Equals, true, Commentf("%s: the job goes on", what))
+		// The caller can hear of it before the job is stopped.
+		for end := time.Now().Add(streamEndTimeout); !r.host.IsStopped(r.jobID); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				c.Fatalf("%s: the job goes on", what)
+			}
+		}
 		return err.Error()
 	case <-time.After(streamEndTimeout):
 		c.Fatalf("the run did not end: %s", what)
