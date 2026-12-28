@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -421,28 +422,6 @@ func runCollabAdd(args *docopt.Args, c controller.Client) error {
 	if !strings.Contains(email, "@") {
 		return fmt.Errorf("email is required")
 	}
-	if _, err := userByEmail(c, email); err != nil {
-		password := args.String["--password"]
-		generated := false
-		if password == "" {
-			buf := make([]byte, 12)
-			if _, err := rand.Read(buf); err != nil {
-				return err
-			}
-			password = hex.EncodeToString(buf)
-			generated = true
-		}
-		body := ct.UserCreate{
-			Email:    email,
-			Password: password,
-		}
-		if err := v.Post("/users", body, &ct.User{}); err != nil {
-			return collabUserCreateError(email, err)
-		}
-		if generated {
-			fmt.Printf("created user %s password: %s\n", email, password)
-		}
-	}
 	base, err := collabBase(c)
 	if err != nil {
 		return err
@@ -451,8 +430,32 @@ func runCollabAdd(args *docopt.Args, c controller.Client) error {
 	if body.Role == "" {
 		body.Role = "view"
 	}
-	var row ct.Collaborator
-	return v.Post(base, body, &row)
+	// Only a cluster admin may list the users, so the controller looks for this one.
+	add := func() error { return v.Post(base, body, &ct.Collaborator{}) }
+	if err = add(); !errors.Is(err, controller.ErrNotFound) && !hh.IsObjectNotFoundError(err) {
+		return err
+	}
+	// Nobody is created for an app that does not exist.
+	if v.Get(base, &[]ct.Collaborator{}) != nil {
+		return err
+	}
+	password := args.String["--password"]
+	generated := false
+	if password == "" {
+		buf := make([]byte, 12)
+		if _, err := rand.Read(buf); err != nil {
+			return err
+		}
+		password = hex.EncodeToString(buf)
+		generated = true
+	}
+	if err := v.Post("/users", ct.UserCreate{Email: email, Password: password}, &ct.User{}); err != nil {
+		return collabUserCreateError(email, err)
+	}
+	if generated {
+		fmt.Printf("created user %s password: %s\n", email, password)
+	}
+	return add()
 }
 
 // collabUserCreateError explains a refused POST /users. Only a cluster
@@ -474,12 +477,18 @@ func runCollabRemove(args *docopt.Args, c controller.Client) error {
 	if err != nil {
 		return err
 	}
-	accountUser, err := resolveOwner(c, firstNonEmpty(args.String["<email>"], args.String["<handle>"]))
-	if err != nil {
+	var rows []ct.Collaborator
+	if err := v.Get(base, &rows); err != nil {
 		return err
 	}
-	id := strings.TrimPrefix(accountUser, "user:")
-	return v.Delete(base+"/"+url.PathEscape(id), nil)
+	who := strings.TrimSpace(firstNonEmpty(args.String["<email>"], args.String["<handle>"]))
+	id := strings.TrimPrefix(who, "user:")
+	for _, row := range rows {
+		if id == row.UserID || who != "" && (strings.EqualFold(who, row.Email) || strings.EqualFold(who, row.Handle)) {
+			return v.Delete(base+"/"+url.PathEscape(row.UserID), nil)
+		}
+	}
+	return fmt.Errorf("%s is no collaborator", who)
 }
 
 func userByEmail(c controller.Client, email string) (*ct.User, error) {
