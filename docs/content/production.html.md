@@ -873,10 +873,11 @@ images.
 | `MAX_PUSH_SIZE` | `gitreceive` | `8g` | The data one `git push` sends (the pack). |
 | `MAX_PUSH_DRAIN` | `gitreceive` | `1g` | How much of a refused push gitreceive still reads, and throws away, past `MAX_PUSH_SIZE`, so that git prints why it was refused (see below). It costs network and time, never disk. `0` turns it off. |
 | `MAX_LAYER_SIZE` | `tarreceive` | `32g` | The layer tar one upload sends. `flynn docker:push` sends the whole image as one uncompressed tar, so this is the largest image you can push. |
-| `MAX_CONCURRENT_LAYERS` | `tarreceive` | `2` | Layers that unpack and run `mksquashfs` at the same time. Others wait for a slot. The layers of users take at most half of them (at least one). |
-| `MAX_CONCURRENT_UPLOADS` | `tarreceive` | `8` | Layers received and kept on the tarreceive temp disk at the same time, from the first byte until their temp files are removed. Another layer waits up to 30 seconds for a slot, then gets `503 Service Unavailable` with `Retry-After: 30`; `flynn docker:push` sends the layer again after each `503`, up to 10 times. The users of apps get half of the slots, and one user two of them, so that builds and admins always find one; a layer over that gets the `503` at once. |
+| `MAX_CONCURRENT_LAYERS` | `tarreceive` | `3` | Layers that unpack and run `mksquashfs` at the same time. Others wait for a slot. Each run takes up to 512 MiB of memory for its buffers. The layers of users take at most half of the slots, rounded up, and one user takes one. With less than three, a layer of one user that takes long keeps those of the other users waiting. |
+| `MAX_CONCURRENT_UPLOADS` | `tarreceive` | `8` | Layers received and kept on the tarreceive temp disk at the same time, from the first byte until their temp files are removed. Another layer waits up to 30 seconds for a slot, then gets `503 Service Unavailable` with `Retry-After: 30`; `flynn docker:push` sends the layer again after each `503`, up to 10 times. The users of apps get half of the slots, and one user two of them, so that builds and admins always find one. The last slot of the users is for a user who has none. |
 | `MIN_FREE_DISK` | `tarreceive` | `1g` | Free space left on the tarreceive temp disk. A layer reserves twice its declared length (the tar, then its unpacked files) and is refused before anything is written when the free space, less what the layers in progress have reserved, would fall under this: `507 Insufficient Storage` when it does not fit even alone, a retryable `503` when it fits once the other layers finish. While a layer is written the free space is checked every 64 MiB, which also stops a layer sent without a length; it then fails with `507` and its temp file is removed. The layers of the users of apps have [shares](#what-the-layers-of-users-may-take) of the disk. `0` turns the check and the shares off. |
-| `UPLOAD_IDLE_TIMEOUT` | `tarreceive` | `60s` | How long a layer body may send nothing. A stalled layer is cut off with `408 Request Timeout`, the connection is closed and its temp file removed. Unpack and `mksquashfs` after the body are not limited. |
+| `UPLOAD_IDLE_TIMEOUT` | `tarreceive` | `60s` | How long a layer or a manifest may send nothing. A stalled one is cut off with `408 Request Timeout`, the connection is closed and its temp file removed. Unpack and `mksquashfs` after the body are not limited by it. |
+| `MIN_UPLOAD_RATE` | `tarreceive` | `16k` | The bytes a second that the body of a user of an app brings at least, on average over 2 minutes. A slower one is cut off with `408 Request Timeout`. `0` turns it off. Builds and admins have no minimum. |
 | `PUSH_IDLE_TIMEOUT` | `gitreceive` | `60s` | How long the pack of a `git push` (or the request of a fetch) may send nothing. A stalled push is cut off and refused (see below): git is stopped before the pre-receive hook runs, nothing is built, the repo cache is not stored and the app's build lock is released. The build after the pack is not limited. |
 | `MAX_OBJECT_SIZE` | `blobstore` | `32g` | One stored object: a slug, a squashfs layer, a build cache, a repo archive. An append counts the bytes already stored. |
 | `APP_QUOTA` | `blobstore` | `100g` | The live bytes stored for one app: its `/slugs/apps/<app>/` and `/tarreceive/apps/<app>/` objects (its slugs, its Docker image layers and manifests), its build caches and its repo archive. |
@@ -887,8 +888,9 @@ images.
 | `DELETED_OBJECT_GRACE` | `blobstore` | `1h` | Postgres backend only: how long the data of a deleted or overwritten object is kept before the server removes it, so a download that started before the change can finish. The server looks every 10 minutes, so the space is freed up to 10 minutes after the grace. `0` or `off` does not keep it for ever: it is removed at the next look, and a download still reading it then fails mid-body. |
 
 The idle timeouts are a duration (`90s`, `5m`) or a number of seconds; `0` or
-`off` turns one off. A body that keeps sending, however slowly, is never cut
-off, and there is no limit on how long a whole upload takes. The three servers
+`off` turns one off. A body that keeps sending is not cut off, however slowly it
+does (except for `MIN_UPLOAD_RATE`), and there is no limit on how long a whole
+upload takes. The three servers
 also give clients 30 seconds to send their request headers and close idle
 keep-alive connections after 2 minutes.
 
@@ -989,6 +991,17 @@ from pushing:
   directories that it has no entry for is over that. A layer can have 1,000,000
   files and directories and 256 directories below each other. Otherwise the answer
   is `400`, and an admin can push the image.
+- The layers of two users are unpacked at the same time, and a user waits only for
+  their own and for a free slot. To unpack a layer and to run `mksquashfs` may take
+  5 minutes, and 2 minutes more for each GiB of the tar. After that the answer is
+  `408`. It also stops when the client goes away.
+- A body that brings less than `MIN_UPLOAD_RATE` for 2 minutes is cut off. This only
+  stops a client that sends a byte now and then to keep its place. A slow line is
+  fine: 16 KiB a second is half of what a line of 256 kbit/s brings, only the time
+  in which tarreceive waits for the client counts, and an upload that goes on at
+  that rate may take as long as it needs.
+- One user, or the builds of one app, register two images at a time, and a manifest
+  can have 1 MiB.
 
 ### Unused Docker layers
 

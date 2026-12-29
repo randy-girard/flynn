@@ -96,7 +96,8 @@ tar plus `MIN_FREE_DISK`; an image of a user who is no admin can take half of th
 disk) with `507`. When tarreceive is already receiving
 `MAX_CONCURRENT_UPLOADS` layers, the CLI waits and sends the image again. A
 push whose upload stops sending for `UPLOAD_IDLE_TIMEOUT` (60 seconds) fails
-with `408`. The layer is stored under the app's own
+with `408`, and so does one of a user that brings less than `MIN_UPLOAD_RATE` (16
+KiB a second) for two minutes. The layer is stored under the app's own
 blobstore prefix and counts toward its `APP_QUOTA`; an image pushed to two
 apps is stored once for each. See
 [Upload limits](production.html.md#upload-limits).

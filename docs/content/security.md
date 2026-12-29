@@ -407,8 +407,9 @@ reads layers with it. So what a build or a user sends is checked:
   and directory takes whole blocks: tarreceive counts what it unpacks and stops at a
   limit. `trusted.*` attributes, which belong to the overlay file system of the host,
   are refused.
-* Users share half of the upload slots, and one user sends two layers at a time. One
-  user gets at most half of the temp disk
+* No user keeps the others from pushing: one user sends two layers at a time, has one
+  of them unpacked and gets at most half of the temp disk, and a client that sends a
+  byte now and then is cut off
   ([Production](production.html.md#what-the-layers-of-users-may-take)).
 * All of it counts toward the `APP_QUOTA` of the app.
 

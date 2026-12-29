@@ -19,6 +19,10 @@ const (
 	LayerCompressionLevel = "6"
 	// MemLimit caps mksquashfs cache memory (same as builder/run.go).
 	MemLimit = "1G"
+	// LayerMemLimit is MemLimit for each of the layers that tarreceive makes at
+	// the same time. By default mksquashfs takes a quarter of the memory of the
+	// host, which is more than tarreceive has.
+	LayerMemLimit = "512M"
 	// MaxLayerProcessors caps mksquashfs threads on tarreceive so a squash
 	// does not starve the host.
 	MaxLayerProcessors = 4

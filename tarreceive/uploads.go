@@ -25,13 +25,21 @@ const (
 	// defaultSlotWait is how long a layer waits for an upload slot before
 	// it is refused with a retryable 503.
 	defaultSlotWait = 30 * time.Second
+	// defaultMinUploadRate is what the body of a user brings a second, on
+	// average over uploadRateWindow (CORE-90). It is only there to end a client
+	// that sends a byte now and then: a line of 256 kbit/s brings nearly twice as
+	// much, and may stand still for some of the time.
+	defaultMinUploadRate = 16 << 10
+	uploadRateWindow     = 2 * time.Minute
+	// defaultUnpackTime is what the smallest layer of a user has to be unpacked.
+	defaultUnpackTime = 5 * time.Minute
 	// diskCheckEvery is how many bytes of a layer are written between
 	// checks of the free space on the temp disk.
 	diskCheckEvery = 64 << 20
 )
 
-// configureUploads reads UPLOAD_IDLE_TIMEOUT, MAX_CONCURRENT_UPLOADS and
-// MIN_FREE_DISK.
+// configureUploads reads UPLOAD_IDLE_TIMEOUT, MAX_CONCURRENT_UPLOADS,
+// MIN_FREE_DISK and MIN_UPLOAD_RATE.
 func (s *server) configureUploads() error {
 	var err error
 	if s.idleTimeout, err = uploadlimit.DurationFromEnv("UPLOAD_IDLE_TIMEOUT", defaultUploadIdleTimeout); err != nil {
@@ -47,6 +55,9 @@ func (s *server) configureUploads() error {
 	}
 	if s.disk.minFree, err = uploadlimit.FromEnv("MIN_FREE_DISK", defaultMinFreeDisk); err != nil {
 		return fmt.Errorf("error parsing MIN_FREE_DISK: %s", err)
+	}
+	if s.minRate, err = uploadlimit.FromEnv("MIN_UPLOAD_RATE", defaultMinUploadRate); err != nil {
+		return fmt.Errorf("error parsing MIN_UPLOAD_RATE: %s", err)
 	}
 	return nil
 }
@@ -73,10 +84,29 @@ func refuse(w http.ResponseWriter, status int, msg string) {
 	httphelper.JSON(w, status, e)
 }
 
-// bodyIdle answers a layer whose body sent nothing for the idle timeout.
-func (s *server) bodyIdle(w http.ResponseWriter) {
-	refuse(w, http.StatusRequestTimeout, fmt.Sprintf("%s (%s); an operator can change it with `flynn -a tarreceive env:set UPLOAD_IDLE_TIMEOUT=<duration>`",
-		uploadlimit.ErrIdle, s.idleTimeout))
+// body is the body of r. It ends when it stops arriving, and when the one of a
+// user is slower than the minimum rate.
+func (s *server) body(w http.ResponseWriter, r *http.Request) *uploadlimit.IdleBody {
+	b := uploadlimit.NewIdleBody(w, r.Body, s.idleTimeout)
+	if callerOf(r).user != "" {
+		b.MinRate(s.minRate, s.rateWindow)
+	}
+	return b
+}
+
+// cutOff answers a request whose body was cut off, and reports whether it was.
+func (s *server) cutOff(w http.ResponseWriter, b *uploadlimit.IdleBody) bool {
+	switch {
+	case b.TimedOut():
+		refuse(w, http.StatusRequestTimeout, fmt.Sprintf("%s (%s); an operator can change it with `flynn -a tarreceive env:set UPLOAD_IDLE_TIMEOUT=<duration>`",
+			uploadlimit.ErrIdle, b.Timeout()))
+	case b.TooSlow():
+		refuse(w, http.StatusRequestTimeout, fmt.Sprintf("%s (%s a second over %s); an operator can change it with `flynn -a tarreceive env:set MIN_UPLOAD_RATE=<size>`",
+			uploadlimit.ErrSlow, uploadlimit.Format(s.minRate), s.rateWindow))
+	default:
+		return false
+	}
+	return true
 }
 
 // uploadSlot takes one of the MAX_CONCURRENT_UPLOADS slots, waiting up to

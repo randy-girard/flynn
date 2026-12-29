@@ -72,8 +72,8 @@ func main() {
 	if err := srv.configureUploads(); err != nil {
 		log.Fatalln(err)
 	}
-	log.Printf("layer limits: MAX_LAYER_SIZE=%d MAX_CONCURRENT_LAYERS=%d MAX_CONCURRENT_UPLOADS=%d MIN_FREE_DISK=%d (0 is unlimited) UPLOAD_IDLE_TIMEOUT=%s (0s is off)",
-		srv.maxLayerSize, concurrency, cap(srv.uploads), srv.disk.minFree, srv.idleTimeout)
+	log.Printf("layer limits: MAX_LAYER_SIZE=%d MAX_CONCURRENT_LAYERS=%d MAX_CONCURRENT_UPLOADS=%d MIN_FREE_DISK=%d MIN_UPLOAD_RATE=%d (0 is unlimited) UPLOAD_IDLE_TIMEOUT=%s (0s is off)",
+		srv.maxLayerSize, concurrency, cap(srv.uploads), srv.disk.minFree, srv.minRate, srv.idleTimeout)
 
 	hs := &http.Server{Addr: ":" + os.Getenv("PORT"), Handler: wrapHandler(srv)}
 	uploadlimit.ApplyServerTimeouts(hs)
@@ -86,7 +86,7 @@ func main() {
 // Operators change them with `flynn -a tarreceive env:set`.
 const (
 	defaultMaxLayerSize     = 32 << 30
-	defaultLayerConcurrency = 2
+	defaultLayerConcurrency = 3
 )
 
 type server struct {
@@ -105,21 +105,29 @@ type server struct {
 	// maxLayerSize caps the layer tar a POST may send; 0 is no limit.
 	maxLayerSize int64
 	// sem bounds how many layers unpack and run mksquashfs at once; nil
-	// is no limit. Those of users take a slot of userSem first (CORE-90).
-	sem, userSem chan struct{}
-	// squash builds the squashfs at dst from the directory src.
+	// is no limit. Those of users take one of unpackTurns first, and have
+	// unpackTime and more for a large layer (CORE-90).
+	sem         chan struct{}
+	unpackTurns turns
+	unpackTime  time.Duration
+	// squash builds the squashfs at dst from the directory src; nil is
+	// mksquashfs.
 	squash func(src, dst string) error
 	// upload PUTs data to a blobstore URL.
 	upload func(data io.Reader, url string) error
 	// idleTimeout cuts off a layer body that sends nothing for this long
 	// (EDGE-36); 0 is off.
 	idleTimeout time.Duration
+	// minRate cuts off a body of a user that brings fewer bytes a second over
+	// rateWindow (CORE-90); 0 is off.
+	minRate    int64
+	rateWindow time.Duration
 	// uploads bounds how many layers are received and on the temp disk at
 	// once; nil is no limit. slotWait is how long a layer waits for a slot.
 	uploads  chan struct{}
 	slotWait time.Duration
-	// users counts the uploads of users, who get a part of the slots.
-	users userUploads
+	// uploadTurns are the slots that users may have (CORE-90).
+	uploadTurns turns
 	// manifests shares the turns to register an image between those who are no
 	// admin, and decoding is held while one of theirs is read (CORE-90).
 	manifests turns
@@ -141,9 +149,11 @@ func newServer(auth *authorizer.Authorizer, client controller.Client) *server {
 		fetchLayer:   blobstoreLayer,
 		layerExists:  blobstoreHas,
 		maxLayerSize: defaultMaxLayerSize,
-		squash:       mksquashfs,
 		upload:       upload,
 		idleTimeout:  defaultUploadIdleTimeout,
+		minRate:      defaultMinUploadRate,
+		rateWindow:   uploadRateWindow,
+		unpackTime:   defaultUnpackTime,
 		uploads:      make(chan struct{}, defaultMaxConcurrentUploads),
 		slotWait:     defaultSlotWait,
 		disk:         &diskGuard{minFree: defaultMinFreeDisk, free: freeSpace, checkEvery: diskCheckEvery},
@@ -376,9 +386,12 @@ func blobstoreLayer(app, id string) (*ct.ImageLayer, error) {
 	return &layer, nil
 }
 
-// mksquashfs builds a layer squashfs with the shared layer arguments.
-func mksquashfs(src, dst string) error {
-	if out, err := exec.Command("mksquashfs", squashfs.LayerArgs(src, dst, "-processors", squashfs.ProcessorCount(runtime.NumCPU()))...).CombinedOutput(); err != nil {
+// mksquashfs builds a layer squashfs with the shared layer arguments. It stops
+// with ctx.
+func mksquashfs(ctx context.Context, src, dst string) error {
+	cmd := exec.CommandContext(ctx, "mksquashfs", squashfs.LayerArgs(src, dst, "-processors", squashfs.ProcessorCount(runtime.NumCPU()), "-mem", squashfs.LayerMemLimit)...)
+	cmd.WaitDelay = 5 * time.Second
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("mksquashfs error: %s: %s", err, out)
 	}
 	return nil
@@ -392,6 +405,34 @@ func (s *server) layerTooLarge(w http.ResponseWriter) {
 		Message: fmt.Sprintf("layer exceeds the tarreceive limit of %s; an operator can raise it with `flynn -a tarreceive env:set MAX_LAYER_SIZE=<size>`",
 			uploadlimit.Format(s.maxLayerSize)),
 	})
+}
+
+// makeSquashfs makes the squashfs at dst from the tar at path, which it unpacks
+// into dir and removes.
+func (s *server) makeSquashfs(ctx context.Context, path, dir, dst string, flat, user bool, space *reservation) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if user {
+		if err := s.checkUserLayer(ctx, path); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	if err := s.unpack(ctx, path, dir, flat, user, space); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	space.wrote(-info.Size())
+	if s.squash != nil {
+		return s.squash(dir, dst)
+	}
+	return mksquashfs(ctx, dir, dst)
 }
 
 func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p httprouter.Params) {
@@ -413,7 +454,7 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 		return
 	}
 	// EDGE-36: a body that sends nothing for UPLOAD_IDLE_TIMEOUT is cut off
-	idle := uploadlimit.NewIdleBody(w, r.Body, s.idleTimeout)
+	idle := s.body(w, r)
 	defer idle.Done()
 	body := uploadlimit.NewReader(idle, s.maxLayerSize)
 
@@ -426,8 +467,7 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 	if existing, err := s.storedLayer(app, id); err == nil {
 		// Read the upload so the client sees the answer, not a reset.
 		io.Copy(ioutil.Discard, body)
-		if idle.TimedOut() {
-			s.bodyIdle(w)
+		if s.cutOff(w, idle) {
 			return
 		}
 		httphelper.JSON(w, http.StatusOK, existing)
@@ -441,7 +481,7 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 	// before any of it is written, and keeps both until its temp files
 	// are removed.
 	if c.user != "" {
-		leave, ok := s.userSlot(w, c.user)
+		leave, ok := s.userSlot(w, r, c.user)
 		if !ok {
 			return
 		}
@@ -485,45 +525,39 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 			return nil, errors.New("SHA256 mismatch")
 		}
 
+		// unpack and squash hold a slot: both use the disk and every CPU
 		if c.user != "" {
-			if err := s.checkUserLayer(tarPath); err != nil {
+			leave, err := s.unpackTurns.take(r.Context(), c.user, s.userUnpacks(), 1, 0)
+			if err != nil {
 				return nil, err
 			}
+			defer leave()
 		}
-
-		// unpack and squash hold a slot: both use the disk and every CPU
-		sems := []chan struct{}{s.sem}
-		if c.user != "" {
-			sems = []chan struct{}{s.userSem, s.sem}
-		}
-		for _, sem := range sems {
-			if sem == nil {
-				continue
-			}
+		if s.sem != nil {
 			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
+			case s.sem <- struct{}{}:
+				defer func() { <-s.sem }()
 			case <-r.Context().Done():
 				return nil, r.Context().Err()
 			}
 		}
-
-		// extract the tar
-		extractDir := filepath.Join(tmpDir, "extract")
-		if err := os.MkdirAll(extractDir, 0755); err != nil {
-			return nil, err
+		// The layer of a build or an admin is made to its end: it is there when
+		// the client sends it again.
+		ctx := context.Background()
+		if c.user != "" {
+			limit := s.timeToUnpack(body.N())
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeoutCause(r.Context(), limit, httphelper.JSONError{
+				Code:    httphelper.RequestTimeoutErrorCode,
+				Message: fmt.Sprintf("the layer took more than %s to unpack; an administrator can push the image", limit),
+			})
+			defer cancel()
 		}
-		if err := s.unpack(tarPath, extractDir, flat, c.user != "", space); err != nil {
-			return nil, err
-		}
-		if err := os.Remove(tarPath); err != nil {
-			return nil, err
-		}
-		space.wrote(-body.N())
-
-		// create squashfs layer
 		layerPath := filepath.Join(tmpDir, "layer.squashfs")
-		if err := s.squash(extractDir, layerPath); err != nil {
+		if err := s.makeSquashfs(ctx, tarPath, filepath.Join(tmpDir, "extract"), layerPath, flat, c.user != "", space); err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				err = cause
+			}
 			return nil, err
 		}
 
@@ -566,8 +600,7 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 
 		return layer, nil
 	}()
-	if idle.TimedOut() {
-		s.bodyIdle(w)
+	if s.cutOff(w, idle) {
 		return
 	}
 	if body.Exceeded {

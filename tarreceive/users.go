@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,12 +10,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
+	"time"
 
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/pkg/archive"
 	"github.com/randy-girard/flynn/pkg/httphelper"
-	"github.com/randy-girard/flynn/pkg/uploadlimit"
 )
 
 // Limits for what a caller who is no admin sends (CORE-90).
@@ -56,11 +56,10 @@ type sentManifest struct {
 // readManifest is the manifest that a build or a user sends. It answers the
 // request itself when it returns false.
 func (s *server) readManifest(w http.ResponseWriter, r *http.Request) (*sentManifest, bool) {
-	idle := uploadlimit.NewIdleBody(w, r.Body, s.idleTimeout)
+	idle := s.body(w, r)
 	defer idle.Done()
 	data, err := io.ReadAll(http.MaxBytesReader(w, idle, maxManifest))
-	if idle.TimedOut() {
-		s.bodyIdle(w)
+	if s.cutOff(w, idle) {
 		return nil, false
 	}
 	if err == nil {
@@ -158,7 +157,7 @@ const (
 func diskSize(size int64) int64 { return (size+blockSize-1)/blockSize*blockSize + blockSize }
 
 // unpack unpacks the tar at path into dir. space hears of everything that it makes.
-func (s *server) unpack(path, dir string, flat, user bool, space *reservation) error {
+func (s *server) unpack(ctx context.Context, path, dir string, flat, user bool, space *reservation) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -185,7 +184,7 @@ func (s *server) unpack(path, dir string, flat, user bool, space *reservation) e
 		}
 		return space.file(diskSize(size))
 	}
-	err = archive.UnpackWith(f, dir, o)
+	err = archive.UnpackWith(tarFile{f, ctx}, dir, o)
 	if errors.Is(err, archive.ErrTooDeep) {
 		return badInput("the layer has more than %d directories below each other", l.depth)
 	}
@@ -195,6 +194,19 @@ func (s *server) unpack(path, dir string, flat, user bool, space *reservation) e
 	return err
 }
 
+// tarFile is a file whose reads stop with ctx.
+type tarFile struct {
+	*os.File
+	ctx context.Context
+}
+
+func (f tarFile) Read(p []byte) (int, error) {
+	if err := f.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.File.Read(p)
+}
+
 func tooManyFiles(l layerLimits) error {
 	return badInput("the layer has more than %d files; an administrator can push the image", l.files)
 }
@@ -202,7 +214,7 @@ func tooManyFiles(l layerLimits) error {
 // checkUserLayer looks through the tar of a user before it is unpacked. A file with
 // holes has a size and no bytes, so together the files may not be larger than the
 // tar. The trusted.* attributes are those of the overlay file system of the host.
-func (s *server) checkUserLayer(path string) error {
+func (s *server) checkUserLayer(ctx context.Context, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -214,7 +226,7 @@ func (s *server) checkUserLayer(path string) error {
 	}
 	left := info.Size()
 	var files int64
-	for tr := tar.NewReader(f); ; {
+	for tr := tar.NewReader(tarFile{f, ctx}); ; {
 		h, err := tr.Next()
 		if err == io.EOF {
 			return nil
@@ -239,50 +251,43 @@ func (s *server) checkUserLayer(path string) error {
 	}
 }
 
-// userUploads counts the layers that users send.
-type userUploads struct {
-	mu    sync.Mutex
-	all   int
-	users map[string]int
-}
-
 // half is what users together may take of n slots, so that the builds and the
 // admins always find one.
 func half(n int) int { return max(1, n/2) }
 
 // setConcurrency is how many layers unpack at once; 0 is no limit.
 func (s *server) setConcurrency(n int64) {
-	s.sem, s.userSem = nil, nil
+	s.sem = nil
 	if n > 0 {
-		s.sem, s.userSem = make(chan struct{}, n), make(chan struct{}, half(int(n)))
+		s.sem = make(chan struct{}, n)
 	}
 }
 
-// userSlot takes one of the upload slots of users. It answers the request itself
-// when it returns false; the client tries again.
-func (s *server) userSlot(w http.ResponseWriter, user string) (func(), bool) {
-	u := &s.users
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.users[user] >= maxUserUploads {
+// userUnpacks is how many layers of users unpack at once, each of another user.
+// Of three it is two: a layer that takes long is in the way of nobody.
+func (s *server) userUnpacks() int { return (cap(s.sem) + 1) / 2 }
+
+// timeToUnpack is how long the layer of a user may be unpacked and squashed, after
+// a tar of size bytes. A slow disk does 2 GiB in a minute.
+func (s *server) timeToUnpack(size int64) time.Duration {
+	return s.unpackTime + time.Duration(float64(2*time.Minute)*float64(size)/(1<<30))
+}
+
+// userSlot takes one of the upload slots of users, waiting up to slotWait for one.
+// It answers the request itself when it returns false; the client tries again.
+func (s *server) userSlot(w http.ResponseWriter, r *http.Request, user string) (func(), bool) {
+	var n int
+	if s.uploads != nil {
+		n = half(cap(s.uploads))
+	}
+	leave, err := s.uploadTurns.take(r.Context(), user, n, maxUserUploads, s.slotWait)
+	switch err {
+	case nil:
+		return leave, true
+	case errOwnTurns:
 		refuse(w, http.StatusServiceUnavailable, fmt.Sprintf("you are already sending %d layers; try again when one is done", maxUserUploads))
-		return nil, false
+	case errAllTurns:
+		refuse(w, http.StatusServiceUnavailable, fmt.Sprintf("the layers of users have their upload slots, half of MAX_CONCURRENT_UPLOADS=%d (the last one is for a user who has none); try again shortly", cap(s.uploads)))
 	}
-	if n := cap(s.uploads); n > 0 && u.all >= half(n) {
-		refuse(w, http.StatusServiceUnavailable, fmt.Sprintf("tarreceive is already receiving %d layers of users, half of MAX_CONCURRENT_UPLOADS=%d; try again shortly", u.all, n))
-		return nil, false
-	}
-	if u.users == nil {
-		u.users = map[string]int{}
-	}
-	u.users[user]++
-	u.all++
-	return func() {
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		if u.users[user]--; u.users[user] == 0 {
-			delete(u.users, user)
-		}
-		u.all--
-	}, true
+	return nil, false
 }

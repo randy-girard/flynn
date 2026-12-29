@@ -556,8 +556,8 @@ func TestUsersLeaveRoomForBuilds(t *testing.T) {
 		}
 	}
 	// All of them gave their slot back.
-	if rec := <-push(users["a"], "7"); rec.Code != 200 || u.users.all != 0 || len(u.users.users) != 0 {
-		t.Errorf("afterwards = %d %s, %d uploads of users", rec.Code, rec.Body.String(), u.users.all)
+	if rec := <-push(users["a"], "7"); rec.Code != 200 || u.uploadTurns.all != 0 || u.unpackTurns.all != 0 {
+		t.Errorf("afterwards = %d %s, %d uploads of users", rec.Code, rec.Body.String(), u.uploadTurns.all)
 	}
 }
 

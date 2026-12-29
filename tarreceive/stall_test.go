@@ -423,33 +423,39 @@ func TestCreateLayerFailuresRemoveTempFiles(t *testing.T) {
 }
 
 func TestUploadSettings(t *testing.T) {
-	for k, v := range map[string]string{"UPLOAD_IDLE_TIMEOUT": "", "MAX_CONCURRENT_UPLOADS": "", "MIN_FREE_DISK": ""} {
+	for k, v := range map[string]string{"UPLOAD_IDLE_TIMEOUT": "", "MAX_CONCURRENT_UPLOADS": "", "MIN_FREE_DISK": "", "MIN_UPLOAD_RATE": ""} {
 		t.Setenv(k, v)
 	}
 	s := newServer(nil, nil)
 	if err := s.configureUploads(); err != nil {
 		t.Fatal(err)
 	}
-	if s.idleTimeout != defaultUploadIdleTimeout || cap(s.uploads) != defaultMaxConcurrentUploads || s.disk.minFree != defaultMinFreeDisk {
-		t.Fatalf("defaults: idle %s uploads %d min free %d", s.idleTimeout, cap(s.uploads), s.disk.minFree)
+	if s.idleTimeout != defaultUploadIdleTimeout || cap(s.uploads) != defaultMaxConcurrentUploads || s.disk.minFree != defaultMinFreeDisk || s.minRate != 16<<10 || s.rateWindow != 2*time.Minute {
+		t.Fatalf("defaults: idle %s uploads %d min free %d rate %d in %s", s.idleTimeout, cap(s.uploads), s.disk.minFree, s.minRate, s.rateWindow)
 	}
 	t.Setenv("UPLOAD_IDLE_TIMEOUT", "off")
 	t.Setenv("MAX_CONCURRENT_UPLOADS", "0")
 	t.Setenv("MIN_FREE_DISK", "0")
+	t.Setenv("MIN_UPLOAD_RATE", "off")
 	if err := s.configureUploads(); err != nil {
 		t.Fatal(err)
 	}
-	if s.idleTimeout != 0 || s.uploads != nil || s.disk.minFree != 0 {
+	if s.idleTimeout != 0 || s.uploads != nil || s.disk.minFree != 0 || s.minRate != 0 {
 		t.Fatalf("off: idle %s uploads %v min free %d", s.idleTimeout, s.uploads, s.disk.minFree)
 	}
 	t.Setenv("UPLOAD_IDLE_TIMEOUT", "90")
 	t.Setenv("MAX_CONCURRENT_UPLOADS", "3")
 	t.Setenv("MIN_FREE_DISK", "2g")
+	t.Setenv("MIN_UPLOAD_RATE", "8k")
 	if err := s.configureUploads(); err != nil {
 		t.Fatal(err)
 	}
-	if s.idleTimeout != 90*time.Second || cap(s.uploads) != 3 || s.disk.minFree != 2<<30 {
+	if s.idleTimeout != 90*time.Second || cap(s.uploads) != 3 || s.disk.minFree != 2<<30 || s.minRate != 8<<10 {
 		t.Fatalf("set: idle %s uploads %d min free %d", s.idleTimeout, cap(s.uploads), s.disk.minFree)
+	}
+	t.Setenv("MIN_UPLOAD_RATE", "fast")
+	if err := s.configureUploads(); err == nil || !strings.Contains(err.Error(), "MIN_UPLOAD_RATE") {
+		t.Fatalf("bad setting error = %v", err)
 	}
 	t.Setenv("UPLOAD_IDLE_TIMEOUT", "soon")
 	if err := s.configureUploads(); err == nil || !strings.Contains(err.Error(), "UPLOAD_IDLE_TIMEOUT") {

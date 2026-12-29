@@ -149,9 +149,9 @@ func TestTheFilesOfALayerAreCounted(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			u.up.urls = nil
-			var used, held int64
+			var used, held, written int64
 			u.squash = func(src, dst string) error {
-				used, held = onDisk(t, src), testHeld(u.disk)
+				used, held, written = onDisk(t, src), testHeld(u.disk), u.disk.written
 				return fakeSquash(src, dst)
 			}
 			body, id := filesTar(t, tc.files, tc.size, tc.dirs)
@@ -161,6 +161,10 @@ func TestTheFilesOfALayerAreCounted(t *testing.T) {
 			}
 			if tc.want == 200 && used > held {
 				t.Errorf("a tar of %d bytes takes %d of the disk, %d are counted", len(body), used, held)
+			}
+			// The tar is gone, and a user has room for the image in its place.
+			if want := int64(tc.files) * (diskSize(int64(tc.size)) + blockSize*int64(strings.Count(tc.dirs, "/"))); tc.want == 200 && (written != want || !strings.Contains(name, "admin") && held < want+int64(len(body))) {
+				t.Errorf("%d bytes are written and %d held, want %d and the size of the tar, %d", written, held, want, len(body))
 			}
 			if tc.want != 200 && len(u.up.list()) != 0 {
 				t.Errorf("stored %v", u.up.list())
@@ -276,6 +280,16 @@ func TestTheLayersOfAUserGrow(t *testing.T) {
 	}
 	refused(d.file(1), false) // more than half, with nobody else
 	d.release()
+
+	e := layer("e", 50<<20)
+	if err := write(e, 50<<20); err != nil {
+		t.Fatal(err)
+	}
+	holds(100<<20, 0) // twice the tar and not a whole step more
+	// Something else fills the disk while the files are unpacked.
+	g.free = func(string) (int64, error) { return g.minFree - 1, nil }
+	refused(e.file(diskCheckEvery-e.unchecked), false)
+	e.release()
 	if g.outstanding != 0 || g.written != 0 || g.allUsers != 0 || len(g.users) != 0 {
 		t.Errorf("left: %d reserved, %d written, %d of users, %v", g.outstanding, g.written, g.allUsers, g.users)
 	}
@@ -344,4 +358,19 @@ func testHeld(g *diskGuard) int64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.outstanding + g.written
+}
+
+// A tar with too many entries is refused before any of them is made.
+func TestTheFilesOfALayerAreCountedFirst(t *testing.T) {
+	u := newUsersServer(t)
+	u.userLayer.files = 20
+	user := u.grants(u.login("a"), "a", on("app-1", authz.PermAppDeploy))
+	var entries []*tar.Header
+	for i := range 21 {
+		entries = append(entries, &tar.Header{Name: fmt.Sprint(i), Typeflag: tar.TypeReg})
+	}
+	body, id := tarOf(t, append(entries, xattr("trusted.overlay.redirect"))...)
+	if rec := postLayer(u.server, "/layer/"+id+"?app=app-1", body, bearer(user)); rec.Code != 400 || !strings.Contains(rec.Body.String(), "more than 20 files") {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
+	}
 }
