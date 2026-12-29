@@ -30,7 +30,14 @@ func within(t *testing.T, what string, c <-chan string) string {
 }
 
 func TestTheLayerOfAUserDoesNotWaitForTheOneOfAnother(t *testing.T) {
+	for slots, name := range map[int64]string{defaultLayerConcurrency: "default", 8: "many", 0: "no limit"} {
+		t.Run(name, func(t *testing.T) { testLayersOfUsersAtOnce(t, slots) })
+	}
+}
+
+func testLayersOfUsersAtOnce(t *testing.T, slots int64) {
 	u := newUsersServer(t)
+	u.setConcurrency(slots)
 	a := u.grants(u.login("a"), "a", on("app-1", authz.PermAppDeploy))
 	b := u.grants(u.login("b"), "b", on("app-2", authz.PermAppDeploy))
 	started, stop := make(chan string, 9), make(chan struct{})
@@ -48,6 +55,7 @@ func TestTheLayerOfAUserDoesNotWaitForTheOneOfAnother(t *testing.T) {
 	push(a, "app-1", "a")
 	within(t, "layer of a", started)
 	push(a, "app-1", "a2") // waits for the first one of the same user
+	waitFor(t, "layer that waits", func() bool { return u.unpackTurns.waiting() == 1 })
 	push(b, "app-2", "b")
 	if name := within(t, "layer of b", started); name != "0-b" {
 		t.Errorf("the second one is %s", name)
