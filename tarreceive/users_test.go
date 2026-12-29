@@ -15,6 +15,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,7 +74,13 @@ func newUsersServer(t *testing.T) *usersServer {
 		return nil, ct.ErrNotFound
 	}
 	u.layerExists = func(string) (bool, error) { return true, nil }
-	u.createArtifact = func(a *ct.Artifact) error { u.made = append(u.made, a); return nil }
+	var mu sync.Mutex
+	u.createArtifact = func(a *ct.Artifact) error {
+		mu.Lock()
+		defer mu.Unlock()
+		u.made = append(u.made, a)
+		return nil
+	}
 	u.sign = func(in *api.AccessToken) string {
 		now := time.Now()
 		in.IssueTime, in.ExpireTime = timestamppb.New(now), timestamppb.New(now.Add(10*time.Minute))
