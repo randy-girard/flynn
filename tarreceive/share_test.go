@@ -124,7 +124,7 @@ func TestTheLayerOfAUserHasATime(t *testing.T) {
 	}
 
 	// Unpacking stops too. The time is longer for a larger layer.
-	u.unpackTime = time.Nanosecond
+	u.unpackTime = -time.Hour
 	u.squash = fakeSquash
 	if rec := postLayer(u.server, "/layer/"+id+"?app=app-1", body, bearer(user)); rec.Code != http.StatusRequestTimeout {
 		t.Errorf("unpacking = %d %s", rec.Code, rec.Body.String())
