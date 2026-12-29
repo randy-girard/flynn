@@ -1114,11 +1114,15 @@ func finishDeploy(client controller.Client, app *ct.App, prevRelease *ct.Release
 	if err := client.CreateRelease(app.ID, release); err != nil {
 		return fmt.Errorf("Error creating release: %s", err)
 	}
-	if err := runReleasePhase(client, app, release); err != nil {
+	byDeploy, err := runReleasePhase(client, app, prevRelease, release)
+	if err != nil {
 		return err
 	}
 	if err := client.DeployAppRelease(app.ID, release.ID, nil); err != nil {
 		return fmt.Errorf("Error deploying app release: %s", err)
+	}
+	if byDeploy {
+		receivePrintln("-----> Release command complete")
 	}
 	if err := dropBuildPlaceholder(client, app, placeholderID); err != nil {
 		return err
@@ -1170,10 +1174,12 @@ func saveReleaseProgress(client controller.Client, app *ct.App, release *ct.Rele
 	}
 }
 
-func runReleasePhase(client controller.Client, app *ct.App, release *ct.Release) error {
+// runReleasePhase runs the release command of release. byDeploy says that the deployment has to run it:
+// the account has no room for it beside the processes of the app, and a deployment has.
+func runReleasePhase(client controller.Client, app *ct.App, prev, release *ct.Release) (byDeploy bool, err error) {
 	req := ct.ReleasePhaseNewJob(release)
 	if req == nil {
-		return nil
+		return false, nil
 	}
 	proc := release.Processes[ct.ProcessTypeRelease]
 	receivePrintln("-----> Running release command")
@@ -1182,7 +1188,12 @@ func runReleasePhase(client controller.Client, app *ct.App, release *ct.Release)
 	}
 	rwc, err := client.RunJobAttached(app.ID, req)
 	if err != nil {
-		return fmt.Errorf("Error running release command: %s", err)
+		if strings.Contains(err.Error(), ct.AccountQuotaExceeded) && runsSomething(client, app, prev) {
+			receivePrintln("       The account has no room for it beside the processes of the app, so the")
+			receivePrintln("       deploy runs it. Its output is in the log of the app.")
+			return true, nil
+		}
+		return false, fmt.Errorf("Error running release command: %s", err)
 	}
 	defer rwc.Close()
 	attachClient := cluster.NewAttachClient(rwc)
@@ -1192,13 +1203,31 @@ func runReleasePhase(client controller.Client, app *ct.App, release *ct.Release)
 	exitStatus, err := attachClient.Receive(gitOut, gitOut)
 	gitOut.flush()
 	if err != nil {
-		return fmt.Errorf("Error running release command: %s", err)
+		return false, fmt.Errorf("Error running release command: %s", err)
 	}
 	if exitStatus != 0 {
-		return ct.ReleasePhaseExitError(exitStatus)
+		return false, ct.ReleasePhaseExitError(exitStatus)
 	}
 	receivePrintln("-----> Release command complete")
-	return nil
+	return false, nil
+}
+
+// runsSomething reports whether release has processes. Without any, the deployment of the next release
+// is done at once and does not run a release command.
+func runsSomething(client controller.Client, app *ct.App, release *ct.Release) bool {
+	if release == nil || release.ID == "" {
+		return false
+	}
+	f, err := client.GetFormation(app.ID, release.ID)
+	if err != nil {
+		return false
+	}
+	for _, n := range ct.WithoutReleaseProcessCounts(f.Processes) {
+		if n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func printDeployURLs(client controller.Client, app *ct.App) {

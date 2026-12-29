@@ -339,7 +339,7 @@ func limitsAllow(limits tenancy.Limits, apps, procs, memoryMB, resources, collab
 			continue
 		}
 		if tenancy.Exceeds(check.limit, check.used) {
-			return ct.ValidationError{Field: check.name, Message: "account quota exceeded"}
+			return ct.ValidationError{Field: check.name, Message: ct.AccountQuotaExceeded}
 		}
 	}
 	return nil
@@ -497,6 +497,7 @@ func (c *controllerAPI) enforceScale(ctx context.Context, app *ct.App, release *
 	}
 	// Only the steps of a deployment itself get its room. With it, a user could scale the old release
 	// up again, and both would go on running after the deployment.
+	all := moves
 	step := isClusterKey(ctx) && partOfDeployment(moves, app.ID, release.ID)
 	if !step {
 		moves = withoutApp(moves, app.ID)
@@ -530,6 +531,18 @@ func (c *controllerAPI) enforceScale(ctx context.Context, app *ct.App, release *
 	// the limit, still go through quotaAllows.
 	if scaleTotalsShrink(cur.procs, next.procs, cur.memMB, next.memMB) {
 		return nil
+	}
+	if len(moves) < len(all) {
+		// The deployment still brings its counts to one of its releases, also when they were scaled
+		// down meanwhile.
+		held, err := c.formationsUse(app.OwnerAccount, scaled, all)
+		if err != nil {
+			return err
+		}
+		if held, err = held.plus(oneOffs); err != nil {
+			return err
+		}
+		next = accountUse{max(next.procs, held.procs), max(next.memMB, held.memMB)}
 	}
 	return c.useAllowed(app.OwnerAccount, next)
 }

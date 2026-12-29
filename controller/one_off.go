@@ -14,6 +14,7 @@ import (
 	"github.com/randy-girard/flynn/controller/placement"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
+	"github.com/randy-girard/flynn/host/resource"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/random"
@@ -79,14 +80,20 @@ func (c *controllerAPI) admitOneOff(ctx context.Context, app *ct.App, job *host.
 	if err != nil {
 		return noop, err
 	}
-	fits := false
+	// A release command that is no larger than its app is one of the processes of the app, as the
+	// deployment has not started any of the new release yet.
+	room := ""
 	if d := releaseCommand(ctx, moves, app, job); d != nil {
-		command := memoryFormation{Owner: app.OwnerAccount, AppID: app.ID, ReleaseID: d.NewRelease,
-			Processes: map[string]int{ct.ProcessTypeRelease: 1}, Types: d.NewTypes}
-		if with, err = c.formationsUse(app.OwnerAccount, append(forms, command), moves); err != nil {
+		limit := extra << 20
+		command := releaseCommandFormation(app, d.NewRelease, map[string]ct.ProcessType{
+			ct.ProcessTypeRelease: {Resources: resource.Resources{resource.TypeMemory: {Limit: &limit}}}})
+		inApp, err := c.formationsUse(app.OwnerAccount, append(forms, command), moves)
+		if err != nil {
 			return noop, err
 		}
-		fits = with.within(use)
+		if inApp.within(use) {
+			room = d.ID
+		}
 	}
 	limits, err := c.accountLimits(app.OwnerAccount)
 	if err != nil {
@@ -94,9 +101,6 @@ func (c *controllerAPI) admitOneOff(ctx context.Context, app *ct.App, job *host.
 	}
 	job.Metadata[ct.JobMetaOneOffMemoryMB] = strconv.FormatInt(extra, 10)
 	err = c.tenancy.HoldOneOff(app.OwnerAccount, data.OneOffJob{UUID: jobUUID, MemoryMB: extra}, oneOffHoldTTL, func(active []data.OneOffJob) error {
-		if fits {
-			return nil
-		}
 		mem, err := oneOffsMemoryMB(active)
 		if err != nil {
 			return err
@@ -111,6 +115,11 @@ func (c *controllerAPI) admitOneOff(ctx context.Context, app *ct.App, job *host.
 		}
 		return limitsAllow(limits, 0, all.procs, memArg, 0, 0)
 	})
+	if room != "" && isQuotaExceeded(err) {
+		// It takes nothing that has to be held.
+		job.Metadata[ct.JobMetaAboveQuota] = room
+		return noop, nil
+	}
 	if err != nil {
 		return noop, err
 	}

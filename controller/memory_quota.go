@@ -284,7 +284,7 @@ func memoryAllows(limit *int, used int64) error {
 		return memoryOverflowError()
 	}
 	if tenancy.Exceeds(limit, int(used)) {
-		return ct.ValidationError{Field: "max_memory_mb", Message: "account quota exceeded"}
+		return ct.ValidationError{Field: "max_memory_mb", Message: ct.AccountQuotaExceeded}
 	}
 	return nil
 }

@@ -21,10 +21,12 @@ import (
 	"github.com/flynn/go-docopt"
 	"github.com/randy-girard/flynn/controller/authorizer"
 	"github.com/randy-girard/flynn/controller/authz"
+	controller "github.com/randy-girard/flynn/controller/client"
 	"github.com/randy-girard/flynn/controller/tokensigner"
 	ct "github.com/randy-girard/flynn/controller/types"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/blobstoreauth"
+	"github.com/randy-girard/flynn/pkg/httpclient"
 	router "github.com/randy-girard/flynn/router/types"
 )
 
@@ -825,6 +827,59 @@ func TestEnsureBuildReleaseIsNotARollbackTarget(t *testing.T) {
 	}
 	if len(stub.deleted) != 1 {
 		t.Fatal("an empty id must not delete a release")
+	}
+}
+
+// phaseStub is a controller that refuses the release command with refuse.
+type phaseStub struct {
+	controller.Client
+	refuse   error
+	procs    map[string]int
+	deployed int
+}
+
+func (s *phaseStub) CreateRelease(string, *ct.Release) error { return nil }
+func (s *phaseStub) RunJobAttached(string, *ct.NewJob) (httpclient.ReadWriteCloser, error) {
+	return nil, s.refuse
+}
+func (s *phaseStub) GetFormation(appID, releaseID string) (*ct.Formation, error) {
+	if s.procs == nil || releaseID != "old" {
+		return nil, controller.ErrNotFound
+	}
+	return &ct.Formation{AppID: appID, ReleaseID: releaseID, Processes: s.procs}, nil
+}
+func (s *phaseStub) DeployAppRelease(string, string, <-chan struct{}) error {
+	s.deployed++
+	return nil
+}
+func (s *phaseStub) PutReleaseOutput(string, string, []byte) error { return nil }
+func (s *phaseStub) AppRouteList(string) ([]*router.Route, error)  { return nil, nil }
+
+// An account that uses all of its quota has no room for the release command beside its processes. The
+// deployment has, and runs the command itself. It does so only for an app that runs something.
+func TestTheDeployRunsAReleaseCommandThatDoesNotFit(t *testing.T) {
+	full := errors.New("validation_error: max_processes account quota exceeded")
+	for _, c := range []struct {
+		name   string
+		refuse error
+		prev   string
+		procs  map[string]int
+		ok     bool
+	}{
+		{"the account is full", full, "old", map[string]int{"web": 1}, true},
+		{"the first deploy", full, "", nil, false},
+		{"no formation", full, "old", nil, false},
+		{"nothing runs", full, "old", map[string]int{"web": 0, "release": 1}, false},
+		{"another error", errors.New("no host"), "old", map[string]int{"web": 1}, false},
+	} {
+		stub := &phaseStub{refuse: c.refuse, procs: c.procs}
+		rel := &ct.Release{ID: "new", Processes: map[string]ct.ProcessType{"web": {}, "release": {Args: []string{"migrate"}}}}
+		skipDefaultScale = true
+		err := finishDeploy(stub, &ct.App{ID: "app"}, &ct.Release{ID: c.prev}, rel, rel.Processes, "")
+		skipDefaultScale = false
+		if c.ok != (err == nil) || c.ok != (stub.deployed == 1) || !c.ok && !errors.Is(err, c.refuse) && !strings.Contains(err.Error(), c.refuse.Error()) {
+			t.Errorf("%s: %v, %d deploys", c.name, err, stub.deployed)
+		}
 	}
 }
 

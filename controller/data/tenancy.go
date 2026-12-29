@@ -950,7 +950,9 @@ type OneOffJob struct {
 // ActiveOneOffs lists the account's one-off jobs that hold a process: those that are
 // pending, starting, up, or stopping, and those that HoldOneOff has just admitted. A
 // one-off is a job_cache row the controller stamped with ct.JobMetaOneOffMemoryMB when it
-// admitted the job. Formation jobs never carry that key, and tenants cannot set it.
+// admitted the job. Formation jobs never carry that key, and tenants cannot set it. A release
+// command with ct.JobMetaAboveQuota is not one of them while its deployment runs: until then it
+// counts as a process of its app.
 func (r *TenancyRepo) ActiveOneOffs(account string) ([]OneOffJob, error) {
 	if r == nil || r.db == nil || account == "" {
 		return nil, nil
@@ -967,10 +969,12 @@ func activeOneOffs(q rowsQuerier, account string) ([]OneOffJob, error) {
 		WHERE a.owner_account = $1 AND a.deleted_at IS NULL
 		  AND j.state IN ('pending', 'starting', 'up', 'stopping')
 		  AND (j.meta ->> $2) ~ '^[0-9]{1,12}$'
+		  AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.app_id = j.app_id AND d.finished_at IS NULL
+		    AND d.started_at IS NOT NULL AND d.deployment_id::text = j.meta ->> $3)
 		UNION ALL
 		SELECT h.job_id::text, h.memory_mb FROM one_off_holds h
 		WHERE h.account = $1 AND h.expires_at > now()
-		  AND NOT EXISTS (SELECT 1 FROM job_cache j WHERE j.job_id = h.job_id)`, account, ct.JobMetaOneOffMemoryMB)
+		  AND NOT EXISTS (SELECT 1 FROM job_cache j WHERE j.job_id = h.job_id)`, account, ct.JobMetaOneOffMemoryMB, ct.JobMetaAboveQuota)
 	if err != nil {
 		return nil, err
 	}

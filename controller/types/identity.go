@@ -218,6 +218,9 @@ type AccountQuota struct {
 	Used *AccountUse `json:"used,omitempty"`
 }
 
+// AccountQuotaExceeded is in the refusal of what an account has no quota for.
+const AccountQuotaExceeded = "account quota exceeded"
+
 // AccountUse is what an account has of what a quota limits. Processes and memory are those of the
 // formations and of the one-off jobs that run.
 type AccountUse struct {

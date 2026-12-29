@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
@@ -118,8 +120,27 @@ func (c *controllerAPI) useAllowed(account string, use accountUse) error {
 	return c.quotaAllows(account, 0, use.procs, mem, 0, 0)
 }
 
-// enforceDeploy refuses a deployment that needs more than the quota when it is done, before it
-// begins. One that needs no more than the app has now can always run, also above the quota.
+// quotaExceeded adds why to the refusal err of a quota.
+func quotaExceeded(err error, why string) error {
+	if refusal, ok := err.(ct.ValidationError); ok && isQuotaExceeded(err) {
+		refusal.Message += why
+		return refusal
+	}
+	return err
+}
+
+func isQuotaExceeded(err error) bool {
+	refusal, ok := err.(ct.ValidationError)
+	return ok && strings.HasPrefix(refusal.Message, ct.AccountQuotaExceeded)
+}
+
+func releaseCommandFormation(app *ct.App, releaseID string, types map[string]ct.ProcessType) memoryFormation {
+	return memoryFormation{Owner: app.OwnerAccount, AppID: app.ID, ReleaseID: releaseID, Processes: map[string]int{ct.ProcessTypeRelease: 1}, Types: types}
+}
+
+// enforceDeploy refuses a deployment that needs more than the quota when it is done, or for its
+// release command, before it begins. One that needs no more than the app has now can always run, also
+// above the quota.
 func (c *controllerAPI) enforceDeploy(app *ct.App, releaseID string) error {
 	if !scaleQuotaApplies(c, app) {
 		return nil
@@ -155,6 +176,9 @@ func (c *controllerAPI) enforceDeploy(app *ct.App, releaseID string) error {
 			counts, tags = f.Processes, f.Tags
 		}
 	}
+	if len(open) == 0 && positiveProcessCount(counts) == 0 {
+		return nil // it is done at once, without a release command
+	}
 
 	forms, err := c.accountFormations(app.OwnerAccount)
 	if err != nil {
@@ -165,27 +189,61 @@ func (c *controllerAPI) enforceDeploy(app *ct.App, releaseID string) error {
 		return err
 	}
 	after := []memoryFormation{deployFormation(app, release.ID, release.Processes, counts, tags)}
+	left := ""
 	for _, f := range forms {
 		if f.AppID != app.ID || !ends[f.ReleaseID] {
 			after = append(after, f)
+			if f.AppID == app.ID {
+				left = f.ReleaseID
+			}
 		}
 	}
 	cur, err := c.formationsUse(app.OwnerAccount, forms, moves)
 	if err != nil {
 		return err
 	}
-	next, err := c.formationsUse(app.OwnerAccount, after, withoutApp(moves, app.ID))
-	if err != nil || next.within(cur) {
-		return err
-	}
 	oneOffProcs, oneOffMem, err := c.oneOffUsage(app.OwnerAccount)
 	if err != nil {
 		return err
 	}
-	if next, err = next.plus(accountUse{oneOffProcs, oneOffMem}); err != nil {
+	// This one counts its release command and its processes with the larger of the two.
+	moves = append(withoutApp(moves, app.ID), data.OpenDeployment{AppID: app.ID, NewRelease: release.ID})
+	allows := func(forms []memoryFormation) error {
+		next, err := c.formationsUse(app.OwnerAccount, forms, moves)
+		if err != nil {
+			return err
+		}
+		// A deployment that failed can have left processes of its release. With them the app has more
+		// now than it should, and each one that fails would add some.
+		if left == "" && next.within(cur) {
+			return nil
+		}
+		if next, err = next.plus(accountUse{oneOffProcs, oneOffMem}); err != nil {
+			return err
+		}
+		return c.useAllowed(app.OwnerAccount, next)
+	}
+	if err := allows(after); err != nil {
+		if left != "" {
+			return quotaExceeded(err, fmt.Sprintf("; the app still runs processes of release %s, scale them to 0 or deploy that release", left))
+		}
 		return err
 	}
-	return c.useAllowed(app.OwnerAccount, next)
+	if ct.ReleasePhaseNewJob(release) == nil {
+		return nil
+	}
+	refused := allows(append(after, releaseCommandFormation(app, release.ID, release.Processes)))
+	if !isQuotaExceeded(refused) {
+		return refused
+	}
+	jobs, err := c.jobRepo.List(app.ID)
+	if err != nil {
+		return err
+	}
+	if ct.ReleasePhaseCompleted(jobs, release.ID) {
+		return nil // it does not run again
+	}
+	return quotaExceeded(refused, " by the release command, which counts as a process of the app and needs memory of its own (`flynn limit:set release memory=<size>`)")
 }
 
 // releaseCommand is the deployment whose release command job is. The command runs before the first

@@ -62,6 +62,7 @@ func (d *DeployJob) runReleasePhase(log log15.Logger) error {
 			if errors.Is(err, worker.ErrStopped) {
 				return err
 			}
+			err = d.giveUpOnReleaseJob(running.ID, err, log)
 			return fmt.Errorf("%w (waited for release job %s, which was already running when this deploy started; while it runs, deploys of this release wait for it)", err, running.ID)
 		}
 		log.Info("release command complete")
@@ -88,10 +89,36 @@ func (d *DeployJob) runReleasePhase(log log15.Logger) error {
 		return fmt.Errorf("error running release command: %w", err)
 	}
 	if err := d.waitReleaseJob(job.ID, log); err != nil {
-		return err
+		if errors.Is(err, worker.ErrStopped) {
+			return err
+		}
+		return d.giveUpOnReleaseJob(job.ID, err, log)
 	}
 	log.Info("release command complete")
 	return nil
+}
+
+// giveUpOnReleaseJob stops a release command that the quota of the account has no room for (see
+// ct.JobMetaAboveQuota) and that still runs, as the deployment fails with err. It would go on above the
+// quota for as long as it likes. Any other goes on: it can be a migration.
+func (d *DeployJob) giveUpOnReleaseJob(jobID string, err error, log log15.Logger) error {
+	var job *ct.Job
+	if getErr := d.retryAPI("get the release job", log, func() (err error) {
+		job, err = d.client.GetJob(d.AppID, jobID)
+		return err
+	}); getErr != nil {
+		log.Error("error getting the release job of a failed deployment", "job.id", jobID, "err", getErr)
+		return err
+	}
+	if job.Meta[ct.JobMetaAboveQuota] == "" || job.State == ct.JobStateDown {
+		return err
+	}
+	log.Warn("stopping the release command, it runs above the quota of the account", "job.id", jobID)
+	if stopErr := d.retryAPI("stop the release job", log, func() error { return d.client.DeleteJob(d.AppID, jobID) }); stopErr != nil {
+		log.Error("error stopping the release job", "job.id", jobID, "err", stopErr)
+		return fmt.Errorf("%w; the account has no room for it beside its processes, but it could not be stopped: %v", err, stopErr)
+	}
+	return fmt.Errorf("%w; it was stopped, because the account has no room for it beside its processes", err)
 }
 
 // releaseRunKey is the idempotency key of this deployment's release command.

@@ -20,6 +20,13 @@ const (
 	// sets it; app and job meta from a tenant cannot.
 	JobMetaOneOffMemoryMB = "flynn-one-off-memory-mb"
 
+	// JobMetaAboveQuota marks a release command that the quota of the account
+	// has no room for beside the processes of the app. It has the ID of the
+	// deployment that it runs for: until that is over, the command counts as a
+	// process of the app, and the deployment stops it when it gives up on it.
+	// Only the controller sets it.
+	JobMetaAboveQuota = "flynn-above-quota"
+
 	jobNameMax = 9999
 )
 

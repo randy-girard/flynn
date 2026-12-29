@@ -14,6 +14,7 @@ import (
 	"github.com/randy-girard/flynn/controller/data"
 	"github.com/randy-girard/flynn/controller/tenancy"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/controller/utils"
 	"github.com/randy-girard/flynn/host/resource"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -142,6 +143,7 @@ func (s *S) TestADeployOverTheQuotaDoesNotBegin(c *C) {
 	bigger := q.release(2)
 	_, err := s.c.CreateDeployment(q.app.ID, bigger.ID)
 	c.Assert(err, ErrorMatches, overMemory)
+	c.Assert((&grpcAPI{controllerAPI: s.api}).CreateDeployment(&api.CreateDeploymentRequest{Parent: "apps/" + q.app.ID + "/releases/" + bigger.ID}, nil), ErrorMatches, overMemory)
 	list, err := s.c.DeploymentList(q.app.ID)
 	c.Assert(err, IsNil)
 	c.Assert(list, HasLen, 0)
@@ -171,6 +173,156 @@ func (s *S) TestAUserCannotKeepBothReleasesOfADeployment(c *C) {
 	c.Assert(q.userScales(old, 1), ErrorMatches, overProcesses)
 	q.quota(3, 3)
 	c.Assert(q.userScales(old, 1), IsNil, Commentf("the quota has room for it"))
+}
+
+// The deployment still brings its counts to the new release, or back to the old one when it fails.
+// What the owner takes away from them meanwhile is no room for a release beside it.
+func (s *S) TestAThirdReleaseGetsNoRoomFromADeployment(c *C) {
+	q := s.quotaApp(c, "deploy-third-release", 2)
+	defer q.done()
+	q.quota(2, 2)
+	old, next, third := q.rels[0], q.release(1), q.release(1)
+	q.deploy(next)
+	c.Assert(q.userScales(old, 0), IsNil)
+	c.Assert(q.userScales(third, 2), ErrorMatches, overProcesses)
+	c.Assert(q.userScales(third, 1), ErrorMatches, overProcesses)
+	c.Assert(q.scale(next, 2), IsNil)
+	q.quota(3, 3)
+	c.Assert(q.userScales(third, 1), IsNil, Commentf("the quota has room for it"))
+}
+
+// Only a strategy that takes the new processes away when it fails gets room. The others leave them.
+func (s *S) TestAStrategyWithoutARollbackGetsNoRoom(c *C) {
+	for _, strategy := range []string{"discoverd-meta", "sirenia"} {
+		q := s.quotaApp(c, "deploy-"+strategy, 2)
+		q.quota(2, 2)
+		next := q.release(1)
+		c.Assert(s.c.UpdateApp(&ct.App{ID: q.app.ID, Strategy: strategy}), IsNil)
+		q.deploy(next)
+		c.Assert(q.scale(next, 1), ErrorMatches, overProcesses, Commentf(strategy))
+		q.quota(3, 3)
+		c.Assert(q.scale(next, 1), IsNil, Commentf(strategy))
+		q.done()
+	}
+}
+
+// Each failed deploy that leaves processes would add some, when only the ones of now are compared.
+func (s *S) TestAReleaseThatAFailedDeployLeft(c *C) {
+	q := s.quotaApp(c, "deploy-leftover", 2)
+	defer q.done()
+	old, left, third := q.rels[0], q.release(1), q.release(1)
+	c.Assert(q.scale(left, 1), IsNil)
+	q.quota(2, 2)
+	_, err := s.c.CreateDeployment(q.app.ID, third.ID)
+	c.Assert(err, ErrorMatches, overProcesses+left.ID+".*")
+	// This deploy ends with the processes of one release, and so it helps.
+	d := q.deploy(left)
+	c.Assert(q.scale(left, 2), IsNil)
+	c.Assert(q.scale(old, 0), IsNil)
+	c.Assert(s.api.appRepo.SetRelease(q.app, left.ID), IsNil)
+	q.finish(d)
+	q.deploy(third)
+}
+
+// The release command runs before anything is moved. When it does not fit, the deploy would fail then.
+func (s *S) TestTheReleaseCommandHasToFit(c *C) {
+	q := s.quotaApp(c, "deploy-command-fits", 1)
+	defer q.done()
+	next := s.createTestRelease(c, q.app.ID, &ct.Release{Processes: map[string]ct.ProcessType{"web": oneMiBProcess(),
+		ct.ProcessTypeRelease: {Args: []string{"migrate"}, Resources: resource.Resources{resource.TypeMemory: {Limit: mibPtr(2)}}}}})
+	q.rels = append(q.rels, next)
+	q.quota(1, 1)
+	_, err := s.c.CreateDeployment(q.app.ID, next.ID)
+	c.Assert(err, ErrorMatches, overMemory+"release command.*")
+	q.quota(1, 2)
+	q.finish(q.deploy(next))
+	// It is not run again for a release for which it was run already.
+	q.quota(1, 1)
+	zero := int32(0)
+	c.Assert(s.c.PutJob(&ct.Job{UUID: "00000000-0000-4000-8000-000000000129", AppID: q.app.ID, ReleaseID: next.ID, Type: ct.ProcessTypeRelease, State: ct.JobStateDown, ExitStatus: &zero}), IsNil)
+	q.deploy(next)
+}
+
+// An app that runs nothing gets its release at once. What the others of the account use is no matter.
+func (s *S) TestADeployThatMovesNothing(c *C) {
+	q := s.quotaApp(c, "deploy-moves-nothing", 0)
+	defer q.done()
+	other := s.quotaApp(c, "deploy-moves-nothing-2", 1)
+	defer other.done()
+	c.Assert(s.hc.db.Exec("UPDATE apps SET owner_account = $2 WHERE app_id = $1", other.app.ID, q.app.OwnerAccount), IsNil)
+	c.Assert(s.hc.db.Exec("UPDATE releases SET processes = '{\"web\": {}}' WHERE release_id = $1", other.rels[0].ID), IsNil) // As one of an old Flynn.
+	next := q.release(1)
+	d, err := s.c.CreateDeployment(q.app.ID, next.ID)
+	c.Assert(err, IsNil)
+	c.Assert(d.FinishedAt, NotNil)
+}
+
+func (s *S) TestADeletedAppUsesNothing(c *C) {
+	q := s.quotaApp(c, "deploy-deleted-app", 2)
+	defer q.done()
+	q.deploy(q.release(1))
+	used := func() int {
+		use, err := s.api.accountUsed(q.app.OwnerAccount)
+		c.Assert(err, IsNil)
+		return use.Processes
+	}
+	c.Assert(q.scale(q.rels[0], 0), IsNil)
+	c.Assert(used(), Equals, 2, Commentf("the deployment still has them"))
+	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = now() WHERE app_id = $1", q.app.ID), IsNil)
+	c.Assert(used(), Equals, 0)
+	c.Assert(s.hc.db.Exec("UPDATE apps SET deleted_at = NULL WHERE app_id = $1", q.app.ID), IsNil)
+}
+
+// Several deployments wait behind the one that runs. They get no room, and what is counted for the
+// last of them is what the one before it leaves.
+func (s *S) TestAQueueOfDeployments(c *C) {
+	q := s.quotaApp(c, "deploy-queue", 2)
+	defer q.done()
+	q.quota(2, 2)
+	old, next, waits, last := q.rels[0], q.release(1), q.release(1), q.release(1)
+	q.deploy(next)
+	d := q.deploy(waits)
+	c.Assert(d.Status, Equals, "queued")
+	c.Assert(q.scale(waits, 1), ErrorMatches, overProcesses, Commentf("it is not its turn"))
+	c.Assert(q.scale(next, 2), IsNil)
+	c.Assert(q.scale(old, 0), IsNil)
+	q.finish(q.deploy(last))
+	c.Assert(s.hc.db.Exec(`UPDATE deployments SET processes = '{"web": 3}' WHERE deployment_id = $1`, d.ID), IsNil)
+	_, err := s.c.CreateDeployment(q.app.ID, last.ID)
+	c.Assert(err, ErrorMatches, overProcesses)
+}
+
+// The memory of the two releases of a deployment counts too, and only the cluster key gets the room.
+func (s *S) TestTheMemoryAndTheCallerOfAStep(c *C) {
+	q := s.quotaApp(c, "deploy-step-memory", 2)
+	defer q.done()
+	q.quota(10, 4)
+	next := q.release(2)
+	q.deploy(next)
+	c.Assert(q.scale(next, 3), ErrorMatches, overMemory)
+	q.quota(2, 4)
+	admin := context.WithValue(context.Background(), authz.TokenContextKey, &authorizer.Token{UserID: "deploy-step-memory", Scopes: []string{"cluster:admin"}})
+	c.Assert(s.api.enforceScale(admin, q.app, next, nil, map[string]int{"web": 1}, nil, false), ErrorMatches, overProcesses)
+	c.Assert(q.scale(next, 2), IsNil)
+}
+
+// Jobs that run count for a deploy that needs more than now, and in what the quota says.
+func (s *S) TestOneOffsCountForADeploy(c *C) {
+	q := s.quotaApp(c, "deploy-one-off-counts", 2)
+	defer q.done()
+	bigger := q.release(2)
+	q.quota(3, 5)
+	hold := data.OneOffJob{UUID: "00000000-0000-4000-8000-000000001291", MemoryMB: 2}
+	c.Assert(s.api.tenancy.HoldOneOff(q.app.OwnerAccount, hold, time.Minute, func([]data.OneOffJob) error { return nil }), IsNil)
+	defer s.api.tenancy.DropOneOffHold(hold.UUID)
+	_, err := s.c.CreateDeployment(q.app.ID, bigger.ID)
+	c.Assert(err, ErrorMatches, overMemory)
+	use, err := s.api.accountUsed(q.app.OwnerAccount)
+	c.Assert(err, IsNil)
+	c.Assert(use.Processes, Equals, 3)
+	c.Assert(use.MemoryMB, Equals, 4)
+	q.quota(3, 6)
+	q.deploy(bigger)
 }
 
 // Another app of the account is not held up, and gets nothing extra.
@@ -245,9 +397,10 @@ func (s *S) TestOneOffsDuringADeployment(c *C) {
 	defer q.done()
 	next := q.release(1)
 	q.quota(2, 2)
+	release, mb := next.ID, int64(1)
 	run := func(ctx context.Context, typ string) error {
-		job := oneOffJob("app", typ, resource.Resources{resource.TypeMemory: {Limit: mibPtr(1)}})
-		job.Metadata["flynn-controller.release"] = next.ID
+		job := oneOffJob("app", typ, resource.Resources{resource.TypeMemory: {Limit: mibPtr(mb)}})
+		job.Metadata["flynn-controller.release"] = release
 		cancel, err := s.api.admitOneOff(ctx, q.app, job, fmt.Sprintf("00000000-0000-4000-8000-%012d", len(typ)))
 		if err == nil {
 			cancel()
@@ -261,10 +414,60 @@ func (s *S) TestOneOffsDuringADeployment(c *C) {
 	c.Assert(run(worker, ct.ProcessTypeRelease), IsNil, Commentf("the release command of the deployment"))
 	c.Assert(run(user, ct.ProcessTypeRelease), ErrorMatches, overProcesses)
 	c.Assert(run(worker, "web"), ErrorMatches, overProcesses)
+	release = q.release(1).ID
+	c.Assert(run(worker, ct.ProcessTypeRelease), ErrorMatches, overProcesses, Commentf("of another release"))
+	release, mb = next.ID, 5
+	c.Assert(run(worker, ct.ProcessTypeRelease), ErrorMatches, ".*account quota exceeded.*", Commentf("larger than the app"))
+	mb = 1
 	// Half of it has moved: the other half is still on its way.
 	c.Assert(q.scale(next, 1), IsNil)
 	c.Assert(q.scale(q.rels[0], 1), IsNil)
 	c.Assert(run(user, "web"), ErrorMatches, overProcesses)
+}
+
+// A release command that has the room of its deployment is no process beside the app, until the
+// deployment is over. So two apps of an account that is full can deploy at the same time.
+func (s *S) TestReleaseCommandsOfTwoApps(c *C) {
+	c.Assert(s.api.tenancy.SetSettings(tenancy.ModeSelfHosted, nil), IsNil)
+	a, b := s.quotaApp(c, "deploy-commands", 1), s.quotaApp(c, "deploy-commands-2", 1)
+	defer a.done()
+	defer b.done()
+	b.app.OwnerAccount = a.app.OwnerAccount
+	c.Assert(s.hc.db.Exec("UPDATE apps SET owner_account = $2 WHERE app_id = $1", b.app.ID, a.app.OwnerAccount), IsNil)
+	a.quota(2, 2)
+	worker := context.WithValue(context.Background(), authz.TokenContextKey, &authorizer.Token{ClusterKey: true})
+	used := func() int {
+		use, err := s.api.accountUsed(a.app.OwnerAccount)
+		c.Assert(err, IsNil)
+		return use.Processes
+	}
+	var deployments []*ct.Deployment
+	run := func(q *quotaApp, id string) string {
+		next := q.release(1)
+		d := q.deploy(next)
+		deployments = append(deployments, d)
+		job := oneOffJob("app", ct.ProcessTypeRelease, resource.Resources{resource.TypeMemory: {Limit: mibPtr(1)}})
+		job.Metadata["flynn-controller.release"] = next.ID
+		_, err := s.api.admitOneOff(worker, q.app, job, id)
+		c.Assert(err, IsNil)
+		c.Assert(s.c.PutJob(&ct.Job{UUID: id, AppID: q.app.ID, ReleaseID: next.ID, Type: ct.ProcessTypeRelease, State: ct.JobStateUp, Meta: utils.JobMetaFromMetadata(job.Metadata)}), IsNil)
+		mark := job.Metadata[ct.JobMetaAboveQuota]
+		c.Assert(mark == "" || mark == d.ID, Equals, true)
+		return mark
+	}
+	c.Assert(run(a, "00000000-0000-4000-8000-000000001292"), Not(Equals), "")
+	c.Assert(used(), Equals, 2)
+	c.Assert(run(b, "00000000-0000-4000-8000-000000001293"), Not(Equals), "")
+	c.Assert(used(), Equals, 2)
+	// A command that goes on after its deployment is a process like any other.
+	a.finish(deployments[0])
+	c.Assert(used(), Equals, 3)
+	b.finish(deployments[1])
+	c.Assert(used(), Equals, 4)
+	a.quota(5, 5)
+	c.Assert(run(a, "00000000-0000-4000-8000-000000001294"), Equals, "", Commentf("the quota has room for it"))
+	c.Assert(used(), Equals, 5)
+	c.Assert(reservedAppMetaKey(ct.JobMetaAboveQuota), Equals, true)
 }
 
 // The quota says how much of it is used, like the checks count it. Billing tells a customer what is

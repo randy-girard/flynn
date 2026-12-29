@@ -7,12 +7,13 @@ import (
 )
 
 // MaxDeployTimeoutAboveQuota is the longest deploy_timeout, in seconds, with which a deployment may
-// go above the quota of the account. A deployment waits that long for each of its steps, so without
-// a limit an app could run both of its releases for good.
+// go above the quota of the account. A deployment waits that long for each of its steps, and for its
+// release command, so without a limit one that hangs would run both releases for good.
 const MaxDeployTimeoutAboveQuota = 3600
 
 // OpenDeployment is a deployment that moves an app from one release to another now.
 type OpenDeployment struct {
+	ID         string
 	AppID      string
 	OldRelease string
 	NewRelease string
@@ -22,19 +23,21 @@ type OpenDeployment struct {
 	NewTypes   map[string]ct.ProcessType
 }
 
-// OpenDeployments lists the deployments of the account that run and may go above its quota.
+// OpenDeployments lists the deployments of the account that run and may go above its quota. Two
+// strategies may not: discoverd-meta does not take its new processes away when it fails, and sirenia
+// keeps them when they have the data.
 func (r *TenancyRepo) OpenDeployments(account string) ([]OpenDeployment, error) {
 	if r == nil || r.db == nil || account == "" {
 		return nil, nil
 	}
 	rows, err := r.db.Query(`
-		SELECT d.app_id::text, d.old_release_id::text, d.new_release_id::text, d.processes, d.tags, o.processes, n.processes
+		SELECT d.deployment_id::text, d.app_id::text, d.old_release_id::text, d.new_release_id::text, d.processes, d.tags, o.processes, n.processes
 		FROM deployments d
 		JOIN apps a ON a.app_id = d.app_id
 		JOIN releases o ON o.release_id = d.old_release_id
 		JOIN releases n ON n.release_id = d.new_release_id
-		WHERE a.owner_account = $1 AND d.finished_at IS NULL AND d.started_at IS NOT NULL
-		  AND d.deploy_timeout <= $2`, account, MaxDeployTimeoutAboveQuota)
+		WHERE a.owner_account = $1 AND a.deleted_at IS NULL AND d.finished_at IS NULL AND d.started_at IS NOT NULL
+		  AND d.deploy_timeout <= $2 AND d.strategy NOT IN ('sirenia', 'discoverd-meta')`, account, MaxDeployTimeoutAboveQuota)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +46,7 @@ func (r *TenancyRepo) OpenDeployments(account string) ([]OpenDeployment, error) 
 	for rows.Next() {
 		var d OpenDeployment
 		var processes, tags, oldTypes, newTypes []byte
-		if err := rows.Scan(&d.AppID, &d.OldRelease, &d.NewRelease, &processes, &tags, &oldTypes, &newTypes); err != nil {
+		if err := rows.Scan(&d.ID, &d.AppID, &d.OldRelease, &d.NewRelease, &processes, &tags, &oldTypes, &newTypes); err != nil {
 			return nil, err
 		}
 		for _, f := range []struct {

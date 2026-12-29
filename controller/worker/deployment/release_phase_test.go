@@ -11,6 +11,7 @@ import (
 	"github.com/inconshreveable/log15"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
+	worker "github.com/randy-girard/flynn/controller/worker/types"
 )
 
 // releaseRunController is a controller whose POST /apps/<app>/jobs honours
@@ -40,8 +41,12 @@ type releaseRunController struct {
 	releaseGone bool
 	// listed is what the job list shows besides the cluster's own jobs.
 	listed []*ct.Job
-	// neverDone keeps every job running.
+	// neverDone keeps every job running. meta is the meta of the job that the deploy polls.
 	neverDone bool
+	meta      map[string]string
+	// stopped is the jobs that the deploy stopped, noStop makes that fail.
+	stopped []string
+	noStop  bool
 	// waited is the job ids the deploy polled.
 	waited  []string
 	started []*ct.Job
@@ -88,7 +93,7 @@ func (r *releaseRunController) GetJob(appID, jobID string) (*ct.Job, error) {
 	defer r.rmu.Unlock()
 	r.waited = append(r.waited, jobID)
 	if r.neverDone {
-		return &ct.Job{ID: jobID, State: ct.JobStateUp}, nil
+		return &ct.Job{ID: jobID, State: ct.JobStateUp, Meta: r.meta}, nil
 	}
 	if r.noExit || r.noExitPolls > 0 {
 		if r.noExitPolls > 0 {
@@ -98,6 +103,16 @@ func (r *releaseRunController) GetJob(appID, jobID string) (*ct.Job, error) {
 	}
 	zero := int32(0)
 	return &ct.Job{ID: jobID, State: ct.JobStateDown, ExitStatus: &zero}, nil
+}
+
+func (r *releaseRunController) DeleteJob(appID, jobID string) error {
+	r.rmu.Lock()
+	defer r.rmu.Unlock()
+	r.stopped = append(r.stopped, jobID)
+	if r.noStop {
+		return errors.New("the host does not answer")
+	}
+	return nil
 }
 
 func (r *releaseRunController) GetApp(appID string) (*ct.App, error) {
@@ -408,6 +423,41 @@ func TestReleasePhaseStuckEarlierJobErrorNamesTheJob(t *testing.T) {
 	err := d.runReleasePhase(log15.New())
 	if err == nil || !strings.Contains(err.Error(), "h1-stuck") {
 		t.Fatalf("err = %v, want the stuck job named", err)
+	}
+}
+
+// A release command that runs in the room of its deployment, above the quota of the account, does not
+// outlive it. Any other goes on: it can be a migration.
+func TestReleaseCommandAboveTheQuotaEndsWithTheDeployment(t *testing.T) {
+	shortTransientBudgets(t)
+	for _, c := range []struct {
+		name   string
+		meta   map[string]string
+		noStop bool
+		stops  bool
+		want   string
+	}{
+		{"above the quota", map[string]string{ct.JobMetaAboveQuota: "dep-1"}, false, true, "it was stopped, because the account has no room for it beside its processes"},
+		{"it does not stop", map[string]string{ct.JobMetaAboveQuota: "dep-1"}, true, true, "the host does not answer"},
+		{"within the quota", nil, false, false, "timed out"},
+	} {
+		run := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), neverDone: true, meta: c.meta, noStop: c.noStop}
+		d := releasePhaseJob(run)
+		d.timeout = 300 * time.Millisecond
+		if err := d.runReleasePhase(log15.New()); err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if (len(run.stopped) > 0) != c.stops {
+			t.Errorf("%s: stopped %v", c.name, run.stopped)
+		}
+	}
+	// The next worker takes it over.
+	run := &releaseRunController{fakeFormationCluster: newFakeFormationCluster("h1"), neverDone: true, meta: map[string]string{ct.JobMetaAboveQuota: "dep-1"}}
+	d := releasePhaseJob(run)
+	d.timeout = time.Minute
+	time.AfterFunc(200*time.Millisecond, func() { close(d.stop) })
+	if err := d.runReleasePhase(log15.New()); !errors.Is(err, worker.ErrStopped) || len(run.stopped) != 0 {
+		t.Errorf("the worker stops: %v, stopped %v", err, run.stopped)
 	}
 }
 
