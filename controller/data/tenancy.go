@@ -12,7 +12,6 @@ import (
 	"github.com/randy-girard/flynn/controller/redact"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
-	"github.com/randy-girard/flynn/host/resource"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/postgres"
 )
@@ -925,72 +924,21 @@ func checkSharedResources(tx *postgres.DBTx, appIDs []string, newOwner string) e
 	return err
 }
 
-// AccountUsage is current consumption for quota checks.
+// AccountUsage is what an account has of what its quota limits. The processes and their memory are
+// in the formations (controllerAPI.formationsUse).
 type AccountUsage struct {
 	Apps          int
-	Processes     int
-	MemoryMB      int
 	Resources     int
 	Collaborators int
 }
 
 func (r *TenancyRepo) Usage(account string) (AccountUsage, error) {
 	var u AccountUsage
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM apps WHERE owner_account=$1 AND deleted_at IS NULL`, account).Scan(&u.Apps); err != nil {
-		return u, err
-	}
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM resources WHERE owner_account=$1 AND deleted_at IS NULL`, account).Scan(&u.Resources); err != nil {
-		return u, err
-	}
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM account_collaborators WHERE account=$1`, account).Scan(&u.Collaborators); err != nil {
-		return u, err
-	}
-	rows, err := r.db.Query(`
-		SELECT r.processes, f.processes
-		FROM apps a
-		JOIN releases r ON r.release_id = a.release_id
-		JOIN formations f ON f.app_id = a.app_id AND f.release_id = a.release_id AND f.deleted_at IS NULL
-		WHERE a.owner_account=$1 AND a.deleted_at IS NULL AND r.deleted_at IS NULL`, account)
-	if err != nil {
-		return u, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var procRaw, formRaw []byte
-		if err := rows.Scan(&procRaw, &formRaw); err != nil {
-			return u, err
-		}
-		procs, mem := usageFromFormation(procRaw, formRaw)
-		u.Processes += procs
-		u.MemoryMB += mem
-	}
-	return u, rows.Err()
-}
-
-func usageFromFormation(procRaw, formRaw []byte) (procs, memoryMB int) {
-	var types map[string]ct.ProcessType
-	var counts map[string]int
-	if err := json.Unmarshal(procRaw, &types); err != nil {
-		return 0, 0
-	}
-	if err := json.Unmarshal(formRaw, &counts); err != nil {
-		return 0, 0
-	}
-	for name, n := range counts {
-		if n <= 0 {
-			continue
-		}
-		procs += n
-		spec := types[name].Resources[resource.TypeMemory]
-		var bytes int64
-		if spec.Limit != nil {
-			bytes = *spec.Limit
-		} else if spec.Request != nil {
-			bytes = *spec.Request
-		}
-		memoryMB += n * int((bytes+1024*1024-1)/(1024*1024))
-	}
-	return procs, memoryMB
+	err := r.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM apps WHERE owner_account = $1 AND deleted_at IS NULL),
+		(SELECT COUNT(*) FROM resources WHERE owner_account = $1 AND deleted_at IS NULL),
+		(SELECT COUNT(*) FROM account_collaborators WHERE account = $1)`, account).Scan(&u.Apps, &u.Resources, &u.Collaborators)
+	return u, err
 }
 
 // OneOffJob is a one-off job counted toward an account quota.

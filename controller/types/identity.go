@@ -214,6 +214,18 @@ type AccountQuota struct {
 	MaxResources     *int   `json:"max_resources"`
 	MaxCollaborators *int   `json:"max_collaborators"`
 	Source           string `json:"source,omitempty"`
+	// Used is only in the answer to a read, and not there when it could not be counted.
+	Used *AccountUse `json:"used,omitempty"`
+}
+
+// AccountUse is what an account has of what a quota limits. Processes and memory are those of the
+// formations and of the one-off jobs that run.
+type AccountUse struct {
+	Apps          int `json:"apps"`
+	Processes     int `json:"processes"`
+	MemoryMB      int `json:"memory_mb"`
+	Resources     int `json:"resources"`
+	Collaborators int `json:"collaborators"`
 }
 
 // Collaborator is an account or app collaborator.

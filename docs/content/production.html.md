@@ -353,6 +353,31 @@ not write either flag.
 `plugin:install hosted` sends the same `{"mode":"hosted"}` body and uses the
 same refuse. There is no `tenancy:set`.
 
+### Quota and deploys
+
+Processes and their memory count in every release of an app that has some, not
+only in its current one, and `flynn run` jobs count too.
+
+A deploy starts processes of the new release before it stops those of the old
+one. While it runs, the app counts with the larger of the two, or with what it
+had when the deploy began, and not with their sum. So an account that uses all
+of its quota can deploy, and so can one that is above it, for example after it
+canceled. The release command (`release` in the Procfile) counts as a process
+of the new release. For that time more can run than the quota allows: with
+`all-at-once` up to twice as much, with `one-by-one` one process more.
+
+- A deploy that needs more than the quota when it is done is refused before it
+  starts, for example after a higher memory limit. One that needs no more than
+  the app has now is not.
+- Only the deploy gets that room. A `flynn scale` during a deploy counts both
+  releases, so it can be refused until the deploy is done.
+- A deploy waits for each step as long as the app's `deploy:timeout`. With more
+  than 3600 seconds there is no room above the quota, because both releases
+  could run for good. Such an app needs free quota for the extra processes.
+
+`GET /accounts/:id/quota` says in `used` how much of the quota is used: `apps`,
+`processes`, `memory_mb`, `resources` and `collaborators`.
+
 ## Cluster Requirements
 
 At least three hosts are required to deploy Flynn in a highly available

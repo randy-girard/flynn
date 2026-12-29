@@ -67,6 +67,7 @@ var preparedStatements = map[string]string{
 	"artifact_release_count":                   artifactReleaseCountQuery,
 	"artifact_layer_count":                     artifactLayerCountQuery,
 	"deployment_list":                          deploymentListQuery,
+	"deployment_list_unfinished":               deploymentListUnfinishedQuery,
 	"deployment_list_count":                    deploymentListCountQuery,
 	"deployment_list_page":                     deploymentListPageQuery,
 	"deployment_select":                        deploymentSelectQuery,
@@ -637,12 +638,13 @@ SELECT COUNT(*) FROM (
 	deploymentInsertQuery = `
 INSERT INTO deployments (deployment_id, app_id, old_release_id, new_release_id, type, strategy, processes, tags, deploy_timeout, deploy_batch_size, started_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $11::boolean THEN now() END) RETURNING created_at`
-	deploymentSelectLatestUnfinishedQuery = `
+	deploymentListUnfinishedQuery = `
 SELECT deployment_id, app_id, old_release_id, new_release_id, strategy, deployment_status(deployment_id),
   processes, tags, deploy_timeout, deploy_batch_size, created_at, finished_at, type
 FROM deployments
 WHERE app_id = $1 AND finished_at IS NULL
-ORDER BY created_at DESC
+ORDER BY created_at DESC`
+	deploymentSelectLatestUnfinishedQuery = deploymentListUnfinishedQuery + `
 LIMIT 1`
 	deploymentStartNextQuery = `
 WITH next AS (

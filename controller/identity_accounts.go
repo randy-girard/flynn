@@ -161,7 +161,12 @@ func (c *controllerAPI) GetQuota(ctx context.Context, w http.ResponseWriter, _ *
 		respondWithError(w, err)
 		return
 	}
+	used, err := c.accountUsed(account)
+	if err != nil {
+		logger.Error("error counting what an account uses", "account", account, "err", err)
+	}
 	httphelper.JSON(w, 200, ct.AccountQuota{
+		Used:             used,
 		Account:          account,
 		MaxApps:          limits.MaxApps,
 		MaxProcesses:     limits.MaxProcesses,

@@ -51,7 +51,7 @@ func oneOffsMemoryMB(jobs []data.OneOffJob) (mb int64, err error) {
 // one-offs, then holds its place under jobUUID (TenancyRepo.HoldOneOff) and stamps
 // job meta with the admitted MiB. The returned cancel drops the hold when AddJob
 // fails. Apps without an owner are not checked or stamped.
-func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) (func(), error) {
+func (c *controllerAPI) admitOneOff(ctx context.Context, app *ct.App, job *host.Job, jobUUID string) (func(), error) {
 	noop := func() {}
 	if !scaleQuotaApplies(c, app) {
 		return noop, nil
@@ -67,43 +67,49 @@ func (c *controllerAPI) admitOneOff(app *ct.App, job *host.Job, jobUUID string) 
 	if err != nil {
 		return noop, err
 	}
-	hosts, err := c.memoryHosts(forms)
+	moves, err := c.tenancy.OpenDeployments(app.OwnerAccount)
 	if err != nil {
 		return noop, err
 	}
-	profiles, err := c.memoryProfiles(forms)
+	use, err := c.formationsUse(app.OwnerAccount, forms, moves)
 	if err != nil {
 		return noop, err
 	}
-	formMem, err := accountMemoryMB(app.OwnerAccount, forms, hosts, profiles)
+	with, err := use.plus(accountUse{1, extra})
 	if err != nil {
 		return noop, err
 	}
-	usage, err := c.tenancy.Usage(app.OwnerAccount)
-	if err != nil {
-		return noop, err
+	fits := false
+	if d := releaseCommand(ctx, moves, app, job); d != nil {
+		command := memoryFormation{Owner: app.OwnerAccount, AppID: app.ID, ReleaseID: d.NewRelease,
+			Processes: map[string]int{ct.ProcessTypeRelease: 1}, Types: d.NewTypes}
+		if with, err = c.formationsUse(app.OwnerAccount, append(forms, command), moves); err != nil {
+			return noop, err
+		}
+		fits = with.within(use)
 	}
-
 	limits, err := c.accountLimits(app.OwnerAccount)
 	if err != nil {
 		return noop, err
 	}
 	job.Metadata[ct.JobMetaOneOffMemoryMB] = strconv.FormatInt(extra, 10)
 	err = c.tenancy.HoldOneOff(app.OwnerAccount, data.OneOffJob{UUID: jobUUID, MemoryMB: extra}, oneOffHoldTTL, func(active []data.OneOffJob) error {
+		if fits {
+			return nil
+		}
 		mem, err := oneOffsMemoryMB(active)
 		if err != nil {
 			return err
 		}
-		for _, mb := range []int64{formMem, extra} {
-			if mem, err = addMemoryMB(mem, mb); err != nil {
-				return err
-			}
-		}
-		memArg, err := memoryQuotaArg(mem)
+		all, err := with.plus(accountUse{len(active), mem})
 		if err != nil {
 			return err
 		}
-		return limitsAllow(limits, 0, usage.Processes+len(active)+1, memArg, 0, 0)
+		memArg, err := memoryQuotaArg(all.memMB)
+		if err != nil {
+			return err
+		}
+		return limitsAllow(limits, 0, all.procs, memArg, 0, 0)
 	})
 	if err != nil {
 		return noop, err

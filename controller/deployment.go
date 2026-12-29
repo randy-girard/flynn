@@ -30,6 +30,10 @@ func (c *controllerAPI) CreateDeployment(ctx context.Context, w http.ResponseWri
 		respondWithError(w, err)
 		return
 	}
+	if err := c.enforceDeploy(app, rid.ID); err != nil {
+		respondWithError(w, err)
+		return
+	}
 	appID := app.ID
 
 	d, err := c.deploymentRepo.Add(appID, rid.ID)

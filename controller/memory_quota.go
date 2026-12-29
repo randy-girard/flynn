@@ -50,17 +50,6 @@ func positiveProcessCount(counts map[string]int) int {
 	return n
 }
 
-// projectedAccountProcesses is Usage.Processes with this formation replaced
-// by the overlay that will be stored. One usage total in, no second read.
-func projectedAccountProcesses(usage int, oldCounts, newCounts map[string]int) int {
-	merged := overlayProcessCounts(oldCounts, newCounts)
-	procs := usage - positiveProcessCount(oldCounts) + positiveProcessCount(merged)
-	if procs < 0 {
-		return 0
-	}
-	return procs
-}
-
 func overlayProcessCounts(stored, req map[string]int) map[string]int {
 	out := make(map[string]int, len(stored)+len(req))
 	for k, v := range stored {
@@ -132,9 +121,8 @@ func formationRunnable(counts map[string]int) bool {
 	return sum > 0
 }
 
-// accountMemoryMB is the scheduler memory for account, in MiB. It uses the
-// same ceil as usageFromFormation. A nil, non-positive, or missing limit does
-// not count as 0: that job has no memory.max and the scale is rejected.
+// accountMemoryMB is the scheduler memory for account, in MiB. A nil,
+// non-positive, or missing limit does not count as 0: that job has no memory.max and the scale is rejected.
 func accountMemoryMB(account string, forms []memoryFormation, hosts []memoryHost, profiles map[string]map[string]string) (int64, error) {
 	if account == "" {
 		return 0, nil
@@ -348,13 +336,10 @@ func (c *controllerAPI) buildJobMemoryAvailable() bool {
 	return true
 }
 
-func (c *controllerAPI) projectedScaleMemory(app *ct.App, release *ct.Release, newCounts map[string]int, newTags map[string]map[string]string, applyTags bool) (int64, error) {
+// scaledFormations is forms after the scale of release.
+func (c *controllerAPI) scaledFormations(forms []memoryFormation, app *ct.App, release *ct.Release, newCounts map[string]int, newTags map[string]map[string]string, applyTags bool) ([]memoryFormation, error) {
 	if app == nil || release == nil {
-		return 0, ct.ValidationError{Field: "release", Message: "release is required"}
-	}
-	forms, err := c.accountFormations(app.OwnerAccount)
-	if err != nil {
-		return 0, err
+		return nil, ct.ValidationError{Field: "release", Message: "release is required"}
 	}
 	var storedProcs map[string]int
 	var storedTags map[string]map[string]string
@@ -374,31 +359,21 @@ func (c *controllerAPI) projectedScaleMemory(app *ct.App, release *ct.Release, n
 	if !found && c.formationRepo != nil {
 		f, err := c.formationRepo.Get(app.ID, release.ID)
 		if err != nil && err != data.ErrNotFound {
-			return 0, err
+			return nil, err
 		}
 		if err == nil && f != nil {
 			storedProcs = f.Processes
 			storedTags = f.Tags
 		}
 	}
-	updated := memoryFormation{
+	return projectFormations(forms, memoryFormation{
 		Owner:     app.OwnerAccount,
 		AppID:     app.ID,
 		ReleaseID: release.ID,
 		Processes: overlayProcessCounts(storedProcs, newCounts),
 		Tags:      overlayFormationTags(storedTags, newTags, applyTags),
 		Types:     types,
-	}
-	forms = projectFormations(forms, updated)
-	hosts, err := c.memoryHosts(forms)
-	if err != nil {
-		return 0, err
-	}
-	profiles, err := c.memoryProfiles(forms)
-	if err != nil {
-		return 0, err
-	}
-	return accountMemoryMB(app.OwnerAccount, forms, hosts, profiles)
+	}), nil
 }
 
 func (c *controllerAPI) accountFormations(account string) ([]memoryFormation, error) {

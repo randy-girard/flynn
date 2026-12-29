@@ -1072,6 +1072,13 @@ func parseDeploymentProcesses(from map[string]int32) map[string]int {
 func (g *grpcAPI) CreateDeployment(req *api.CreateDeploymentRequest, ds api.Controller_CreateDeploymentServer) error {
 	appID := api.ParseIDFromName(req.Parent, "apps")
 	releaseID := api.ParseIDFromName(req.Parent, "releases")
+	rawApp, err := g.appRepo.Get(appID)
+	if err != nil {
+		return api.NewError(err, "%s", err.Error())
+	}
+	if err := g.enforceDeploy(rawApp.(*ct.App), releaseID); err != nil {
+		return api.NewError(err, "%s", err.Error())
+	}
 	d, err := g.deploymentRepo.Add(appID, releaseID)
 	if err != nil {
 		return api.NewError(err, "%s", err.Error())

@@ -1,0 +1,294 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+
+	. "github.com/flynn/go-check"
+	"github.com/randy-girard/flynn/controller/api"
+	"github.com/randy-girard/flynn/controller/authorizer"
+	"github.com/randy-girard/flynn/controller/authz"
+	"github.com/randy-girard/flynn/controller/data"
+	"github.com/randy-girard/flynn/controller/tenancy"
+	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/host/resource"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// quotaApp is an app of an account with a quota. The client of the suite has the key of the
+// cluster, like the worker that runs a deployment.
+type quotaApp struct {
+	s    *S
+	c    *C
+	app  *ct.App
+	rels []*ct.Release
+}
+
+func (s *S) quotaApp(c *C, name string, web int) *quotaApp {
+	q := &quotaApp{s: s, c: c, app: s.createTestApp(c, &ct.App{Name: name, OwnerAccount: "user:" + name})}
+	c.Assert(q.scale(q.release(1), web), IsNil)
+	c.Assert(s.api.appRepo.SetRelease(q.app, q.rels[0].ID), IsNil)
+	return q
+}
+
+func (q *quotaApp) done() {
+	for _, rel := range q.rels {
+		q.s.c.DeleteFormation(q.app.ID, rel.ID)
+	}
+	for {
+		d, err := q.s.api.deploymentRepo.GetOpen(q.app.ID)
+		q.c.Assert(err, IsNil)
+		if d == nil {
+			return
+		}
+		q.finish(d)
+	}
+}
+
+func (q *quotaApp) release(mb int64) *ct.Release {
+	web := ct.ProcessType{Resources: resource.Resources{resource.TypeMemory: {Limit: mibPtr(mb)}}}
+	rel := q.s.createTestRelease(q.c, q.app.ID, &ct.Release{Processes: map[string]ct.ProcessType{
+		"web": web, "worker": oneMiBProcess(), ct.ProcessTypeRelease: {Args: []string{"migrate"}, Resources: web.Resources}}})
+	q.rels = append(q.rels, rel)
+	return rel
+}
+
+func (q *quotaApp) quota(procs, mb int) {
+	q.c.Assert(q.s.api.tenancy.SetQuota(&ct.AccountQuota{Account: q.app.OwnerAccount, MaxProcesses: &procs, MaxMemoryMB: &mb}), IsNil)
+}
+
+func (q *quotaApp) scale(rel *ct.Release, web int) error {
+	return q.s.c.PutFormation(&ct.Formation{AppID: q.app.ID, ReleaseID: rel.ID, Processes: map[string]int{"web": web}})
+}
+
+// userScales is a scale request of the owner of the app.
+func (q *quotaApp) userScales(rel *ct.Release, web int) error {
+	ctx := context.WithValue(context.Background(), authz.TokenContextKey, &authorizer.Token{UserID: q.app.OwnerAccount[len("user:"):]})
+	err := q.s.api.enforceScale(ctx, q.app, rel, existingProcesses(q.s.api, q.app.ID, rel.ID), map[string]int{"web": web}, nil, false)
+	if err == nil {
+		q.c.Assert(q.scale(rel, web), IsNil)
+	}
+	return err
+}
+
+func (q *quotaApp) deploy(rel *ct.Release) *ct.Deployment {
+	d, err := q.s.c.CreateDeployment(q.app.ID, rel.ID)
+	q.c.Assert(err, IsNil)
+	q.c.Assert(d.FinishedAt, IsNil)
+	return d
+}
+
+func (q *quotaApp) finish(d *ct.Deployment) {
+	_, err := data.FinishDeployment(q.s.hc.db, d.ID, "complete", "")
+	q.c.Assert(err, IsNil)
+	q.c.Assert(q.s.api.deploymentRepo.StartNextQueued(q.app.ID), IsNil)
+}
+
+const overProcesses, overMemory = ".*max_processes account quota exceeded.*", ".*max_memory_mb account quota exceeded.*"
+
+// The steps of a one-by-one deployment, and then those of an all-at-once one, with a quota that is
+// exactly full.
+func (s *S) TestADeployFitsAFullQuota(c *C) {
+	q := s.quotaApp(c, "deploy-full-quota", 2)
+	defer q.done()
+	q.quota(2, 2)
+	other := q.release(1)
+	old, next := q.rels[0], q.release(1)
+	c.Assert(q.scale(next, 1), ErrorMatches, overProcesses, Commentf("no deployment runs"))
+
+	d := q.deploy(next)
+	for i, step := range []struct {
+		rel *ct.Release
+		web int
+	}{{next, 1}, {old, 1}, {next, 2}, {old, 0}} {
+		c.Assert(q.scale(step.rel, step.web), IsNil, Commentf("step %d", i))
+	}
+	c.Assert(q.scale(next, 3), ErrorMatches, overProcesses, Commentf("more than before"))
+	c.Assert(q.scale(other, 1), ErrorMatches, overProcesses, Commentf("a release that is not part of it"))
+	// It fails, and the old release comes back.
+	c.Assert(q.scale(old, 2), IsNil)
+	c.Assert(q.scale(next, 0), IsNil)
+	q.finish(d)
+	c.Assert(q.scale(next, 1), ErrorMatches, overProcesses, Commentf("the deployment is over"))
+
+	q.deploy(next)
+	queued := q.deploy(other)
+	c.Assert(queued.Status, Equals, "queued")
+	c.Assert(q.scale(next, 2), IsNil)
+	c.Assert(q.scale(old, 0), IsNil)
+}
+
+func (s *S) TestAnAccountAboveItsQuotaCanDeploy(c *C) {
+	q := s.quotaApp(c, "deploy-above-quota", 4)
+	defer q.done()
+	q.quota(2, 2)
+	old, next := q.rels[0], q.release(1)
+	q.deploy(next)
+	for web := 1; web <= 4; web++ {
+		c.Assert(q.scale(next, web), IsNil, Commentf("new %d", web))
+		c.Assert(q.scale(old, 4-web), IsNil, Commentf("old %d", 4-web))
+	}
+	c.Assert(q.scale(next, 5), ErrorMatches, overProcesses)
+}
+
+// A deploy that needs more than the quota afterwards does not begin.
+func (s *S) TestADeployOverTheQuotaDoesNotBegin(c *C) {
+	q := s.quotaApp(c, "deploy-over-quota", 2)
+	defer q.done()
+	q.quota(2, 3)
+	bigger := q.release(2)
+	_, err := s.c.CreateDeployment(q.app.ID, bigger.ID)
+	c.Assert(err, ErrorMatches, overMemory)
+	list, err := s.c.DeploymentList(q.app.ID)
+	c.Assert(err, IsNil)
+	c.Assert(list, HasLen, 0)
+
+	q.quota(2, 4)
+	q.deploy(bigger)
+	// Behind it: its memory counts, not that of the release that still runs.
+	c.Assert(q.deploy(q.release(2)).Status, Equals, "queued")
+	_, err = s.c.CreateDeployment(q.app.ID, q.release(3).ID)
+	c.Assert(err, ErrorMatches, overMemory)
+	c.Assert(q.scale(bigger, 2), IsNil)
+}
+
+// The room of a deployment is for the deployment. The owner could keep both releases with it.
+func (s *S) TestAUserCannotKeepBothReleasesOfADeployment(c *C) {
+	q := s.quotaApp(c, "deploy-keep-both", 2)
+	defer q.done()
+	q.quota(2, 2)
+	old, next := q.rels[0], q.release(1)
+	q.deploy(next)
+	c.Assert(q.userScales(next, 2), ErrorMatches, overProcesses)
+	c.Assert(q.scale(next, 1), IsNil)
+	c.Assert(q.scale(old, 1), IsNil)
+	c.Assert(q.userScales(old, 2), ErrorMatches, overProcesses)
+	c.Assert(q.scale(next, 2), IsNil)
+	c.Assert(q.userScales(old, 0), IsNil, Commentf("less is always possible"))
+	c.Assert(q.userScales(old, 1), ErrorMatches, overProcesses)
+	q.quota(3, 3)
+	c.Assert(q.userScales(old, 1), IsNil, Commentf("the quota has room for it"))
+}
+
+// Another app of the account is not held up, and gets nothing extra.
+func (s *S) TestAnotherAppDuringADeployment(c *C) {
+	q := s.quotaApp(c, "deploy-other-app", 2)
+	defer q.done()
+	old, next := q.rels[0], q.release(1)
+	other := s.createTestApp(c, &ct.App{Name: "deploy-other-app-2", OwnerAccount: q.app.OwnerAccount})
+	rel := s.createTestRelease(c, other.ID, &ct.Release{Processes: map[string]ct.ProcessType{"web": oneMiBProcess()}})
+	defer s.c.DeleteFormation(other.ID, rel.ID)
+	scaleOther := func(web int) error {
+		return s.c.PutFormation(&ct.Formation{AppID: other.ID, ReleaseID: rel.ID, Processes: map[string]int{"web": web}})
+	}
+	q.quota(3, 3)
+	q.deploy(next)
+	c.Assert(q.scale(next, 1), IsNil)
+	c.Assert(scaleOther(1), IsNil)
+	c.Assert(q.scale(old, 1), IsNil)
+	c.Assert(scaleOther(2), ErrorMatches, overProcesses, Commentf("1 of 2 is moved, but both count"))
+	c.Assert(q.scale(next, 2), IsNil)
+}
+
+// A deployment waits for each step as long as the app says. With years it would be room for good.
+func (s *S) TestALongDeployTimeoutGetsNoRoom(c *C) {
+	q := s.quotaApp(c, "deploy-long-timeout", 2)
+	defer q.done()
+	q.quota(2, 2)
+	next := q.release(1)
+	c.Assert(s.c.UpdateApp(&ct.App{ID: q.app.ID, DeployTimeout: data.MaxDeployTimeoutAboveQuota + 1}), IsNil)
+	d := q.deploy(next)
+	c.Assert(q.scale(next, 1), ErrorMatches, overProcesses)
+	q.finish(d)
+	c.Assert(s.c.UpdateApp(&ct.App{ID: q.app.ID, DeployTimeout: data.MaxDeployTimeoutAboveQuota}), IsNil)
+	q.deploy(next)
+	c.Assert(q.scale(next, 1), IsNil)
+}
+
+// Every release counts, not only that of the app: else two of them could be scaled up in turn.
+func (s *S) TestTheProcessesOfEachReleaseCount(c *C) {
+	q := s.quotaApp(c, "quota-each-release", 0)
+	defer q.done()
+	q.quota(2, 100)
+	c.Assert(q.scale(q.release(1), 2), IsNil)
+	c.Assert(q.scale(q.rels[0], 1), ErrorMatches, overProcesses)
+	c.Assert(q.scale(q.release(1), 1), ErrorMatches, overProcesses)
+}
+
+// The scheduler says that a scale is done with the counts that it had.
+func (s *S) TestAScaleCompletesAboveTheQuota(c *C) {
+	q := s.quotaApp(c, "scale-completes", 4)
+	defer q.done()
+	q.quota(2, 2)
+	procs := map[string]int{"web": 3}
+	req := &ct.ScaleRequest{AppID: q.app.ID, ReleaseID: q.rels[0].ID, State: ct.ScaleRequestStatePending, NewProcesses: &procs}
+	c.Assert(s.c.PutScaleRequest(req), IsNil)
+	req.State = ct.ScaleRequestStateComplete
+	c.Assert(s.c.PutScaleRequest(req), IsNil)
+	// That changes only the state of the request.
+	more := map[string]int{"web": 9}
+	req.NewProcesses = &more
+	c.Assert(s.c.PutScaleRequest(req), IsNil)
+	f, err := s.c.GetFormation(q.app.ID, q.rels[0].ID)
+	c.Assert(err, IsNil)
+	c.Assert(f.Processes["web"], Equals, 3)
+	req.State = ct.ScaleRequestStatePending
+	c.Assert(s.c.PutScaleRequest(req), ErrorMatches, overProcesses)
+}
+
+func (s *S) TestOneOffsDuringADeployment(c *C) {
+	c.Assert(s.api.tenancy.SetSettings(tenancy.ModeSelfHosted, nil), IsNil)
+	q := s.quotaApp(c, "deploy-one-offs", 2)
+	defer q.done()
+	next := q.release(1)
+	q.quota(2, 2)
+	run := func(ctx context.Context, typ string) error {
+		job := oneOffJob("app", typ, resource.Resources{resource.TypeMemory: {Limit: mibPtr(1)}})
+		job.Metadata["flynn-controller.release"] = next.ID
+		cancel, err := s.api.admitOneOff(ctx, q.app, job, fmt.Sprintf("00000000-0000-4000-8000-%012d", len(typ)))
+		if err == nil {
+			cancel()
+		}
+		return err
+	}
+	worker := context.WithValue(context.Background(), authz.TokenContextKey, &authorizer.Token{ClusterKey: true})
+	user := context.WithValue(context.Background(), authz.TokenContextKey, &authorizer.Token{UserID: "deploy-one-offs"})
+	c.Assert(run(worker, ct.ProcessTypeRelease), ErrorMatches, overProcesses, Commentf("no deployment runs"))
+	q.deploy(next)
+	c.Assert(run(worker, ct.ProcessTypeRelease), IsNil, Commentf("the release command of the deployment"))
+	c.Assert(run(user, ct.ProcessTypeRelease), ErrorMatches, overProcesses)
+	c.Assert(run(worker, "web"), ErrorMatches, overProcesses)
+	// Half of it has moved: the other half is still on its way.
+	c.Assert(q.scale(next, 1), IsNil)
+	c.Assert(q.scale(q.rels[0], 1), IsNil)
+	c.Assert(run(user, "web"), ErrorMatches, overProcesses)
+}
+
+// The quota says how much of it is used, like the checks count it. Billing tells a customer what is
+// above it.
+func (s *S) TestTheQuotaSaysWhatIsUsed(c *C) {
+	q := s.quotaApp(c, "quota-used", 3)
+	defer q.done()
+	q.quota(2, 2)
+	user := s.createLoginUser(c, "quota-used@flynn.test", "quota-used", "pw-quota-used", false).ID
+	c.Assert(s.hc.db.Exec("INSERT INTO account_collaborators (account, user_id, role) VALUES ($1, $2, 'deploy')", q.app.OwnerAccount, user), IsNil)
+	defer s.hc.db.Exec("DELETE FROM account_collaborators WHERE account = $1", q.app.OwnerAccount)
+	billing, err := s.tokenSigner.Sign(&api.AccessToken{UserId: "billing", UserEmail: "billing@flynn.local",
+		IssueTime: timestamppb.Now(), ExpireTime: timestamppb.New(time.Now().Add(time.Minute)), Scopes: []string{authz.ScopeAccountQuota}})
+	c.Assert(err, IsNil)
+	used := func(account string) *ct.AccountUse {
+		code, body := s.scopedStatus(c, http.MethodGet, billing, "/accounts/"+account+"/quota", "")
+		c.Assert(code, Equals, http.StatusOK, Commentf("%s", body))
+		var quota ct.AccountQuota
+		c.Assert(json.Unmarshal([]byte(body), &quota), IsNil)
+		return quota.Used
+	}
+	c.Assert(used(q.app.OwnerAccount), DeepEquals, &ct.AccountUse{Apps: 1, Processes: 3, MemoryMB: 3, Collaborators: 1})
+	q.deploy(q.release(1))
+	c.Assert(q.scale(q.rels[1], 1), IsNil)
+	c.Assert(used(q.app.OwnerAccount).Processes, Equals, 3, Commentf("during a deployment"))
+	c.Assert(used("user:quota-used-nobody"), DeepEquals, &ct.AccountUse{})
+}

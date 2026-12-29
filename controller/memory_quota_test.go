@@ -532,9 +532,11 @@ func (s *S) TestHostedMemoryQuotaRejectsScale(c *C) {
 	web := rawRel.(*ct.Release).Processes["web"]
 	c.Assert(web.Resources[resource.TypeMemory].Limit, NotNil)
 	c.Assert(*web.Resources[resource.TypeMemory].Limit, Equals, int64(512*1024*1024))
-	mem, err := s.api.projectedScaleMemory(rawApp.(*ct.App), rawRel.(*ct.Release), map[string]int{"web": 2}, nil, true)
+	scaled, err := s.api.scaledFormations(nil, rawApp.(*ct.App), rawRel.(*ct.Release), map[string]int{"web": 2}, nil, true)
 	c.Assert(err, IsNil)
-	c.Assert(mem, Equals, int64(1024))
+	use, err := s.api.formationsUse(app.OwnerAccount, scaled, nil)
+	c.Assert(err, IsNil)
+	c.Assert(use, Equals, accountUse{procs: 2, memMB: 1024})
 	put := func(procs map[string]int) error {
 		return s.c.PutFormation(&ct.Formation{
 			AppID: app.ID, ReleaseID: release.ID, Processes: procs,

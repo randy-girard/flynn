@@ -243,13 +243,13 @@ func setAppEnv(client controller.Client, appRef, proc string, env map[string]*st
 	}
 	d, err := rollOutEnvRelease(client, app.ID, release)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("created release %s, but it was not deployed: %w", release.ID, err)
 	}
 	if d != nil && d.FinishedAt == nil {
 		if d.Status == "queued" {
 			log.Println("Deploy queued behind the in-progress deploy.")
 		} else {
-			log.Println("The release is deploying in the background.")
+			log.Println("The release is deploying in the background. `flynn deploy` shows whether it failed.")
 		}
 	}
 	return release.ID, nil

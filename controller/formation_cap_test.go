@@ -56,7 +56,6 @@ func (s *S) TestAccountProcessQuota(c *C) {
 	release := s.createTestRelease(c, app.ID, &ct.Release{
 		Processes: map[string]ct.ProcessType{"web": oneMiBProcess(), "worker": oneMiBProcess(), "slugbuilder": oneMiBProcess()},
 	})
-	// Usage counts the current release only. Scale the release deploy would mark current.
 	c.Assert(s.api.appRepo.SetRelease(app, release.ID), IsNil)
 	cleanup = append(cleanup, formationStop{app.ID, release.ID, []string{"web", "worker", "slugbuilder"}})
 	put := func(procs map[string]int) error {

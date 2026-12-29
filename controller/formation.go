@@ -119,7 +119,9 @@ func (c *controllerAPI) PutScaleRequest(ctx context.Context, w http.ResponseWrit
 		return
 	}
 	cur := existingFormation(c, app.ID, release.ID)
-	if req.NewProcesses != nil {
+	// For another state only the state is stored. The scheduler says that a scale is done, also when the
+	// account is above its quota.
+	if req.NewProcesses != nil && req.State == ct.ScaleRequestStatePending {
 		if err := c.validateFormationScale(app, *req.NewProcesses); err != nil {
 			respondWithError(w, err)
 			return

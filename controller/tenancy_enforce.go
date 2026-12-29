@@ -483,45 +483,53 @@ func (c *controllerAPI) enforceScale(ctx context.Context, app *ct.App, release *
 			return err
 		}
 	}
-	usage, err := c.tenancy.Usage(app.OwnerAccount)
+	forms, err := c.accountFormations(app.OwnerAccount)
 	if err != nil {
 		return err
 	}
-	// The request map is an overlay. CLI scale names only the types it
-	// changes, and AddScaleRequest stores that overlay. Subtracting the
-	// whole stored formation and adding only the request keys drops the
-	// types the request left out.
+	scaled, err := c.scaledFormations(forms, app, release, newCounts, newTags, applyTags)
+	if err != nil {
+		return err
+	}
+	moves, err := c.tenancy.OpenDeployments(app.OwnerAccount)
+	if err != nil {
+		return err
+	}
+	// Only the steps of a deployment itself get its room. With it, a user could scale the old release
+	// up again, and both would go on running after the deployment.
+	step := isClusterKey(ctx) && partOfDeployment(moves, app.ID, release.ID)
+	if !step {
+		moves = withoutApp(moves, app.ID)
+	}
+	cur, err := c.formationsUse(app.OwnerAccount, forms, moves)
+	if err != nil {
+		return err
+	}
+	next, err := c.formationsUse(app.OwnerAccount, scaled, moves)
+	if err != nil {
+		return err
+	}
+	if step && next.within(cur) {
+		return nil
+	}
 	// Running one-offs hold processes and memory too. They are the same
 	// before and after the scale, so they never turn a shrink into growth.
 	oneOffProcs, oneOffMem, err := c.oneOffUsage(app.OwnerAccount)
 	if err != nil {
 		return err
 	}
-	usage.Processes += oneOffProcs
-	procs := projectedAccountProcesses(usage.Processes, oldCounts, newCounts)
-	mem, err := c.projectedScaleMemory(app, release, newCounts, newTags, applyTags)
-	if err != nil {
+	oneOffs := accountUse{procs: oneOffProcs, memMB: oneOffMem}
+	if cur, err = cur.plus(oneOffs); err != nil {
 		return err
 	}
-	if mem, err = addMemoryMB(mem, oneOffMem); err != nil {
-		return err
-	}
-	curMem, err := c.projectedScaleMemory(app, release, oldCounts, nil, false)
-	if err != nil {
-		return err
-	}
-	if curMem, err = addMemoryMB(curMem, oneOffMem); err != nil {
+	if next, err = next.plus(oneOffs); err != nil {
 		return err
 	}
 	// A shrink is allowed while the account is already over the limit so
 	// autoscale can step down. The same counts, and any growth that exceeds
 	// the limit, still go through quotaAllows.
-	if scaleTotalsShrink(usage.Processes, procs, curMem, mem) {
+	if scaleTotalsShrink(cur.procs, next.procs, cur.memMB, next.memMB) {
 		return nil
 	}
-	memArg, err := memoryQuotaArg(mem)
-	if err != nil {
-		return err
-	}
-	return c.quotaAllows(app.OwnerAccount, 0, procs, memArg, 0, 0)
+	return c.useAllowed(app.OwnerAccount, next)
 }

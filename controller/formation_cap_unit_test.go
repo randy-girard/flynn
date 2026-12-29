@@ -3,21 +3,31 @@ package main
 import (
 	"encoding/json"
 	"testing"
+
+	ct "github.com/randy-girard/flynn/controller/types"
 )
 
-func TestProjectedAccountProcessesKeepsOmittedTypes(t *testing.T) {
-	// usage already includes web 10. A partial worker=10 must count both.
-	if got := projectedAccountProcesses(10, map[string]int{"web": 10}, map[string]int{"worker": 10}); got != 20 {
-		t.Fatalf("partial overlay = %d, want 20", got)
-	}
-	if got := projectedAccountProcesses(6, map[string]int{"web": 1, "worker": 5}, map[string]int{"web": 11}); got != 16 {
-		t.Fatalf("web replace = %d, want 16", got)
-	}
-	if got := projectedAccountProcesses(4, map[string]int{"web": 4}, map[string]int{"web": 0}); got != 0 {
-		t.Fatalf("scale to zero = %d, want 0", got)
-	}
-	if got := projectedAccountProcesses(0, nil, map[string]int{"web": 11}); got != 11 {
-		t.Fatalf("new formation = %d, want 11", got)
+func TestAScaleKeepsOmittedTypes(t *testing.T) {
+	types := map[string]ct.ProcessType{"web": oneMiBProcess(), "worker": oneMiBProcess()}
+	for name, tc := range map[string]struct {
+		stored, scale map[string]int
+		want          int
+	}{
+		// a partial worker=10 must count both
+		"partial overlay": {map[string]int{"web": 10}, map[string]int{"worker": 10}, 20},
+		"web replace":     {map[string]int{"web": 1, "worker": 5}, map[string]int{"web": 11}, 16},
+		"scale to zero":   {map[string]int{"web": 4}, map[string]int{"web": 0}, 0},
+		"new formation":   {nil, map[string]int{"web": 11}, 11},
+	} {
+		app, release := &ct.App{ID: "app", OwnerAccount: "user:a"}, &ct.Release{ID: "rel", Processes: types}
+		forms := []memoryFormation{memFormation("user:a", "app", "rel", tc.stored, types)}
+		scaled, err := (&controllerAPI{}).scaledFormations(forms, app, release, tc.scale, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if use, err := (&controllerAPI{}).formationsUse("user:a", scaled, nil); err != nil || use.procs != tc.want || use.memMB != int64(tc.want) {
+			t.Errorf("%s = %+v %v, want %d", name, use, err, tc.want)
+		}
 	}
 }
 
