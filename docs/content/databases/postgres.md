@@ -381,6 +381,9 @@ have writes that nobody else has. That is so:
 
 - after a failover from a primary that was killed, or lost with its host, also with
   [synchronous replication](#synchronous-replication);
+- while a copy is there that an upgrade put aside for the old primary (`<old primary>-retired1`): both
+  stay. A cluster admin removes the copy with `flynn -a <old primary>-retired1 apps:destroy`, and the
+  old primary then goes by itself;
 - after `pg:promote --force`;
 - after a switch by a version of the plugin from before this, or from a primary that had no
   `flynn pg:maintenance` since: it does not say which data it had.

@@ -299,6 +299,9 @@ have transactions that nobody else has. That is so:
 
 - after **every failover**. A primary that was lost cannot be asked what it wrote last, so the
   disk space does not come back by itself;
+- while a copy is there that an upgrade put aside for the old primary (`<old primary>-retired1`): both
+  stay. A cluster admin removes the copy with `flynn -a <old primary>-retired1 apps:destroy`, and the
+  old primary then goes by itself;
 - after `mysql:promote --force`;
 - after a switch by a version of the plugin from before this;
 - when the cluster was restored from a backup since: the controller then does not know whether the
