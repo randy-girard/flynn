@@ -27,7 +27,6 @@ import (
 	"github.com/randy-girard/flynn/controller/authz"
 	controller "github.com/randy-girard/flynn/controller/client"
 	ct "github.com/randy-girard/flynn/controller/types"
-	"github.com/randy-girard/flynn/pkg/archive"
 	"github.com/randy-girard/flynn/pkg/blobstoreauth"
 	"github.com/randy-girard/flynn/pkg/callergrants"
 	"github.com/randy-girard/flynn/pkg/httphelper"
@@ -129,6 +128,8 @@ type server struct {
 	tempDir string
 	// disk refuses layers the temp filesystem cannot hold.
 	disk *diskGuard
+	// userLayer is what a layer of a user may become (CORE-90).
+	userLayer layerLimits
 }
 
 func newServer(auth *authorizer.Authorizer, client controller.Client) *server {
@@ -146,6 +147,7 @@ func newServer(auth *authorizer.Authorizer, client controller.Client) *server {
 		uploads:      make(chan struct{}, defaultMaxConcurrentUploads),
 		slotWait:     defaultSlotWait,
 		disk:         &diskGuard{minFree: defaultMinFreeDisk, free: freeSpace, checkEvery: diskCheckEvery},
+		userLayer:    defaultLayerLimits,
 	}
 	s.setConcurrency(defaultLayerConcurrency)
 	if client != nil {
@@ -450,8 +452,9 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 		return
 	}
 	defer release()
-	space, ok := s.disk.reserve(w, s.tempDir, r.ContentLength, c.user != "")
-	if !ok {
+	space, err := s.disk.reserve(s.tempDir, r.ContentLength, c.user)
+	if err != nil {
+		s.uploadError(w, err)
 		return
 	}
 	defer space.release()
@@ -483,7 +486,7 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 		}
 
 		if c.user != "" {
-			if err := checkUserLayer(tarPath); err != nil {
+			if err := s.checkUserLayer(tarPath); err != nil {
 				return nil, err
 			}
 		}
@@ -506,27 +509,17 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 		}
 
 		// extract the tar
-		tarFile, err = os.Open(tarPath)
-		if err != nil {
-			return nil, err
-		}
 		extractDir := filepath.Join(tmpDir, "extract")
 		if err := os.MkdirAll(extractDir, 0755); err != nil {
-			tarFile.Close()
 			return nil, err
 		}
-		if flat {
-			err = archive.UnpackFlat(tarFile, extractDir, true)
-		} else {
-			err = archive.Unpack(tarFile, extractDir, true)
-		}
-		tarFile.Close()
-		if err != nil {
+		if err := s.unpack(tarPath, extractDir, flat, c.user != "", space); err != nil {
 			return nil, err
 		}
 		if err := os.Remove(tarPath); err != nil {
 			return nil, err
 		}
+		space.wrote(-body.N())
 
 		// create squashfs layer
 		layerPath := filepath.Join(tmpDir, "layer.squashfs")
@@ -581,10 +574,6 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 		s.layerTooLarge(w)
 		return
 	}
-	if errors.Is(err, errDiskLow) {
-		s.disk.low(w)
-		return
-	}
 	if err != nil {
 		s.uploadError(w, err)
 		return
@@ -596,6 +585,11 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 // limit (413 MAX_OBJECT_SIZE, 507 APP_QUOTA) is passed on with the
 // blobstore's message, which names the setting.
 func (s *server) uploadError(w http.ResponseWriter, err error) {
+	var de *diskError
+	if errors.As(err, &de) {
+		refuse(w, de.status(), de.msg)
+		return
+	}
 	var be *blobstoreError
 	if errors.As(err, &be) && (be.Status == http.StatusRequestEntityTooLarge || be.Status == http.StatusInsufficientStorage) {
 		log.Printf("blobstore refused a layer upload: %s", be.Message)

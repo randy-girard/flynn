@@ -402,11 +402,14 @@ reads layers with it. So what a build or a user sends is checked:
   can have 1 MiB (16 MiB from an admin), and one user, or the builds of one app,
   register two images at a time.
 * A user sends a tar and never a file system image: tarreceive makes the squashfs
-  that a host mounts. The files may not be larger than the tar (a file with holes
-  has a size and no bytes), and `trusted.*` attributes, which belong to the
-  overlay file system of the host, are refused.
-* Users share half of the upload slots and half of the free disk, and one user
-  sends two layers at a time ([Production](production.html.md#upload-limits)).
+  that a host mounts. Together the files may not have more bytes than the tar (a
+  file with holes has a size and no bytes). On the disk they take more, as each file
+  and directory takes whole blocks: tarreceive counts what it unpacks and stops at a
+  limit. `trusted.*` attributes, which belong to the overlay file system of the host,
+  are refused.
+* Users share half of the upload slots, and one user sends two layers at a time. One
+  user gets at most half of the temp disk
+  ([Production](production.html.md#what-the-layers-of-users-may-take)).
 * All of it counts toward the `APP_QUOTA` of the app.
 
 An image that was sent does nothing yet. A release needs `app:env:write`.

@@ -565,15 +565,15 @@ func TestUsersLeaveHalfOfTheDisk(t *testing.T) {
 	u := newUsersServer(t)
 	user := u.grants(u.login("a"), "a", on("app-1", authz.PermAppDeploy))
 	build := u.sign(&api.AccessToken{Scopes: []string{authz.ScopeBuildArtifacts}, AppGrants: []*api.AppGrant{{AppId: "app-1", Permissions: []string{authz.PermAppWrite}}}})
-	body, id := layerTar(t, "x")
+	body, id := layerTar(t, strings.Repeat("x", 100<<10))
 	need := int64(2 * len(body))
 	for name, tc := range map[string]struct {
 		token             string
 		free, outstanding int64
 		want              int
 	}{
-		"half is enough":           {user, 2 * need, 0, 200},
-		"less than half":           {user, 2*need - 2, 0, 503},
+		"half is enough":           {user, 2*need + 4*blockSize, 0, 200},
+		"less than half":           {user, 2*need - 2, 0, 507},
 		"others have reserved":     {user, 4 * need, 3 * need, 503},
 		"not even one layer fits":  {user, need - 1, 0, 507},
 		"a build takes all of it":  {build, need + 1, 0, 200},

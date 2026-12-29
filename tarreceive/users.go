@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/pkg/archive"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/uploadlimit"
 )
@@ -131,11 +132,77 @@ func (s *server) checkManifest(app string, in *sentManifest) (*ct.ImageManifest,
 	return out, nil
 }
 
-// checkUserLayer looks through the tar of a user before it is unpacked. The disk
-// has room for its length once more, so what it unpacks to may not be more: a
-// file with holes has a size and no bytes. The trusted.* attributes are those of
-// the overlay file system of the host.
-func checkUserLayer(path string) error {
+// layerLimits is what the layer of a user may become. A layer over it is one that
+// an admin has to push.
+type layerLimits struct {
+	files int64 // with directories and links
+	depth int   // directories below each other
+	// The files take at most times the size of the tar and more bytes of the disk.
+	times, more int64
+}
+
+// defaultLayerLimits: the largest images have some 100,000 files, and mksquashfs
+// takes 350 MB of memory for a million. A tar has at least 512 bytes for a file and
+// 1024 for one that is not empty, which are one and two blocks of the disk. So a
+// tar that names what it has is never over 8 times its size.
+var defaultLayerLimits = layerLimits{files: 1000000, depth: 256, times: 2 * blockSize / 1024, more: 16 << 20}
+
+const (
+	// blockSize is what the smallest file and each directory take of the disk.
+	blockSize = 4096
+	// maxPath is the longest path that Linux opens.
+	maxPath = 4096
+)
+
+// diskSize is what a file with size bytes takes: its blocks and one for the rest.
+func diskSize(size int64) int64 { return (size+blockSize-1)/blockSize*blockSize + blockSize }
+
+// unpack unpacks the tar at path into dir. space hears of everything that it makes.
+func (s *server) unpack(path, dir string, flat, user bool, space *reservation) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	l := s.userLayer
+	o := archive.Options{Lchown: true, Flat: flat}
+	if user {
+		o.MaxDepth = l.depth
+	}
+	var files, made int64
+	o.Making = func(size int64) error {
+		files++
+		made += diskSize(size)
+		if user && files > l.files {
+			return tooManyFiles(l)
+		}
+		if user && made > l.times*info.Size()+l.more {
+			return badInput("the files of the layer take more than %d times the size of its tar: it names many directories that it has no entry for", l.times)
+		}
+		return space.file(diskSize(size))
+	}
+	err = archive.UnpackWith(f, dir, o)
+	if errors.Is(err, archive.ErrTooDeep) {
+		return badInput("the layer has more than %d directories below each other", l.depth)
+	}
+	if e := (httphelper.JSONError{}); errors.As(err, &e) {
+		return e
+	}
+	return err
+}
+
+func tooManyFiles(l layerLimits) error {
+	return badInput("the layer has more than %d files; an administrator can push the image", l.files)
+}
+
+// checkUserLayer looks through the tar of a user before it is unpacked. A file with
+// holes has a size and no bytes, so together the files may not be larger than the
+// tar. The trusted.* attributes are those of the overlay file system of the host.
+func (s *server) checkUserLayer(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -146,6 +213,7 @@ func checkUserLayer(path string) error {
 		return err
 	}
 	left := info.Size()
+	var files int64
 	for tr := tar.NewReader(f); ; {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -153,6 +221,12 @@ func checkUserLayer(path string) error {
 		}
 		if err != nil {
 			return badInput("the layer is not a tar: %s", err)
+		}
+		if files++; files > s.userLayer.files {
+			return tooManyFiles(s.userLayer)
+		}
+		if len(h.Name) > maxPath || len(h.Linkname) > maxPath {
+			return badInput("the layer has a path of more than %d bytes", maxPath)
 		}
 		if left -= h.Size; left < 0 || h.Size < 0 {
 			return badInput("the layer has files that are larger than its tar")

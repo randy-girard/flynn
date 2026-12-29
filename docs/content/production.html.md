@@ -875,7 +875,7 @@ images.
 | `MAX_LAYER_SIZE` | `tarreceive` | `32g` | The layer tar one upload sends. `flynn docker:push` sends the whole image as one uncompressed tar, so this is the largest image you can push. |
 | `MAX_CONCURRENT_LAYERS` | `tarreceive` | `2` | Layers that unpack and run `mksquashfs` at the same time. Others wait for a slot. The layers of users take at most half of them (at least one). |
 | `MAX_CONCURRENT_UPLOADS` | `tarreceive` | `8` | Layers received and kept on the tarreceive temp disk at the same time, from the first byte until their temp files are removed. Another layer waits up to 30 seconds for a slot, then gets `503 Service Unavailable` with `Retry-After: 30`; `flynn docker:push` sends the layer again after each `503`, up to 10 times. The users of apps get half of the slots, and one user two of them, so that builds and admins always find one; a layer over that gets the `503` at once. |
-| `MIN_FREE_DISK` | `tarreceive` | `1g` | Free space left on the tarreceive temp disk. A layer reserves twice its declared length (the tar, then its unpacked files) and is refused before anything is written when the free space, less what the layers in progress have reserved, would fall under this: `507 Insufficient Storage` when it does not fit even alone, a retryable `503` when it fits once the other layers finish. While a layer is written the free space is checked every 64 MiB, which also stops a layer sent without a length; it then fails with `507` and its temp file is removed. The layers of users can reserve at most half of the free space, or they get the `503`. `0` turns the check off. |
+| `MIN_FREE_DISK` | `tarreceive` | `1g` | Free space left on the tarreceive temp disk. A layer reserves twice its declared length (the tar, then its unpacked files) and is refused before anything is written when the free space, less what the layers in progress have reserved, would fall under this: `507 Insufficient Storage` when it does not fit even alone, a retryable `503` when it fits once the other layers finish. While a layer is written the free space is checked every 64 MiB, which also stops a layer sent without a length; it then fails with `507` and its temp file is removed. The layers of the users of apps have [shares](#what-the-layers-of-users-may-take) of the disk. `0` turns the check and the shares off. |
 | `UPLOAD_IDLE_TIMEOUT` | `tarreceive` | `60s` | How long a layer body may send nothing. A stalled layer is cut off with `408 Request Timeout`, the connection is closed and its temp file removed. Unpack and `mksquashfs` after the body are not limited. |
 | `PUSH_IDLE_TIMEOUT` | `gitreceive` | `60s` | How long the pack of a `git push` (or the request of a fetch) may send nothing. A stalled push is cut off and refused (see below): git is stopped before the pre-receive hook runs, nothing is built, the repo cache is not stored and the app's build lock is released. The build after the pack is not limited. |
 | `MAX_OBJECT_SIZE` | `blobstore` | `32g` | One stored object: a slug, a squashfs layer, a build cache, a repo archive. An append counts the bytes already stored. |
@@ -969,6 +969,26 @@ copies (a pipeline promotion) keeps naming the first app's layers, which stay
 charged to that app. Layers pushed before this change, and pushes
 with the cluster key that name no app (older CLIs, operator imports), stay in
 the shared `/tarreceive/layers/` store, which no quota counts.
+
+### What the layers of users may take
+
+tarreceive takes layers from the builds, from cluster admins and from the users of
+apps (`flynn docker:push`, `flynn release:add`). For the last ones there are more
+limits, for each tarreceive instance, so that one user does not keep the others
+from pushing:
+
+- The layers of one user can hold half of the temp disk, and those of all users
+  three quarters of what is above `MIN_FREE_DISK`. An image takes twice the size of
+  its tar, so on the usual volume of 20 GiB a user can push an image of 5 GiB. A
+  larger one is refused with `507` before it is sent; an admin can push it.
+- The layer of a user reserves its space as it arrives, up to 64 MiB ahead, and not
+  all of it at the start. So a push can still fail with a `503` when the disk fills
+  up on the way. The CLI sends it again.
+- Every file and directory counts as at least one block (4 KiB) of the disk. The
+  files may take 8 times the size of the tar and 16 MiB. Only a tar with many
+  directories that it has no entry for is over that. A layer can have 1,000,000
+  files and directories and 256 directories below each other. Otherwise the answer
+  is `400`, and an admin can push the image.
 
 ### Unused Docker layers
 

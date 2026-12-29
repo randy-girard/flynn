@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -106,23 +105,49 @@ func (s *server) uploadSlot(w http.ResponseWriter, r *http.Request) (func(), boo
 	return nil, false
 }
 
-// errDiskLow fails a layer write once the temp disk is under MIN_FREE_DISK.
-var errDiskLow = errors.New("the tarreceive temp disk is below MIN_FREE_DISK")
+// diskError is why the temp disk has no room for a layer. With busy it has once
+// the layers in progress are done, so the layer can be sent again.
+type diskError struct {
+	busy bool
+	msg  string
+}
+
+func (e *diskError) Error() string { return e.msg }
+
+func (e *diskError) status() int {
+	if e.busy {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusInsufficientStorage
+}
 
 // diskGuard keeps layers from filling the temp filesystem (EDGE-36). A layer
-// with a known length reserves twice that (its tar, then its unpacked files
-// next to the tar) and is refused up front when the free space, less what
-// the layers in progress have reserved and not yet written, would fall
-// under minFree. While any layer is written, the free space is checked
-// every checkEvery bytes, which also stops layers sent without a length.
+// with a known length takes twice that (its tar, then its unpacked files next to
+// the tar) and is refused up front when the free space, less what the layers in
+// progress have reserved and not yet written, would fall under minFree. While any
+// layer is written, the free space is checked every checkEvery bytes, which also
+// stops layers sent without a length.
+//
+// The layer of a build or an admin reserves all of it at the start. The one of a
+// user reserves as it arrives and unpacks (CORE-90): a length is only what a
+// client says. The layers of one user can hold half of the disk, and those of all
+// users three quarters of what is above minFree.
 type diskGuard struct {
 	minFree    int64
 	free       func(dir string) (int64, error)
 	checkEvery int64
 
-	mu          sync.Mutex
-	outstanding int64
+	mu sync.Mutex
+	// outstanding is what the layers in progress have reserved and not written
+	// yet, written what they have on the disk.
+	outstanding, written int64
+	// users is what the layers of each user hold of both, allUsers their sum.
+	users    map[string]int64
+	allUsers int64
 }
+
+// diskStep is how much a layer of a user reserves at a time.
+const diskStep = 64 << 20
 
 // outstandingBytes is what the layers in progress have reserved and not
 // written yet.
@@ -132,66 +157,129 @@ func (g *diskGuard) outstandingBytes() int64 {
 	return g.outstanding
 }
 
-// reserve makes room for a layer of length bytes (-1 is unknown) in dir. It
-// answers the request itself when it returns false. The layers of users leave
-// half of the free space to the builds and the admins.
-func (g *diskGuard) reserve(w http.ResponseWriter, dir string, length int64, user bool) (*reservation, bool) {
-	res := &reservation{g: g, dir: dir}
-	if g.minFree <= 0 || g.free == nil {
-		return res, true
-	}
-	var need int64
-	if length > 0 {
-		need = 2 * length
-	}
-	free, err := g.free(dir)
-	if err != nil {
-		// do not refuse layers because statfs failed
-		log.Printf("checking the free space of the temp disk: %s", err)
-		return res, true
+func (g *diskGuard) off() bool { return g.minFree <= 0 || g.free == nil }
+
+// reserve makes room for a layer of length bytes (-1 is unknown) in dir. user is
+// "" for a build or an admin.
+func (g *diskGuard) reserve(dir string, length int64, user string) (*reservation, error) {
+	r := &reservation{g: g, dir: dir, user: user, most: 2 * max(0, length)}
+	if g.off() {
+		return r, nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if user && free-g.outstanding < need+max(g.minFree, free/2) && free-g.outstanding >= need+g.minFree {
-		refuse(w, http.StatusServiceUnavailable, fmt.Sprintf("the tarreceive temp disk has %s free, %s of it reserved by layers in progress; this layer needs %s (twice its size), and the layers of users can take half of the disk; try again later, or an administrator can push the image",
-			units.BytesSize(float64(free)), units.BytesSize(float64(g.outstanding)), units.BytesSize(float64(need))))
-		return nil, false
+	if err := r.fits(r.most); err != nil {
+		return nil, err
 	}
-	switch {
-	case free < need+g.minFree:
-		refuse(w, http.StatusInsufficientStorage, fmt.Sprintf("the tarreceive temp disk has %s free; this layer needs %s (twice its size, for the tar and its unpacked files) plus MIN_FREE_DISK=%s; free space on the tarreceive volume, or an operator can change the margin with `flynn -a tarreceive env:set MIN_FREE_DISK=<size>`",
-			units.BytesSize(float64(free)), units.BytesSize(float64(need)), units.BytesSize(float64(g.minFree))))
-		return nil, false
-	case free-g.outstanding < need+g.minFree:
-		refuse(w, http.StatusServiceUnavailable, fmt.Sprintf("the tarreceive temp disk has %s free, %s of it reserved by layers in progress; this layer needs %s plus MIN_FREE_DISK=%s; try again shortly",
-			units.BytesSize(float64(free)), units.BytesSize(float64(g.outstanding)), units.BytesSize(float64(need)), units.BytesSize(float64(g.minFree))))
-		return nil, false
+	first := r.most
+	if user != "" {
+		first = min(first, diskStep)
 	}
-	g.outstanding += need
-	res.left = need
-	return res, true
-}
-
-// low answers a layer stopped by errDiskLow.
-func (g *diskGuard) low(w http.ResponseWriter) {
-	refuse(w, http.StatusInsufficientStorage, fmt.Sprintf("the tarreceive temp disk fell below MIN_FREE_DISK=%s while the layer was written, and the layer was discarded; free space on the tarreceive volume, or an operator can change the margin with `flynn -a tarreceive env:set MIN_FREE_DISK=<size>`",
-		units.BytesSize(float64(g.minFree))))
+	r.set(first, 0)
+	return r, nil
 }
 
 // reservation is the disk space one layer holds.
 type reservation struct {
-	g   *diskGuard
-	dir string
-	// left is what the layer reserved and has not written yet
-	left int64
+	g    *diskGuard
+	dir  string
+	user string
+	// size is what the layer holds and used what of it is written. Without a
+	// length more is written than was reserved.
+	size, used int64
+	// most is what the layer takes when its files are as large as its tar.
+	most int64
 	// unchecked is what was written since the last free space check
 	unchecked int64
 }
 
-// writer counts what is written to w against the reservation and checks
-// the free space as it goes.
+// fits reports whether the disk has room for more bytes of the layer. g.mu is
+// held.
+func (r *reservation) fits(more int64) error {
+	g := r.g
+	free, err := g.free(r.dir)
+	if err != nil {
+		// do not refuse layers because statfs failed
+		log.Printf("checking the free space of the temp disk: %s", err)
+		return nil
+	}
+	size := func(n int64) string { return units.BytesSize(float64(n)) }
+	need := r.size + more
+	// Not more than the disk without the layers in progress: what they have
+	// reserved and not written is in it twice. So a 507 is never wrong.
+	alone := free + g.written + g.outstanding
+	if alone < need+g.minFree {
+		return &diskError{false, fmt.Sprintf("the tarreceive temp disk has %s free; this layer needs %s (twice its size, for the tar and its unpacked files) plus MIN_FREE_DISK=%s; free space on the tarreceive volume, or an operator can change the margin with `flynn -a tarreceive env:set MIN_FREE_DISK=<size>`",
+			size(free), size(need), size(g.minFree))}
+	}
+	if r.user != "" {
+		if alone/2 < need {
+			return &diskError{false, fmt.Sprintf("this layer needs %s of the tarreceive temp disk (twice its size, or more when it has many small files), and the layers of one user can take half of it, %s; an administrator can push the image, or an operator can give tarreceive a larger volume",
+				size(need), size(alone/2))}
+		}
+		disk := free + g.written
+		if all := (disk - g.minFree) / 4 * 3; g.users[r.user]+more > disk/2 || g.allUsers+more > all {
+			return &diskError{true, fmt.Sprintf("this layer needs %s more of the tarreceive temp disk; your layers in progress have %s of at most %s, and those of all users %s of at most %s; try again shortly",
+				size(more), size(g.users[r.user]), size(disk/2), size(g.allUsers), size(all))}
+		}
+	}
+	if free-g.outstanding < more+g.minFree {
+		return &diskError{true, fmt.Sprintf("the tarreceive temp disk has %s free, %s of it reserved by layers in progress; this layer needs %s plus MIN_FREE_DISK=%s; try again shortly",
+			size(free), size(g.outstanding), size(more), size(g.minFree))}
+	}
+	return nil
+}
+
+// set changes what the layer holds and what of it is written. g.mu is held.
+func (r *reservation) set(size, used int64) {
+	g := r.g
+	g.outstanding += max(0, size-used) - max(0, r.size-r.used)
+	g.written += used - r.used
+	if r.user != "" {
+		if g.users == nil {
+			g.users = map[string]int64{}
+		}
+		more := max(size, used) - max(r.size, r.used)
+		g.allUsers += more
+		if g.users[r.user] += more; g.users[r.user] == 0 {
+			delete(g.users, r.user)
+		}
+	}
+	r.size, r.used = size, used
+}
+
+// grow makes sure that a layer of a user holds size bytes.
+func (r *reservation) grow(size int64) error {
+	g := r.g
+	if r.user == "" || g.off() || size <= r.size {
+		return nil
+	}
+	// Twice as much each time, in steps, and all of a usual layer at the end.
+	next := max(size, r.size+min(r.size, diskStep))
+	if size <= r.most {
+		next = min(next, r.most)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	err := r.fits(next - r.size)
+	if err != nil && next > size {
+		next = size
+		err = r.fits(next - r.size)
+	}
+	if err != nil {
+		return err
+	}
+	r.set(next, r.used)
+	return nil
+}
+
+// writer writes the tar of the layer to w: it counts it and checks the free space
+// as it goes. The files of a user will take about as much as the tar.
 func (r *reservation) writer(w io.Writer) io.Writer {
 	return writerFunc(func(p []byte) (int, error) {
+		if err := r.grow(2 * (r.used + int64(len(p)))); err != nil {
+			return 0, err
+		}
 		if err := r.check(int64(len(p))); err != nil {
 			return 0, err
 		}
@@ -201,9 +289,23 @@ func (r *reservation) writer(w io.Writer) io.Writer {
 	})
 }
 
+// file makes room for something with n bytes that is about to be unpacked.
+func (r *reservation) file(n int64) error {
+	if r.user != "" {
+		if err := r.grow(r.used + n); err != nil {
+			return err
+		}
+		if err := r.check(n); err != nil {
+			return err
+		}
+	}
+	r.wrote(n)
+	return nil
+}
+
 func (r *reservation) check(n int64) error {
 	g := r.g
-	if g.minFree <= 0 || g.free == nil || g.checkEvery <= 0 {
+	if g.off() || g.checkEvery <= 0 {
 		return nil
 	}
 	r.unchecked += n
@@ -216,30 +318,28 @@ func (r *reservation) check(n int64) error {
 		return nil
 	}
 	if free-n < g.minFree {
-		return errDiskLow
+		return &diskError{false, fmt.Sprintf("the tarreceive temp disk fell below MIN_FREE_DISK=%s while the layer was written, and the layer was discarded; free space on the tarreceive volume, or an operator can change the margin with `flynn -a tarreceive env:set MIN_FREE_DISK=<size>`",
+			units.BytesSize(float64(g.minFree)))}
 	}
 	return nil
 }
 
+// wrote counts n bytes that are on the disk now, or with a negative n are not
+// any more: the layer still holds them for what comes next.
 func (r *reservation) wrote(n int64) {
-	if r.left <= 0 {
+	if r.g.off() {
 		return
-	}
-	if n > r.left {
-		n = r.left
 	}
 	r.g.mu.Lock()
-	r.g.outstanding -= n
-	r.g.mu.Unlock()
-	r.left -= n
+	defer r.g.mu.Unlock()
+	r.set(r.size, r.used+n)
 }
 
-// release gives back what the layer reserved and did not write.
+// release gives back what the layer holds, once its files are removed.
 func (r *reservation) release() {
-	if r == nil {
-		return
-	}
-	r.wrote(r.left)
+	r.g.mu.Lock()
+	defer r.g.mu.Unlock()
+	r.set(0, 0)
 }
 
 type writerFunc func([]byte) (int, error)

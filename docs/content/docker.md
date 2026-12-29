@@ -92,7 +92,8 @@ files of the layers that `docker save` compresses.
 The CLI flattens the image into one uncompressed tar. tarreceive refuses one
 over `MAX_LAYER_SIZE` (default 32 GiB) with `layer exceeds the tarreceive
 limit` before the upload starts, and one its temp disk cannot hold (twice the
-tar plus `MIN_FREE_DISK`) with `507`. When tarreceive is already receiving
+tar plus `MIN_FREE_DISK`; an image of a user who is no admin can take half of the
+disk) with `507`. When tarreceive is already receiving
 `MAX_CONCURRENT_UPLOADS` layers, the CLI waits and sends the image again. A
 push whose upload stops sending for `UPLOAD_IDLE_TIMEOUT` (60 seconds) fails
 with `408`. The layer is stored under the app's own
