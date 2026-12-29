@@ -173,6 +173,42 @@ func applyClusterPolicy(pol *ct.ClusterPolicy, release *ct.Release, images ...*c
 			}
 		}
 	}
+	return imageAllowlistError(pol, release, images...)
+}
+
+// jobImagesError refuses a one-off job on app with an image outside the allowlist, as
+// enforceClusterPolicy does a release. images are all that the job runs, and release is the one
+// that it names, which can be older than the list.
+//
+// A job that runs what a release of a system app has is not checked: the client of an attached
+// database, a task of a plugin. Only an admin makes such an app and its releases, and
+// runJobAllowsRelease and resolvePluginJob say who may run one. A job that brings its own images
+// runs these, whatever release it names.
+func (c *controllerAPI) jobImagesError(app *ct.App, release *ct.Release, newJob *ct.NewJob, images []*ct.Artifact) error {
+	if app.System() {
+		return nil
+	}
+	if len(newJob.ArtifactIDs) == 0 && releaseOwnedByApp(release, app) != nil {
+		owner, err := c.appRepo.Get(release.AppID)
+		if err != nil && err != data.ErrNotFound {
+			return err
+		}
+		if err == nil && owner.(*ct.App).System() {
+			return nil
+		}
+	}
+	pol, err := c.loadClusterPolicy()
+	if err != nil {
+		return err
+	}
+	if !pol.Enforced {
+		return nil
+	}
+	return imageAllowlistError(pol, release, images...)
+}
+
+// imageAllowlistError refuses images outside the allowlist of the policy.
+func imageAllowlistError(pol *ct.ClusterPolicy, release *ct.Release, images ...*ct.Artifact) error {
 	if len(pol.ImageAllowlist) == 0 {
 		return nil
 	}

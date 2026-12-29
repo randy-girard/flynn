@@ -1098,7 +1098,8 @@ The controller stores a cluster deploy policy at `GET/PUT /cluster/policy`
 (cluster key or cluster admin). The enterprise plugin writes it. While the
 plugin is installed (`enforced: true` on `GET`), every new release for a
 non-system app is checked against it. Uninstalling the plugin keeps the
-stored policy for a later reinstall but stops enforcing it.
+stored policy for a later reinstall but stops enforcing it. The image allowlist
+is also for one-off jobs, see below.
 
 | Field | Effect |
 | --- | --- |
@@ -1118,6 +1119,34 @@ update: one with a second image, or with an image for a single process type, tha
 not in the list. Apps that run are not stopped, but their next release (also an
 `env:set`) is refused with `image "..." is not in the cluster image allowlist`. Add the
 image that the message names to the list, or take it out of the release.
+
+A one-off job of a non-system app (`flynn run`, `POST /apps/:id/jobs` and
+`/keyed-jobs`) may only run images of the `image_allowlist` too. The controller checks
+each image that the job runs: the `artifacts` of the request, or else the image of the
+process type, or else all images of the release. A refused job gets the same `400
+validation_error` as a refused release, and nothing starts. It does not matter who asks.
+The cluster key and an admin are refused too.
+
+Before this change a job was not checked. So on a cluster with a list this is new:
+
+* A release can be older than the list. The app goes on running, but one-off jobs with
+  such an image are refused: `flynn run`, the console of the dashboard and the scheduled
+  jobs of the app. A scheduled job shows the message as its last error. A deploy of such
+  a release (`flynn release:rollback`) fails if its release command has to run. Add the
+  image to the list, or deploy the app with one that is in it.
+* The same is true for a list that gets shorter.
+
+These jobs are not checked, because an operator chose their images:
+
+* jobs of system apps,
+* jobs that run the release of a system app on the app of a user: the clients of an
+  attached database (`flynn redis:cli`, `flynn pg:psql`, dumps) and the tasks of a plugin
+  (`redis:info`). Only a cluster admin can make a system app or a release of one, and a
+  user can run only a plugin that is installed or a resource that is attached to the app.
+  A job that brings its own `artifacts` is checked, also when it names a plugin.
+
+Builds start in another way (`git push`), with the images of the platform. The list
+checks the release that a build makes.
 
 Host-level CPU/memory reservation is off per runtime. Enable it on the
 runtimes that must wait until a host has that much free Request; other

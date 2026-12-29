@@ -344,6 +344,10 @@ func (c *controllerAPI) RunJob(ctx context.Context, w http.ResponseWriter, req *
 	for i, id := range artifactIDs {
 		artifacts[i] = artifactList[id]
 	}
+	if err := c.jobImagesError(app, release, &newJob, artifacts); err != nil {
+		respondWithError(w, err)
+		return
+	}
 
 	var entrypoint ct.ImageEntrypoint
 	if e := utils.GetEntrypoint(artifacts, ""); e != nil {
