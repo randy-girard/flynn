@@ -153,7 +153,8 @@ it; it asks for `--force` only when the old primary was stopped but not yet
 marked deposed. One promote, failover or unfollow runs per primary at a time,
 also across the two plugin processes, and a promote or unfollow is refused while
 an upgrade of it runs. If the controller does not answer, these commands,
-`mysql:info`, `mysql:follow` and `addons:destroy` fail and can be run again; they change nothing. The old primary stays stopped with its data;
+`mysql:info`, `mysql:follow` and `addons:destroy` fail and can be run again; they change nothing. The old primary stays stopped with its data, and goes
+[7 days later](#the-old-primary) when the new one has all of it. Before that,
 destroying its resource, or the promoted instance, deletes it. While an app would
 lose the database with it, because it has only that add-on or still uses the name of
 the old primary, the destroy is refused: run the commands of the answer first. The promoted
@@ -232,7 +233,8 @@ writes that the follower never got. The new primary serves both names. While an
 app uses the old name, the add-on of the old primary cannot be destroyed: run the
 commands of the answer first. The old
 data goes with the old primary's add-on or with the new primary, whichever you
-destroy first. The replacement replica is owned by the tenant that owns the resource;
+destroy first. **Nothing removes it by itself after a failover**: see [The old primary](#the-old-primary).
+The replacement replica is owned by the tenant that owns the resource;
 destroying it turns auto-failover off for the primary. One node, with no follower, does
 not fail over.
 
@@ -275,6 +277,48 @@ read-only and are repointed at that same name. A one-host cluster stays
 standby pending. Replication is asynchronous GTID. A failover can drop
 commits the primary already acknowledged. Semi-sync stays off. A stopped
 replica thread is recreated, not promoted. When an image refresh replaces a follower, the replacement takes the old follower's name and is scaled back up to its original process count; a failed switch restores both apps to their previous names and scale.
+
+#### The old primary
+
+A promote and a failover leave the old primary stopped, with its volume. The volume needs
+as much disk as before.
+
+**When it goes.** The plugin removes the app and the volume 7 days after `flynn mysql:promote`
+without `--force`. That command shows that the new primary has every transaction of the old one.
+
+At that time nothing may name the old primary: no follower or replica, no older primary, no
+add-on, and none of your apps in a variable. It must not have run since. The new primary must
+answer, take writes, and say that it has the last transaction of the old one. Every doubt keeps
+the old one.
+
+Changes that a session made with `sql_log_bin = 0` were never replicated. They are only on the old
+volume, and the plugin cannot see them. Copy them before the 7 days are over.
+
+**When it stays.** After every other switch it stays until you remove it, because its volume can
+have transactions that nobody else has. That is so:
+
+- after **every failover**. A primary that was lost cannot be asked what it wrote last, so the
+  disk space does not come back by itself;
+- after `mysql:promote --force`;
+- after a switch by a version of the plugin from before this;
+- when the cluster was restored from a backup since: the controller then does not know whether the
+  old primary ran again.
+
+`flynn mysql:info` has a line `old_primary` for each one. It says after which time the old primary
+is removed, or why it stays. It can say `stays` before the 7 days are over.
+
+To keep one that would go, take the variable with the record away. To remove one now, mark it:
+
+```bash
+$ flynn -a <old primary> env:unset FLYNN_MYSQL_DEPOSED     # it stays until you remove it
+$ flynn -a <old primary> meta:set flynn-mysql-deleting=now # it goes within about a minute
+```
+
+**The mark deletes the volume, also when it has transactions that the new primary lacks. They are
+gone then.**
+
+The 7 days are counted with the clocks of the hosts. Keep them in step (NTP): a clock that was a
+day ahead at the promote takes a day away.
 
 ### Connecting to the database
 

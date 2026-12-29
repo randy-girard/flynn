@@ -145,7 +145,8 @@ writable login, deploys each app and waits for it; the result's `Rewritten`
 lists them and the CLI prints the apps and keys. Apps cannot write between
 the stop and their deploy. If a step fails after the new primary takes writes,
 the promote says what is left; run it again to finish. That also ends a promote
-whose plugin process died. The old primary stays stopped with its data;
+whose plugin process died. The old primary stays stopped with its data, and goes
+[7 days later](#the-old-primary) when the new one has all of it. Before that,
 destroying its resource, or the promoted instance, deletes it. While an app would
 lose the database with it, because it has only that add-on or still uses the name of
 the old primary, the destroy is refused: run the commands of the answer first. The promoted
@@ -307,7 +308,7 @@ because the old one is gone. The old primary stays stopped with its data, which
 can include writes that the follower never got. The new primary serves both
 names, so you can destroy its own add-on and the URLs of the old one keep working.
 The add-on of the old primary stays while an app uses its name. The old data goes with the old primary's add-on or with the new primary,
-whichever you destroy first. A replacement replica is
+whichever you destroy first, and else as [below](#the-old-primary). A replacement replica is
 then created for the tenant that owns the resource, on another host when one
 fits. Destroying that replacement turns auto-failover off for the primary,
 so no other one is created. When availability is `system`, add follower still
@@ -356,6 +357,49 @@ pending, host, and lag. `flynn pg:create`
 creates a logical database on this instance. `flynn pg:psql` opens a console
 for this instance's URL only. Those commands come from the postgres plugin.
 They are not built into the `flynn` CLI.
+
+#### The old primary
+
+A promote and a failover leave the old primary stopped, with its volume. The volume needs
+as much disk as before.
+
+**When it goes.** The plugin removes the app and the volume 7 days after the switch, when
+the switch showed that the new primary had every write of the old one. That is so:
+
+- after `flynn pg:promote` without `--force`;
+- after a failover from a primary that had shut down, for example because its host was drained.
+
+At that time nothing may name the old primary: no follower, no older primary, no add-on, and
+none of your apps in a variable. It must not have run since. The new primary must answer, and its
+own history must begin where the old one ended. Every doubt keeps the old one.
+
+The rows of unlogged tables were never replicated. They are only on the old volume, and the plugin
+cannot see them. Copy them before the 7 days are over.
+
+**When it stays.** After every other switch it stays until you remove it, because its volume can
+have writes that nobody else has. That is so:
+
+- after a failover from a primary that was killed, or lost with its host, also with
+  [synchronous replication](#synchronous-replication);
+- after `pg:promote --force`;
+- after a switch by a version of the plugin from before this, or from a primary that had no
+  `flynn pg:maintenance` since: it does not say which data it had.
+
+`flynn pg:info` has a line `old_primary` for each one. It says after which time the old primary is
+removed, or why it stays. It can say `stays` before the 7 days are over.
+
+To keep one that would go, take the variable with the record away. To remove one now, mark it:
+
+```bash
+$ flynn -a <old primary> env:unset FLYNN_POSTGRES_DEPOSED     # it stays until you remove it
+$ flynn -a <old primary> meta:set flynn-postgres-deleting=now # it goes within about a minute
+```
+
+**The mark deletes the volume, also when it has writes that the new primary lacks. They are gone
+then.** After a failover the line `failover` of `flynn pg:info` says which volume keeps them.
+
+The 7 days are counted with the clocks of the hosts. Keep them in step (NTP): a clock that is a
+day ahead takes a day away.
 
 ### Synchronous replication
 
