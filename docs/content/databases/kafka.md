@@ -148,7 +148,8 @@ prints a timestamp. Internal topics, consumer-group offsets, and the KRaft
 log under `/data/kraft-logs` (including `meta.properties`) are not in the
 object. The SASL password and client key stay out of the object and out of
 the process arguments. `-f` and `-q` are rejected. There is no dump file to
-download.
+download. With a postgres blobstore `kafka:dump` is refused, and the Backup page of the
+dashboard downloads the records as a file and restores from one.
 
 `flynn kafka:backups` lists timestamps. `flynn kafka:restore` restores the
 newest onto that cluster. `flynn kafka:restore [<resource>] <timestamp>`
@@ -400,7 +401,8 @@ cluster over:
 Make a new resource with `flynn addons:create kafka`, copy the topics that you need with
 a client that reads the old one and writes to the new one, attach your apps to the new
 one, and destroy the old one. A backup of `kafka:dump` goes only into the resource that
-it is from.
+it is from. With a postgres blobstore the Backup page of the dashboard has the records as a
+file, and the new resource takes that file.
 
 ## Dashboard
 
