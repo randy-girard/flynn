@@ -120,7 +120,11 @@ $ cat release.json
 {
   "env": {"MODE": "production"},
   "processes": {
-    "web": {"args": ["/app/server"], "ports": [{"port": 8080, "proto": "tcp"}]},
+    "web": {
+      "args": ["/app/server"],
+      "service": "APPNAME-web",
+      "ports": [{"port": 8080, "proto": "tcp", "service": {"name": "APPNAME-web", "create": true}}]
+    },
     "worker": {"args": ["/app/worker"]}
   }
 }
@@ -133,7 +137,8 @@ use the images of the current release, or name images of the app in `"artifacts"
 in the file. The release has only what the file says: not the env and not the
 processes of the release before it. Use `flynn release:update` to change the
 current release. A file without processes gets one process `app`, which runs the
-command of the image.
+command of the image. The included route goes to the service `APPNAME-web`: a `web`
+process without that `service` runs, but gets no requests.
 
 The controller drops process settings that an app may not have (`host_network`,
 `mounts`, `linux_capabilities`, `allowed_devices` and the like; see

@@ -17,7 +17,7 @@ A Flynn cluster is a set of Ubuntu hosts. You deploy apps with `git push` or Doc
 | Deploy | `git push` with [Heroku-24 buildpacks](docs/content/apps.md#buildpacks), `git push` from a `Dockerfile` ([container stack](docs/content/docker.md#container-stack)), or `flynn docker:push` of a local image |
 | Runtime | Process types from a `Procfile`, scale with `flynn scale`, named runtimes (`small` / `medium` / `large`), zero-downtime deploys with automatic rollback |
 | Routing | HTTP/HTTPS and TCP routes, custom domains, path-based HTTP routes (`flynn-host route:add`), HTTP/2, automatic Let's Encrypt certificates |
-| Datastores | PostgreSQL 16, MariaDB 10.11, MongoDB 7.0, Redis, Kafka 3.9 (KRaft), ClickHouse |
+| Datastores | PostgreSQL 16, MariaDB 10.11, MongoDB 7.0, Redis, Kafka 4.4 (KRaft), ClickHouse |
 | Ops | Dashboard, CLI, ZFS volumes, clustered log aggregation, app export/import, host firewall (`flynn-host firewall`) |
 | Isolation | User jobs cannot reach other jobs or internal APIs on the overlay; they use routes and injected datastore URLs |
 
@@ -185,7 +185,7 @@ appliances at the **leader** hostname Flynn put in those URLs, not at internal
 | `mysql` | MariaDB **10.11** | One node, own app and volume | **Plugin.** `flynn-host plugin:install mysql`. Optional async follower (`mysql:follow`). A third host does not add peers |
 | `mongodb` | MongoDB **7.0** | One node, own app and volume | **Plugin.** `flynn-host plugin:install mongodb`. `flynn mongodb:scale <n>` grows that replica set (1–7, no followers). `mongodb:availability system` grows it one member at a time up to three on three hosts |
 | `redis` | Redis (Ubuntu 24.04 package) | Single process, AOF on a volume | **Plugin.** `flynn-host plugin:install redis`. Followers via `flynn redis:follow`. Not in `flynn-host backup`; caching and development |
-| `kafka` | Apache Kafka **3.9** (KRaft, no ZooKeeper) | One broker until scale or `kafka:availability system` | **Plugin.** `flynn-host plugin:install kafka`. Resize with `flynn kafka:scale <n>` (no followers) |
+| `kafka` | Apache Kafka **4.4** (KRaft) | One broker until scale or `kafka:availability system` | **Plugin.** `flynn-host plugin:install kafka`. Resize with `flynn kafka:scale <n>` (no followers) |
 | `clickhouse` | ClickHouse + Keeper | One replica until scale or `clickhouse:availability system` | **Plugin.** `flynn-host plugin:install clickhouse`. Resize with `flynn clickhouse:scale <n>` (no followers) |
 
 The platform Postgres appliance uses the sirenia state machine, so a primary failure can promote a replica. Tenant MySQL is one node; failover is an optional async follower. Each MongoDB resource is its own replica set: one node until `mongodb:scale`, or one member at a time up to three when `mongodb:availability` is `system` and three hosts are registered. Kafka and ClickHouse use the same switch. Tenant Postgres from the plugin is one node (follow, wait, promote). Redis does not replicate until you add a follower. Details: [Databases](docs/content/databases.html.md).

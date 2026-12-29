@@ -216,7 +216,7 @@
       "name": "kafka",
       "kind": "resource-provider",
       "repo": "flynn-plugin-kafka",
-      "description": "Apache Kafka 3.9 (KRaft). Provision with flynn addons:create kafka.",
+      "description": "Apache Kafka 4.4 (KRaft). Provision with flynn addons:create kafka.",
       "addon": {
         "type": "kafka",
         "description": "Isolated Kafka cluster",

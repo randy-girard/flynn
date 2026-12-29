@@ -25,7 +25,7 @@ KRaft controller quorum has one voter below three brokers and three voters from
 three brokers on; the other brokers are observers. With two brokers, losing the
 single voter stops metadata changes until it returns.
 
-The image installs Kafka 3.9.2 (Scala 2.13) from
+The image installs Kafka 4.4.0 (Scala 2.13) from
 `img/kafka_${SCALA_VERSION}-${KAFKA_VERSION}.tgz`, vendored in the plugin repo
 in split parts and checked against a SHA-512 sum.
 
@@ -162,9 +162,16 @@ records with new offsets, so it refuses any topic that already has records
 (checked for every topic before anything is written). Delete those topics
 with `flynn kafka:topics:destroy` first, or append anyway with
 `flynn kafka:restore [<resource>] [<timestamp>] --force` (the plugin API and
-the dashboard have the same switch). Brokers on an image from before this
-change must be upgraded with `flynn kafka:maintenance` before a dump or
-restore.
+the dashboard have the same switch).
+
+Kafka 4 does not take some topic settings of Kafka 3.9. A restore into Kafka 4 leaves
+`message.format.version` and `message.downconversion.enable` out, writes
+`message.timestamp.difference.max.ms` as `message.timestamp.before.max.ms` and
+`message.timestamp.after.max.ms`, raises a `segment.bytes` below 1 MiB, and says so. A
+topic with a record of more than 16 MiB gets a `max.decompressed.message.bytes` that
+fits. When the topic is already there and does not take the record, the restore stops
+before it writes anything. A restore that fails later names the settings that it changed
+too.
 
 A restored record keeps its time, except in a topic where Kafka would delete
 records for it (older than `retention.ms`, or less than an hour from it) or
@@ -204,9 +211,7 @@ Kafka is configured with three listeners:
 | KRaft controller quorum | `CONTROLLER_TLS` (9097) | SASL_SSL (internal only) |
 
 Every connection needs TLS, and nothing turns that off. A broker without certificates
-does not start. The brokers log in to each other with a password that no app gets. A
-cluster from before December 2026 requires TLS
-[after its next maintenance](#a-cluster-from-before-tls-was-required).
+does not start. The brokers log in to each other with a password that no app gets.
 
 ## Managing topics
 
@@ -238,6 +243,9 @@ client certificate, from the app's `FLYNN_KAFKA_*` attachment env.
 The `--retention` flag accepts a duration such as `168h` or `7d` and is
 translated into the `retention.ms` topic config. Any Kafka topic setting can be
 supplied with one or more `--config key=value` flags.
+
+A broker refuses a compressed record that is larger than 16 MiB when it is unpacked.
+`--config max.decompressed.message.bytes=<bytes>` changes that for a topic.
 
 ## Managing consumer groups
 
@@ -330,11 +338,9 @@ fix in the image, also one for security, does not reach it before. Images from b
 December 2026 can show a password of the instance in the arguments of a process on its host. Maintenance does not change the passwords of an instance. To replace
 them, make a new resource and copy the data into it.
 
-In images from before 29 December 2026 any login of a Kafka, also one without rights, can read
-files and environment variables of a broker (CVE-2026-112375). One of them is a key that is the
-same for the whole cluster, so run the maintenance of every Kafka after the update of the plugin.
-Since then Kafka runs as its own user without these variables, and `${file:...}`, `${env:...}` and
-`${directory:...}` do not work in the config of a broker.
+Kafka runs as its own user, without the secrets of the broker in its environment, and
+`${file:...}`, `${env:...}` and `${directory:...}` do not work in the config of a broker or a
+topic. A [cluster of Kafka 3.9](#a-cluster-of-kafka-39) does not get the new image.
 
 The `image` line of `flynn kafka:info` and the Overview page of the resource in the
 dashboard say whether it needs maintenance.
@@ -377,24 +383,24 @@ When an instance is not brought up to date, the answer says why, for example
 because the runtimes could not be read. Run maintenance again then.
 `already current` means that nothing is left to do.
 
-#### A cluster from before TLS was required
+#### A cluster of Kafka 3.9
 
-Older brokers have ports without TLS for each other, 9093 and 9094. When
-`KAFKA_TLS_ENABLED` was not `true` on the plugin, the port for clients, 9092, had no TLS
-either. Such a cluster changes with its next `kafka:maintenance`. A plugin update alone
-changes nothing.
+Plugin images from before Kafka 4.4 had Kafka 3.9. The plugin does not take such a
+cluster over:
 
-- An app that was attached with TLS, the default, needs no change.
-- When 9092 had no TLS, a client without TLS cannot connect to a broker that has the new
-  image. Run `flynn addons:attach` for each app again after maintenance. It sets
-  `FLYNN_KAFKA_TRUSTED_CERT`, the client certificate, and one more
-  `FLYNN_KAFKA_<COLOR>_URL` with `kafka+ssl://`. `KAFKA_URL` keeps the old value, so the
-  app must use the new variable.
+- `kafka:maintenance` says that it runs Kafka 3.9 and changes nothing. `kafka:info` goes
+  on to say that it needs maintenance. Scale, dump, and restore still work, with the old
+  image. Only `kafka:scale` goes on with a roll of its brokers that stopped half way.
+- A broker of the new image does not start on a volume of Kafka 3.9. It says so, and it
+  does not format or change the volume.
+- Kafka 3.9 gets no more security fixes. Any login of it, also one without rights, can
+  read files and environment variables of a broker (CVE-2026-112375). One of them is a
+  key that is the same for the whole Flynn cluster.
 
-A cluster of several brokers needs three rolls of one broker at a time, and maintenance
-does all three. It takes about three times as long as before. A producer with retries
-loses nothing. A single broker restarts once. A maintenance that stops half way goes on
-where it was. A cluster that requires TLS cannot go back to an older image.
+Make a new resource with `flynn addons:create kafka`, copy the topics that you need with
+a client that reads the old one and writes to the new one, attach your apps to the new
+one, and destroy the old one. A backup of `kafka:dump` goes only into the resource that
+it is from.
 
 ## Dashboard
 
