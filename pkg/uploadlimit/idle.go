@@ -30,6 +30,9 @@ const (
 // ErrIdle is returned by an IdleBody that saw no data for its timeout.
 var ErrIdle = errors.New("request body sent no data within the upload idle timeout")
 
+// ErrSlow is returned by an IdleBody that brought less than its minimum rate.
+var ErrSlow = errors.New("request body arrived more slowly than the minimum upload rate")
+
 // DurationFromEnv reads the duration setting named by key (see
 // ParseDuration); the error names the setting.
 func DurationFromEnv(key string, def time.Duration) (time.Duration, error) {
@@ -75,7 +78,7 @@ func ApplyServerTimeouts(s *http.Server) {
 
 // IdleBody sets a read deadline on the connection before each read of a
 // request body, so a body that stops arriving fails with ErrIdle after its
-// timeout while one that keeps sending, however slowly, does not. The
+// timeout while one that keeps sending, however slowly, does not (see MinRate). The
 // deadline is cleared when the body ends (EOF or another error) and by Done, so
 // the work after the body (unpacking a layer, a git hook) and the response
 // are not cut off: the server's background read would otherwise hit the
@@ -90,12 +93,50 @@ type IdleBody struct {
 	// off: no deadline is set (timeout 0, no deadline support, or the
 	// body has ended)
 	off bool
+
+	// least is how many bytes each window brings; 0 is no minimum. got and
+	// waited are those of the present one.
+	least, got     int64
+	window, waited time.Duration
+	tooSlow        bool
 }
 
 // NewIdleBody wraps body, the request body of w. A timeout of 0 or less
 // reads without a deadline.
 func NewIdleBody(w http.ResponseWriter, body io.ReadCloser, timeout time.Duration) *IdleBody {
 	return &IdleBody{ReadCloser: body, rc: http.NewResponseController(w), timeout: timeout, off: timeout <= 0}
+}
+
+// MinRate also ends the body, with ErrSlow, once it brings less than rate bytes
+// a second (0 is no minimum) over a whole window: a client that sends a byte now
+// and then is never idle. Only the time in which a Read waits counts, not that of
+// the server between two of them, and each window is for itself. So a body that
+// goes on at the rate has no limit for the whole. Without an idle timeout, a body
+// that stops is cut off after a window. Call it before the first Read.
+func (b *IdleBody) MinRate(rate int64, window time.Duration) {
+	if rate <= 0 || window <= 0 {
+		return
+	}
+	b.window, b.least = window, max(1, int64(float64(rate)*window.Seconds()))
+	if b.timeout <= 0 {
+		b.timeout, b.off = window, false
+	}
+}
+
+// slow counts a Read that brought n bytes, and reports whether it ends a window
+// that brought too little.
+func (b *IdleBody) slow(n int, waited time.Duration) bool {
+	if b.least == 0 {
+		return false
+	}
+	b.got += int64(n)
+	b.waited += waited
+	if b.waited < b.window {
+		return false
+	}
+	slow := b.got < b.least
+	b.got, b.waited = 0, 0
+	return slow
 }
 
 func (b *IdleBody) Read(p []byte) (int, error) {
@@ -106,7 +147,15 @@ func (b *IdleBody) Read(p []byte) (int, error) {
 			b.off = true
 		}
 	}
+	start := time.Now()
 	n, err := b.ReadCloser.Read(p)
+	if err != io.EOF && b.slow(n, time.Since(start)) {
+		b.tooSlow, b.off = true, true
+		// As below, for the rest of a body that goes on. It fails without support
+		// for deadlines, and then there is nothing to end.
+		b.rc.SetReadDeadline(time.Now())
+		return n, ErrSlow
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			// The deadline stays: the server reads the rest of the body after the
@@ -130,6 +179,9 @@ func (b *IdleBody) Done() {
 
 // TimedOut reports whether the body was cut off for sending nothing.
 func (b *IdleBody) TimedOut() bool { return b.timedOut }
+
+// TooSlow reports whether the body was cut off for its minimum rate.
+func (b *IdleBody) TooSlow() bool { return b.tooSlow }
 
 // Timeout is the idle timeout of b.
 func (b *IdleBody) Timeout() time.Duration { return b.timeout }

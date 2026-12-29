@@ -181,6 +181,141 @@ func TestIdleBodyWithoutDeadlineSupport(t *testing.T) {
 	}
 }
 
+// pacedBody gives n bytes every pause.
+type pacedBody struct {
+	n     int
+	pause time.Duration
+	left  int
+}
+
+func (b *pacedBody) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(b.pause)
+	b.left--
+	return min(b.n, len(p)), nil
+}
+
+func (b *pacedBody) Close() error { return nil }
+
+// CORE-90: a body that sends a byte now and then holds what it has got for ever.
+func TestABodyHasAMinimumRate(t *testing.T) {
+	const window = 100 * time.Millisecond
+	for name, tc := range map[string]struct {
+		body *pacedBody
+		rate int64
+		slow bool
+	}{
+		"a byte now and then":        {&pacedBody{1, 10 * time.Millisecond, 1000}, 1000, true},
+		"fast enough":                {&pacedBody{100, 10 * time.Millisecond, 40}, 1000, false},
+		"without a rate":             {&pacedBody{1, 10 * time.Millisecond, 40}, 0, false},
+		"a short one ends before it": {&pacedBody{1, 10 * time.Millisecond, 3}, 1000, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := NewIdleBody(httptest.NewRecorder(), tc.body, time.Minute)
+			body.MinRate(tc.rate, window)
+			start := time.Now()
+			_, err := io.Copy(io.Discard, body)
+			if errors.Is(err, ErrSlow) != tc.slow || body.TooSlow() != tc.slow || body.TimedOut() || !tc.slow && err != nil {
+				t.Errorf("%v, slow %v", err, body.TooSlow())
+			}
+			if d := time.Since(start); tc.slow && (d < window || d > 20*window) {
+				t.Errorf("cut off after %s", d)
+			}
+		})
+	}
+}
+
+// What came in one window is no credit for the next.
+func TestAFastStartDoesNotPayForATrickle(t *testing.T) {
+	first := &pacedBody{1 << 20, 0, 1}
+	then := &pacedBody{1, 10 * time.Millisecond, 1000}
+	body := NewIdleBody(httptest.NewRecorder(), io.NopCloser(io.MultiReader(first, then)), time.Minute)
+	body.MinRate(1000, 100*time.Millisecond)
+	n, err := io.Copy(io.Discard, body)
+	if !errors.Is(err, ErrSlow) || n > 1<<20 {
+		t.Errorf("%d bytes, %v", n, err)
+	}
+}
+
+func TestNoMinimumRateIsNoLimit(t *testing.T) {
+	body := NewIdleBody(httptest.NewRecorder(), &pacedBody{0, 5 * time.Millisecond, 20}, 0)
+	body.MinRate(0, 10*time.Millisecond)
+	if _, err := io.Copy(io.Discard, body); err != nil || body.Timeout() != 0 {
+		t.Errorf("%v, idle timeout %s", err, body.Timeout())
+	}
+}
+
+// The time between two reads is that of the server.
+func TestAServerThatIsBusyIsNoSlowClient(t *testing.T) {
+	body := NewIdleBody(httptest.NewRecorder(), &pacedBody{10, 5 * time.Millisecond, 10}, time.Minute)
+	body.MinRate(1000, 40*time.Millisecond)
+	for p := make([]byte, 100); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := body.Read(p); err == io.EOF {
+			return
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestASlowBodyIsAnswered(t *testing.T) {
+	for name, tc := range map[string]struct {
+		idle  time.Duration
+		pause time.Duration
+	}{
+		"a trickle":                         {time.Minute, 20 * time.Millisecond},
+		"nothing more, and no idle timeout": {0, time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ended := make(chan error, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := NewIdleBody(w, r.Body, tc.idle)
+				defer body.Done()
+				body.MinRate(1<<20, 200*time.Millisecond)
+				_, err := io.Copy(io.Discard, body)
+				ended <- err
+				w.Header().Set("Connection", "close")
+				w.WriteHeader(http.StatusRequestTimeout)
+			}))
+			defer srv.Close()
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			fmt.Fprintf(conn, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nx")
+			stop := make(chan struct{})
+			defer close(stop)
+			go func() {
+				for {
+					select {
+					case <-stop:
+						return
+					case <-time.After(tc.pause):
+						conn.Write([]byte("x"))
+					}
+				}
+			}()
+			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			br := bufio.NewReader(conn)
+			res, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if err := <-ended; !errors.Is(err, ErrSlow) || res.StatusCode != http.StatusRequestTimeout {
+				t.Errorf("%v, answer %d", err, res.StatusCode)
+			}
+			// The server does not wait for the rest of the body.
+			if _, err := br.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("the connection is still open: %v", err)
+			}
+		})
+	}
+}
+
 func TestApplyServerTimeouts(t *testing.T) {
 	s := &http.Server{}
 	ApplyServerTimeouts(s)
