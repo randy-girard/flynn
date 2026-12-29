@@ -90,6 +90,40 @@ func (c *controllerAPI) appImagesError(tok *authorizer.Token, app *ct.App, image
 	return notAnAppImage(ids[0])
 }
 
+// mayReadImage reports whether tok may read the image id. A push reads the images that
+// it builds with. Everybody else who gets here reads the env of some apps, and so the images of
+// the releases of these: docker:push takes what the ENV of the last image set out of the env.
+// No other ID is answered, whether there is such an image or not.
+func (c *controllerAPI) mayReadImage(tok *authorizer.Token, id string) (bool, error) {
+	if tok.HasClusterAdmin() || authz.IsBuildCredential(tok) {
+		return true, nil
+	}
+	if !utils.AppIDPattern.MatchString(id) {
+		return false, nil
+	}
+	apps := slices.DeleteFunc(authz.AppsWithPermission(tok, authz.PermAppEnvRead), func(id string) bool {
+		return !utils.AppIDPattern.MatchString(id)
+	})
+	apps, err := c.releaseRepo.AppsWithImage(apps, id)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range apps {
+		app, err := c.appRepo.Get(id)
+		if err == ErrNotFound {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		// Only an admin reads the env of a system app.
+		if authz.SystemAppAllowed(tok, app.(*ct.App).System()) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func notAnAppImage(id string) error {
 	return ct.ValidationError{Field: "artifacts", Message: fmt.Sprintf("%q is not an image of this app", id)}
 }

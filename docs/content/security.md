@@ -424,7 +424,8 @@ must be one of these:
 * an image of a release of this app that is not deleted, or of its current
   release,
 * an image that a build, `flynn docker:push` or `flynn release:add` stored for
-  this app,
+  this app. Its layers are in the store of the app, or in the old shared one
+  (`/tarreceive/layers/`), which belongs to no app,
 * the slugrunner, which runs the slugs,
 * an image of a release of another app, when the caller has `app:activity:read`
   and `app:env:read` on that app (View and above). A pipeline promotion copies
@@ -442,6 +443,12 @@ image that does not exist. `processes.*.artifact` must also be one of the
 `flynn-controller.build-placeholder` from the `meta` of a user's release: that mark
 hides a release from the lists, and only a build has such releases. A build
 cannot register an image with a `flynn.*` mark.
+
+Who may read the env of an app (`app:env:read`) may also read the images of its
+releases (`GET /artifacts/<id>`): what the image sets and the IDs of its layers.
+`flynn docker:push` needs it to take the `ENV` of the last image out of the env of
+the app. Every other ID gets the `403` of a call that the credential may not make,
+also one that does not exist.
 
 ## Plugin CLI jobs
 

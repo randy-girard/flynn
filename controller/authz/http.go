@@ -56,8 +56,9 @@ const (
 	// can write. A cluster:admin JWT may not.
 	rkGitreceiveBuild
 	// rkArtifactGet is GET /artifacts/:id. A gitreceive:build token with any
-	// app grant may fetch one artifact (slugbuilder and slug images). Listing
-	// artifacts stays cluster-only.
+	// app grant may fetch one artifact (slugbuilder and slug images), and who
+	// may read the env of an app the images of its releases, which the handler
+	// checks (CORE-90). Listing artifacts stays cluster-only.
 	rkArtifactGet
 	// rkAccountQuota is quota read/write and suspend. It is not cluster admin.
 	rkAccountQuota

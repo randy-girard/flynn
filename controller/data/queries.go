@@ -56,6 +56,7 @@ var preparedStatements = map[string]string{
 	"release_artifacts_insert":                 releaseArtifactsInsertQuery,
 	"release_artifacts_delete":                 releaseArtifactsDeleteQuery,
 	"release_images_of":                        releaseImagesOfQuery,
+	"release_apps_with_image":                  releaseAppsWithImageQuery,
 	"release_delete":                           releaseDeleteQuery,
 	"artifact_list":                            artifactListQuery,
 	"artifact_list_ids":                        artifactListIDsQuery,
@@ -600,6 +601,11 @@ UPDATE release_artifacts SET deleted_at = now() WHERE release_id = $1 AND artifa
 SELECT DISTINCT a.artifact_id FROM releases r JOIN release_artifacts a USING (release_id)
 WHERE (r.app_id = ANY($1::uuid[]) OR r.release_id = $2::uuid) AND r.deleted_at IS NULL
 AND a.artifact_id = ANY($3::uuid[]) AND a.deleted_at IS NULL`
+	// releaseAppsWithImageQuery is which of the apps $1 have a release with the image $2.
+	releaseAppsWithImageQuery = `
+SELECT DISTINCT r.app_id FROM releases r JOIN release_artifacts a USING (release_id)
+WHERE r.app_id = ANY($1::uuid[]) AND r.deleted_at IS NULL
+AND a.artifact_id = $2::uuid AND a.deleted_at IS NULL`
 	releaseDeleteQuery = `
 UPDATE releases SET deleted_at = now() WHERE release_id = $1 AND deleted_at IS NULL`
 	artifactListQuery = `

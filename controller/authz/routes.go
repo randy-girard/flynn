@@ -72,7 +72,8 @@ func GitreceiveBuild() Requirement { return Requirement{declared: true, kind: rk
 // BuildArtifact is POST /artifacts: a build:artifacts token with an app grant.
 func BuildArtifact() Requirement { return Requirement{declared: true, kind: rkBuildArtifact} }
 
-// ArtifactGet is GET /artifacts/:id: a gitreceive:build token with a grant.
+// ArtifactGet is GET /artifacts/:id: a gitreceive:build token with a grant, or
+// app:env:read on some app. The handler checks whose image it is.
 func ArtifactGet() Requirement { return Requirement{declared: true, kind: rkArtifactGet} }
 
 // CreateRelease is POST /releases: env:write on some app. The handler
@@ -261,7 +262,10 @@ func (r Requirement) Allows(tok *authorizer.Token, appRef string, resolve func(r
 		// the app is in the query, and it depends on the types.
 		return UserBound(tok) || hasScope(tok, ScopeEventsRead) && hasEventsGrant(tok)
 	case rkArtifactGet:
-		return hasScope(tok, ScopeGitreceiveBuild) && hasAnyGrantedApp(tok)
+		if IsServiceCredential(tok) || IsBuildCredential(tok) || hasScope(tok, ScopeEventsRead) {
+			return hasScope(tok, ScopeGitreceiveBuild) && hasAnyGrantedApp(tok)
+		}
+		return len(AppsWithPermission(tok, PermAppEnvRead)) > 0
 	case rkAccountQuota:
 		return hasScope(tok, ScopeAccountQuota)
 	}

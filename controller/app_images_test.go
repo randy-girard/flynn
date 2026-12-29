@@ -226,3 +226,81 @@ func (s *S) TestAnAppKeepsTheImageThatItRuns(c *C) {
 	code, answer = s.scopedStatus(c, http.MethodPost, token, "/releases", body)
 	c.Assert(code, Equals, 400, Commentf("%s", answer))
 }
+
+// flynn docker:push reads the last image of the app, to take what its ENV set out of the env.
+func (s *S) TestAUserReadsTheImagesOfTheirApp(c *C) {
+	f := s.newImagesFixture(c, "read-images")
+	system := s.createTestApp(c, &ct.App{Name: "read-images-system", Meta: map[string]string{"flynn-system-app": "true"}})
+	f.images["of a system app"] = s.createTestRelease(c, system.ID, &ct.Release{}).ArtifactIDs[0]
+	both := s.createTestRelease(c, system.ID, &ct.Release{}).ArtifactIDs
+	s.createTestRelease(c, f.mine.ID, &ct.Release{ArtifactIDs: both})
+	f.images["of a system app and of the app"] = both[0]
+	f.images["that is no ID"] = "not-an-id"
+
+	grants := func(mine ...string) map[string][]string {
+		return map[string][]string{
+			f.mine.ID:     mine,
+			f.readable.ID: {authz.PermAppRead},
+			f.metrics.ID:  {authz.PermAppMetricsRead, authz.PermAppActivityRead},
+			system.ID:     {authz.PermAppAdmin},
+		}
+	}
+	mine := map[string]bool{"of the app": true, "of a system app and of the app": true}
+	all := map[string]bool{"of an app whose env the user reads": true}
+	for k := range mine {
+		all[k] = true
+	}
+	now := time.Now()
+	labelled := func(scope string) string {
+		tok, err := s.tokenSigner.Sign(&api.AccessToken{Scopes: []string{scope}, IssueTime: timestamppb.New(now), ExpireTime: timestamppb.New(now.Add(time.Minute)),
+			AppGrants: []*api.AppGrant{{AppId: f.mine.ID, Permissions: []string{authz.PermAppAdmin, authz.PermPluginJob}}}})
+		c.Assert(err, IsNil)
+		return tok
+	}
+	const refused = `{"code":"forbidden","message":"this credential is not allowed to perform this operation on the controller","retry":false}`
+	for who, t := range map[string]struct {
+		token string
+		reads map[string]bool
+	}{
+		"admin":                {s.grantToken(c, grants(authz.PermAppAdmin)), all},
+		"manage":               {s.grantToken(c, grants(authz.PermAppWrite)), all},
+		"view":                 {s.grantToken(c, grants(authz.PermAppRead)), all},
+		"env only":             {s.grantToken(c, map[string][]string{f.mine.ID: {authz.PermAppEnvRead}}), mine},
+		"without the env":      {s.grantToken(c, map[string][]string{f.mine.ID: {authz.PermAppActivityRead, authz.PermAppMetricsRead}}), nil},
+		"another account":      {s.grantToken(c, map[string][]string{s.createTestApp(c, &ct.App{Name: "read-images-none"}).ID: {authz.PermAppAdmin}}), nil},
+		"nobody":               {s.grantToken(c, nil), nil},
+		"an events token":      {labelled(authz.ScopeEventsRead), nil},
+		"a plugin job":         {labelled(authz.ScopePluginJob), nil},
+		"a quota token":        {labelled(authz.ScopeAccountQuota), nil},
+		"a token of a compile": {labelled(authz.ScopeBuildArtifacts), nil},
+	} {
+		for key, id := range f.images {
+			code, body := s.scopedStatus(c, http.MethodGet, t.token, "/artifacts/"+id, "")
+			comment := Commentf("%s reads the image %s: %d %s", who, key, code, body)
+			if !t.reads[key] {
+				c.Check(code, Equals, http.StatusForbidden, comment)
+				c.Check(strings.TrimSpace(body), Equals, refused, comment)
+				continue
+			}
+			c.Check(code, Equals, http.StatusOK, comment)
+			c.Check(strings.Contains(body, id) && strings.Contains(body, `"manifest"`), Equals, true, comment)
+		}
+	}
+
+	// What a push and the cluster read is as before.
+	build, err := buildtoken.MintReceive(s.tokenSigner, f.mine, time.Minute)
+	c.Assert(err, IsNil)
+	for key, id := range f.images {
+		want := http.StatusOK
+		switch key {
+		case "that does not exist":
+			want = http.StatusNotFound
+		case "that is no ID":
+			continue
+		}
+		code, body := s.scopedStatus(c, http.MethodGet, build, "/artifacts/"+id, "")
+		c.Check(code, Equals, want, Commentf("the push reads the image %s: %s", key, body))
+		code, body = s.keyStatus(c, http.MethodGet, "/artifacts/"+id, "")
+		c.Check(code, Equals, want, Commentf("the cluster reads the image %s: %s", key, body))
+	}
+}

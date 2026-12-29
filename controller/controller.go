@@ -374,7 +374,7 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, creds *authorizer.Autho
 			if !auth.ClusterKey {
 				logTokenRejected(auth, r.Method, r.URL.Path, "route")
 			}
-			const msg = "this credential is not allowed to perform this operation on the controller"
+			const msg = routeForbidden
 			if req, appRef, ok := controllerRoutes.Lookup(r.Method, r.URL.Path); ok && req.AppRole() && authz.UserBound(auth) && !authz.IsPlatformAppName(appRef) {
 				// A user's token on a route that a broader role on the
 				// app would open: the CLI adds advice about app roles.
@@ -404,6 +404,9 @@ func muxHandler(main http.Handler, grpcSrv *grpc.Server, creds *authorizer.Autho
 		}
 	}))
 }
+
+// routeForbidden is the answer to a credential that may not call a route.
+const routeForbidden = "this credential is not allowed to perform this operation on the controller"
 
 // logTokenRejected logs who was refused what. It gets the path without the
 // query, and never the token.

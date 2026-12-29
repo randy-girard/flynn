@@ -299,6 +299,27 @@ func (r *ReleaseRepo) ImagesOf(apps []string, current string, images []string) (
 	return has, rows.Err()
 }
 
+// AppsWithImage is which of the apps have a release with the image. All of them are IDs.
+func (r *ReleaseRepo) AppsWithImage(apps []string, image string) ([]string, error) {
+	if len(apps) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.Query("release_apps_with_image", "{"+strings.Join(apps, ",")+"}", image)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r *ReleaseRepo) AppList(appID string) ([]*ct.Release, error) {
 	rows, err := r.db.Query(`release_app_list`, appID)
 	if err != nil {

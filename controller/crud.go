@@ -91,7 +91,19 @@ func crudRegister(r *routeTable, resource string, example interface{}, repo Repo
 	}
 
 	singletonPath := prefix + "/:" + resource + "_id"
-	r.GET(singletonPath, req.Get, httphelper.WrapHandler(func(ctx context.Context, rw http.ResponseWriter, _ *http.Request) {
+	r.GET(singletonPath, req.Get, httphelper.WrapHandler(func(ctx context.Context, rw http.ResponseWriter, req *http.Request) {
+		if resource == "artifacts" {
+			tok := authz.TokenFromContext(ctx)
+			params, _ := ctxhelper.ParamsFromContext(ctx)
+			if ok, err := apiFromContext(ctx).mayReadImage(tok, params.ByName("artifacts_id")); err != nil {
+				respondWithError(rw, err)
+				return
+			} else if !ok {
+				logTokenRejected(tok, req.Method, req.URL.Path, "image")
+				httphelper.Forbidden(rw, routeForbidden)
+				return
+			}
+		}
 		thing, err := lookup(ctx)
 		if err != nil {
 			respondWithError(rw, err)
