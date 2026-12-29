@@ -410,7 +410,12 @@ reads layers with it. So what a build or a user sends is checked:
 * No user keeps the others from pushing: one user sends two layers at a time, has one
   of them unpacked and gets at most half of the temp disk, and a client that sends a
   byte now and then, or a large layer too slowly to arrive within 4 hours, is cut off
-  ([Production](production.html.md#what-the-layers-of-users-may-take)).
+  ([Production](production.html.md#what-the-layers-of-users-may-take)). Several
+  accounts together can, for a while: users have half of the upload slots of a
+  tarreceive instance, so with the default of 8 three accounts that send slowly can
+  fill them for up to 4 hours, and then start again. Builds and admins still get a
+  slot. When that happens, raise `MIN_UPLOAD_RATE` or suspend the accounts, which
+  refuses their next upload.
 * All of it counts toward the `APP_QUOTA` of the app.
 
 An image that was sent does nothing yet. A release needs `app:env:write`.
