@@ -752,12 +752,33 @@ func (PostgresSuite) TestAnAsyncWithoutRoomGetsItsCopy(c *C) {
 	c.Assert(healthy, Equals, true)
 }
 
+type upstreamAnswer func(addr string) (*client.Status, error)
+
+// answerFor makes what p hears about its upstream replaceable. The watchdog of a standby goes on
+// asking after a Stop, so upstreamStatus itself is set only before the first Start.
+func answerFor(p *Process) *atomic.Pointer[upstreamAnswer] {
+	var answer atomic.Pointer[upstreamAnswer]
+	first := upstreamAnswer(p.upstreamStatus)
+	answer.Store(&first)
+	p.upstreamStatus = func(addr string) (*client.Status, error) { return (*answer.Load())(addr) }
+	return &answer
+}
+
+func primaryAnswers(primary *Process) *upstreamAnswer {
+	answer := upstreamAnswer(func(string) (*client.Status, error) {
+		info, err := primary.Info()
+		return &client.Status{Peer: &state.PeerInfo{Role: state.RolePrimary}, Database: info}, err
+	})
+	return &answer
+}
+
 // divergedSync starts a primary and returns it with a stopped peer, node<n+2>, that has a
 // row (2) which the primary never had: its WAL goes on after the point where the primary
 // changed its timeline. Its volume has no room for a second copy. stop ends the peer.
-func divergedSync(c *C, n int, stop func(standby *Process)) (primary, standby *Process) {
+func divergedSync(c *C, n int, stop func(standby *Process)) (primary, standby *Process, answer *atomic.Pointer[upstreamAnswer]) {
 	old := NewTestProcess(c, n)
 	primary, standby = NewTestProcess(c, n+1), NewTestProcess(c, n+2)
+	answer = answerFor(standby)
 	c.Assert(old.Reconfigure(pgConfig(state.RolePrimary, nil, nil)), IsNil)
 	c.Assert(old.Start(), IsNil)
 	defer old.Stop()
@@ -790,11 +811,8 @@ func divergedSync(c *C, n int, stop func(standby *Process)) (primary, standby *P
 		fs.Bsize, fs.Blocks, fs.Bavail = 1, uint64(size+copyWALRoom), uint64(copyWALRoom)
 		return nil
 	}
-	standby.upstreamStatus = func(string) (*client.Status, error) {
-		info, err := primary.Info()
-		return &client.Status{Peer: &state.PeerInfo{Role: state.RolePrimary}, Database: info}, err
-	}
-	return primary, standby
+	answer.Store(primaryAnswers(primary))
+	return primary, standby, answer
 }
 
 // CORE-105: the primary takes no writes without its sync, and the sync cannot follow it.
@@ -809,7 +827,7 @@ func (PostgresSuite) TestADivergedSyncWithoutRoomFollowsAgain(c *C) {
 		c.Assert(strings.Contains(string(out), "shut down"), Equals, false, Commentf("%s", out))
 	}
 	for n, stop := range map[int]func(*Process){20: clean, 30: lost} {
-		primary, standby := divergedSync(c, n, stop)
+		primary, standby, _ := divergedSync(c, n, stop)
 		assertFollowsAgain(c, n+2, primary, standby)
 		out, err := exec.Command(standby.binPath("pg_controldata"), "-D", standby.dataDir).CombinedOutput()
 		c.Assert(err, IsNil)
@@ -823,6 +841,7 @@ func (PostgresSuite) TestADivergedSyncWithoutRoomFollowsAgain(c *C) {
 // WAL: the primary has other WAL there, and then neither streaming nor pg_rewind works again.
 func (PostgresSuite) TestARefusedRepairLeavesASyncThatIsOnlyBehind(c *C) {
 	primary, standby := NewTestProcess(c, 60), NewTestProcess(c, 61)
+	answer := answerFor(standby)
 	c.Assert(primary.Reconfigure(pgConfig(state.RolePrimary, nil, standby)), IsNil)
 	c.Assert(primary.Start(), IsNil)
 	defer primary.Stop()
@@ -844,10 +863,7 @@ func (PostgresSuite) TestARefusedRepairLeavesASyncThatIsOnlyBehind(c *C) {
 		insertRow(c, conn, id)
 	}
 
-	standby.upstreamStatus = func(string) (*client.Status, error) {
-		info, err := primary.Info()
-		return &client.Status{Peer: &state.PeerInfo{Role: state.RolePrimary}, Database: info}, err
-	}
+	answer.Store(primaryAnswers(primary))
 	size, err := standby.upstreamDatabaseSize(instance(primary))
 	c.Assert(err, IsNil)
 	standby.statfs = func(_ string, fs *unix.Statfs_t) error {
@@ -868,7 +884,7 @@ func (PostgresSuite) TestARefusedRepairLeavesASyncThatIsOnlyBehind(c *C) {
 // Data of an image without wal_log_hints cannot be repaired. The async has a copy.
 func (PostgresSuite) TestADivergedSyncOfAnOldImageCopiesWhenTheAsyncHasData(c *C) {
 	setting := []byte("\nwal_log_hints = on\n")
-	primary, standby := divergedSync(c, 40, func(p *Process) {
+	primary, standby, answer := divergedSync(c, 40, func(p *Process) {
 		c.Assert(p.Stop(), IsNil)
 		// What an old image left: the setting of pg_control is the one of the last start.
 		conf, err := os.ReadFile(p.configPath())
@@ -884,20 +900,21 @@ func (PostgresSuite) TestADivergedSyncOfAnOldImageCopiesWhenTheAsyncHasData(c *C
 	defer primary.Stop()
 	async := NewTestProcess(c, 43)
 	c.Assert(standby.Reconfigure(pgConfig(state.RoleSync, primary, async)), IsNil)
-	ask := standby.upstreamStatus
-	online := false
-	standby.upstreamStatus = func(addr string) (*client.Status, error) {
+	ask := *answer.Load()
+	var online atomic.Bool
+	withAsync := upstreamAnswer(func(addr string) (*client.Status, error) {
 		if addr == instance(async).Addr {
-			return &client.Status{Database: &client.DatabaseInfo{Running: online, XLog: "0/1"}}, nil
+			return &client.Status{Database: &client.DatabaseInfo{Running: online.Load(), XLog: "0/1"}}, nil
 		}
 		return ask(addr)
-	}
+	})
+	answer.Store(&withAsync)
 	err := standby.Start()
 	c.Assert(err, ErrorMatches, "no room for a copy .*async has a copy .*not running.*wal_log_hints.*")
 	c.Assert(standby.dataDirInitialized(), Equals, true)
 	c.Assert(standby.Stop(), IsNil)
 
-	online = true
+	online.Store(true)
 	assertFollowsAgain(c, 42, primary, standby)
 	c.Assert(standby.Stop(), IsNil)
 }
