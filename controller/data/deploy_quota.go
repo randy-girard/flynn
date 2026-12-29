@@ -25,7 +25,8 @@ type OpenDeployment struct {
 	CommandMB int64
 }
 
-// OpenDeployments lists the deployments of the account that run and may go above its quota. Two
+// OpenDeployments lists the deployments of the account that run and may go above its quota, the first
+// that started first. Two
 // strategies may not: discoverd-meta does not take its new processes away when it fails, and sirenia
 // keeps them when they have the data.
 func (r *TenancyRepo) OpenDeployments(account string) ([]OpenDeployment, error) {
@@ -42,7 +43,8 @@ func (r *TenancyRepo) OpenDeployments(account string) ([]OpenDeployment, error) 
 		JOIN releases o ON o.release_id = d.old_release_id
 		JOIN releases n ON n.release_id = d.new_release_id
 		WHERE a.owner_account = $1 AND a.deleted_at IS NULL AND d.finished_at IS NULL AND d.started_at IS NOT NULL
-		  AND d.deploy_timeout <= $2 AND d.strategy NOT IN ('sirenia', 'discoverd-meta')`,
+		  AND d.deploy_timeout <= $2 AND d.strategy NOT IN ('sirenia', 'discoverd-meta')
+		ORDER BY d.started_at, d.deployment_id`,
 		account, MaxDeployTimeoutAboveQuota, ct.JobMetaOneOffMemoryMB, ct.JobMetaAboveQuota)
 	if err != nil {
 		return nil, err

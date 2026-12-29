@@ -64,15 +64,29 @@ func deployFormation(app *ct.App, releaseID string, types map[string]ct.ProcessT
 	return f
 }
 
-// asStep is moves as a step of the deployment of the app sees them: its new release counts with what
-// it has already, and not with what the deployment ends with. So a step that needs more than the app
-// had has to fit the quota.
-func asStep(moves []data.OpenDeployment, appID string) []data.OpenDeployment {
+// withoutEnd is moves without what the deployment of the app ends with: its new release counts with
+// what it has already.
+func withoutEnd(moves []data.OpenDeployment, appID string) []data.OpenDeployment {
 	out := slices.Clone(moves)
 	for i := range out {
 		if out[i].AppID == appID {
 			out[i].NewTypes = nil
 		}
+	}
+	return out
+}
+
+// asStep is moves as a step of the deployment of the app sees them. The step has to fit the quota when
+// it needs more than the app had. A deployment that started later has to wait with what it ends with:
+// else two of them could refuse each other the room that one can have.
+func asStep(moves []data.OpenDeployment, appID string) []data.OpenDeployment {
+	out := withoutEnd(moves, appID)
+	later := false
+	for i := range out {
+		if later {
+			out[i].NewTypes = nil
+		}
+		later = later || out[i].AppID == appID
 	}
 	return out
 }
@@ -221,7 +235,7 @@ func (c *controllerAPI) enforceDeploy(app *ct.App, releaseID string) error {
 			}
 		}
 	}
-	cur, err := c.formationsUse(app.OwnerAccount, forms, asStep(moves, app.ID))
+	cur, err := c.formationsUse(app.OwnerAccount, forms, withoutEnd(moves, app.ID))
 	if err != nil {
 		return err
 	}

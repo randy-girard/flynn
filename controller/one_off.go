@@ -46,9 +46,9 @@ func oneOffsMemoryMB(jobs []data.OneOffJob) (mb int64, err error) {
 	return mb, nil
 }
 
-// errAsProcessOfApp ends the admission of a release command that counts as a process of its app: there
-// is nothing to hold for it.
-var errAsProcessOfApp = errors.New("the release command counts as a process of the app")
+// errNothingToHold ends the admission of a release command that is no larger than its app: it counts
+// as one of the processes that the app has.
+var errNothingToHold = errors.New("the release command needs no more than the app has")
 
 // admitOneOff refuses a one-off of an owned app whose account is suspended, and
 // checks it against the account's max_processes and max_memory_mb, counting formations and running
@@ -122,12 +122,19 @@ func (c *controllerAPI) admitOneOff(ctx context.Context, app *ct.App, job *host.
 			return limitsAllow(limits, 0, all.procs, memArg, 0, 0)
 		}
 		err = allows(with)
-		if isQuotaExceeded(err) && d != nil && (fits || allows(inApp) == nil) {
-			return errAsProcessOfApp
+		if !isQuotaExceeded(err) || d == nil {
+			return err
 		}
-		return err
+		if fits {
+			return errNothingToHold
+		}
+		if allows(inApp) != nil {
+			return err
+		}
+		job.Metadata[ct.JobMetaAboveQuota] = d.ID
+		return nil
 	})
-	if err == errAsProcessOfApp {
+	if err == errNothingToHold {
 		job.Metadata[ct.JobMetaAboveQuota] = d.ID
 		return noop, nil
 	}

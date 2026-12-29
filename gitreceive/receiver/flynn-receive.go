@@ -1220,21 +1220,33 @@ func runReleasePhase(client controller.Client, app *ct.App, release *ct.Release)
 	return false, nil
 }
 
-// runsSomething reports whether a release of the app has processes. Without any, the next deployment is
-// done at once and does not run a release command.
+// runsSomething reports whether the next deployment of the app has processes to move: those of its
+// release, or of a deployment that is not done yet. Without any it is done at once and does not run a
+// release command.
 func runsSomething(client controller.Client, app *ct.App) bool {
-	forms, err := client.FormationList(app.ID)
-	if err != nil {
-		return false
-	}
-	for _, f := range forms {
-		for _, n := range ct.WithoutReleaseProcessCounts(f.Processes) {
+	some := func(procs map[string]int) bool {
+		for _, n := range ct.WithoutReleaseProcessCounts(procs) {
 			if n > 0 {
 				return true
 			}
 		}
+		return false
 	}
-	return false
+	deployments, err := client.DeploymentList(app.ID)
+	if err != nil {
+		return false
+	}
+	for _, d := range deployments {
+		if d.FinishedAt == nil && some(d.Processes) {
+			return true
+		}
+	}
+	release, err := client.GetAppRelease(app.ID)
+	if err != nil {
+		return false
+	}
+	f, err := client.GetFormation(app.ID, release.ID)
+	return err == nil && some(f.Processes)
 }
 
 // releaseCommandEndWait is how long a deploy waits until the controller knows that the release command

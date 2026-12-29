@@ -253,6 +253,9 @@ func (s *S) TestTheReleaseCommandHasToFit(c *C) {
 		id := fmt.Sprintf("00000000-0000-4000-8000-00000001290%d", i)
 		_, err := s.api.admitOneOff(worker, q.app, job, id)
 		c.Assert(err, IsNil, Commentf("quota %v", quota))
+		held, err := s.api.accountUsed(q.app.OwnerAccount)
+		c.Assert(err, IsNil)
+		c.Assert(held.MemoryMB >= 2, Equals, true, Commentf("before it has a row: %+v", held))
 		row := &ct.Job{UUID: id, AppID: q.app.ID, ReleaseID: next.ID, Type: "x", State: ct.JobStateUp, Meta: utils.JobMetaFromMetadata(job.Metadata)}
 		c.Assert(s.c.PutJob(row), IsNil)
 		use, err := s.api.accountUsed(q.app.OwnerAccount)
@@ -363,6 +366,28 @@ func (s *S) TestWhatADeploymentEndsWith(c *C) {
 	c.Assert(s.api.appRepo.SetRelease(q.app, bigger.ID), IsNil)
 	q.finish(d)
 	c.Assert(q.scale(largest, 1), ErrorMatches, overMemory)
+}
+
+// Two deployments of an account, with room for what only one of them ends with: the one that started
+// first gets it. They do not refuse each other the room.
+func (s *S) TestTheFirstOfTwoDeploymentsGetsTheRoom(c *C) {
+	a, b := s.quotaApp(c, "deploy-first", 1), s.quotaApp(c, "deploy-first-2", 1)
+	defer a.done()
+	defer b.done()
+	b.app.OwnerAccount = a.app.OwnerAccount
+	c.Assert(s.hc.db.Exec("UPDATE apps SET owner_account = $2 WHERE app_id = $1", b.app.ID, a.app.OwnerAccount), IsNil)
+	a.quota(10, 4)
+	d := a.deploy(a.release(1))
+	largeA, largeB := a.release(3), b.release(3)
+	c.Assert(a.deploy(largeA).Status, Equals, "queued")
+	b.deploy(largeB)
+	c.Assert(a.scale(a.rels[1], 1), IsNil)
+	c.Assert(a.scale(a.rels[0], 0), IsNil)
+	c.Assert(s.api.appRepo.SetRelease(a.app, a.rels[1].ID), IsNil)
+	a.finish(d)
+	c.Assert(a.scale(largeA, 1), ErrorMatches, overMemory)
+	c.Assert(b.scale(largeB, 1), IsNil)
+	c.Assert(b.scale(b.rels[0], 0), IsNil)
 }
 
 // Jobs that run count for a deploy that needs more than now, and in what the quota says.

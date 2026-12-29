@@ -834,7 +834,8 @@ func TestEnsureBuildReleaseIsNotARollbackTarget(t *testing.T) {
 type phaseStub struct {
 	controller.Client
 	refuse error
-	forms  []*ct.Formation
+	// runs is what the release of the app has, open what an unfinished deployment has.
+	runs, open map[string]int
 	// jobs has what each answer to a list of the jobs shows, the last one again and again.
 	jobs     [][]*ct.Job
 	listed   int
@@ -850,7 +851,26 @@ func (s *phaseStub) RunJobAttached(string, *ct.NewJob) (httpclient.ReadWriteClos
 	}
 	return &attachedExit{}, nil
 }
-func (s *phaseStub) FormationList(string) ([]*ct.Formation, error) { return s.forms, nil }
+func (s *phaseStub) DeploymentList(string) ([]*ct.Deployment, error) {
+	now := time.Now()
+	list := []*ct.Deployment{{ID: "done", FinishedAt: &now, Processes: map[string]int{"web": 1}}}
+	if s.open != nil {
+		list = append(list, &ct.Deployment{ID: "open", Processes: s.open})
+	}
+	return list, nil
+}
+func (s *phaseStub) GetAppRelease(string) (*ct.Release, error) {
+	if s.runs == nil {
+		return nil, controller.ErrNotFound
+	}
+	return &ct.Release{ID: "current"}, nil
+}
+func (s *phaseStub) GetFormation(appID, releaseID string) (*ct.Formation, error) {
+	if releaseID != "current" {
+		return &ct.Formation{Processes: map[string]int{"web": 1}}, nil // Left by a failed deployment.
+	}
+	return &ct.Formation{Processes: s.runs}, nil
+}
 func (s *phaseStub) JobList(string) ([]*ct.Job, error) {
 	if len(s.jobs) == 0 {
 		return nil, errors.New("forbidden")
@@ -900,24 +920,25 @@ func releaseJob(state ct.JobState, exit int32) []*ct.Job {
 // deployment has, and runs the command itself. It does so only for an app that runs something.
 func TestTheDeployRunsAReleaseCommandThatDoesNotFit(t *testing.T) {
 	full := errors.New("validation_error: max_processes account quota exceeded")
-	web := []*ct.Formation{{ReleaseID: "old", Processes: map[string]int{"web": 0}}, {ReleaseID: "of another deploy", Processes: map[string]int{"web": 1}}}
+	web, none := map[string]int{"web": 1}, map[string]int{"web": 0, "release": 1}
 	done := [][]*ct.Job{releaseJob(ct.JobStateDown, 0)}
 	for _, c := range []struct {
-		name    string
-		refuse  error
-		forms   []*ct.Formation
-		jobs    [][]*ct.Job
-		deploys int
-		want    string
+		name       string
+		refuse     error
+		runs, open map[string]int
+		jobs       [][]*ct.Job
+		deploys    int
+		want       string
 	}{
-		{"the account is full", full, web, done, 1, ""},
-		{"the jobs cannot be read", full, web, nil, 1, ""},
-		{"nothing runs any more when it deploys", full, web, [][]*ct.Job{nil}, 1, "without its release command"},
-		{"the first deploy", full, nil, done, 0, full.Error()},
-		{"nothing runs", full, []*ct.Formation{{ReleaseID: "old", Processes: map[string]int{"web": 0, "release": 1}}}, done, 0, full.Error()},
-		{"another error", errors.New("no host"), web, done, 0, "no host"},
+		{"the account is full", full, web, nil, done, 1, ""},
+		{"another deploy is not done yet", full, none, web, done, 1, ""},
+		{"the jobs cannot be read", full, web, nil, nil, 1, ""},
+		{"nothing runs any more when it deploys", full, web, nil, [][]*ct.Job{nil}, 1, "without its release command"},
+		{"the first deploy", full, nil, nil, done, 0, full.Error()},
+		{"only a release that is not the current one runs", full, none, none, done, 0, full.Error()},
+		{"another error", errors.New("no host"), web, nil, done, 0, "no host"},
 	} {
-		stub := &phaseStub{refuse: c.refuse, forms: c.forms, jobs: c.jobs}
+		stub := &phaseStub{refuse: c.refuse, runs: c.runs, open: c.open, jobs: c.jobs}
 		err := finishPhaseDeploy(stub)
 		if stub.deployed != c.deploys || (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, %d deploys", c.name, err, stub.deployed)
