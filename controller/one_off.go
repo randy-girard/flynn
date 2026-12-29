@@ -14,7 +14,6 @@ import (
 	"github.com/randy-girard/flynn/controller/placement"
 	ct "github.com/randy-girard/flynn/controller/types"
 	"github.com/randy-girard/flynn/controller/utils"
-	"github.com/randy-girard/flynn/host/resource"
 	host "github.com/randy-girard/flynn/host/types"
 	"github.com/randy-girard/flynn/pkg/httphelper"
 	"github.com/randy-girard/flynn/pkg/random"
@@ -47,6 +46,10 @@ func oneOffsMemoryMB(jobs []data.OneOffJob) (mb int64, err error) {
 	return mb, nil
 }
 
+// errAsProcessOfApp ends the admission of a release command that counts as a process of its app: there
+// is nothing to hold for it.
+var errAsProcessOfApp = errors.New("the release command counts as a process of the app")
+
 // admitOneOff refuses a one-off of an owned app whose account is suspended, and
 // checks it against the account's max_processes and max_memory_mb, counting formations and running
 // one-offs, then holds its place under jobUUID (TenancyRepo.HoldOneOff) and stamps
@@ -54,6 +57,7 @@ func oneOffsMemoryMB(jobs []data.OneOffJob) (mb int64, err error) {
 // fails. Apps without an owner are not checked or stamped.
 func (c *controllerAPI) admitOneOff(ctx context.Context, app *ct.App, job *host.Job, jobUUID string) (func(), error) {
 	noop := func() {}
+	delete(job.Metadata, ct.JobMetaAboveQuota) // it can come from the app
 	if !scaleQuotaApplies(c, app) {
 		return noop, nil
 	}
@@ -80,20 +84,21 @@ func (c *controllerAPI) admitOneOff(ctx context.Context, app *ct.App, job *host.
 	if err != nil {
 		return noop, err
 	}
-	// A release command that is no larger than its app is one of the processes of the app, as the
-	// deployment has not started any of the new release yet.
-	room := ""
-	if d := releaseCommand(ctx, moves, app, job); d != nil {
-		limit := extra << 20
-		command := releaseCommandFormation(app, d.NewRelease, map[string]ct.ProcessType{
-			ct.ProcessTypeRelease: {Resources: resource.Resources{resource.TypeMemory: {Limit: &limit}}}})
-		inApp, err := c.formationsUse(app.OwnerAccount, append(forms, command), moves)
+	// The deployment has not started any of the new release yet. So its release command is one of the
+	// processes of the app, and has to be no larger than what the app has, or to fit the quota.
+	d := releaseCommand(ctx, moves, app, job)
+	var inApp accountUse
+	fits := false
+	if d != nil {
+		moves := asStep(moves, app.ID)
+		now, err := c.formationsUse(app.OwnerAccount, forms, moves)
 		if err != nil {
 			return noop, err
 		}
-		if inApp.within(use) {
-			room = d.ID
+		if inApp, err = c.formationsUse(app.OwnerAccount, append(forms, releaseCommandFormation(app, d.NewRelease, extra)), moves); err != nil {
+			return noop, err
 		}
+		fits = inApp.within(now)
 	}
 	limits, err := c.accountLimits(app.OwnerAccount)
 	if err != nil {
@@ -105,19 +110,25 @@ func (c *controllerAPI) admitOneOff(ctx context.Context, app *ct.App, job *host.
 		if err != nil {
 			return err
 		}
-		all, err := with.plus(accountUse{len(active), mem})
-		if err != nil {
-			return err
+		allows := func(use accountUse) error {
+			all, err := use.plus(accountUse{len(active), mem})
+			if err != nil {
+				return err
+			}
+			memArg, err := memoryQuotaArg(all.memMB)
+			if err != nil {
+				return err
+			}
+			return limitsAllow(limits, 0, all.procs, memArg, 0, 0)
 		}
-		memArg, err := memoryQuotaArg(all.memMB)
-		if err != nil {
-			return err
+		err = allows(with)
+		if isQuotaExceeded(err) && d != nil && (fits || allows(inApp) == nil) {
+			return errAsProcessOfApp
 		}
-		return limitsAllow(limits, 0, all.procs, memArg, 0, 0)
+		return err
 	})
-	if room != "" && isQuotaExceeded(err) {
-		// It takes nothing that has to be held.
-		job.Metadata[ct.JobMetaAboveQuota] = room
+	if err == errAsProcessOfApp {
+		job.Metadata[ct.JobMetaAboveQuota] = d.ID
 		return noop, nil
 	}
 	if err != nil {

@@ -359,11 +359,12 @@ Processes and their memory count in every release of an app that has some, not
 only in its current one, and `flynn run` jobs count too.
 
 A deploy starts processes of the new release before it stops those of the old
-one. While it runs, the app counts with the larger of the two, or with what it
-had when the deploy began, and not with their sum. So an account that uses all
-of its quota can deploy, and so can one that is above it, for example after it
-canceled. For that time more can run than the quota allows: with `all-at-once`
-up to twice as much, with `one-by-one` one process more.
+one. While it runs, the app counts with the larger of the two and not with their
+sum. What it had when the deploy began and what it will have at the end count
+from the start. So an account that uses all of its quota can deploy, and so can
+one that is above it, for example after it canceled. For that time more can run
+than the quota allows: with `all-at-once` up to twice as much, with `one-by-one`
+one process more.
 
 - A deploy that needs more than the quota when it is done is refused before it
   starts, for example after a higher memory limit. One that needs no more than
@@ -373,12 +374,14 @@ up to twice as much, with `one-by-one` one process more.
   releases and what the deploy still brings back, so it can be refused until the
   deploy is done.
 - The release command (`release` in the Procfile) runs before the first new
-  process, and counts as one process of the app. So it may not need more memory
-  than the app has, or the quota needs room for it: `flynn limit:set release
+  process, and counts as one process of the app. So it can need as much memory as
+  the app has, or more when the quota has room for it. Otherwise the deploy is
+  refused before it starts; lower the memory with `flynn limit:set release
   memory=256MB`. After a `git push` it normally runs before the deploy, with its
   output in the push. When the account has no room for it there, the deploy runs
-  it, and its output is in the log of the app. In that case it is stopped when it
-  takes longer than the `deploy:timeout`.
+  it, and its output is in the log of the app. A release command that the account
+  has no room for beside its processes is stopped when it takes longer than the
+  `deploy:timeout`. Any other goes on.
 - There is no room above the quota with a `deploy:timeout` of more than 3600
   seconds, because a deploy waits that long for each step, and with the
   strategies `sirenia` and `discoverd-meta`, which can leave both releases when

@@ -143,7 +143,16 @@ func (s *S) TestADeployOverTheQuotaDoesNotBegin(c *C) {
 	bigger := q.release(2)
 	_, err := s.c.CreateDeployment(q.app.ID, bigger.ID)
 	c.Assert(err, ErrorMatches, overMemory)
-	c.Assert((&grpcAPI{controllerAPI: s.api}).CreateDeployment(&api.CreateDeploymentRequest{Parent: "apps/" + q.app.ID + "/releases/" + bigger.ID}, nil), ErrorMatches, overMemory)
+	grpc := make(chan error, 1)
+	go func() {
+		grpc <- (&grpcAPI{controllerAPI: s.api}).CreateDeployment(&api.CreateDeploymentRequest{Parent: "apps/" + q.app.ID + "/releases/" + bigger.ID}, nil)
+	}()
+	select {
+	case err := <-grpc:
+		c.Assert(err, ErrorMatches, overMemory)
+	case <-time.After(10 * time.Second):
+		c.Fatal("it began")
+	}
 	list, err := s.c.DeploymentList(q.app.ID)
 	c.Assert(err, IsNil)
 	c.Assert(list, HasLen, 0)
@@ -234,12 +243,33 @@ func (s *S) TestTheReleaseCommandHasToFit(c *C) {
 	q.quota(1, 1)
 	_, err := s.c.CreateDeployment(q.app.ID, next.ID)
 	c.Assert(err, ErrorMatches, overMemory+"release command.*")
-	q.quota(1, 2)
-	q.finish(q.deploy(next))
-	// It is not run again for a release for which it was run already.
+	// It fits: also when it is larger than what the app has now.
+	worker := context.WithValue(context.Background(), authz.TokenContextKey, &authorizer.Token{ClusterKey: true})
+	for i, quota := range [][2]int{{1, 2}, {1, 100}, {2, 2}} {
+		q.quota(quota[0], quota[1])
+		d := q.deploy(next)
+		job := oneOffJob("app", ct.ProcessTypeRelease, resource.Resources{resource.TypeMemory: {Limit: mibPtr(2)}})
+		job.Metadata["flynn-controller.release"] = next.ID
+		id := fmt.Sprintf("00000000-0000-4000-8000-00000001290%d", i)
+		_, err := s.api.admitOneOff(worker, q.app, job, id)
+		c.Assert(err, IsNil, Commentf("quota %v", quota))
+		row := &ct.Job{UUID: id, AppID: q.app.ID, ReleaseID: next.ID, Type: "x", State: ct.JobStateUp, Meta: utils.JobMetaFromMetadata(job.Metadata)}
+		c.Assert(s.c.PutJob(row), IsNil)
+		use, err := s.api.accountUsed(q.app.OwnerAccount)
+		c.Assert(err, IsNil)
+		c.Assert(use, DeepEquals, &ct.AccountUse{Apps: 1, Processes: 1, MemoryMB: 2}, Commentf("quota %v", quota))
+		row.State = ct.JobStateDown
+		c.Assert(s.c.PutJob(row), IsNil)
+		q.finish(d)
+	}
+	// It is not run again for a release for which it was run already, or runs now.
 	q.quota(1, 1)
 	zero := int32(0)
-	c.Assert(s.c.PutJob(&ct.Job{UUID: "00000000-0000-4000-8000-000000000129", AppID: q.app.ID, ReleaseID: next.ID, Type: ct.ProcessTypeRelease, State: ct.JobStateDown, ExitStatus: &zero}), IsNil)
+	row := &ct.Job{UUID: "00000000-0000-4000-8000-000000000129", AppID: q.app.ID, ReleaseID: next.ID, Type: ct.ProcessTypeRelease, State: ct.JobStateUp}
+	c.Assert(s.c.PutJob(row), IsNil)
+	q.finish(q.deploy(next))
+	row.State, row.ExitStatus = ct.JobStateDown, &zero
+	c.Assert(s.c.PutJob(row), IsNil)
 	q.deploy(next)
 }
 
@@ -304,6 +334,35 @@ func (s *S) TestTheMemoryAndTheCallerOfAStep(c *C) {
 	admin := context.WithValue(context.Background(), authz.TokenContextKey, &authorizer.Token{UserID: "deploy-step-memory", Scopes: []string{"cluster:admin"}})
 	c.Assert(s.api.enforceScale(admin, q.app, next, nil, map[string]int{"web": 1}, nil, false), ErrorMatches, overProcesses)
 	c.Assert(q.scale(next, 2), IsNil)
+}
+
+// What a deployment ends with is promised to it from its start, and no one else gets it. One that
+// waits has no promise: when its turn comes, the account can have given the room away.
+func (s *S) TestWhatADeploymentEndsWith(c *C) {
+	q := s.quotaApp(c, "deploy-ends-with", 1)
+	defer q.done()
+	other := s.quotaApp(c, "deploy-ends-with-2", 1)
+	defer other.done()
+	other.app.OwnerAccount = q.app.OwnerAccount
+	c.Assert(s.hc.db.Exec("UPDATE apps SET owner_account = $2 WHERE app_id = $1", other.app.ID, q.app.OwnerAccount), IsNil)
+	q.quota(10, 4)
+	bigger := q.release(2)
+	d := q.deploy(bigger)
+	c.Assert(other.scale(other.rels[0], 3), ErrorMatches, overMemory, Commentf("1 of 2 MB for the first app"))
+	c.Assert(other.scale(other.rels[0], 2), IsNil)
+	use, err := s.api.accountUsed(q.app.OwnerAccount)
+	c.Assert(err, IsNil)
+	c.Assert(use.MemoryMB, Equals, 4)
+	c.Assert(q.scale(bigger, 1), IsNil)
+	c.Assert(q.scale(q.rels[0], 0), IsNil)
+
+	c.Assert(other.scale(other.rels[0], 1), IsNil)
+	largest := q.release(3)
+	c.Assert(q.deploy(largest).Status, Equals, "queued")
+	c.Assert(other.scale(other.rels[0], 2), IsNil)
+	c.Assert(s.api.appRepo.SetRelease(q.app, bigger.ID), IsNil)
+	q.finish(d)
+	c.Assert(q.scale(largest, 1), ErrorMatches, overMemory)
 }
 
 // Jobs that run count for a deploy that needs more than now, and in what the quota says.
@@ -423,6 +482,14 @@ func (s *S) TestOneOffsDuringADeployment(c *C) {
 	c.Assert(q.scale(next, 1), IsNil)
 	c.Assert(q.scale(q.rels[0], 1), IsNil)
 	c.Assert(run(user, "web"), ErrorMatches, overProcesses)
+	// The meta of an app is in that of its jobs. An old one can have anything in it.
+	q.quota(10, 100)
+	job := oneOffJob("app", "web", resource.Resources{resource.TypeMemory: {Limit: mibPtr(1)}})
+	job.Metadata[ct.JobMetaAboveQuota] = "x"
+	cancel, err := s.api.admitOneOff(user, q.app, job, "00000000-0000-4000-8000-000000001295")
+	c.Assert(err, IsNil)
+	cancel()
+	c.Assert(job.Metadata[ct.JobMetaAboveQuota], Equals, "")
 }
 
 // A release command that has the room of its deployment is no process beside the app, until the

@@ -1114,7 +1114,7 @@ func finishDeploy(client controller.Client, app *ct.App, prevRelease *ct.Release
 	if err := client.CreateRelease(app.ID, release); err != nil {
 		return fmt.Errorf("Error creating release: %s", err)
 	}
-	byDeploy, err := runReleasePhase(client, app, prevRelease, release)
+	byDeploy, err := runReleasePhase(client, app, release)
 	if err != nil {
 		return err
 	}
@@ -1122,7 +1122,14 @@ func finishDeploy(client controller.Client, app *ct.App, prevRelease *ct.Release
 		return fmt.Errorf("Error deploying app release: %s", err)
 	}
 	if byDeploy {
-		receivePrintln("-----> Release command complete")
+		jobs, err := client.JobList(app.ID)
+		if err != nil {
+			receivePrintf("-----> WARN: could not check that the release command was run: %s\n", err)
+		} else if !ct.ReleasePhaseCompleted(jobs, release.ID) {
+			return errors.New("the release was deployed without its release command, because no process of the app ran any more; run the command with `flynn run`")
+		} else {
+			receivePrintln("-----> Release command complete")
+		}
 	}
 	if err := dropBuildPlaceholder(client, app, placeholderID); err != nil {
 		return err
@@ -1176,7 +1183,7 @@ func saveReleaseProgress(client controller.Client, app *ct.App, release *ct.Rele
 
 // runReleasePhase runs the release command of release. byDeploy says that the deployment has to run it:
 // the account has no room for it beside the processes of the app, and a deployment has.
-func runReleasePhase(client controller.Client, app *ct.App, prev, release *ct.Release) (byDeploy bool, err error) {
+func runReleasePhase(client controller.Client, app *ct.App, release *ct.Release) (byDeploy bool, err error) {
 	req := ct.ReleasePhaseNewJob(release)
 	if req == nil {
 		return false, nil
@@ -1188,7 +1195,7 @@ func runReleasePhase(client controller.Client, app *ct.App, prev, release *ct.Re
 	}
 	rwc, err := client.RunJobAttached(app.ID, req)
 	if err != nil {
-		if strings.Contains(err.Error(), ct.AccountQuotaExceeded) && runsSomething(client, app, prev) {
+		if strings.Contains(err.Error(), ct.AccountQuotaExceeded) && runsSomething(client, app) {
 			receivePrintln("       The account has no room for it beside the processes of the app, so the")
 			receivePrintln("       deploy runs it. Its output is in the log of the app.")
 			return true, nil
@@ -1209,25 +1216,38 @@ func runReleasePhase(client controller.Client, app *ct.App, prev, release *ct.Re
 		return false, ct.ReleasePhaseExitError(exitStatus)
 	}
 	receivePrintln("-----> Release command complete")
+	waitReleaseCommandEnd(client, app, release)
 	return false, nil
 }
 
-// runsSomething reports whether release has processes. Without any, the deployment of the next release
-// is done at once and does not run a release command.
-func runsSomething(client controller.Client, app *ct.App, release *ct.Release) bool {
-	if release == nil || release.ID == "" {
-		return false
-	}
-	f, err := client.GetFormation(app.ID, release.ID)
+// runsSomething reports whether a release of the app has processes. Without any, the next deployment is
+// done at once and does not run a release command.
+func runsSomething(client controller.Client, app *ct.App) bool {
+	forms, err := client.FormationList(app.ID)
 	if err != nil {
 		return false
 	}
-	for _, n := range ct.WithoutReleaseProcessCounts(f.Processes) {
-		if n > 0 {
-			return true
+	for _, f := range forms {
+		for _, n := range ct.WithoutReleaseProcessCounts(f.Processes) {
+			if n > 0 {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// releaseCommandEndWait is how long a deploy waits until the controller knows that the release command
+// has ended. The scheduler normally writes it within a second.
+var releaseCommandEndWait = 15 * time.Second
+
+// waitReleaseCommandEnd waits for that. Before, the command still counts as a process of the account.
+func waitReleaseCommandEnd(client controller.Client, app *ct.App, release *ct.Release) {
+	for end := time.Now().Add(releaseCommandEndWait); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		if jobs, err := client.JobList(app.ID); err != nil || ct.ReleasePhaseCompleted(jobs, release.ID) {
+			return
+		}
+	}
 }
 
 func printDeployURLs(client controller.Client, app *ct.App) {

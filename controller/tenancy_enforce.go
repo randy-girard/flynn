@@ -499,7 +499,9 @@ func (c *controllerAPI) enforceScale(ctx context.Context, app *ct.App, release *
 	// up again, and both would go on running after the deployment.
 	all := moves
 	step := isClusterKey(ctx) && partOfDeployment(moves, app.ID, release.ID)
-	if !step {
+	if step {
+		moves = asStep(moves, app.ID)
+	} else {
 		moves = withoutApp(moves, app.ID)
 	}
 	cur, err := c.formationsUse(app.OwnerAccount, forms, moves)
@@ -534,7 +536,7 @@ func (c *controllerAPI) enforceScale(ctx context.Context, app *ct.App, release *
 	}
 	if len(moves) < len(all) {
 		// The deployment still brings its counts to one of its releases, also when they were scaled
-		// down meanwhile.
+		// down meanwhile. The new one can need more.
 		held, err := c.formationsUse(app.OwnerAccount, scaled, all)
 		if err != nil {
 			return err

@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/randy-girard/flynn/controller/authz"
 	"github.com/randy-girard/flynn/controller/data"
 	ct "github.com/randy-girard/flynn/controller/types"
+	"github.com/randy-girard/flynn/host/resource"
 	host "github.com/randy-girard/flynn/host/types"
 )
 
@@ -62,10 +64,23 @@ func deployFormation(app *ct.App, releaseID string, types map[string]ct.ProcessT
 	return f
 }
 
+// asStep is moves as a step of the deployment of the app sees them: its new release counts with what
+// it has already, and not with what the deployment ends with. So a step that needs more than the app
+// had has to fit the quota.
+func asStep(moves []data.OpenDeployment, appID string) []data.OpenDeployment {
+	out := slices.Clone(moves)
+	for i := range out {
+		if out[i].AppID == appID {
+			out[i].NewTypes = nil
+		}
+	}
+	return out
+}
+
 // formationsUse is what the formations of account use. A deployment starts processes of the new
-// release before it stops those of the old one. So for each of moves, the app counts with the larger
-// of the two releases, or with what it had at the start, and not with their sum: a deploy fits an
-// account that is full.
+// release before it stops those of the old one. So for each of moves, the app counts with the largest
+// of the two releases, of what it had at the start and will have at the end, and of the release
+// command, and not with their sum: a deploy fits an account that is full.
 func (c *controllerAPI) formationsUse(account string, forms []memoryFormation, moves []data.OpenDeployment) (accountUse, error) {
 	var rest, moving []memoryFormation
 	for _, f := range forms {
@@ -76,7 +91,12 @@ func (c *controllerAPI) formationsUse(account string, forms []memoryFormation, m
 		}
 	}
 	for _, d := range moves {
-		moving = append(moving, deployFormation(&ct.App{ID: d.AppID, OwnerAccount: account}, d.OldRelease, d.OldTypes, d.Processes, d.Tags))
+		app := &ct.App{ID: d.AppID, OwnerAccount: account}
+		moving = append(moving, deployFormation(app, d.OldRelease, d.OldTypes, d.Processes, d.Tags),
+			deployFormation(app, d.NewRelease, d.NewTypes, d.Processes, d.Tags))
+		if d.CommandMB > 0 {
+			moving = append(moving, releaseCommandFormation(app, d.NewRelease, d.CommandMB))
+		}
 	}
 	all := append(append([]memoryFormation{}, rest...), moving...)
 	hosts, err := c.memoryHosts(all)
@@ -134,8 +154,11 @@ func isQuotaExceeded(err error) bool {
 	return ok && strings.HasPrefix(refusal.Message, ct.AccountQuotaExceeded)
 }
 
-func releaseCommandFormation(app *ct.App, releaseID string, types map[string]ct.ProcessType) memoryFormation {
-	return memoryFormation{Owner: app.OwnerAccount, AppID: app.ID, ReleaseID: releaseID, Processes: map[string]int{ct.ProcessTypeRelease: 1}, Types: types}
+// releaseCommandFormation is a release command with mb of memory as a process of its release.
+func releaseCommandFormation(app *ct.App, releaseID string, mb int64) memoryFormation {
+	limit := mb << 20
+	return memoryFormation{Owner: app.OwnerAccount, AppID: app.ID, ReleaseID: releaseID, Processes: map[string]int{ct.ProcessTypeRelease: 1},
+		Types: map[string]ct.ProcessType{ct.ProcessTypeRelease: {Resources: resource.Resources{resource.TypeMemory: {Limit: &limit}}}}}
 }
 
 // enforceDeploy refuses a deployment that needs more than the quota when it is done, or for its
@@ -198,7 +221,7 @@ func (c *controllerAPI) enforceDeploy(app *ct.App, releaseID string) error {
 			}
 		}
 	}
-	cur, err := c.formationsUse(app.OwnerAccount, forms, moves)
+	cur, err := c.formationsUse(app.OwnerAccount, forms, asStep(moves, app.ID))
 	if err != nil {
 		return err
 	}
@@ -232,7 +255,8 @@ func (c *controllerAPI) enforceDeploy(app *ct.App, releaseID string) error {
 	if ct.ReleasePhaseNewJob(release) == nil {
 		return nil
 	}
-	refused := allows(append(after, releaseCommandFormation(app, release.ID, release.Processes)))
+	command := memoryFormation{Owner: app.OwnerAccount, AppID: app.ID, ReleaseID: release.ID, Processes: map[string]int{ct.ProcessTypeRelease: 1}, Types: release.Processes}
+	refused := allows(append(after, command))
 	if !isQuotaExceeded(refused) {
 		return refused
 	}
@@ -240,8 +264,8 @@ func (c *controllerAPI) enforceDeploy(app *ct.App, releaseID string) error {
 	if err != nil {
 		return err
 	}
-	if ct.ReleasePhaseCompleted(jobs, release.ID) {
-		return nil // it does not run again
+	if ct.ReleasePhaseCompleted(jobs, release.ID) || ct.ReleasePhaseRunning(jobs, release.ID) != nil {
+		return nil // it is not started again
 	}
 	return quotaExceeded(refused, " by the release command, which counts as a process of the app and needs memory of its own (`flynn limit:set release memory=<size>`)")
 }

@@ -21,6 +21,8 @@ type OpenDeployment struct {
 	Tags       map[string]map[string]string
 	OldTypes   map[string]ct.ProcessType
 	NewTypes   map[string]ct.ProcessType
+	// CommandMB is the memory of its release command while that runs with ct.JobMetaAboveQuota.
+	CommandMB int64
 }
 
 // OpenDeployments lists the deployments of the account that run and may go above its quota. Two
@@ -31,13 +33,17 @@ func (r *TenancyRepo) OpenDeployments(account string) ([]OpenDeployment, error) 
 		return nil, nil
 	}
 	rows, err := r.db.Query(`
-		SELECT d.deployment_id::text, d.app_id::text, d.old_release_id::text, d.new_release_id::text, d.processes, d.tags, o.processes, n.processes
+		SELECT d.deployment_id::text, d.app_id::text, d.old_release_id::text, d.new_release_id::text, d.processes, d.tags, o.processes, n.processes,
+		  COALESCE((SELECT max((j.meta ->> $3)::bigint) FROM job_cache j WHERE j.app_id = d.app_id
+		    AND j.state IN ('pending', 'starting', 'up', 'stopping') AND j.meta ->> $4 = d.deployment_id::text
+		    AND (j.meta ->> $3) ~ '^[0-9]{1,12}$'), 0)
 		FROM deployments d
 		JOIN apps a ON a.app_id = d.app_id
 		JOIN releases o ON o.release_id = d.old_release_id
 		JOIN releases n ON n.release_id = d.new_release_id
 		WHERE a.owner_account = $1 AND a.deleted_at IS NULL AND d.finished_at IS NULL AND d.started_at IS NOT NULL
-		  AND d.deploy_timeout <= $2 AND d.strategy NOT IN ('sirenia', 'discoverd-meta')`, account, MaxDeployTimeoutAboveQuota)
+		  AND d.deploy_timeout <= $2 AND d.strategy NOT IN ('sirenia', 'discoverd-meta')`,
+		account, MaxDeployTimeoutAboveQuota, ct.JobMetaOneOffMemoryMB, ct.JobMetaAboveQuota)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +52,7 @@ func (r *TenancyRepo) OpenDeployments(account string) ([]OpenDeployment, error) 
 	for rows.Next() {
 		var d OpenDeployment
 		var processes, tags, oldTypes, newTypes []byte
-		if err := rows.Scan(&d.ID, &d.AppID, &d.OldRelease, &d.NewRelease, &processes, &tags, &oldTypes, &newTypes); err != nil {
+		if err := rows.Scan(&d.ID, &d.AppID, &d.OldRelease, &d.NewRelease, &processes, &tags, &oldTypes, &newTypes, &d.CommandMB); err != nil {
 			return nil, err
 		}
 		for _, f := range []struct {

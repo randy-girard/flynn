@@ -830,55 +830,113 @@ func TestEnsureBuildReleaseIsNotARollbackTarget(t *testing.T) {
 	}
 }
 
-// phaseStub is a controller that refuses the release command with refuse.
+// phaseStub is a controller that refuses the release command with refuse, or runs it.
 type phaseStub struct {
 	controller.Client
-	refuse   error
-	procs    map[string]int
+	refuse error
+	forms  []*ct.Formation
+	// jobs has what each answer to a list of the jobs shows, the last one again and again.
+	jobs     [][]*ct.Job
+	listed   int
 	deployed int
+	// early is that the deployment came before the job list had the end of the command.
+	early bool
 }
 
 func (s *phaseStub) CreateRelease(string, *ct.Release) error { return nil }
 func (s *phaseStub) RunJobAttached(string, *ct.NewJob) (httpclient.ReadWriteCloser, error) {
-	return nil, s.refuse
-}
-func (s *phaseStub) GetFormation(appID, releaseID string) (*ct.Formation, error) {
-	if s.procs == nil || releaseID != "old" {
-		return nil, controller.ErrNotFound
+	if s.refuse != nil {
+		return nil, s.refuse
 	}
-	return &ct.Formation{AppID: appID, ReleaseID: releaseID, Processes: s.procs}, nil
+	return &attachedExit{}, nil
+}
+func (s *phaseStub) FormationList(string) ([]*ct.Formation, error) { return s.forms, nil }
+func (s *phaseStub) JobList(string) ([]*ct.Job, error) {
+	if len(s.jobs) == 0 {
+		return nil, errors.New("forbidden")
+	}
+	jobs := s.jobs[min(s.listed, len(s.jobs)-1)]
+	s.listed++
+	return jobs, nil
 }
 func (s *phaseStub) DeployAppRelease(string, string, <-chan struct{}) error {
 	s.deployed++
+	s.early = s.listed < len(s.jobs)
 	return nil
 }
 func (s *phaseStub) PutReleaseOutput(string, string, []byte) error { return nil }
 func (s *phaseStub) AppRouteList(string) ([]*router.Route, error)  { return nil, nil }
 
+// attachedExit is a job that ends with 0 at once.
+type attachedExit struct{ sent bool }
+
+func (a *attachedExit) Read(p []byte) (int, error) {
+	if a.sent {
+		return 0, io.EOF
+	}
+	a.sent = true
+	return copy(p, []byte{host.AttachExit, 0, 0, 0, 0}), nil
+}
+func (a *attachedExit) Write(p []byte) (int, error) { return len(p), nil }
+func (a *attachedExit) Close() error                { return nil }
+func (a *attachedExit) CloseWrite() error           { return nil }
+
+func finishPhaseDeploy(stub *phaseStub) error {
+	rel := &ct.Release{ID: "new", Processes: map[string]ct.ProcessType{"web": {}, "release": {Args: []string{"migrate"}}}}
+	skipDefaultScale = true
+	defer func() { skipDefaultScale = false }()
+	return finishDeploy(stub, &ct.App{ID: "app"}, &ct.Release{ID: "old"}, rel, rel.Processes, "")
+}
+
+func releaseJob(state ct.JobState, exit int32) []*ct.Job {
+	j := &ct.Job{ReleaseID: "new", Type: "release", State: state}
+	if state == ct.JobStateDown {
+		j.ExitStatus = &exit
+	}
+	return []*ct.Job{j}
+}
+
 // An account that uses all of its quota has no room for the release command beside its processes. The
 // deployment has, and runs the command itself. It does so only for an app that runs something.
 func TestTheDeployRunsAReleaseCommandThatDoesNotFit(t *testing.T) {
 	full := errors.New("validation_error: max_processes account quota exceeded")
+	web := []*ct.Formation{{ReleaseID: "old", Processes: map[string]int{"web": 0}}, {ReleaseID: "of another deploy", Processes: map[string]int{"web": 1}}}
+	done := [][]*ct.Job{releaseJob(ct.JobStateDown, 0)}
 	for _, c := range []struct {
-		name   string
-		refuse error
-		prev   string
-		procs  map[string]int
-		ok     bool
+		name    string
+		refuse  error
+		forms   []*ct.Formation
+		jobs    [][]*ct.Job
+		deploys int
+		want    string
 	}{
-		{"the account is full", full, "old", map[string]int{"web": 1}, true},
-		{"the first deploy", full, "", nil, false},
-		{"no formation", full, "old", nil, false},
-		{"nothing runs", full, "old", map[string]int{"web": 0, "release": 1}, false},
-		{"another error", errors.New("no host"), "old", map[string]int{"web": 1}, false},
+		{"the account is full", full, web, done, 1, ""},
+		{"the jobs cannot be read", full, web, nil, 1, ""},
+		{"nothing runs any more when it deploys", full, web, [][]*ct.Job{nil}, 1, "without its release command"},
+		{"the first deploy", full, nil, done, 0, full.Error()},
+		{"nothing runs", full, []*ct.Formation{{ReleaseID: "old", Processes: map[string]int{"web": 0, "release": 1}}}, done, 0, full.Error()},
+		{"another error", errors.New("no host"), web, done, 0, "no host"},
 	} {
-		stub := &phaseStub{refuse: c.refuse, procs: c.procs}
-		rel := &ct.Release{ID: "new", Processes: map[string]ct.ProcessType{"web": {}, "release": {Args: []string{"migrate"}}}}
-		skipDefaultScale = true
-		err := finishDeploy(stub, &ct.App{ID: "app"}, &ct.Release{ID: c.prev}, rel, rel.Processes, "")
-		skipDefaultScale = false
-		if c.ok != (err == nil) || c.ok != (stub.deployed == 1) || !c.ok && !errors.Is(err, c.refuse) && !strings.Contains(err.Error(), c.refuse.Error()) {
+		stub := &phaseStub{refuse: c.refuse, forms: c.forms, jobs: c.jobs}
+		err := finishPhaseDeploy(stub)
+		if stub.deployed != c.deploys || (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, %d deploys", c.name, err, stub.deployed)
+		}
+	}
+}
+
+// The end of the command is in the list of jobs a moment later. A deploy before that would still count
+// it as a process of the account.
+func TestTheDeployWaitsForTheEndOfTheReleaseCommand(t *testing.T) {
+	defer func(d time.Duration) { releaseCommandEndWait = d }(releaseCommandEndWait)
+	stub := &phaseStub{jobs: [][]*ct.Job{nil, releaseJob(ct.JobStateUp, 0), releaseJob(ct.JobStateDown, 0)}}
+	if err := finishPhaseDeploy(stub); err != nil || stub.deployed != 1 || stub.early {
+		t.Errorf("%v, %d deploys, early %t", err, stub.deployed, stub.early)
+	}
+	releaseCommandEndWait = 300 * time.Millisecond
+	for name, jobs := range map[string][][]*ct.Job{"never": {releaseJob(ct.JobStateUp, 0)}, "not to be read": nil} {
+		if stub := (&phaseStub{jobs: jobs}); finishPhaseDeploy(stub) != nil || stub.deployed != 1 {
+			t.Errorf("%s: %d deploys", name, stub.deployed)
 		}
 	}
 }
