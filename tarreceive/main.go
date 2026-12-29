@@ -122,6 +122,8 @@ type server struct {
 	// rateWindow (CORE-90); 0 is off.
 	minRate    int64
 	rateWindow time.Duration
+	// longestUpload is how long the layer of a user may take to arrive.
+	longestUpload time.Duration
 	// uploads bounds how many layers are received and on the temp disk at
 	// once; nil is no limit. slotWait is how long a layer waits for a slot.
 	uploads  chan struct{}
@@ -142,22 +144,23 @@ type server struct {
 
 func newServer(auth *authorizer.Authorizer, client controller.Client) *server {
 	s := &server{
-		router:       httprouter.New(),
-		auth:         auth,
-		client:       client,
-		callers:      callergrants.FromEnv(),
-		fetchLayer:   blobstoreLayer,
-		layerExists:  blobstoreHas,
-		maxLayerSize: defaultMaxLayerSize,
-		upload:       upload,
-		idleTimeout:  defaultUploadIdleTimeout,
-		minRate:      defaultMinUploadRate,
-		rateWindow:   uploadRateWindow,
-		unpackTime:   defaultUnpackTime,
-		uploads:      make(chan struct{}, defaultMaxConcurrentUploads),
-		slotWait:     defaultSlotWait,
-		disk:         &diskGuard{minFree: defaultMinFreeDisk, free: freeSpace, checkEvery: diskCheckEvery},
-		userLayer:    defaultLayerLimits,
+		router:        httprouter.New(),
+		auth:          auth,
+		client:        client,
+		callers:       callergrants.FromEnv(),
+		fetchLayer:    blobstoreLayer,
+		layerExists:   blobstoreHas,
+		maxLayerSize:  defaultMaxLayerSize,
+		upload:        upload,
+		idleTimeout:   defaultUploadIdleTimeout,
+		minRate:       defaultMinUploadRate,
+		rateWindow:    uploadRateWindow,
+		longestUpload: longestUserUpload,
+		unpackTime:    defaultUnpackTime,
+		uploads:       make(chan struct{}, defaultMaxConcurrentUploads),
+		slotWait:      defaultSlotWait,
+		disk:          &diskGuard{minFree: defaultMinFreeDisk, free: freeSpace, checkEvery: diskCheckEvery},
+		userLayer:     defaultLayerLimits,
 	}
 	s.setConcurrency(defaultLayerConcurrency)
 	if client != nil {
@@ -467,7 +470,7 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 	if existing, err := s.storedLayer(app, id); err == nil {
 		// Read the upload so the client sees the answer, not a reset.
 		io.Copy(ioutil.Discard, body)
-		if s.cutOff(w, idle) {
+		if s.cutOff(w, r, idle) {
 			return
 		}
 		httphelper.JSON(w, http.StatusOK, existing)
@@ -600,7 +603,7 @@ func (s *server) handleCreateLayer(w http.ResponseWriter, r *http.Request, p htt
 
 		return layer, nil
 	}()
-	if s.cutOff(w, idle) {
+	if s.cutOff(w, r, idle) {
 		return
 	}
 	if body.Exceeded {

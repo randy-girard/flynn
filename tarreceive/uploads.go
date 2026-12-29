@@ -31,6 +31,9 @@ const (
 	// much, and may stand still for some of the time.
 	defaultMinUploadRate = 16 << 10
 	uploadRateWindow     = 2 * time.Minute
+	// longestUserUpload is the time that the layer of a user has to arrive. It
+	// holds a slot and its part of the disk for so long.
+	longestUserUpload = 4 * time.Hour
 	// defaultUnpackTime is what the smallest layer of a user has to be unpacked.
 	defaultUnpackTime = 5 * time.Minute
 	// diskCheckEvery is how many bytes of a layer are written between
@@ -85,21 +88,33 @@ func refuse(w http.ResponseWriter, status int, msg string) {
 }
 
 // body is the body of r. It ends when it stops arriving, and when the one of a
-// user is slower than the minimum rate.
+// user is slower than its minimum rate.
 func (s *server) body(w http.ResponseWriter, r *http.Request) *uploadlimit.IdleBody {
 	b := uploadlimit.NewIdleBody(w, r.Body, s.idleTimeout)
 	if callerOf(r).user != "" {
-		b.MinRate(s.minRate, s.rateWindow)
+		b.MinRate(s.rateFor(r), s.rateWindow)
 	}
 	return b
 }
 
+// rateFor is the minimum rate for the body of a user: a large one has to arrive
+// faster, within longestUpload. 0 is no minimum.
+func (s *server) rateFor(r *http.Request) int64 {
+	if s.minRate <= 0 {
+		return 0
+	}
+	return max(s.minRate, int64(float64(r.ContentLength)/s.longestUpload.Seconds()))
+}
+
 // cutOff answers a request whose body was cut off, and reports whether it was.
-func (s *server) cutOff(w http.ResponseWriter, b *uploadlimit.IdleBody) bool {
+func (s *server) cutOff(w http.ResponseWriter, r *http.Request, b *uploadlimit.IdleBody) bool {
 	switch {
 	case b.TimedOut():
 		refuse(w, http.StatusRequestTimeout, fmt.Sprintf("%s (%s); an operator can change it with `flynn -a tarreceive env:set UPLOAD_IDLE_TIMEOUT=<duration>`",
 			uploadlimit.ErrIdle, b.Timeout()))
+	case b.TooSlow() && s.rateFor(r) > s.minRate:
+		refuse(w, http.StatusRequestTimeout, fmt.Sprintf("%s (%s a second over %s, for a layer of this size to arrive within %s); an administrator can push the image",
+			uploadlimit.ErrSlow, uploadlimit.Format(s.rateFor(r)), s.rateWindow, s.longestUpload))
 	case b.TooSlow():
 		refuse(w, http.StatusRequestTimeout, fmt.Sprintf("%s (%s a second over %s); an operator can change it with `flynn -a tarreceive env:set MIN_UPLOAD_RATE=<size>`",
 			uploadlimit.ErrSlow, uploadlimit.Format(s.minRate), s.rateWindow))

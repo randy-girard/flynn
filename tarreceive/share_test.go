@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -214,6 +215,49 @@ func TestTheLayerOfAUserHasAMinimumRate(t *testing.T) {
 	u.minRate = 0
 	if code, msg := trickle(user, "/layer/"+strings.Repeat("e", 64)); code != 0 {
 		t.Errorf("without a rate = %d %s", code, msg)
+	}
+}
+
+// An upload holds a slot and its part of the disk while it runs. One that is only just fast enough
+// could do that for days with a large layer, so a large one has to arrive faster.
+func TestALargeLayerHasToArriveFaster(t *testing.T) {
+	u := newUsersServer(t)
+	user := u.grants(u.login("a"), "a", on("app-1", authz.PermAppDeploy))
+	u.minRate, u.rateWindow, u.longestUpload = 1000, 300*time.Millisecond, time.Second
+	srv := stallServer(t, u.server)
+	send := func(length int) (int, string) { // 5,000 bytes a second
+		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprintf(conn, "POST /layer/%s?app=app-1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", strings.Repeat("c", 64), user, length)
+		go func() {
+			for sent := 0; sent < length; sent += 100 {
+				if _, err := conn.Write(make([]byte, 100)); err != nil {
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}()
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer res.Body.Close()
+		msg, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(msg)
+	}
+	if code, msg := send(1 << 20); code != http.StatusRequestTimeout || !strings.Contains(msg, "(1048576 bytes) a second") {
+		t.Errorf("a large layer = %d %s", code, msg)
+	}
+	if code, msg := send(3000); code != http.StatusInternalServerError { // it arrived: only its name is wrong
+		t.Errorf("a small layer at the same speed = %d %s", code, msg)
+	}
+	u.minRate = 0
+	if code, _ := send(1 << 20); code != 0 {
+		t.Errorf("without a rate = %d", code)
 	}
 }
 

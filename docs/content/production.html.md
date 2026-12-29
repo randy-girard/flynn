@@ -877,7 +877,7 @@ images.
 | `MAX_CONCURRENT_UPLOADS` | `tarreceive` | `8` | Layers received and kept on the tarreceive temp disk at the same time, from the first byte until their temp files are removed. Another layer waits up to 30 seconds for a slot, then gets `503 Service Unavailable` with `Retry-After: 30`; `flynn docker:push` sends the layer again after each `503`, up to 10 times. The users of apps get half of the slots, and one user two of them, so that builds and admins always find one. The last slot of the users is for a user who has none. |
 | `MIN_FREE_DISK` | `tarreceive` | `1g` | Free space left on the tarreceive temp disk. A layer reserves twice its declared length (the tar, then its unpacked files) and is refused before anything is written when the free space, less what the layers in progress have reserved, would fall under this: `507 Insufficient Storage` when it does not fit even alone, a retryable `503` when it fits once the other layers finish. While a layer is written the free space is checked every 64 MiB, which also stops a layer sent without a length; it then fails with `507` and its temp file is removed. The layers of the users of apps have [shares](#what-the-layers-of-users-may-take) of the disk. `0` turns the check and the shares off. |
 | `UPLOAD_IDLE_TIMEOUT` | `tarreceive` | `60s` | How long a layer or a manifest may send nothing. A stalled one is cut off with `408 Request Timeout`, the connection is closed and its temp file removed. Unpack and `mksquashfs` after the body are not limited by it. |
-| `MIN_UPLOAD_RATE` | `tarreceive` | `16k` | The bytes a second that the body of a user of an app brings at least, on average over 2 minutes. A slower one is cut off with `408 Request Timeout`. `0` turns it off. Builds and admins have no minimum. |
+| `MIN_UPLOAD_RATE` | `tarreceive` | `16k` | The bytes a second that the body of a user of an app brings at least, on average over 2 minutes. A slower one is cut off with `408 Request Timeout`. A layer over 225 MiB has to arrive faster, within 4 hours. `0` turns both off. Builds and admins have no minimum. |
 | `PUSH_IDLE_TIMEOUT` | `gitreceive` | `60s` | How long the pack of a `git push` (or the request of a fetch) may send nothing. A stalled push is cut off and refused (see below): git is stopped before the pre-receive hook runs, nothing is built, the repo cache is not stored and the app's build lock is released. The build after the pack is not limited. |
 | `MAX_OBJECT_SIZE` | `blobstore` | `32g` | One stored object: a slug, a squashfs layer, a build cache, a repo archive. An append counts the bytes already stored. |
 | `APP_QUOTA` | `blobstore` | `100g` | The live bytes stored for one app: its `/slugs/apps/<app>/` and `/tarreceive/apps/<app>/` objects (its slugs, its Docker image layers and manifests), its build caches and its repo archive. |
@@ -889,8 +889,8 @@ images.
 
 The idle timeouts are a duration (`90s`, `5m`) or a number of seconds; `0` or
 `off` turns one off. A body that keeps sending is not cut off, however slowly it
-does (except for `MIN_UPLOAD_RATE`), and there is no limit on how long a whole
-upload takes. The three servers
+does, and there is no limit on how long a whole upload takes. Only the uploads of
+users to tarreceive have one (`MIN_UPLOAD_RATE`). The three servers
 also give clients 30 seconds to send their request headers and close idle
 keep-alive connections after 2 minutes.
 
@@ -981,8 +981,9 @@ from pushing:
 
 - The layers of one user can hold half of the temp disk, and those of all users
   three quarters of what is above `MIN_FREE_DISK`. An image takes twice the size of
-  its tar, so on the usual volume of 20 GiB a user can push an image of 5 GiB. A
-  larger one is refused with `507` before it is sent; an admin can push it.
+  its tar, so on the usual volume of 20 GiB a user can push an image of 5 GiB, or of
+  about 4 GiB when it has many small files, which take more of the disk than of the
+  tar. A larger one is refused with `507` before it is sent; an admin can push it.
 - The layer of a user reserves its space as it arrives, up to 64 MiB ahead, and not
   all of it at the start. So a push can still fail with a `503` when the disk fills
   up on the way. The CLI sends it again.
@@ -997,9 +998,12 @@ from pushing:
   `408`. It also stops when the client goes away.
 - A body that brings less than `MIN_UPLOAD_RATE` for 2 minutes is cut off. This only
   stops a client that sends a byte now and then to keep its place. A slow line is
-  fine: 16 KiB a second is half of what a line of 256 kbit/s brings, only the time
-  in which tarreceive waits for the client counts, and an upload that goes on at
-  that rate may take as long as it needs.
+  fine: 16 KiB a second is half of what a line of 256 kbit/s brings, and only the time
+  in which tarreceive waits for the client counts.
+- A layer keeps its place and its part of the disk until it has arrived, so a large
+  one has to arrive within 4 hours. Its minimum rate is its size divided by that
+  time: 75 KiB a second for 1 GiB, 365 KiB a second for 5 GiB. On a slower line, split the
+  layer into smaller ones or ask an admin to push the image.
 - One user, or the builds of one app, register two images at a time, and a manifest
   can have 1 MiB.
 

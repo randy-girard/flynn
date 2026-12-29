@@ -59,7 +59,7 @@ func (s *server) readManifest(w http.ResponseWriter, r *http.Request) (*sentMani
 	idle := s.body(w, r)
 	defer idle.Done()
 	data, err := io.ReadAll(http.MaxBytesReader(w, idle, maxManifest))
-	if s.cutOff(w, idle) {
+	if s.cutOff(w, r, idle) {
 		return nil, false
 	}
 	if err == nil {

@@ -409,7 +409,7 @@ reads layers with it. So what a build or a user sends is checked:
   are refused.
 * No user keeps the others from pushing: one user sends two layers at a time, has one
   of them unpacked and gets at most half of the temp disk, and a client that sends a
-  byte now and then is cut off
+  byte now and then, or a large layer too slowly to arrive within 4 hours, is cut off
   ([Production](production.html.md#what-the-layers-of-users-may-take)).
 * All of it counts toward the `APP_QUOTA` of the app.
 
