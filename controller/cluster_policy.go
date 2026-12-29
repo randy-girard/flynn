@@ -220,7 +220,7 @@ func releaseImageNames(release *ct.Release, image *ct.Artifact) []string {
 		if i := strings.LastIndex(comp, "-"); i > 0 && isDigits(comp[i+1:]) {
 			add(comp[:i])
 		}
-		add(image.Meta["docker-receive.repository"])
+		add(image.Meta[metaDockerRepository])
 	}
 	if image.IsSlugrunner() {
 		version := strings.TrimPrefix(image.Meta["flynn.component"], "slugrunner-")

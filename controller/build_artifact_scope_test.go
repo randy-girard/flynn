@@ -58,6 +58,7 @@ func (s *S) TestBuildTokenArtifactURLsStayInOwnPrefix(c *C) {
 	for _, body := range []string{
 		buildArtifactBody(c, ownSlug+"/images/m1.json", ownSlug+"/layers/{id}.squashfs", nil),
 		buildArtifactBody(c, base+"/tarreceive/apps/"+appA.ID+"/images/m2.json", base+"/tarreceive/layers/{id}.squashfs", nil),
+		buildArtifactBody(c, ownSlug+"/images/m10.json", ownSlug+"/layers/{id}.squashfs", map[string]string{"docker-receive.expose": "8080"}),
 	} {
 		code, out := s.scopedStatus(c, http.MethodPost, build, "/artifacts", body)
 		c.Assert(code, Equals, http.StatusOK, Commentf("own artifact refused: %s", out))
@@ -73,6 +74,7 @@ func (s *S) TestBuildTokenArtifactURLsStayInOwnPrefix(c *C) {
 		"repo cache":         buildArtifactBody(c, base+"/repos/"+appB.ID+".tar", ownSlug+"/layers/{id}.squashfs", nil),
 		"traversal":          buildArtifactBody(c, ownSlug+"/images/../../"+appB.ID+"/images/m.json", ownSlug+"/layers/{id}.squashfs", nil),
 		"slugrunner mark":    buildArtifactBody(c, ownSlug+"/images/m7.json", ownSlug+"/layers/{id}.squashfs", map[string]string{"flynn.component": "slugrunner-24"}),
+		"repository mark":    buildArtifactBody(c, ownSlug+"/images/m9.json", ownSlug+"/layers/{id}.squashfs", map[string]string{"docker-receive.repository": "trusted/base"}),
 		"external image":     buildArtifactBody(c, "https://example.com/m.json", ownSlug+"/layers/{id}.squashfs", nil),
 	} {
 		code, out := s.scopedStatus(c, http.MethodPost, build, "/artifacts", body)

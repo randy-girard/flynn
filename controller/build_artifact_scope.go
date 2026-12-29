@@ -9,6 +9,10 @@ import (
 	"github.com/randy-girard/flynn/pkg/blobstoreauth"
 )
 
+// metaDockerRepository names the repository of an image. The image allowlist of the
+// cluster matches it, so only an admin may set it (CORE-90).
+const metaDockerRepository = "docker-receive.repository"
+
 // buildArtifactURLError returns why a scoped (non-admin) token may not
 // register artifact a, or "" when it may. Only a build:artifacts token reaches
 // POST /artifacts without being a cluster admin. Hosts fetch artifact layers
@@ -26,6 +30,9 @@ func buildArtifactURLError(tok *authorizer.Token, a *ct.Artifact) string {
 	for k := range a.Meta {
 		if strings.HasPrefix(k, "flynn.") {
 			return "the mark " + k + " is for the images of Flynn"
+		}
+		if k == metaDockerRepository {
+			return "a build cannot say that its image is one of a repository (" + k + ")"
 		}
 	}
 	apps := make([]string, 0, len(tok.AppGrants))

@@ -442,7 +442,8 @@ image that does not exist. `processes.*.artifact` must also be one of the
 `artifacts` of the release. The controller drops
 `flynn-controller.build-placeholder` from the `meta` of a user's release: that mark
 hides a release from the lists, and only a build has such releases. A build
-cannot register an image with a `flynn.*` mark.
+cannot register an image with a `flynn.*` mark or with a `docker-receive.repository`,
+which the [image allowlist](apps.md#cluster-policy) matches.
 
 Who may read the env of an app (`app:env:read`) may also read the images of its
 releases (`GET /artifacts/<id>`): what the image sets and the IDs of its layers.
