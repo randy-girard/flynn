@@ -60,6 +60,8 @@ func NewAppRelease(appName string, prev *ct.Release, artifactID string, build *B
 	if prev != nil {
 		if p, ok := prev.Processes[processName]; ok {
 			proc = p
+			// a flynn.yml with several images gave it one (CORE-90)
+			proc.Artifact = ""
 			existed = true
 		}
 	}
@@ -123,6 +125,7 @@ func NewAppRelease(appName string, prev *ct.Release, artifactID string, build *B
 		if strings.TrimSpace(p.Command) == "" && len(p.Args) > 0 {
 			p.Command = strings.Join(p.Args, " ")
 		}
+		p.Artifact = ""
 		procs[name] = p
 	}
 	release.Processes = procs

@@ -135,6 +135,36 @@ func TestDockerfileReleaseIsUnchanged(t *testing.T) {
 	}
 }
 
+// CORE-90: a flynn.yml with several images gives each process its image. A release without it has
+// one image or a slug, and the controller refuses a process that names another one.
+func TestAReleaseHasTheImagesOfItsProcesses(t *testing.T) {
+	prev := &ct.Release{ArtifactIDs: []string{"old-web", "old-worker"}, Processes: map[string]ct.ProcessType{
+		"web":           {Artifact: "old-web", RuntimeProfile: "large"},
+		"worker":        {Artifact: "old-worker"},
+		"slugbuilder":   {Artifact: "old-web"},
+		"dockerbuilder": {Artifact: "old-web"},
+	}}
+	before := mustJSON(t, prev)
+	image := &ct.Artifact{ID: "new", Type: ct.ArtifactTypeFlynn}
+	commands := map[string]string{"slugbuilder.process_types": "web,worker"}
+	for name, release := range map[string]*ct.Release{
+		"Dockerfile": dockerfileRelease("app", prev, nil, image, nil, nil),
+		"buildpacks": slugRelease("app", prev, "runner", "slug", nil, nil, "heroku-24", commands),
+	} {
+		if len(release.Processes) < 2 || release.Processes["web"].RuntimeProfile != "large" {
+			t.Errorf("%s: processes %v", name, release.Processes)
+		}
+		for typ, proc := range release.Processes {
+			if proc.Artifact != "" {
+				t.Errorf("%s: %s has the image %s of the release before", name, typ, proc.Artifact)
+			}
+		}
+	}
+	if after := mustJSON(t, prev); after != before {
+		t.Errorf("the previous release changed:\n%s\nwas\n%s", after, before)
+	}
+}
+
 // EDGE-117: what the ENV of the last image put into the app goes with that image.
 func TestDockerfileReleaseTakesTheEnvOfTheNewImage(t *testing.T) {
 	image := func(env map[string]string) *ct.Artifact {

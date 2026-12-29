@@ -171,6 +171,22 @@ func TestNewAppReleasePreservesExistingRuntimeProfile(t *testing.T) {
 	}
 }
 
+// CORE-90: the processes of a flynn.yml with several images name theirs. The new release has one.
+func TestNewAppReleaseRunsTheNewImage(t *testing.T) {
+	prev := &ct.Release{Processes: map[string]ct.ProcessType{"app": {Artifact: "old", RuntimeProfile: "large"}}}
+	extra := map[string]ct.ProcessType{"job": {Artifact: "old", Args: []string{"/job"}}}
+	release := NewAppRelease("shop", prev, "new", nil, ReleaseOptions{ExtraProcesses: extra})
+	if p := release.Processes["app"]; p.Artifact != "" || p.RuntimeProfile != "large" {
+		t.Errorf("app is %+v", p)
+	}
+	if p := release.Processes["job"]; p.Artifact != "" || p.Command != "/job" {
+		t.Errorf("job is %+v", p)
+	}
+	if prev.Processes["app"].Artifact != "old" || extra["job"].Artifact != "old" {
+		t.Error("the previous release changed")
+	}
+}
+
 func TestNewAppReleaseContainerStack(t *testing.T) {
 	release := NewAppRelease("upgrade-smoke-docker", nil, "artifact-id", &BuildResult{
 		Args:       []string{"/bin/sh", "/start.sh"},

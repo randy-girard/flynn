@@ -608,7 +608,8 @@ func processCommandsFromMeta(meta map[string]string) map[string]string {
 }
 
 // slugReleaseProcesses copies existing process types from the previous release
-// and stamps first-seen types with the small runtime.
+// and stamps first-seen types with the small runtime. They run the slug, not the
+// image that a flynn.yml with several images gave them (CORE-90).
 func slugReleaseProcesses(commands map[string]string, prev *ct.Release, appName string) map[string]ct.ProcessType {
 	var prevProcs map[string]ct.ProcessType
 	if prev != nil {
@@ -621,6 +622,7 @@ func slugReleaseProcesses(commands map[string]string, prev *ct.Release, appName 
 			continue
 		}
 		proc, existed := prevProcs[t]
+		proc.Artifact = ""
 		proc.Args = []string{"/runner/init", "start", t}
 		if c := strings.TrimSpace(cmd); c != "" {
 			proc.Command = c
@@ -643,6 +645,7 @@ func slugReleaseProcesses(commands map[string]string, prev *ct.Release, appName 
 		procs[t] = proc
 	}
 	if sb, ok := prevProcs["slugbuilder"]; ok {
+		sb.Artifact = ""
 		procs["slugbuilder"] = sb
 	}
 	return procs
